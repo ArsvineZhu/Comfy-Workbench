@@ -1,15 +1,18 @@
+from __future__ import annotations
+
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from math import isfinite
 
+from ._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
 
 MODE_CLASS = "PromptIDEWorkflowModes"
 SHARED_NUMBERS = ("controlnet_strength", "ipadapter_strength", "lower_erase_ratio")
 
 
 class WorkflowModeError(ValueError):
-    def __init__(self, code: str, field: str, detail: str):
+    def __init__(self, code: str, field: str, detail: str) -> None:
         super().__init__(f"{code}: {field}: {detail}")
         self.code = code
         self.field = field
@@ -29,7 +32,13 @@ class ModeValues:
     main_denoise: float
 
     def outputs(self) -> tuple[bool | float, ...]:
-        return tuple(getattr(self, slot.name) for slot in fields(self))
+        return tuple(self._slot_value(slot.name) for slot in fields(self))
+
+    def _slot_value(self, name: str) -> bool | float:
+        value: object = getattr(self, name)
+        if not isinstance(value, bool | float):
+            raise TypeError(f"Invalid mode field type for {name}")
+        return value
 
 
 def invalid(field: str, detail: str) -> WorkflowModeError:
@@ -45,21 +54,24 @@ def option(inputs: Mapping[str, object], field: str, values: tuple[str, ...]) ->
 
 def boolean(inputs: Mapping[str, object], field: str) -> bool:
     value = inputs.get(field)
-    if type(value) is not bool:
+    if not isinstance(value, bool):
         raise invalid(field, "需要布尔值")
     return value
 
 
 def number(inputs: Mapping[str, object], field: str, *, ratio: bool = False) -> float:
-    value = inputs.get(field)
-    if type(value) not in (int, float):
+    raw = inputs.get(field)
+    if type(raw) is int:
+        value = float(raw)
+    elif type(raw) is float:
+        value = raw
+    else:
         raise invalid(field, "需要有限数值")
     try:
-        value = float(value)
+        if not isfinite(value):
+            raise invalid(field, "需要有限数值")
     except OverflowError:
         raise invalid(field, "需要有限数值") from None
-    if not isfinite(value):
-        raise invalid(field, "需要有限数值")
     if ratio and not 0 <= value <= 1:
         raise invalid(field, "范围为 0–1")
     return value
@@ -87,14 +99,20 @@ def compute_modes(inputs: Mapping[str, object]) -> ModeValues:
 
 
 def link(value: object) -> tuple[str, int] | None:
-    if isinstance(value, list) and len(value) == 2:
-        source, slot = value
+    if is_object_list(value) and len(value) == 2:
+        source = value[0]
+        slot = value[1]
         if isinstance(source, str) and type(slot) is int:
             return source, slot
     return None
 
 
-def ancestors(prompt: dict[str, dict], roots: Iterable[str]) -> set[str]:
+def _node_inputs(node: Mapping[str, object]) -> JsonObject:
+    raw = node.get("inputs")
+    return raw if is_json_dict(raw) else {}
+
+
+def ancestors(prompt: Mapping[str, JsonObject], roots: Iterable[str]) -> set[str]:
     result: set[str] = set()
     pending = list(roots)
     while pending:
@@ -102,16 +120,15 @@ def ancestors(prompt: dict[str, dict], roots: Iterable[str]) -> set[str]:
         if node_id in result or node_id not in prompt:
             continue
         result.add(node_id)
-        for value in prompt[node_id].get("inputs", {}).values():
-            if edge := link(value):
-                pending.append(edge[0])
+        edges = [edge[0] for value in _node_inputs(prompt[node_id]).values() if (edge := link(value))]
+        pending.extend(edges)
     return result
 
 
 def normalize_production_prompt(
-    prompt: dict[str, dict],
+    prompt: PromptNodeMap,
     partial_execution_targets: list[str] | None = None,
-) -> dict[str, dict]:
+) -> PromptNodeMap:
     mode_ids = [node_id for node_id, node in prompt.items() if node.get("class_type") == MODE_CLASS]
     if not mode_ids:
         return prompt
@@ -121,30 +138,30 @@ def normalize_production_prompt(
     import nodes
 
     mode_id = mode_ids[0]
-    mode_inputs = dict(prompt[mode_id].get("inputs", {}))
-    controlled = {
-        node_id: edge[1]
-        for node_id, node in prompt.items()
-        if node.get("class_type") == "ComfySwitchNode"
-        and (edge := link(node.get("inputs", {}).get("switch")))
-        and edge[0] == mode_id
-    }
+    mode_inputs: JsonObject = dict(_node_inputs(prompt[mode_id]))
+    controlled: dict[str, int] = {}
+    for node_id, node in prompt.items():
+        if node.get("class_type") == "ComfySwitchNode":
+            edge = link(_node_inputs(node).get("switch"))
+            if edge and edge[0] == mode_id:
+                controlled[node_id] = edge[1]
+
     candidate_roots = {mode_id}
     for field in SHARED_NUMBERS:
         edge = link(mode_inputs.get(field))
         if edge:
             source, slot = edge
-            primitive = prompt.get(source, {})
-            if slot != 0 or primitive.get("class_type") != "PrimitiveFloat":
+            primitive = prompt.get(source)
+            if slot != 0 or primitive is None or primitive.get("class_type") != "PrimitiveFloat":
                 raise invalid(field, "需要字面量或核心 PrimitiveFloat 输出")
-            mode_inputs[field] = primitive.get("inputs", {}).get("value")
+            mode_inputs[field] = _node_inputs(primitive).get("value")
             candidate_roots.add(source)
     outputs = compute_modes(mode_inputs).outputs()
 
     for node_id, slot in controlled.items():
         if not 0 <= slot < 9:
             raise invalid(f"{node_id}.switch", "开关需要生成模式的 BOOLEAN 输出")
-        inputs = prompt[node_id]["inputs"]
+        inputs = _node_inputs(prompt[node_id])
         selected = "on_true" if outputs[slot] else "on_false"
         selected_edge = link(inputs.get(selected))
         if not selected_edge or selected_edge[0] not in prompt:
@@ -154,31 +171,39 @@ def normalize_production_prompt(
                 candidate_roots.add(edge[0])
 
     candidates = ancestors(prompt, candidate_roots)
-    normalized = deepcopy(prompt)
+    normalized: PromptNodeMap = deepcopy(prompt)
     for node_id, node in normalized.items():
-        for name, value in node.get("inputs", {}).items():
+        node_in = node.get("inputs")
+        if not is_json_dict(node_in):
+            continue
+        for name, value in list(node_in.items()):
             edge = link(value)
             if edge and edge[0] == mode_id:
                 if not 0 <= edge[1] < len(outputs):
                     raise invalid(f"{node_id}.{name}", "生成模式输出不存在")
-                node["inputs"][name] = outputs[edge[1]]
+                node_in[name] = outputs[edge[1]]
     for node_id, slot in controlled.items():
         discard = "on_false" if outputs[slot] else "on_true"
-        normalized[node_id]["inputs"].pop(discard, None)
+        node_in = normalized[node_id].get("inputs")
+        if is_json_dict(node_in):
+            node_in.pop(discard, None)
 
     del normalized[mode_id]
+    mappings_obj: object = getattr(nodes, "NODE_CLASS_MAPPINGS", None)
+    node_mappings: JsonObject = mappings_obj if is_json_dict(mappings_obj) else {}
     preserve = set(normalized) - candidates
     if partial_execution_targets is None:
-        preserve.update(
-            node_id for node_id, node in normalized.items()
-            if getattr(nodes.NODE_CLASS_MAPPINGS.get(node.get("class_type")), "OUTPUT_NODE", False)
-        )
+        for node_id, node in normalized.items():
+            class_type = node.get("class_type")
+            cls_obj = node_mappings.get(class_type) if isinstance(class_type, str) else None
+            if bool(getattr(cls_obj, "OUTPUT_NODE", False)):
+                preserve.add(node_id)
     else:
         preserve.update(partial_execution_targets)
-    preserve.update(
-        node_id for node_id, node in normalized.items()
-        if node.get("class_type") not in nodes.NODE_CLASS_MAPPINGS
-    )
+    for node_id, node in normalized.items():
+        class_type = node.get("class_type")
+        if not isinstance(class_type, str) or class_type not in node_mappings:
+            preserve.add(node_id)
     needed = ancestors(normalized, preserve)
     return {
         node_id: node for node_id, node in normalized.items()

@@ -6,7 +6,8 @@
 
 | 项目 | 已读取提交 | 版本与许可 | 决定 |
 | --- | --- | --- | --- |
-| ComfyUI-WebUI-Prompt-Bridge | `00b5db390b9f67a052820251c5a7b1c1e96ddc3a` | 0.4.38，MIT | 复用随附英文标签、别名与中文翻译数据；编辑器依照本项目核心实现 |
+| ComfyUI-WebUI-Prompt-Bridge | `00b5db390b9f67a052820251c5a7b1c1e96ddc3a` | 0.4.38，MIT | 复用随附英文标签、别名与基础中文翻译 |
+| amenorira/danbooru-tags-data-zh | `8e73f3b1c15b30f873c11a8c65d2d8264cdf0224` | MIT | 合并全分类中文译名、别名与一句话注释，提升离线中文字典覆盖率 |
 | MiniSearch | `3d239d1c3ae7aef1bf5d8945dd7b5f0709f646f5` | 7.2.0，MIT | 作为前端 Worker 中的实际关键词检索库 |
 | DanbooruSearchOnline | `07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6` | FastAPI app version 1.0.0，GPL-3.0 | 原服务独立 CPU 运行，复用语义和关联检索 |
 | ComfyUI-Majoor-AssetsManager | `d89b3e89e5fc90a08bd0b262b012d2aeb92663ad` | 2.5.4，GPL-3.0 | 用户独立安装；本项目读写实际 API，完成图片应用与历史读取 |

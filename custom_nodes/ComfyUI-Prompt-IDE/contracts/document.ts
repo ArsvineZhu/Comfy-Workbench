@@ -109,6 +109,7 @@ export interface PromptLane {
 export interface PromptGroup {
   id: Id;
   title: string;
+  note?: string;
   scope: Scope;
   categories: Facet[];
   enabled: boolean;
@@ -255,7 +256,7 @@ export interface InsertGroupCommand {
 export type SetMetadataCommand =
   | { type: "set-metadata"; target: { kind: "document" }; title: string }
   | { type: "set-metadata"; target: { kind: "block" } & BlockLocator; label: string | null; slot: string | null }
-  | { type: "set-metadata"; target: { kind: "group" } & GroupLocator; title: string; scope: Scope; categories: Facet[] }
+  | { type: "set-metadata"; target: { kind: "group" } & GroupLocator; title: string; scope: Scope; categories: Facet[]; note?: string }
   | { type: "set-metadata"; target: { kind: "item" } & ItemLocator; categories: Facet[] };
 
 /** 使用原文偏移表达分段，不用重新拼写 raw；各范围加分隔符必须完整覆盖输入。 */

@@ -1,8 +1,15 @@
+from __future__ import annotations
+
 import json
 import logging
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 
 from aiohttp import web
 
+from .._types import AppRouteServerProtocol, JsonObject, is_json_dict, is_object_list
+from .custom_tags import load_custom_tags
+from .semantic_install import REVISION, SERVICE
 from .semantic_manager import IntegrationError, SemanticManager
 
 PREFIX = "/prompt-ide/integrations"
@@ -10,40 +17,47 @@ LOGGER = logging.getLogger(__name__)
 CATEGORIES = ("General", "Character", "Copyright", "Artist", "Meta")
 
 
-def invalid(message):
+def invalid(message: str) -> IntegrationError:
     return IntegrationError("INVALID_REQUEST", message, 400, retryable=False)
 
 
-async def json_request(request):
+async def json_request(request: web.Request) -> JsonObject:
     if request.content_type != "application/json":
         raise invalid("请求需要 JSON 对象。")
     try:
-        body = await request.json()
+        body: object = await request.json()
     except (ValueError, UnicodeError) as error:
         raise invalid("无法读取请求。") from error
-    if not isinstance(body, dict):
+    if not is_json_dict(body):
         raise invalid("请求需要 JSON 对象。")
     return body
 
 
-def adapt_query(body, *, related):
+def adapt_query(body: Mapping[str, object], *, related: bool) -> JsonObject:
     limit = body.get("limit", 40)
     if type(limit) is not int or not 1 <= limit <= (200 if related else 500):
         raise invalid("候选条数无效。")
     sensitive = body.get("includeSensitive", True)
     if type(sensitive) is not bool:
         raise invalid("敏感标签设置无效。")
-    categories = body.get("categories", list(CATEGORIES[:3]))
-    if (not isinstance(categories, list) or not categories
-            or any(category not in CATEGORIES for category in categories)):
+    categories_raw = body.get("categories", list(CATEGORIES[:3]))
+    if (
+        not is_object_list(categories_raw)
+        or not categories_raw
+        or any(not isinstance(category, str) or category not in CATEGORIES for category in categories_raw)
+    ):
         raise invalid("至少选择一个可用类别。")
-    output = {"limit": limit, "show_nsfw": sensitive, "target_categories": categories}
+    categories = [category for category in categories_raw if isinstance(category, str)]
+    output: JsonObject = {"limit": limit, "show_nsfw": sensitive, "target_categories": categories}
     if related:
-        tags = body.get("tags")
-        if (not isinstance(tags, list) or not 1 <= len(tags) <= 128
-                or any(not isinstance(tag, str) or not tag.strip() or len(tag) > 256 for tag in tags)):
+        tags_raw = body.get("tags")
+        if (
+            not is_object_list(tags_raw)
+            or not 1 <= len(tags_raw) <= 128
+            or any(not isinstance(tag, str) or not tag.strip() or len(tag) > 256 for tag in tags_raw)
+        ):
             raise invalid("请选择 1 至 128 个标签。")
-        output["tags"] = tags
+        output["tags"] = [tag for tag in tags_raw if isinstance(tag, str)]
     else:
         query = body.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
@@ -52,135 +66,177 @@ def adapt_query(body, *, related):
     return output
 
 
-def adapt_candidates(data, *, related, upstream_revision, query=None):
-    def malformed():
-        return IntegrationError("UPSTREAM_INVALID_RESPONSE", "语义服务返回了无法读取的候选。", 502,
-                                details={"upstreamRevision": upstream_revision})
+def adapt_candidates(
+    data: object,
+    *,
+    related: bool,
+    upstream_revision: str,
+    query: str | None = None,
+) -> JsonObject:
+    def malformed() -> IntegrationError:
+        return IntegrationError(
+            "UPSTREAM_INVALID_RESPONSE",
+            "语义服务返回了无法读取的候选。",
+            502,
+            details={"upstreamRevision": upstream_revision},
+        )
 
-    if not isinstance(data, dict):
+    if not is_json_dict(data):
         raise malformed()
     if data.get("error"):
-        if related and isinstance(data.get("invalid_tags"), list):
-            raise IntegrationError("NO_VALID_SEED_TAGS", "这些词还没有可用的关联结果。", 422,
-                                   retryable=False, details={"invalidTags": data["invalid_tags"]})
+        invalid_tags = data.get("invalid_tags")
+        if related and is_object_list(invalid_tags):
+            raise IntegrationError(
+                "NO_VALID_SEED_TAGS",
+                "这些词还没有可用的关联结果。",
+                422,
+                retryable=False,
+                details={"invalidTags": invalid_tags},
+            )
         raise IntegrationError("UPSTREAM_REJECTED", "语义服务拒绝了查询。", 502)
-    if not isinstance(data.get("results"), list):
+    results_raw = data.get("results")
+    if not is_object_list(results_raw):
         raise malformed()
+
     provider = "danbooru-related" if related else "danbooru-semantic"
-    items = {}
-    for record in data["results"]:
-        if not isinstance(record, dict) or not isinstance(record.get("tag"), str) or not record["tag"]:
+    items: dict[str, JsonObject] = {}
+    for record in results_raw:
+        if not is_json_dict(record):
             raise malformed()
-        canonical = record["tag"]
+        canonical = record.get("tag")
+        if not isinstance(canonical, str) or not canonical:
+            raise malformed()
         category = record.get("category")
-        candidate = {
-            "id": f"{provider}:{canonical}", "canonical": canonical, "displayText": canonical,
-            "category": category if category in CATEGORIES else "Unknown",
-            "source": {"provider": provider, "upstreamRevision": upstream_revision},
-        }
+        source_meta: JsonObject = {"provider": provider, "upstreamRevision": upstream_revision}
         if query is not None:
-            candidate["source"]["query"] = query
-        for source, dest in (("cn_name", "translation"), ("alias_from", "aliasFrom"), ("wiki", "wiki")):
-            if isinstance(record.get(source), str) and record[source]:
-                candidate[dest] = record[source]
+            source_meta["query"] = query
+        candidate: JsonObject = {
+            "id": f"{provider}:{canonical}",
+            "canonical": canonical,
+            "displayText": canonical,
+            "category": category if isinstance(category, str) and category in CATEGORIES else "Unknown",
+            "source": source_meta,
+        }
+        for source_key, dest_key in (("cn_name", "translation"), ("alias_from", "aliasFrom"), ("wiki", "wiki")):
+            val = record.get(source_key)
+            if isinstance(val, str) and val:
+                candidate[dest_key] = val
         if not related:
-            if type(record.get("final_score")) in (float, int):
-                candidate["score"] = record["final_score"]
-            if type(record.get("count")) is int:
-                candidate["count"] = record["count"]
+            final_score = record.get("final_score")
+            if isinstance(final_score, int | float) and not isinstance(final_score, bool):
+                candidate["score"] = final_score
+            count = record.get("count")
+            if type(count) is int:
+                candidate["count"] = count
         items.setdefault(canonical, candidate)
-    page = {"items": list(items.values()), "moreAvailable": False}
-    if isinstance(data.get("keywords"), list) and all(isinstance(keyword, str) for keyword in data["keywords"]):
-        page["keywords"] = data["keywords"]
-    if isinstance(data.get("corrections"), dict):
-        page["corrections"] = {key: value for key, value in data["corrections"].items() if isinstance(value, str)}
+
+    page: JsonObject = {"items": list(items.values()), "moreAvailable": False}
+    keywords_raw = data.get("keywords")
+    if is_object_list(keywords_raw) and all(isinstance(keyword, str) for keyword in keywords_raw):
+        page["keywords"] = [keyword for keyword in keywords_raw if isinstance(keyword, str)]
+    corrections_raw = data.get("corrections")
+    if is_json_dict(corrections_raw):
+        page["corrections"] = {key: value for key, value in corrections_raw.items() if isinstance(value, str)}
     return page
 
 
-def register_integration_routes(server, data_root):
-    from .semantic_install import REVISION, SERVICE
+type IntegrationEndpoint = Callable[[web.Request], Awaitable[tuple[JsonObject, int]]]
 
-    manager = None
+
+def register_integration_routes(server: AppRouteServerProtocol, data_root: Callable[[], Path]) -> None:
+    manager: SemanticManager | None = None
     web_dir = SERVICE.parents[1] / "web" / "assets"
 
-    def semantic():
+    def semantic() -> SemanticManager:
         nonlocal manager
         if manager is None:
             manager = SemanticManager(data_root() / "integrations" / "semantic")
         return manager
 
-    async def cleanup(_):
+    async def cleanup(_app: object) -> None:
         if manager is not None:
             await manager.close()
 
-    async def status(_):
+    async def status(_request: web.Request) -> tuple[JsonObject, int]:
         dictionary = any(web_dir.glob("tags-*.json")) if web_dir.is_dir() else False
         return {
             "providers": [
-                {"id": "keyword", "state": "ready" if dictionary else "not_installed",
-                 "capabilities": ["search"]},
+                {"id": "keyword", "state": "ready" if dictionary else "not_installed", "capabilities": ["search"]},
                 semantic().status(),
             ],
         }, 200
 
-    async def install(request):
+    async def install(request: web.Request) -> tuple[JsonObject, int]:
         await json_request(request)
         return await semantic().install(), 202
 
-    async def start(request):
+    async def start(request: web.Request) -> tuple[JsonObject, int]:
         await json_request(request)
         data = await semantic().start()
         return data, 202 if data["state"] == "loading" else 200
 
-    async def stop(request):
+    async def stop(request: web.Request) -> tuple[JsonObject, int]:
         await json_request(request)
         return await semantic().stop(), 200
 
-    async def settings(_):
+    async def settings(_request: web.Request) -> tuple[JsonObject, int]:
         return {"port": semantic().port}, 200
 
-    async def set_settings(request):
+    async def set_settings(request: web.Request) -> tuple[JsonObject, int]:
         body = await json_request(request)
         port = body.get("port")
         if type(port) is not int or not 1024 <= port <= 65535:
             raise invalid("端口须介于 1024 到 65535。")
         return await semantic().set_port(port), 200
 
-    async def search(request):
+    async def search(request: web.Request) -> tuple[JsonObject, int]:
         return await discover(request, related=False)
 
-    async def related(request):
+    async def related(request: web.Request) -> tuple[JsonObject, int]:
         return await discover(request, related=True)
 
-    async def discover(request, *, related):
+    async def custom_tags(_request: web.Request) -> tuple[JsonObject, int]:
+        return load_custom_tags(data_root() / "tags"), 200
+
+    async def discover(request: web.Request, *, related: bool) -> tuple[JsonObject, int]:
         body = await json_request(request)
         payload = adapt_query(body, related=related)
+        query_val = payload.get("query")
+        query_str = query_val if isinstance(query_val, str) else None
         result = await semantic().query("/related" if related else "/search", payload)
-        return adapt_candidates(result, related=related, upstream_revision=REVISION,
-                                query=payload.get("query")), 200
+        return adapt_candidates(result, related=related, upstream_revision=REVISION, query=query_str), 200
 
-    def result_handler(handler):
-        async def respond(request):
+    def result_handler(handler: IntegrationEndpoint) -> Callable[[web.Request], Awaitable[web.Response]]:
+        async def respond(request: web.Request) -> web.Response:
             try:
-                data, status = await handler(request)
-                return web.json_response({"ok": True, "data": data}, status=status)
+                data, http_status = await handler(request)
+                return web.json_response({"ok": True, "data": data}, status=http_status)
             except IntegrationError as error:
                 LOGGER.info("Prompt IDE integration %s failed with %s", handler.__name__, error.error["code"])
                 return web.json_response({"ok": False, "error": error.error}, status=error.status)
             except (OSError, json.JSONDecodeError):
                 LOGGER.warning("Prompt IDE integration %s could not read local data", handler.__name__)
-                return web.json_response({
-                    "ok": False, "error": {"code": "PROVIDER_UNAVAILABLE", "message": "暂时无法访问集成数据。",
-                                            "retryable": True},
-                }, status=503)
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": {"code": "PROVIDER_UNAVAILABLE", "message": "暂时无法访问集成数据。", "retryable": True},
+                    },
+                    status=503,
+                )
+
         return respond
 
     server.app.on_cleanup.append(cleanup)
-    for method, path, handler in (
+    endpoints: tuple[tuple[str, str, IntegrationEndpoint], ...] = (
         ("GET", "/status", status),
-        ("POST", "/semantic/install", install), ("POST", "/semantic/start", start),
-        ("POST", "/semantic/stop", stop), ("GET", "/semantic/settings", settings),
+        ("POST", "/semantic/install", install),
+        ("POST", "/semantic/start", start),
+        ("POST", "/semantic/stop", stop),
+        ("GET", "/semantic/settings", settings),
         ("POST", "/semantic/settings", set_settings),
-        ("POST", "/search", search), ("POST", "/related", related),
-    ):
+        ("POST", "/search", search),
+        ("POST", "/related", related),
+        ("GET", "/tags/custom", custom_tags),
+    )
+    for method, path, handler in endpoints:
         server.routes.route(method, PREFIX + path)(result_handler(handler))

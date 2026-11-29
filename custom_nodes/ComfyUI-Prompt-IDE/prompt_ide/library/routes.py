@@ -1,38 +1,43 @@
 """Same-origin Prompt IDE library endpoints."""
 
-from functools import wraps
+from __future__ import annotations
+
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from functools import wraps
 
 from aiohttp import web
 
+from .._types import JsonObject, RouteServerProtocol, is_json_dict
 from ..storage import StorageError
 from . import repository
 
-
-_STATUS = {
+_STATUS: dict[str, int] = {
     "INVALID_ID": 400, "INVALID_JSON": 400, "INVALID_CURSOR": 400, "INVALID_QUERY": 400,
     "INVALID_DOCUMENT": 422, "INVALID_ASSET": 422, "NOT_FOUND": 404,
     "REVISION_MISMATCH": 412, "PRECONDITION_REQUIRED": 428,
     "RESTORE_TARGET_EXISTS": 409, "PAYLOAD_TOO_LARGE": 413, "STORAGE_FAILED": 500,
 }
 
+type RouteHandler = Callable[[web.Request], Awaitable[web.Response]]
 
-def result(data, *, status: int = 200, revision: str | None = None) -> web.Response:
+
+def result(data: object, *, status: int = 200, revision: str | None = None) -> web.Response:
     headers = {"ETag": f'"{revision}"'} if revision else None
     return web.json_response({"ok": True, "data": data}, status=status, headers=headers)
 
 
 def failure(error: StorageError) -> web.Response:
-    body = {"code": error.code, "message": error.message, "retryable": error.retryable}
+    body: JsonObject = {"code": error.code, "message": error.message, "retryable": error.retryable}
     if error.details:
         body["details"] = error.details
     return web.json_response({"ok": False, "error": body}, status=_STATUS.get(error.code, 500))
 
 
-def endpoint(callback):
+def endpoint(callback: RouteHandler) -> RouteHandler:
     @wraps(callback)
-    async def handle(request: web.Request):
+    async def handle(request: web.Request) -> web.Response:
         try:
             return await callback(request)
         except StorageError as error:
@@ -40,10 +45,11 @@ def endpoint(callback):
         except (OSError, ValueError, TypeError) as error:
             logging.exception("Prompt IDE library request failed")
             return failure(StorageError("STORAGE_FAILED", "无法完成库操作。", {"reason": str(error)}, True))
+
     return handle
 
 
-async def body(request: web.Request, limit: int = 8 * 1024 * 1024) -> dict:
+async def body(request: web.Request, limit: int = 8 * 1024 * 1024) -> JsonObject:
     if request.content_length is not None and request.content_length > limit:
         raise StorageError("PAYLOAD_TOO_LARGE", "请求超出大小限制。", {"limit": limit})
     buffer = bytearray()
@@ -52,8 +58,8 @@ async def body(request: web.Request, limit: int = 8 * 1024 * 1024) -> dict:
             raise StorageError("PAYLOAD_TOO_LARGE", "请求超出大小限制。", {"limit": limit})
         buffer.extend(chunk)
     try:
-        value = json.loads(buffer.decode("utf-8"))
-        if not isinstance(value, dict):
+        value: object = json.loads(buffer.decode("utf-8"))
+        if not is_json_dict(value):
             raise ValueError("JSON object required")
         return value
     except (ValueError, RecursionError) as error:
@@ -70,46 +76,58 @@ def conditions(request: web.Request, *, allow_create: bool) -> tuple[str | None,
     raise StorageError("PRECONDITION_REQUIRED", "请使用当前记录的 ETag，或明确新建记录。")
 
 
-def register_library_routes(server) -> None:
-    for collection, kind in (("assets", "asset"), ("works", "work")):
-        path = f"/prompt-ide/{collection}"
+def _revision(record: JsonObject) -> str | None:
+    revision = record.get("revision")
+    return revision if isinstance(revision, str) else None
 
-        @endpoint
-        async def list_items(request, item_kind=kind):
-            return result(await repository.list_records(item_kind, request.query))
 
-        @endpoint
-        async def get_item(request, item_kind=kind):
-            record = await repository.read(item_kind, request.match_info["id"])
-            return result(record, revision=record["revision"])
+def _register_collection_routes(server: RouteServerProtocol, collection: str, item_kind: repository.RecordKind) -> None:
+    path = f"/prompt-ide/{collection}"
 
-        @endpoint
-        async def put_item(request, item_kind=kind):
-            revision, create = conditions(request, allow_create=True)
-            record = await repository.save(item_kind, request.match_info["id"], await body(request), revision, create)
-            return result(record, status=201 if create else 200, revision=record["revision"])
-
-        @endpoint
-        async def delete_item(request, item_kind=kind):
-            revision, _ = conditions(request, allow_create=False)
-            return result(await repository.stores[item_kind].trash(request.match_info["id"], revision))
-
-        server.routes.get(path)(list_items)
-        server.routes.get(path + "/{id}")(get_item)
-        server.routes.put(path + "/{id}")(put_item)
-        server.routes.delete(path + "/{id}")(delete_item)
-
-    @server.routes.post("/prompt-ide/trash/{undoToken}/restore")
     @endpoint
-    async def restore_item(request):
+    async def list_items(request: web.Request) -> web.Response:
+        return result(await repository.list_records(item_kind, request.query))
+
+    @endpoint
+    async def get_item(request: web.Request) -> web.Response:
+        record = await repository.read(item_kind, request.match_info["id"])
+        return result(record, revision=_revision(record))
+
+    @endpoint
+    async def put_item(request: web.Request) -> web.Response:
+        revision, create = conditions(request, allow_create=True)
+        record = await repository.save(item_kind, request.match_info["id"], await body(request), revision, create)
+        return result(record, status=201 if create else 200, revision=_revision(record))
+
+    @endpoint
+    async def delete_item(request: web.Request) -> web.Response:
+        revision, _ = conditions(request, allow_create=False)
+        if revision is None:
+            raise StorageError("PRECONDITION_REQUIRED", "请使用当前记录的 ETag，或明确新建记录。")
+        return result(await repository.stores[item_kind].trash(request.match_info["id"], revision))
+
+    server.routes.get(path)(list_items)
+    server.routes.get(path + "/{id}")(get_item)
+    server.routes.put(path + "/{id}")(put_item)
+    server.routes.delete(path + "/{id}")(delete_item)
+
+
+def register_library_routes(server: RouteServerProtocol) -> None:
+    _register_collection_routes(server, "assets", "asset")
+    _register_collection_routes(server, "works", "work")
+
+    @endpoint
+    async def restore_item(request: web.Request) -> web.Response:
         return result(await repository.restore(request.match_info["undoToken"]))
 
-    @server.routes.post("/prompt-ide/library/export")
     @endpoint
-    async def export_items(request):
+    async def export_items(request: web.Request) -> web.Response:
         return result(await repository.export_bundle(await body(request, 32 * 1024 * 1024)))
 
-    @server.routes.post("/prompt-ide/library/import")
     @endpoint
-    async def import_items(request):
+    async def import_items(request: web.Request) -> web.Response:
         return result(await repository.import_bundle(await body(request, 32 * 1024 * 1024)))
+
+    server.routes.post("/prompt-ide/trash/{undoToken}/restore")(restore_item)
+    server.routes.post("/prompt-ide/library/export")(export_items)
+    server.routes.post("/prompt-ide/library/import")(import_items)

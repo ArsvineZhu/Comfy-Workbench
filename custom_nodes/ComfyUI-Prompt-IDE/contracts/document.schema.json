@@ -390,6 +390,9 @@
         "title": {
           "type": "string"
         },
+        "note": {
+          "type": "string"
+        },
         "scope": {
           "$ref": "#/$defs/Scope"
         },

@@ -1,28 +1,60 @@
 """Atomic JSON records in the current ComfyUI user directory."""
 
+from __future__ import annotations
+
 import asyncio
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import tempfile
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
 from threading import RLock
-from typing import Callable, Literal, TypedDict
+from typing import ClassVar, Literal, NoReturn, TypedDict
 from uuid import UUID, uuid4
+
+from ._types import JsonObject, is_json_dict
+
+type StorageArea = Literal["assets", "works", "runs"]
+type Stamp = tuple[int, int, int]
 
 
 class StorageError(Exception):
-    def __init__(self, code: str, message: str, details: dict | None = None, retryable: bool = False):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        details: JsonObject | None = None,
+        retryable: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.details = details or {}
+        self.details: JsonObject = details or {}
         self.retryable = retryable
 
 
+class UnreadableEntry(TypedDict):
+    id: str
+    code: str
+    message: str
+
+
 class StoredJsonScan(TypedDict):
-    objects: list[dict]
-    unreadable: list[dict]
+    objects: list[JsonObject]
+    unreadable: list[UnreadableEntry]
+
+
+class TrashResult(TypedDict):
+    kind: str
+    id: str
+    undoToken: str
+
+
+class RestoreResult(TypedDict):
+    kind: str
+    id: str
 
 
 def data_root() -> Path:
@@ -31,7 +63,9 @@ def data_root() -> Path:
     return Path(folder_paths.get_user_directory()) / "prompt-ide"
 
 
-def object_uuid(value: str) -> str:
+def object_uuid(value: object) -> str:
+    if not isinstance(value, str):
+        raise StorageError("INVALID_ID", "对象 ID 必须是 UUID。", {"id": value})
     try:
         parsed = UUID(value)
     except (ValueError, TypeError, AttributeError) as error:
@@ -45,28 +79,32 @@ def revision_error(current: str | None) -> StorageError:
     return StorageError("REVISION_MISMATCH", "此记录已在其他会话更改。", {"currentRevision": current})
 
 
-def _reject_constant(name: str):
+def _reject_constant(name: str) -> NoReturn:
     raise ValueError(f"Unsupported JSON number: {name}")
 
 
 class AtomicJsonStore:
-    _locks = {area: RLock() for area in ("assets", "works", "runs")}
+    _locks: ClassVar[dict[StorageArea, RLock]] = {area: RLock() for area in ("assets", "works", "runs")}
 
-    def __init__(self, area: Literal["assets", "works", "runs"], validate_record: Callable[[dict], dict] | None = None):
+    def __init__(
+        self,
+        area: StorageArea,
+        validate_record: Callable[[JsonObject], JsonObject] | None = None,
+    ) -> None:
         if area not in self._locks:
             raise ValueError(f"Unknown Prompt IDE storage area: {area}")
-        self.area = area
+        self.area: StorageArea = area
         self.lock = self._locks[area]
         self.validate_record = validate_record
-        self._cached: dict[Path, tuple[tuple[int, int, int], dict]] = {}
+        self._cached: dict[Path, tuple[Stamp, JsonObject]] = {}
 
-    def _read(self, path: Path) -> dict:
+    def _read(self, path: Path) -> JsonObject:
         try:
             with path.open(encoding="utf-8") as stream:
-                fields = json.load(stream, parse_constant=_reject_constant)
-            if not isinstance(fields, dict) or not isinstance(fields.get("revision"), str) or not isinstance(fields.get("updatedAt"), str):
+                raw: object = json.load(stream, parse_constant=_reject_constant)
+            if not is_json_dict(raw) or not isinstance(raw.get("revision"), str) or not isinstance(raw.get("updatedAt"), str):
                 raise ValueError("Missing record metadata")
-            return self.validate_record(fields) if self.validate_record else fields
+            return self.validate_record(raw) if self.validate_record else raw
         except FileNotFoundError as error:
             raise StorageError("NOT_FOUND", "找不到这条记录。", {"id": path.stem}) from error
         except (ValueError, OSError, RecursionError) as error:
@@ -76,13 +114,13 @@ class AtomicJsonStore:
         result: StoredJsonScan = {"objects": [], "unreadable": []}
         directory = data_root() / self.area
         with self.lock:
-            paths = set()
+            paths: set[Path] = set()
             for path in directory.glob("*.json"):
                 paths.add(path)
                 try:
                     object_uuid(path.stem)
                     stat = path.stat()
-                    stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                    stamp: Stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
                     cached = self._cached.get(path)
                     if cached is None or cached[0] != stamp:
                         cached = (stamp, self._read(path))
@@ -97,7 +135,7 @@ class AtomicJsonStore:
             self._cached = {path: cached for path, cached in self._cached.items() if path in paths}
         return result
 
-    async def read(self, object_id: str) -> dict:
+    async def read(self, object_id: str) -> JsonObject:
         path = data_root() / self.area / f"{object_uuid(object_id)}.json"
         return await asyncio.to_thread(self._read, path)
 
@@ -105,13 +143,18 @@ class AtomicJsonStore:
         return await asyncio.to_thread(self._list)
 
     @staticmethod
-    def _write(path: Path, fields: dict) -> None:
-        temporary = None
+    def _write(path: Path, fields: JsonObject) -> None:
+        temporary: Path | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", newline="\n", dir=path.parent,
-                prefix=f".{path.stem}.", suffix=".tmp", delete=False,
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                dir=path.parent,
+                prefix=f".{path.stem}.",
+                suffix=".tmp",
+                delete=False,
             ) as stream:
                 temporary = Path(stream.name)
                 json.dump(fields, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -123,40 +166,56 @@ class AtomicJsonStore:
             raise StorageError("STORAGE_FAILED", "无法保存记录。", {"id": path.stem, "reason": str(error)}, True) from error
         finally:
             if temporary:
-                try:
+                with suppress(OSError):
                     temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
-    def _put(self, object_id: str, fields: dict, expected_revision: str | None, create: bool) -> dict:
+    def _put(
+        self,
+        object_id: str,
+        fields: JsonObject,
+        expected_revision: str | None,
+        create: bool,
+    ) -> JsonObject:
         path = data_root() / self.area / f"{object_uuid(object_id)}.json"
         if not create and expected_revision is None:
             raise StorageError("PRECONDITION_REQUIRED", "保存更新前需要一份当前 revision。")
         with self.lock:
             if path.exists():
-                current = self._read(path)["revision"]
+                current_rev = self._read(path).get("revision")
+                current = current_rev if isinstance(current_rev, str) else None
                 if create or current != expected_revision:
                     raise revision_error(current)
             elif not create:
                 raise revision_error(None)
-            record = {**fields, "revision": str(uuid4()), "updatedAt": datetime.now(UTC).isoformat(timespec="microseconds")}
+            record: JsonObject = {
+                **fields,
+                "revision": str(uuid4()),
+                "updatedAt": datetime.now(UTC).isoformat(timespec="microseconds"),
+            }
             self._write(path, record)
             self._cached.pop(path, None)
             return record
 
-    async def put(self, object_id: str, fields: dict, *, expected_revision: str | None, create: bool = False) -> dict:
+    async def put(
+        self,
+        object_id: str,
+        fields: JsonObject,
+        *,
+        expected_revision: str | None,
+        create: bool = False,
+    ) -> JsonObject:
         return await asyncio.to_thread(self._put, object_id, fields, expected_revision, create)
 
-    def _trash(self, object_id: str, expected_revision: str) -> dict:
+    def _trash(self, object_id: str, expected_revision: str) -> TrashResult:
         root = data_root()
         original = root / self.area / f"{object_uuid(object_id)}.json"
         token = str(uuid4())
         destination = root / "trash" / token
         kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
         with self.lock:
-            revision = self._read(original)["revision"]
-            if revision != expected_revision:
-                raise revision_error(revision)
+            revision = self._read(original).get("revision")
+            if not isinstance(revision, str) or revision != expected_revision:
+                raise revision_error(revision if isinstance(revision, str) else None)
             try:
                 destination.mkdir(parents=True)
                 os.replace(original, destination / f"{kind}-{original.name}")
@@ -165,10 +224,10 @@ class AtomicJsonStore:
                 raise StorageError("STORAGE_FAILED", "无法移除这条记录。", {"id": object_id, "reason": str(error)}, True) from error
         return {"kind": kind, "id": object_id, "undoToken": token}
 
-    async def trash(self, object_id: str, expected_revision: str) -> dict:
+    async def trash(self, object_id: str, expected_revision: str) -> TrashResult:
         return await asyncio.to_thread(self._trash, object_id, expected_revision)
 
-    def _restore(self, undo_token: str) -> dict:
+    def _restore(self, undo_token: str) -> RestoreResult:
         root = data_root()
         directory = root / "trash" / object_uuid(undo_token)
         kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
@@ -185,12 +244,10 @@ class AtomicJsonStore:
                 os.replace(stored, original)
             except OSError as error:
                 raise StorageError("STORAGE_FAILED", "无法恢复这条记录。", {"id": object_id, "reason": str(error)}, True) from error
-            try:
+            with suppress(OSError):
                 directory.rmdir()
-            except OSError:
-                pass
             self._cached.pop(original, None)
             return {"kind": kind, "id": object_id}
 
-    async def restore(self, undo_token: str) -> dict:
+    async def restore(self, undo_token: str) -> RestoreResult:
         return await asyncio.to_thread(self._restore, undo_token)

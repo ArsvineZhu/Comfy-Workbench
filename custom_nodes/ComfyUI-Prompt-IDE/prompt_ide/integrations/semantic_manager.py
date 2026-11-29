@@ -1,67 +1,105 @@
+from __future__ import annotations
+
 import asyncio
 import atexit
 import json
 import subprocess
 import time
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
-from .semantic_install import MANIFEST, REVISION, SERVICE, environment, python_path, run_install
+from .._types import JsonObject, is_json_dict
+from .semantic_install import (
+    DEPLOYMENT,
+    MODEL_REVISION,
+    REVISION,
+    SERVICE,
+    ChildArg,
+    environment,
+    python_path,
+    run_install,
+)
 
-DEPLOYMENT = MANIFEST["deployment"]
 DEFAULT_PORT = DEPLOYMENT["defaultPort"]
-QUIET_PROCESS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+QUIET_PROCESS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class IntegrationError(Exception):
-    def __init__(self, code, message, status=503, *, retryable=True, details=None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status: int = 503,
+        *,
+        retryable: bool = True,
+        details: JsonObject | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
-        self.error = {"code": code, "message": message, "retryable": retryable}
+        self.error: JsonObject = {"code": code, "message": message, "retryable": retryable}
         if details is not None:
             self.error["details"] = details
 
 
 class SemanticManager:
-    def __init__(self, root: Path, *, idle_seconds: float = DEPLOYMENT["idleSeconds"]):
+    def __init__(self, root: Path, *, idle_seconds: float = DEPLOYMENT["idleSeconds"]) -> None:
         self.root = root.resolve()
         self.idle_seconds = idle_seconds
-        self._install_task = None
-        self._start_task = None
-        self._idle_task = None
-        self._monitor_task = None
-        self._install_process = None
-        self._process = None
+        self._install_task: asyncio.Task[None] | None = None
+        self._start_task: asyncio.Task[None] | None = None
+        self._idle_task: asyncio.Task[None] | None = None
+        self._monitor_task: asyncio.Task[None] | None = None
+        self._install_process: asyncio.subprocess.Process | None = None
+        self._process: asyncio.subprocess.Process | None = None
         self._running = False
         self._last_finished = time.monotonic()
         self._active_queries = 0
-        self._phase = None
-        self._progress = None
-        self._error = None
+        self._phase: str | None = None
+        self._progress: dict[str, object] | None = None
+        self._error: JsonObject | None = None
         self._operation = asyncio.Lock()
-        self.port = self._read_port()
+        self.port: int = self._read_port()
         atexit.register(self._kill_owned)
 
-    def _read_port(self):
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return self._process
+
+    @property
+    def install_task(self) -> asyncio.Task[None] | None:
+        return self._install_task
+
+    @property
+    def start_task(self) -> asyncio.Task[None] | None:
+        return self._start_task
+
+    def _read_port(self) -> int:
         try:
-            port = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))["port"]
-            if type(port) is int and 1024 <= port <= 65535:
-                return port
+            raw: object = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
+            if is_json_dict(raw):
+                port = raw.get("port")
+                if type(port) is int and 1024 <= port <= 65535:
+                    return port
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return DEFAULT_PORT
 
-    def _installed(self):
+    def _installed(self) -> bool:
         try:
-            marker = json.loads((self.root / "installed.json").read_text(encoding="utf-8"))
-            return (marker["revision"] == REVISION and marker["model"] == MANIFEST["model"]["revision"]
-                    and python_path(self.root).is_file())
+            marker: object = json.loads((self.root / "installed.json").read_text(encoding="utf-8"))
+            return (
+                is_json_dict(marker)
+                and marker.get("revision") == REVISION
+                and marker.get("model") == MODEL_REVISION
+                and python_path(self.root).is_file()
+            )
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def status(self) -> dict:
+    def status(self) -> JsonObject:
         installed = self._installed()
         state = "not_installed"
         if self._busy(self._install_task) or self._busy(self._start_task):
@@ -72,26 +110,26 @@ class SemanticManager:
             state = "error"
         elif installed:
             state = "idle"
-        result = {"id": "semantic", "state": state, "capabilities": ["search", "related"]}
+        result: JsonObject = {"id": "semantic", "state": state, "capabilities": ["search", "related"]}
         if installed:
             result["installedRevision"] = REVISION
         if state == "loading" and self._phase:
             result["phase"] = self._phase
-            if self._progress:
+            if self._progress is not None:
                 result["progress"] = self._progress
-        if state == "error":
+        if state == "error" and self._error is not None:
             result["error"] = self._error
         return result
 
     @staticmethod
-    def _busy(task):
+    def _busy(task: asyncio.Task[None] | None) -> bool:
         return task is not None and not task.done()
 
-    def _set_phase(self, phase):
+    def _set_phase(self, phase: str | None) -> None:
         self._phase = phase
         self._progress = None
 
-    async def set_port(self, port):
+    async def set_port(self, port: int) -> JsonObject:
         async with self._operation:
             if self._busy(self._start_task) or self._process is not None:
                 raise IntegrationError("PROVIDER_UNAVAILABLE", "请先停止语义服务，再更改本机端口。", 409)
@@ -104,24 +142,37 @@ class SemanticManager:
             self._error = None
             return {"port": port}
 
-    async def _spawn(self, argv, env):
+    async def _spawn(self, argv: Sequence[ChildArg], env: dict[str, str]) -> asyncio.subprocess.Process:
         return await asyncio.create_subprocess_exec(
-            *map(str, argv), cwd=self.root, env=env, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, limit=1024 * 1024, creationflags=QUIET_PROCESS,
+            *map(str, argv),
+            cwd=self.root,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            limit=1024 * 1024,
+            creationflags=QUIET_PROCESS,
         )
 
-    async def _read_child(self, process, log, on_event):
+    async def _read_child(
+        self,
+        process: asyncio.subprocess.Process,
+        log: str,
+        on_event: Callable[[JsonObject], None],
+    ) -> int:
         with (self.root / log).open("wb") as trace:
-            while line := await process.stdout.readline():
-                trace.write(line)
-                trace.flush()
-                if line.startswith(b"PROMPT_IDE "):
-                    with suppress(ValueError, UnicodeError):
-                        on_event(json.loads(line.removeprefix(b"PROMPT_IDE ")))
+            if process.stdout is not None:
+                while line := await process.stdout.readline():
+                    trace.write(line)
+                    trace.flush()
+                    if line.startswith(b"PROMPT_IDE "):
+                        with suppress(ValueError, UnicodeError):
+                            parsed: object = json.loads(line.removeprefix(b"PROMPT_IDE "))
+                            if is_json_dict(parsed):
+                                on_event(parsed)
         return await process.wait()
 
     @staticmethod
-    async def _terminate(process):
+    async def _terminate(process: asyncio.subprocess.Process | None) -> None:
         if process is None or process.returncode is not None:
             return
         with suppress(ProcessLookupError):
@@ -133,15 +184,18 @@ class SemanticManager:
                 process.kill()
             await process.wait()
 
-    def _install_event(self, info):
-        if "phase" in info and info["phase"] != self._phase:
-            self._set_phase(info["phase"])
+    def _install_event(self, info: JsonObject) -> None:
+        phase = info.get("phase")
+        if isinstance(phase, str) and phase != self._phase:
+            self._set_phase(phase)
         if "completedBytes" in info:
             self._progress = {name: info[name] for name in ("completedBytes", "totalBytes") if name in info}
-        if "error" in info:
-            self._error = IntegrationError(info["code"], info["error"]).error
+        err = info.get("error")
+        if isinstance(err, str):
+            code = info.get("code")
+            self._error = IntegrationError(code if isinstance(code, str) else "INSTALL_FAILED", err).error
 
-    async def _install_child(self, argv, env):
+    async def _install_child(self, argv: Sequence[ChildArg], env: dict[str, str]) -> None:
         process = await self._spawn(argv, env)
         self._install_process = process
         current_log = f"install-{self._phase}.log"
@@ -152,17 +206,20 @@ class SemanticManager:
             await self._terminate(process)
             self._install_process = None
 
-    async def _install(self):
+    async def _install(self) -> None:
         try:
             await run_install(self.root, self._set_phase, self._install_child)
         except Exception as error:
             if self._error is None:
-                self._error = IntegrationError("INSTALL_FAILED", f"语义安装失败：{error}",
-                                               details={"phase": self._phase}).error
+                self._error = IntegrationError(
+                    "INSTALL_FAILED",
+                    f"语义安装失败：{error}",
+                    details={"phase": self._phase},
+                ).error
         finally:
             self._set_phase(None)
 
-    async def install(self) -> dict:
+    async def install(self) -> JsonObject:
         async with self._operation:
             if self._busy(self._install_task):
                 return self.status()
@@ -175,12 +232,14 @@ class SemanticManager:
             self._install_task = asyncio.create_task(self._install())
             return self.status()
 
-    async def _monitor(self, process, listening):
-        def event(info):
+    async def _monitor(self, process: asyncio.subprocess.Process, listening: asyncio.Event) -> None:
+        def event(info: JsonObject) -> None:
             if info.get("listening"):
                 listening.set()
-            if "error" in info:
-                self._error = IntegrationError(info["code"], info["error"]).error
+            err = info.get("error")
+            if isinstance(err, str):
+                code = info.get("code")
+                self._error = IntegrationError(code if isinstance(code, str) else "PROVIDER_UNAVAILABLE", err).error
 
         await self._read_child(process, "service.log", event)
         listening.set()
@@ -193,11 +252,11 @@ class SemanticManager:
             if self._error is None:
                 self._error = IntegrationError("PROVIDER_UNAVAILABLE", "中文语义服务已退出。").error
 
-    async def _start(self):
+    async def _start(self) -> None:
         try:
             async with asyncio.timeout(DEPLOYMENT["startupDeadlineSeconds"]):
                 process = await self._spawn(
-                    [python_path(self.root), SERVICE / "serve.py", "--root", self.root, "--port", self.port],
+                    [python_path(self.root), SERVICE / "serve.py", "--root", self.root, "--port", str(self.port)],
                     environment(self.root, offline=True),
                 )
                 self._process = process
@@ -206,11 +265,14 @@ class SemanticManager:
                 await listening.wait()
                 if self._process is not process or process.returncode is not None:
                     return
-                async with ClientSession(timeout=ClientTimeout(total=10), trust_env=False) as session:
-                    async with session.get(f"http://127.0.0.1:{self.port}/health") as response:
-                        health = await response.json()
-                        if not response.ok or health.get("loaded") is not True:
-                            raise RuntimeError("服务没有完成预热。")
+                async with (
+                    ClientSession(timeout=ClientTimeout(total=10), trust_env=False) as session,
+                    session.get(f"http://127.0.0.1:{self.port}/health") as response,
+                ):
+                    health: object = await response.json()
+                    loaded = health.get("loaded") if is_json_dict(health) else None
+                    if not response.ok or loaded is not True:
+                        raise RuntimeError("服务没有完成预热。")
                 self._running = True
                 self._last_finished = time.monotonic()
                 self._idle_task = asyncio.create_task(self._watch_idle())
@@ -224,7 +286,7 @@ class SemanticManager:
         finally:
             self._set_phase(None)
 
-    async def start(self) -> dict:
+    async def start(self) -> JsonObject:
         async with self._operation:
             if self._busy(self._install_task):
                 raise IntegrationError("PROVIDER_LOADING", "中文语义资源正在安装。", 409)
@@ -237,7 +299,7 @@ class SemanticManager:
             self._start_task = asyncio.create_task(self._start())
             return self.status()
 
-    async def _watch_idle(self):
+    async def _watch_idle(self) -> None:
         while self._running:
             await asyncio.sleep(min(5, self.idle_seconds))
             async with self._operation:
@@ -247,7 +309,7 @@ class SemanticManager:
                 await self._stop_process()
                 return
 
-    async def _stop_process(self):
+    async def _stop_process(self) -> None:
         process, self._process = self._process, None
         monitor, self._monitor_task = self._monitor_task, None
         self._running = False
@@ -256,21 +318,22 @@ class SemanticManager:
             with suppress(asyncio.CancelledError):
                 await monitor
 
-    async def stop(self) -> dict:
+    async def stop(self) -> JsonObject:
         async with self._operation:
             idle, self._idle_task = self._idle_task, None
             if idle and idle is not asyncio.current_task():
                 idle.cancel()
-            if self._busy(self._start_task):
-                self._start_task.cancel()
+            start_task = self._start_task
+            if start_task is not None and not start_task.done():
+                start_task.cancel()
                 with suppress(asyncio.CancelledError):
-                    await self._start_task
+                    await start_task
             await self._stop_process()
             if not self._busy(self._install_task):
                 self._error = None
             return self.status()
 
-    async def query(self, route: str, payload: dict) -> dict:
+    async def query(self, route: str, payload: JsonObject) -> JsonObject:
         if route not in {"/search", "/related"}:
             raise ValueError("Unsupported semantic route")
         async with self._operation:
@@ -288,21 +351,30 @@ class SemanticManager:
         task.add_done_callback(lambda result: None if result.cancelled() else result.exception())
         return await asyncio.shield(task)
 
-    async def _query(self, port, route, payload):
+    async def _query(self, port: int, route: str, payload: JsonObject) -> JsonObject:
         try:
             timeout = DEPLOYMENT["queryUpstreamTimeoutSeconds"] + 5
-            async with ClientSession(timeout=ClientTimeout(total=timeout), trust_env=False) as session:
-                async with session.post(f"http://127.0.0.1:{port}{route}", json=payload) as response:
-                    try:
-                        data = await response.json()
-                    except (ValueError, ClientError) as error:
-                        raise IntegrationError("UPSTREAM_INVALID_RESPONSE", "语义服务返回了无法读取的结果。", 502) from error
-                    if response.status == 503 and "120s" in str(data.get("detail", "") if isinstance(data, dict) else ""):
-                        raise TimeoutError
-                    if not response.ok:
-                        raise IntegrationError("UPSTREAM_REJECTED", "语义服务拒绝了查询。", 502,
-                                               details={"upstreamStatus": response.status})
-                    return data
+            async with (
+                ClientSession(timeout=ClientTimeout(total=timeout), trust_env=False) as session,
+                session.post(f"http://127.0.0.1:{port}{route}", json=payload) as response,
+            ):
+                try:
+                    data: object = await response.json()
+                except (ValueError, ClientError) as error:
+                    raise IntegrationError("UPSTREAM_INVALID_RESPONSE", "语义服务返回了无法读取的结果。", 502) from error
+                detail = data.get("detail", "") if is_json_dict(data) else ""
+                if response.status == 503 and "120s" in str(detail):
+                    raise TimeoutError
+                if not response.ok:
+                    raise IntegrationError(
+                        "UPSTREAM_REJECTED",
+                        "语义服务拒绝了查询。",
+                        502,
+                        details={"upstreamStatus": response.status},
+                    )
+                if not is_json_dict(data):
+                    raise IntegrationError("UPSTREAM_INVALID_RESPONSE", "语义服务返回了无法读取的结果。", 502)
+                return data
         except TimeoutError as error:
             raise IntegrationError("SEMANTIC_TIMEOUT", "语义查询超时，请简化描述后重试。", 504) from error
         except ClientError as error:
@@ -311,16 +383,17 @@ class SemanticManager:
             self._active_queries -= 1
             self._last_finished = time.monotonic()
 
-    def _kill_owned(self):
+    def _kill_owned(self) -> None:
         for process in (self._process, self._install_process):
             if process is not None and process.returncode is None:
                 with suppress(ProcessLookupError, RuntimeError, OSError):
                     process.kill()
 
-    async def close(self):
+    async def close(self) -> None:
         await self.stop()
-        if self._busy(self._install_task):
-            self._install_task.cancel()
+        install_task = self._install_task
+        if install_task is not None and not install_task.done():
+            install_task.cancel()
             with suppress(asyncio.CancelledError):
-                await self._install_task
+                await install_task
         atexit.unregister(self._kill_owned)

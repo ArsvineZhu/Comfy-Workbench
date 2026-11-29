@@ -86,7 +86,7 @@ comfy-kit update
 mode = "existing"
 comfy_root = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/ComfyUI"
 python_exe = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/python_embeded/python.exe"
-sync_ide_from_local = false  # 仓库保留干净上云版 Prompt-IDE，避免被本机改坏版误覆盖
+sync_ide_from_local = true  # `comfy-kit sync-from-local` 同时安全同步工作流与白名单内的 Prompt-IDE 运行文件
 ```
 
 ### 2. 日常维护与 Release 发版
@@ -94,7 +94,7 @@ sync_ide_from_local = false  # 仓库保留干净上云版 Prompt-IDE，避免�
 # 查看 26 个模型本地状态
 comfy-kit models verify
 
-# 本机新增/更新了工作流后，按文件名安全同步进仓库并推送（默认不读取内容、不覆盖 Prompt-IDE）
+# 本机新增/更新了工作流或 Prompt-IDE 后，按白名单安全同步进仓库并推送（不读取工作流/素材内容）
 comfy-kit sync-from-local
 git add -A && git commit -m "chore: update workflows" && git push
 

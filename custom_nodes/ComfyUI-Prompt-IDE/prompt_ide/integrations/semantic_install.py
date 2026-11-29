@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
@@ -7,15 +9,116 @@ import shutil
 import sys
 import tarfile
 import time
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import TypedDict
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
+from .._types import JsonObject, is_json_dict, is_object_list
+
+type ChildArg = str | Path
+type ProgressPhaseCallback = Callable[[str | None], None]
+type RunChildCallback = Callable[[Sequence[ChildArg], dict[str, str]], Awaitable[None]]
+
+
+class UvAsset(TypedDict):
+    name: str
+    url: str
+    bytes: int
+    digest: str
+
+
+class SemanticDeploymentConfig(TypedDict):
+    defaultPort: int
+    idleSeconds: float
+    startupDeadlineSeconds: float
+    queryUpstreamTimeoutSeconds: float
+
+
+class SemanticRuntimeConfig(TypedDict):
+    pythonVersion: str
+    removeInheritedEnvironment: list[str]
+    environment: dict[str, str]
+    uvAssets: list[UvAsset]
+
+
+def _expect_str(obj: JsonObject, key: str) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str):
+        raise RuntimeError(f"Invalid manifest field: {key}")
+    return val
+
+
+def _expect_int(obj: JsonObject, key: str) -> int:
+    val = obj.get(key)
+    if type(val) is not int:
+        raise RuntimeError(f"Invalid manifest int field: {key}")
+    return val
+
+
+def _expect_float(obj: JsonObject, key: str) -> float:
+    val = obj.get(key)
+    if type(val) is int:
+        return float(val)
+    if type(val) is float:
+        return val
+    raise RuntimeError(f"Invalid manifest float field: {key}")
+
+
+def _load_manifest() -> tuple[str, str, str, SemanticRuntimeConfig, SemanticDeploymentConfig]:
+    raw: object = json.loads((SERVICE / "manifest.json").read_text(encoding="utf-8"))
+    if not is_json_dict(raw):
+        raise RuntimeError("Invalid services/semantic/manifest.json")
+    revision = _expect_str(raw, "revision")
+    repository = _expect_str(raw, "repository")
+    model_raw = raw.get("model")
+    if not is_json_dict(model_raw):
+        raise RuntimeError("Invalid manifest model section")
+    model_revision = _expect_str(model_raw, "revision")
+
+    rt_raw = raw.get("runtime")
+    if not is_json_dict(rt_raw):
+        raise RuntimeError("Invalid manifest runtime section")
+    remove_raw = rt_raw.get("removeInheritedEnvironment")
+    env_raw = rt_raw.get("environment")
+    assets_raw = rt_raw.get("uvAssets")
+    if not is_object_list(remove_raw) or not is_json_dict(env_raw) or not is_object_list(assets_raw):
+        raise RuntimeError("Invalid manifest runtime entries")
+
+    assets: list[UvAsset] = []
+    for item in assets_raw:
+        if not is_json_dict(item):
+            raise RuntimeError("Invalid manifest uvAsset item")
+        assets.append({
+            "name": _expect_str(item, "name"),
+            "url": _expect_str(item, "url"),
+            "bytes": _expect_int(item, "bytes"),
+            "digest": _expect_str(item, "digest"),
+        })
+
+    runtime: SemanticRuntimeConfig = {
+        "pythonVersion": _expect_str(rt_raw, "pythonVersion"),
+        "removeInheritedEnvironment": [item for item in remove_raw if isinstance(item, str)],
+        "environment": {k: v for k, v in env_raw.items() if isinstance(v, str)},
+        "uvAssets": assets,
+    }
+
+    dep_raw = raw.get("deployment")
+    if not is_json_dict(dep_raw):
+        raise RuntimeError("Invalid manifest deployment section")
+    deployment: SemanticDeploymentConfig = {
+        "defaultPort": _expect_int(dep_raw, "defaultPort"),
+        "idleSeconds": _expect_float(dep_raw, "idleSeconds"),
+        "startupDeadlineSeconds": _expect_float(dep_raw, "startupDeadlineSeconds"),
+        "queryUpstreamTimeoutSeconds": _expect_float(dep_raw, "queryUpstreamTimeoutSeconds"),
+    }
+    return revision, repository, model_revision, runtime, deployment
+
+
 SERVICE = Path(__file__).resolve().parents[2] / "services" / "semantic"
-MANIFEST = json.loads((SERVICE / "manifest.json").read_text(encoding="utf-8"))
-RUNTIME = MANIFEST["runtime"]
-REVISION = MANIFEST["revision"]
+REVISION, REPOSITORY, MODEL_REVISION, RUNTIME, DEPLOYMENT = _load_manifest()
 
 
 def python_path(root: Path) -> Path:
@@ -24,8 +127,16 @@ def python_path(root: Path) -> Path:
 
 def environment(root: Path, *, offline: bool) -> dict[str, str]:
     env = os.environ.copy()
-    for key in (*RUNTIME["removeInheritedEnvironment"], "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH",
-                "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "HF_ENDPOINT"):
+    for key in (
+        *RUNTIME["removeInheritedEnvironment"],
+        "VIRTUAL_ENV",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "CONDA_PREFIX",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_PYTHON",
+        "HF_ENDPOINT",
+    ):
         env.pop(key, None)
     env.update(RUNTIME["environment"])
     if not offline:
@@ -50,7 +161,7 @@ def download(url: str, destination: Path) -> None:
             partial.replace(destination)
             return
         except (URLError, TimeoutError) as error:
-            if attempt == 2 or isinstance(error, HTTPError) and error.code < 500:
+            if attempt == 2 or (isinstance(error, HTTPError) and error.code < 500):
                 raise
             time.sleep(2 ** attempt)
 
@@ -64,7 +175,7 @@ def prepare_uv(root: Path) -> Path:
     folder.mkdir(exist_ok=True)
     archive = folder / asset["name"]
 
-    def matches():
+    def matches() -> bool:
         if not archive.is_file() or archive.stat().st_size != asset["bytes"]:
             return False
         with archive.open("rb") as stream:
@@ -83,7 +194,10 @@ def prepare_uv(root: Path) -> Path:
         else:
             with tarfile.open(archive) as package:
                 name = asset["name"].removesuffix(".tar.gz")
-                with package.extractfile(f"{name}/uv") as stream:
+                stream = package.extractfile(f"{name}/uv")
+                if stream is None:
+                    raise RuntimeError("uv 压缩包中缺少可执行文件。")
+                with stream:
                     shutil.copyfileobj(stream, output)
     partial.chmod(0o755)
     partial.replace(executable)
@@ -93,13 +207,14 @@ def prepare_uv(root: Path) -> Path:
 def prepare_source(root: Path) -> None:
     destination = root / "upstream"
     marker = destination / ".prompt-ide-revision"
-    if marker.is_file() and marker.read_text(encoding="utf-8") == REVISION:
-        if all((destination / name).is_file() for name in ("LICENSE", "api_fastapi.py", "core/engine.py")):
-            return
+    if marker.is_file() and marker.read_text(encoding="utf-8") == REVISION and all(
+        (destination / name).is_file() for name in ("LICENSE", "api_fastapi.py", "core/engine.py")
+    ):
+        return
     archive = root / f"upstream-{REVISION}.tar.gz"
-    package_root = f"{MANIFEST['repository'].split('/')[-1]}-{REVISION}"
+    package_root = f"{REPOSITORY.split('/')[-1]}-{REVISION}"
 
-    def matches():
+    def matches() -> bool:
         try:
             with tarfile.open(archive) as package:
                 names = {member.name for member in package.getmembers() if member.isfile()}
@@ -109,7 +224,7 @@ def prepare_source(root: Path) -> None:
             return False
 
     if not matches():
-        download(f"https://codeload.github.com/{MANIFEST['repository']}/tar.gz/{REVISION}", archive)
+        download(f"https://codeload.github.com/{REPOSITORY}/tar.gz/{REVISION}", archive)
         if not matches():
             raise RuntimeError("语义服务源码归档与锁定提交不符。")
     staging = root / "source-staging"
@@ -117,8 +232,12 @@ def prepare_source(root: Path) -> None:
     with tarfile.open(archive) as package:
         for member in package.getmembers():
             relative = Path(member.name)
-            if (relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 2
-                    or relative.parts[0] != package_root):
+            if (
+                relative.is_absolute()
+                or ".." in relative.parts
+                or len(relative.parts) < 2
+                or relative.parts[0] != package_root
+            ):
                 if member.isdir() and relative.parts == (package_root,):
                     continue
                 raise RuntimeError("上游语义服务压缩包包含意外路径。")
@@ -127,7 +246,10 @@ def prepare_source(root: Path) -> None:
                 target.mkdir(parents=True, exist_ok=True)
             elif member.isfile():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with package.extractfile(member) as source, target.open("wb") as output:
+                source = package.extractfile(member)
+                if source is None:
+                    raise RuntimeError("无法读取上游压缩包文件。")
+                with source, target.open("wb") as output:
                     shutil.copyfileobj(source, output)
             else:
                 raise RuntimeError("上游语义服务压缩包包含非常规文件。")
@@ -141,8 +263,8 @@ def prepare_source(root: Path) -> None:
 
 async def run_install(
     root: Path,
-    phase,
-    run_child,
+    phase: ProgressPhaseCallback,
+    run_child: RunChildCallback,
 ) -> None:
     root.mkdir(parents=True, exist_ok=True)
     env = environment(root, offline=False)
@@ -166,5 +288,5 @@ async def run_install(
     await run_child([venv_python, SERVICE / "download_assets.py", "--root", root], env)
     marker = root / "installed.json"
     pending = marker.with_suffix(".tmp")
-    pending.write_text(json.dumps({"revision": REVISION, "model": MANIFEST["model"]["revision"]}), encoding="utf-8")
+    pending.write_text(json.dumps({"revision": REVISION, "model": MODEL_REVISION}), encoding="utf-8")
     pending.replace(marker)
