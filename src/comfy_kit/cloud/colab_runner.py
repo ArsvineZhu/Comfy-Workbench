@@ -95,19 +95,27 @@ def _run_capture(
     extra_env: dict[str, str] | None = None,
     *,
     retries: int = 0,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     exe = find_colab_exe()
     total_attempts = max(1, retries + 1)
     for attempt in range(total_attempts):
-        res = subprocess.run(
-            [exe, *args],
-            env=_base_env(extra_env),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        try:
+            res = subprocess.run(
+                [exe, *args],
+                env=_base_env(extra_env),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            if attempt + 1 >= total_attempts:
+                return subprocess.CompletedProcess([exe, *args], 124, "", f"ReadTimeout: timed out after {timeout}s")
+            time.sleep(min(2.0 * (attempt + 1), 6.0))
+            continue
         if res.returncode == 0 or attempt + 1 >= total_attempts:
             return res
         combined = (res.stdout or "") + "\n" + (res.stderr or "")
@@ -192,6 +200,14 @@ def stop_session(name: str) -> None:
         raise ColabCliError(f"`colab stop -s {name}` failed (exit {res.returncode}):\n{combined}")
 
 
+def restart_kernel(name: str) -> None:
+    """Restart a Colab session's Jupyter kernel cleanly with a bounded timeout."""
+    res = _run_capture(["restart-kernel", "-s", name], retries=1, timeout=30.0)
+    if res.returncode != 0:
+        combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        raise ColabCliError(f"`colab restart-kernel -s {name}` failed (exit {res.returncode}):\n{combined}")
+
+
 def upload_file(name: str, local_path: pathlib.Path, remote_path: str, *, max_retries: int = 2) -> None:
     """Upload a local file to a Colab session via `colab upload` with transient transport retries."""
     res = _run_capture(["upload", "-s", name, str(local_path), remote_path], retries=max_retries)
@@ -232,7 +248,28 @@ def mount_drive(name: str, drive_root: str) -> None:
             )
 
 
-def _stream_process(cmd: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        proc.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+def _stream_process(
+    cmd: list[str],
+    extra_env: dict[str, str] | None = None,
+    *,
+    stream: bool = True,
+) -> tuple[int, str]:
     proc = subprocess.Popen(
         cmd,
         env=_base_env(extra_env),
@@ -245,16 +282,29 @@ def _stream_process(cmd: list[str], extra_env: dict[str, str] | None = None) -> 
     if proc.stdout is None:
         raise ColabCliError("Missing stdout pipe when streaming colab CLI process.")
     lines: list[str] = []
+    ws_aborted = False
     try:
         for line in proc.stdout:
             lines.append(line)
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            if stream:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            if "RuntimeError: Connection was lost." in line:
+                ws_aborted = True
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    _kill_process_tree(proc)
+                break
     except KeyboardInterrupt:
-        proc.terminate()
+        _kill_process_tree(proc)
         raise
-    rc = proc.wait()
-    return rc, "".join(lines)
+    try:
+        rc = proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        rc = 1
+    return (rc if (rc != 0 or not ws_aborted) else 1), "".join(lines)
 
 
 def exec_script(
@@ -282,20 +332,7 @@ def exec_script(
         args.extend(["-f", tmp_path])
 
         for attempt in range(max_retries + 1):
-            if stream:
-                rc, out = _stream_process(args)
-            else:
-                res = subprocess.run(
-                    args,
-                    env=_base_env(),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-                rc = res.returncode
-                out = (res.stdout or "") + (res.stderr or "")
+            rc, out = _stream_process(args, stream=stream)
 
             ws_lost = "RuntimeError: Connection was lost." in out
             if rc == 0 and not ws_lost:
@@ -314,6 +351,7 @@ def exec_script(
                         status_txt = get_session_status(name)
                         if status_txt:
                             print(f"[comfy-cloud] Status: {status_txt.splitlines()[0]}", file=sys.stderr, flush=True)
+                        restart_kernel(name)
                     except (ColabCliError, OSError):
                         pass
                 time.sleep(delay)

@@ -127,22 +127,21 @@ class TestCloudAndCli(unittest.TestCase):
                 side_effect=[(1, "RuntimeError: Connection was lost.\n"), (0, "COMFYUI_READY\n")],
             ) as mock_stream,
             mock.patch("comfy_kit.cloud.colab_runner.get_session_status", return_value="Status: IDLE"),
+            mock.patch("comfy_kit.cloud.colab_runner.restart_kernel") as mock_rk,
             mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
         ):
             rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=1, stream=True)
             self.assertEqual(rc, 0)
             self.assertIn("COMFYUI_READY", out)
             self.assertEqual(mock_stream.call_count, 2)
+            self.assertEqual(mock_rk.call_count, 1)
 
         # Transient ReadTimeout with rc != 0 retries, whereas rc == 0 containing marker text never retries.
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch(
-                "comfy_kit.cloud.colab_runner.subprocess.run",
-                side_effect=[
-                    subprocess.CompletedProcess(["colab.exe"], 1, "", "ReadTimeout: Read timed out."),
-                    subprocess.CompletedProcess(["colab.exe"], 0, "ConnectionError handled cleanly\n", ""),
-                ],
+                "comfy_kit.cloud.colab_runner._stream_process",
+                side_effect=[(1, "ReadTimeout: Read timed out."), (0, "ConnectionError handled cleanly\n")],
             ) as mock_sub,
             mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
         ):
@@ -150,6 +149,20 @@ class TestCloudAndCli(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("ConnectionError handled cleanly", out)
             self.assertEqual(mock_sub.call_count, 2)
+
+    def test_stream_process_kills_hung_tree_on_ws_loss(self) -> None:
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = iter(["line1\n", "RuntimeError: Connection was lost.\n"])
+        fake_proc.wait.side_effect = [subprocess.TimeoutExpired(["colab.exe"], 2.0), 1]
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch("comfy_kit.cloud.colab_runner.subprocess.Popen", return_value=fake_proc),
+            mock.patch("comfy_kit.cloud.colab_runner._kill_process_tree") as mock_kill,
+        ):
+            rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=0, stream=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("RuntimeError: Connection was lost.", out)
+        self.assertEqual(mock_kill.call_count, 1)
 
     def test_transient_capture_and_upload_retries(self) -> None:
         self.assertTrue(colab_runner.is_transient_transport_error("SSLEOFError(8, UNEXPECTED_EOF_WHILE_READING)"))
