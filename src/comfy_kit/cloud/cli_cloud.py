@@ -23,6 +23,7 @@ from comfy_kit.cloud.colab_runner import (
     stop_session_info,
 )
 from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
+from comfy_kit.cloud.share import start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, is_port_open, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import collect_prompt_ide_files, sync_live, sync_to_staging
 from comfy_kit.manifest import build_remote_payload, render_remote_script
@@ -77,7 +78,44 @@ def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
         remote_port=remote_port,
         no_tunnel=no_tunnel,
         open_browser=arg_bool(args, "open"),
+        share=arg_bool(args, "share"),
     )
+
+
+def cmd_share(cfg: KitConfig, args: argparse.Namespace) -> int:
+    sessions = list_sessions()
+    session = arg_opt_str(args, "session")
+    if not session:
+        if len(sessions) == 1:
+            session = sessions[0].name
+        elif not sessions:
+            print("[comfy-cloud] ERROR: No active Colab sessions.", file=sys.stderr)
+            return 1
+        else:
+            session = cfg.colab.session
+
+    if session == "?":
+        print(
+            "[comfy-cloud] ERROR: That session was not started by this CLI, so it cannot be "
+            "reached with `colab exec`. Start it with `comfy-cloud up`, or run cloudflared "
+            "inside the notebook instead.",
+            file=sys.stderr,
+        )
+        return 1
+
+    remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
+    try:
+        url = start_share_tunnel(session, remote_port)
+    except ColabCliError as exc:
+        print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        "[comfy-cloud] Phone share URL (public: anyone with this link can use the "
+        "ComfyUI; it dies when the session stops):"
+    )
+    print(url)
+    return 0
 
 
 def cmd_watch(cfg: KitConfig, args: argparse.Namespace) -> int:
@@ -403,6 +441,7 @@ CLOUD_HANDLERS: dict[str, CloudHandler] = {
     "up": cmd_up,
     "watch": cmd_watch,
     "tunnel": cmd_tunnel,
+    "share": cmd_share,
     "status": cmd_status,
     "down": cmd_down,
     "sync": cmd_sync,

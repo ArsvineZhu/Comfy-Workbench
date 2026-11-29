@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import webbrowser
 
 from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, mount_drive
+from comfy_kit.cloud.share import start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import run_tunnel
 from comfy_kit.manifest import build_remote_payload, render_remote_script
 from comfy_kit.types import KitConfig
@@ -71,6 +73,7 @@ def deploy_and_tunnel(
     remote_port: int,
     no_tunnel: bool,
     open_browser: bool,
+    share: bool = False,
 ) -> int:
     print(f"[comfy-cloud] Mounting Google Drive on '{session}'...", flush=True)
     mount_drive(session, cfg.colab.drive_root)
@@ -84,6 +87,20 @@ def deploy_and_tunnel(
         no_persist_ide=no_persist_ide,
         remote_port=remote_port,
     )
+
+    if share:
+        print(f"[comfy-cloud] Opening public share tunnel on '{session}'...", flush=True)
+        try:
+            share_url = start_share_tunnel(session, remote_port)
+            print(
+                "[comfy-cloud] Phone share URL (public: anyone with this link can use the "
+                "ComfyUI; it dies when the session stops):",
+                flush=True,
+            )
+            print(share_url, flush=True)
+        except ColabCliError as exc:
+            # Share is an add-on: ComfyUI itself is up, so warn and continue.
+            print(f"[comfy-cloud] WARNING: share tunnel failed: {exc}", file=sys.stderr)
 
     if no_tunnel:
         print(f"[comfy-cloud] ComfyUI is ready on remote '{session}' (port {remote_port}).")

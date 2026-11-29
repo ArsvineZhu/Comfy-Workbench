@@ -22,6 +22,11 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
         "--no-tunnel", action="store_true", help="Stop after starting remote ComfyUI without opening tunnel"
     )
     p_up.add_argument("--open", action="store_true", help="Open http://127.0.0.1:<port> in default browser once ready")
+    p_up.add_argument(
+        "--share",
+        action="store_true",
+        help="Also open a public cloudflared quick tunnel and print a phone-friendly URL (link is public; dies with the session)",
+    )
 
     p_watch = sub.add_parser("watch", help="Poll until target GPU becomes available and reserve it")
     p_watch.add_argument("--gpu", help="Target GPU (default: L4)")
@@ -36,6 +41,12 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_tun.add_argument("--port", type=int, help="Local port (default: 8188)")
     p_tun.add_argument("--remote-port", type=int, help="Remote ComfyUI port (default: 8188)")
     p_tun.add_argument("--reconnect", action="store_true", help="Auto-reconnect if SSH drops while session is alive")
+
+    p_sh = sub.add_parser(
+        "share", help="Open a public cloudflared quick tunnel to a running session (phone access)"
+    )
+    p_sh.add_argument("-s", "--session", help="Colab session name")
+    p_sh.add_argument("--remote-port", type=int, help="Remote ComfyUI port (default: 8188)")
 
     p_st = sub.add_parser("status", help="Show active Colab sessions, CU rate/balance, and local ComfyUI status")
     p_st.add_argument("--port", type=int, help="Local port to probe (default: 8188)")

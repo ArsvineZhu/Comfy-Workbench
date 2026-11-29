@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import io
 import pathlib
 import subprocess
 import sys
@@ -13,7 +15,7 @@ import unittest
 from unittest import mock
 
 from comfy_kit import cli, gpu, local_env, manifest, verifier
-from comfy_kit.cloud import cli_cloud, colab_runner, ssh_tunnel, syncer
+from comfy_kit.cloud import cli_cloud, colab_runner, share, ssh_tunnel, syncer
 from comfy_kit.types import LiveSyncResult, SyncConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -351,7 +353,14 @@ class TestCloudAndCli(unittest.TestCase):
             self.assertEqual(ns.command, argv[0])
 
         cloud_parser = cli.build_cloud_parser()
-        for argv in (["up", "--gpu", "L4"], ["status", "--json"], ["down", "--all"], ["doctor"]):
+        for argv in (
+            ["up", "--gpu", "L4"],
+            ["up", "--share"],
+            ["share", "-s", "comfy-l4"],
+            ["status", "--json"],
+            ["down", "--all"],
+            ["doctor"],
+        ):
             ns = cloud_parser.parse_args(argv)
             self.assertEqual(ns.cloud_command, argv[0])
 
@@ -495,6 +504,77 @@ class TestCloudAndCli(unittest.TestCase):
             rc = cli_cloud.cmd_down(cfg, args)
         self.assertEqual(rc, 0)
         mock_stop.assert_called_once_with(untracked)
+
+    def test_share_url_extraction_and_script(self) -> None:
+        log = (
+            "2026-11-30T00:00:00Z INF +---+\n"
+            "2026-11-30T00:00:00Z INF |  https://brave-otter-42.trycloudflare.com  |\n"
+        )
+        self.assertEqual(share.extract_share_url(log), "https://brave-otter-42.trycloudflare.com")
+        self.assertIsNone(share.extract_share_url("no url here"))
+        self.assertIsNone(share.extract_share_url(""))
+
+        script = share.build_share_script(8188)
+        self.assertIn("PORT = 8188", script)
+        self.assertIn("cloudflared", script)
+        self.assertIn("SHARE_URL=", script)
+        # The rendered script must be valid Python (it runs via `colab exec`).
+        compile(script, "<share-script>", "exec")
+
+    def test_cmd_share_prints_url(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        tracked = colab_runner.SessionInfo("comfy-l4", "ep-9", "L4", "Standard", "GPU")
+        args = argparse.Namespace(session=None, remote_port=None)
+        out = io.StringIO()
+        with (
+            mock.patch("comfy_kit.cloud.cli_cloud.list_sessions", return_value=[tracked]),
+            mock.patch(
+                "comfy_kit.cloud.cli_cloud.start_share_tunnel",
+                return_value="https://brave-otter-42.trycloudflare.com",
+            ) as mock_share,
+            contextlib.redirect_stdout(out),
+        ):
+            rc = cli_cloud.cmd_share(cfg, args)
+        self.assertEqual(rc, 0)
+        mock_share.assert_called_once_with("comfy-l4", cfg.colab.remote_port)
+        self.assertIn("https://brave-otter-42.trycloudflare.com", out.getvalue())
+
+    def test_cmd_share_rejects_untracked_session(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        untracked = colab_runner.SessionInfo("?", "ep-10", "L4", "Standard", "GPU")
+        args = argparse.Namespace(session=None, remote_port=None)
+        with (
+            mock.patch("comfy_kit.cloud.cli_cloud.list_sessions", return_value=[untracked]),
+            mock.patch("comfy_kit.cloud.cli_cloud.start_share_tunnel") as mock_share,
+        ):
+            rc = cli_cloud.cmd_share(cfg, args)
+        self.assertEqual(rc, 1)
+        mock_share.assert_not_called()
+
+    def test_cmd_up_passes_share_flag(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        args = argparse.Namespace(
+            gpu=None,
+            session=None,
+            port=None,
+            no_tunnel=True,
+            ephemeral=False,
+            no_nvme=False,
+            no_persist_ide=False,
+            open=False,
+            share=True,
+            fallback=None,
+        )
+        with (
+            mock.patch("comfy_kit.cloud.cli_cloud.list_sessions", return_value=[]),
+            mock.patch("comfy_kit.cloud.cli_cloud.create_session") as mock_create,
+            mock.patch("comfy_kit.cloud.cli_cloud.deploy_and_tunnel", return_value=0) as mock_deploy,
+        ):
+            rc = cli_cloud.cmd_up(cfg, args)
+        self.assertEqual(rc, 0)
+        mock_create.assert_called_once()
+        self.assertTrue(mock_deploy.call_args.kwargs["share"])
+        self.assertEqual(mock_deploy.call_args.args[1], cfg.colab.session)
 
     def test_cmd_down_failure_returns_nonzero(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
