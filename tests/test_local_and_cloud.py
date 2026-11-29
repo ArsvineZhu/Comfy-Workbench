@@ -11,7 +11,7 @@ from unittest import mock
 
 from comfy_kit import cli, gpu, local_env, manifest, verifier
 from comfy_kit.cloud import colab_runner, ssh_tunnel, syncer
-from comfy_kit.types import SyncConfig
+from comfy_kit.types import LiveSyncResult, SyncConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -133,6 +133,145 @@ class TestCloudAndCli(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("COMFYUI_READY", out)
             self.assertEqual(mock_stream.call_count, 2)
+
+        # Transient ReadTimeout with rc != 0 retries, whereas rc == 0 containing marker text never retries.
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess(["colab.exe"], 1, "", "ReadTimeout: Read timed out."),
+                    subprocess.CompletedProcess(["colab.exe"], 0, "ConnectionError handled cleanly\n", ""),
+                ],
+            ) as mock_sub,
+            mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+        ):
+            rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=2, stream=False)
+            self.assertEqual(rc, 0)
+            self.assertIn("ConnectionError handled cleanly", out)
+            self.assertEqual(mock_sub.call_count, 2)
+
+    def test_transient_capture_and_upload_retries(self) -> None:
+        self.assertTrue(colab_runner.is_transient_transport_error("SSLEOFError(8, UNEXPECTED_EOF_WHILE_READING)"))
+        self.assertFalse(colab_runner.is_transient_transport_error("FileNotFoundError: missing"))
+
+        sample_sess = "[comfy-l4] ep | Hardware: L4 | Shape: S | Variant: GPU\n"
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.subprocess.run",
+                side_effect=[
+                    subprocess.CompletedProcess(["colab.exe"], 1, "", "SSLError: UNEXPECTED_EOF_WHILE_READING"),
+                    subprocess.CompletedProcess(["colab.exe"], 0, sample_sess, ""),
+                ],
+            ) as mock_run,
+            mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+        ):
+            sessions = colab_runner.list_sessions()
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(mock_run.call_count, 2)
+
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.subprocess.run",
+                return_value=subprocess.CompletedProcess(["colab.exe"], 1, "", "InvalidSessionError"),
+            ) as mock_fail,
+            mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+        ):
+            with self.assertRaises(colab_runner.ColabCliError):
+                colab_runner.list_sessions()
+            self.assertEqual(mock_fail.call_count, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sample_file = pathlib.Path(tmp) / "payload.bin"
+            sample_file.write_bytes(b"abc")
+            with (
+                mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+                mock.patch(
+                    "comfy_kit.cloud.colab_runner.subprocess.run",
+                    side_effect=[
+                        subprocess.CompletedProcess(["colab.exe"], 1, "", "SSLEOFError"),
+                        subprocess.CompletedProcess(["colab.exe"], 0, "[colab] Uploaded", ""),
+                    ],
+                ) as mock_upload,
+                mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+            ):
+                colab_runner.upload_file("comfy-l4", sample_file, "content/_comfy_sync.tar.gz")
+                self.assertEqual(mock_upload.call_count, 2)
+                self.assertEqual(
+                    mock_upload.call_args.args[0],
+                    ["colab.exe", "upload", "-s", "comfy-l4", str(sample_file), "content/_comfy_sync.tar.gz"],
+                )
+
+    def test_sync_live_upload_and_fallbacks(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        fake_stats: LiveSyncResult = {
+            "archive_mb": 0.01,
+            "workflows": [],
+            "prompt_ide_files": 1,
+            "fineknobs": False,
+            "transport": "",
+            "restarted": False,
+        }
+
+        # Single-part upload path
+        with (
+            mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"tarbytes", fake_stats.copy())),
+            mock.patch("comfy_kit.cloud.syncer.upload_file") as mock_up,
+            mock.patch("comfy_kit.cloud.syncer.exec_script", return_value=(0, "LIVE_SYNC_APPLIED\n")) as mock_exec,
+        ):
+            res = syncer.sync_live(cfg, "comfy-l4")
+            self.assertEqual(res["transport"], "upload")
+            self.assertEqual(mock_up.call_count, 1)
+            self.assertEqual(mock_up.call_args.args[2], "content/_comfy_sync.tar.gz")
+            self.assertIn("LIVE_SYNC_APPLIED", mock_exec.call_args.args[1])
+
+        # Multi-part upload path splits payload above _UPLOAD_PART_BYTES and verifies assembly
+        with (
+            mock.patch("comfy_kit.cloud.syncer._UPLOAD_PART_BYTES", 4),
+            mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"0123456789", fake_stats.copy())),
+            mock.patch("comfy_kit.cloud.syncer.upload_file") as mock_up_multi,
+            mock.patch(
+                "comfy_kit.cloud.syncer.exec_script",
+                return_value=(0, "LIVE_SYNC_APPLIED\n"),
+            ) as mock_exec_multi,
+        ):
+            res_multi = syncer.sync_live(cfg, "comfy-l4")
+            self.assertEqual(res_multi["transport"], "upload")
+            self.assertEqual(mock_up_multi.call_count, 3)
+            uploaded_remotes = [c.args[2] for c in mock_up_multi.call_args_list]
+            self.assertEqual(
+                uploaded_remotes,
+                ["content/_comfy_sync.part000", "content/_comfy_sync.part001", "content/_comfy_sync.part002"],
+            )
+            remote_code = mock_exec_multi.call_args.args[1]
+            self.assertIn("/content/_comfy_sync.part000", remote_code)
+            self.assertIn("needs_assemble", remote_code)
+
+        # Fallback: upload fails -> ssh succeeds; then upload + ssh fail -> exec succeeds
+        with (
+            mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"abc", fake_stats.copy())),
+            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=colab_runner.ColabCliError("upload 413")),
+            mock.patch("comfy_kit.cloud.syncer.ensure_ssh_key", return_value=pathlib.Path("k")),
+            mock.patch(
+                "comfy_kit.cloud.syncer.ssh_run",
+                return_value=subprocess.CompletedProcess(["ssh"], 0, b"LIVE_SYNC_APPLIED\n", b""),
+            ),
+        ):
+            self.assertEqual(syncer.sync_live(cfg, "comfy-l4")["transport"], "ssh")
+
+        with (
+            mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"abc", fake_stats.copy())),
+            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=colab_runner.ColabCliError("upload 413")),
+            mock.patch("comfy_kit.cloud.syncer.ensure_ssh_key", return_value=pathlib.Path("k")),
+            mock.patch(
+                "comfy_kit.cloud.syncer.ssh_run",
+                return_value=subprocess.CompletedProcess(["ssh"], 255, b"", b"kex_exchange_identification"),
+            ),
+            mock.patch("comfy_kit.cloud.syncer.exec_script", return_value=(0, "LIVE_SYNC_APPLIED\n")),
+        ):
+            self.assertEqual(syncer.sync_live(cfg, "comfy-l4")["transport"], "exec")
 
     def test_collect_prompt_ide_and_ssh_cmd(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")

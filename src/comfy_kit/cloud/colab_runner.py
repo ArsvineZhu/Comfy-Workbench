@@ -50,6 +50,27 @@ _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute un
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)/hr")
 _ASSIGN_RE = re.compile(r"Active assignments:\s*(\d+)")
 
+_TRANSIENT_MARKERS: tuple[str, ...] = (
+    "RuntimeError: Connection was lost.",
+    "SSLError",
+    "SSLEOFError",
+    "UNEXPECTED_EOF_WHILE_READING",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "Read timed out",
+    "ConnectionError",
+    "RemoteDisconnected",
+    "ConnectionResetError",
+    "ProtocolError",
+    "ChunkedEncodingError",
+    "ProxyError",
+)
+
+
+def is_transient_transport_error(output: str) -> bool:
+    """Return True when CLI output indicates a retryable network, SSL, or socket glitch."""
+    return any(marker in output for marker in _TRANSIENT_MARKERS)
+
 
 def find_colab_exe() -> str:
     found = shutil.which("colab")
@@ -69,17 +90,31 @@ def _base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def _run_capture(args: list[str], extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_capture(
+    args: list[str],
+    extra_env: dict[str, str] | None = None,
+    *,
+    retries: int = 0,
+) -> subprocess.CompletedProcess[str]:
     exe = find_colab_exe()
-    return subprocess.run(
-        [exe, *args],
-        env=_base_env(extra_env),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    total_attempts = max(1, retries + 1)
+    for attempt in range(total_attempts):
+        res = subprocess.run(
+            [exe, *args],
+            env=_base_env(extra_env),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 0 or attempt + 1 >= total_attempts:
+            return res
+        combined = (res.stdout or "") + "\n" + (res.stderr or "")
+        if not is_transient_transport_error(combined):
+            return res
+        time.sleep(min(2.0 * (attempt + 1), 6.0))
+    return subprocess.CompletedProcess([exe, *args], 1, "", "")
 
 
 def parse_sessions(output: str) -> list[SessionInfo]:
@@ -114,7 +149,7 @@ def parse_usage(output: str) -> UsageInfo:
 
 
 def list_sessions() -> list[SessionInfo]:
-    res = _run_capture(["sessions"])
+    res = _run_capture(["sessions"], retries=2)
     combined = (res.stdout or "") + "\n" + (res.stderr or "")
     if res.returncode != 0:
         raise ColabCliError(f"`colab sessions` failed (exit {res.returncode}): {combined.strip()}")
@@ -122,7 +157,7 @@ def list_sessions() -> list[SessionInfo]:
 
 
 def get_usage() -> UsageInfo:
-    res = _run_capture(["usage"])
+    res = _run_capture(["usage"], retries=2)
     combined = (res.stdout or "") + "\n" + (res.stderr or "")
     if res.returncode != 0:
         raise ColabCliError(f"`colab usage` failed (exit {res.returncode}): {combined.strip()}")
@@ -130,7 +165,7 @@ def get_usage() -> UsageInfo:
 
 
 def get_session_status(name: str) -> str:
-    res = _run_capture(["status", "-s", name])
+    res = _run_capture(["status", "-s", name], retries=2)
     return ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
 
 
@@ -151,10 +186,18 @@ def create_session(name: str, gpu: str | None = None, retries: int | None = None
 
 
 def stop_session(name: str) -> None:
-    res = _run_capture(["stop", "-s", name])
+    res = _run_capture(["stop", "-s", name], retries=2)
     if res.returncode != 0:
         combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
         raise ColabCliError(f"`colab stop -s {name}` failed (exit {res.returncode}):\n{combined}")
+
+
+def upload_file(name: str, local_path: pathlib.Path, remote_path: str, *, max_retries: int = 2) -> None:
+    """Upload a local file to a Colab session via `colab upload` with transient transport retries."""
+    res = _run_capture(["upload", "-s", name, str(local_path), remote_path], retries=max_retries)
+    if res.returncode != 0:
+        combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        raise ColabCliError(f"`colab upload -s {name} -> {remote_path}` failed (exit {res.returncode}):\n{combined}")
 
 
 def check_drive_mounted(name: str, drive_root: str) -> bool:
@@ -220,7 +263,7 @@ def exec_script(
     *,
     timeout: float = 0,
     env: dict[str, str] | None = None,
-    max_retries: int = 1,
+    max_retries: int = 2,
     stream: bool = True,
 ) -> tuple[int, str]:
     exe = find_colab_exe()
@@ -257,19 +300,23 @@ def exec_script(
             ws_lost = "RuntimeError: Connection was lost." in out
             if rc == 0 and not ws_lost:
                 return 0, out
-            if ws_lost and attempt < max_retries:
+            if (ws_lost or is_transient_transport_error(out)) and attempt < max_retries:
+                delay = min(2.0 * (attempt + 1), 6.0)
+                reason = "WebSocket connection lost" if ws_lost else "Transient transport error"
                 print(
-                    "[comfy-cloud] WebSocket connection lost during colab exec; checking kernel status and retrying...",
+                    f"[comfy-cloud] {reason} during colab exec; retrying in {delay:.0f}s "
+                    f"(attempt {attempt + 1}/{max_retries + 1})...",
                     file=sys.stderr,
                     flush=True,
                 )
-                try:
-                    status_txt = get_session_status(name)
-                    if status_txt:
-                        print(f"[comfy-cloud] Status: {status_txt.splitlines()[0]}", file=sys.stderr, flush=True)
-                except (ColabCliError, OSError):
-                    pass
-                time.sleep(2.0)
+                if ws_lost:
+                    try:
+                        status_txt = get_session_status(name)
+                        if status_txt:
+                            print(f"[comfy-cloud] Status: {status_txt.splitlines()[0]}", file=sys.stderr, flush=True)
+                    except (ColabCliError, OSError):
+                        pass
+                time.sleep(delay)
                 continue
             return (rc if rc != 0 else 1), out
     finally:
