@@ -15,17 +15,24 @@
 ### 1. 前置条件
 1. **NVIDIA 显卡驱动 ≥ 572.x**（RTX 5070 Ti / 50 系列必须使用支持 CUDA 12.8/13.0 的驱动）。
 2. 安装 **Git for Windows**：<https://git-scm.com/download/win>
-3. 私有 LoRA 获取方式二选一：
-   - **在线拉取**：登录有该私有仓库只读权限的 GitHub 账号（推荐安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后运行 `gh auth login`，或准备一个带 `Contents: Read` 权限的 Fine-grained PAT）。
-   - **离线导入**：如果作者直接把 LoRA 文件夹传给了你，记住目录路径即可（无需登录 GitHub 也能用）。
+3. 私有 LoRA 获取方式二选一（**均无需注册 GitHub 账号**）：
+   - **在线拉取（推荐）**：向作者索取一个仅针对 `comfy-kit` 仓库的只读 Fine-grained PAT（仅 `Contents: Read-only`）。
+   - **离线导入**：如果作者直接把 LoRA 文件夹发给了你，记住目录路径即可。
 
 ### 2. 一键初始化与下载模型
 
+**方式 A：无 GitHub 账号 + 只读 PAT 一条龙拉齐（推荐，全程自动下载全部 26 个模型 ≈ 15.73 GiB）**
+```powershell
+git clone https://x-access-token:<作者发的只读PAT>@github.com/ArsvineZhu/comfy-kit.git
+cd comfy-kit
+.\bootstrap.ps1
+```
+> 使用上述 URL 克隆后，`comfy-kit` 会自动从本地 `git origin` 读取同款只读 PAT 拉取 `models-v1` 私有 LoRA，后续 `git pull` 与 `comfy-kit update` 也无需再次输入 `-GithubToken` 或登录 `gh`。
+
+**方式 B：已有协作账号登录（`gh auth login`）或离线 LoRA 目录**
 ```powershell
 git clone https://github.com/ArsvineZhu/comfy-kit.git
 cd comfy-kit
-
-# 标准全自动部署（首次会安装 uv、Python 3.13、PyTorch cu130、ComfyUI 与全部插件，并校验下载 26 个模型 ≈ 15.73 GiB）
 .\bootstrap.ps1
 ```
 
@@ -42,7 +49,7 @@ cd comfy-kit
   ```powershell
   .\bootstrap.ps1 -Group core
   ```
-- **不用 `gh` CLI，临时传 PAT 下载私有 Release**：
+- **用普通 URL 克隆后临时传入只读 PAT 下载私有 Release**：
   ```powershell
   .\bootstrap.ps1 -GithubToken "github_pat_xxx"
   ```
@@ -95,6 +102,12 @@ git add -A && git commit -m "chore: update workflows" && git push
 comfy-kit release publish --source-dir "C:\Users\Arsvine\ComfyUI\ComfyUI_windows_portable\ComfyUI_Cloud_Upload\models"
 comfy-kit release status
 ```
+
+### 2.1 给朋友生成单仓库只读 Fine-grained PAT（免对方注册 GitHub 账号）
+1. 打开 <https://github.com/settings/personal-access-tokens/new>（或在 GitHub 右上角头像 -> `Settings` -> `Developer settings` -> `Personal access tokens` -> `Fine-grained tokens`）。
+2. `Repository access` 选择 **Only select repositories** -> 仅勾选 **`ArsvineZhu/comfy-kit`**。
+3. `Permissions -> Repository permissions` 中仅将 **`Contents`** 设为 **`Read-only`**（其余全部保留 No access），设定有效期后生成。
+4. 把 `git clone https://x-access-token:<PAT>@github.com/ArsvineZhu/comfy-kit.git` 发给朋友即可；随时在同页面 `Revoke` 即可立即收回访问权限。
 
 ### 3. Google Colab 云端调度（兼容原 `comfy-cloud` 命令）
 `comfy-kit cloud ...` 与 `comfy-cloud ...` 完全等价，均读取同一份 `manifest.toml`：

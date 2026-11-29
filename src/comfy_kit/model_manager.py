@@ -74,6 +74,24 @@ def filter_models(cfg: KitConfig, group: str | None = None) -> list[ModelSpec]:
     return [m for m in cfg.models if m.group == group]
 
 
+def _token_from_git_origin(repo_root: pathlib.Path) -> str | None:
+    git_exe = shutil.which("git")
+    if not git_exe:
+        return None
+    res = subprocess.run(
+        [git_exe, "-C", str(repo_root), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    parsed = urlparse(res.stdout.strip())
+    if (parsed.hostname or "").lower() != "github.com" or not parsed.password:
+        return None
+    return parsed.password
+
+
 def resolve_github_token(explicit: str | None, cfg: KitConfig) -> str | None:
     if explicit and explicit.strip():
         return explicit.strip()
@@ -88,7 +106,7 @@ def resolve_github_token(explicit: str | None, cfg: KitConfig) -> str | None:
         res = subprocess.run([gh_exe, "auth", "token"], capture_output=True, text=True, check=False)
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
-    return None
+    return _token_from_git_origin(cfg.repo_root)
 
 
 def resolve_model_url(model: ModelSpec, *, hf_endpoint: str | None = None) -> str:

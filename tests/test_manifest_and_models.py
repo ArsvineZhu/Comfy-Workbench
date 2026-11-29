@@ -5,13 +5,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import pathlib
+import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, cast
+from unittest import mock
 
 from comfy_kit import manifest, model_manager
 from comfy_kit.types import KitConfig, ModelSpec
@@ -182,6 +185,34 @@ class TestModelManager(unittest.TestCase):
         assert redirected is not None
         all_keys = {k.lower() for k in (*redirected.headers, *redirected.unredirected_hdrs)}
         self.assertNotIn("authorization", all_keys)
+
+    def test_resolve_github_token_from_git_origin(self) -> None:
+        base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        url_with_pat = "https://x-access-token:github_pat_test123@github.com/ArsvineZhu/comfy-kit.git\n"
+        plain_url = "https://github.com/ArsvineZhu/comfy-kit.git\n"
+
+        def _which_git_only(cmd: str) -> str | None:
+            return "git" if cmd == "git" else None
+
+        with (
+            mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False),
+            mock.patch("comfy_kit.model_manager.shutil.which", side_effect=_which_git_only),
+            mock.patch(
+                "comfy_kit.model_manager.subprocess.run",
+                return_value=subprocess.CompletedProcess(["git"], 0, stdout=url_with_pat, stderr=""),
+            ),
+        ):
+            self.assertEqual(model_manager.resolve_github_token(None, base_cfg), "github_pat_test123")
+
+        with (
+            mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False),
+            mock.patch("comfy_kit.model_manager.shutil.which", side_effect=_which_git_only),
+            mock.patch(
+                "comfy_kit.model_manager.subprocess.run",
+                return_value=subprocess.CompletedProcess(["git"], 0, stdout=plain_url, stderr=""),
+            ),
+        ):
+            self.assertIsNone(model_manager.resolve_github_token(None, base_cfg))
 
     def test_resumable_download_and_offline_import(self) -> None:
         sample = b"comfy-kit-resumable-test-payload-" * 2048
