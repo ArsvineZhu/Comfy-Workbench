@@ -30,10 +30,12 @@ build/
 coverage.xml
 .coverage
 
-# OS artifacts
+# OS & Editor artifacts
 .DS_Store
 Thumbs.db
 Desktop.ini
+.vscode/
+.idea/
 
 # Secrets & keys
 .env

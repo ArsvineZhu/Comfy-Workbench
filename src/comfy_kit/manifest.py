@@ -55,7 +55,7 @@ def find_repo_root(start: pathlib.Path | None = None) -> pathlib.Path:
 
 def _resolve_path(raw: str, base: pathlib.Path) -> pathlib.Path:
     p = pathlib.Path(os.path.expanduser(raw))
-    return p if p.is_absolute() else (base / p).resolve()
+    return (p if p.is_absolute() else (base / p)).resolve()
 
 
 def _load_local_overrides(
