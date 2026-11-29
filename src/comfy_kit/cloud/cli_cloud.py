@@ -20,6 +20,7 @@ from comfy_kit.cloud.colab_runner import (
     list_sessions,
     mount_drive,
     stop_session,
+    stop_session_info,
 )
 from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, is_port_open, run_tunnel, stop_local_tunnels
@@ -222,11 +223,17 @@ def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
     sessions = list_sessions()
     arg_session = arg_opt_str(args, "session")
     if arg_bool(args, "all"):
-        targets = [s.name for s in sessions]
+        targets = list(sessions)
     elif arg_session:
-        targets = [arg_session]
+        # Accept a session name or a raw endpoint; both identify a session.
+        hit = next((s for s in sessions if s.name == arg_session or s.endpoint == arg_session), None)
+        if hit is None:
+            names = [s.name for s in sessions]
+            print(f"[comfy-cloud] No active session '{arg_session}'. Active: {names}", file=sys.stderr)
+            return 2
+        targets = [hit]
     elif len(sessions) == 1:
-        targets = [sessions[0].name]
+        targets = list(sessions)
     elif not sessions:
         targets = []
     else:
@@ -243,20 +250,29 @@ def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
         )
         return 0
 
-    for name in targets:
-        killed = stop_local_tunnels(session=name)
-        print(f"[comfy-cloud] Stopping session '{name}' (closed {killed} local tunnel(s))...", flush=True)
-        stop_session(name)
+    stopped: list[str] = []
+    failed: list[str] = []
+    for s in targets:
+        killed = stop_local_tunnels(session=s.name) if s.is_tracked else 0
+        label = s.name if s.is_tracked else f"{s.endpoint} (not tracked locally)"
+        print(f"[comfy-cloud] Stopping session '{label}' (closed {killed} local tunnel(s))...", flush=True)
+        try:
+            stop_session_info(s)
+            stopped.append(s.name)
+        except ColabCliError as exc:
+            print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)
+            failed.append(s.name)
 
     usage = get_usage()
     remaining = list_sessions()
     print(
-        f"Stopped {targets}. Active: {usage.active_assignments} | "
+        f"Stopped {stopped}. Active: {usage.active_assignments} | "
         f"Rate: {usage.rate_hourly:.2f} CU/hr | Balance: {usage.balance:.2f} CU"
     )
     if remaining:
         print("Still running:", [s.name for s in remaining])
-    return 0
+    # Never claim success while a session is still burning compute units.
+    return 1 if failed or remaining else 0
 
 
 def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import pathlib
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 from comfy_kit import cli, gpu, local_env, manifest, verifier
-from comfy_kit.cloud import colab_runner, ssh_tunnel, syncer
+from comfy_kit.cloud import cli_cloud, colab_runner, ssh_tunnel, syncer
 from comfy_kit.types import LiveSyncResult, SyncConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -351,6 +354,166 @@ class TestCloudAndCli(unittest.TestCase):
         for argv in (["up", "--gpu", "L4"], ["status", "--json"], ["down", "--all"], ["doctor"]):
             ns = cloud_parser.parse_args(argv)
             self.assertEqual(ns.cloud_command, argv[0])
+
+
+    def test_parse_untracked_session(self) -> None:
+        sessions = colab_runner.parse_sessions(
+            "[?] gpu-l4-s-ass1a1-clcb1egsuh9m | Hardware: L4 | Shape: Standard | Variant: GPU\n"
+            "[comfy-l4] ep | Hardware: L4 | Shape: S | Variant: GPU\n"
+        )
+        self.assertEqual(sessions[0].name, "?")
+        self.assertFalse(sessions[0].is_tracked)
+        self.assertTrue(sessions[1].is_tracked)
+
+    def test_stop_session_info_untracked_goes_straight_to_unassign(self) -> None:
+        untracked = colab_runner.SessionInfo("?", "ep-1", "L4", "Standard", "GPU")
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.stop_session") as mock_cli_stop,
+            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", return_value=True),
+        ):
+            colab_runner.stop_session_info(untracked)
+        mock_cli_stop.assert_not_called()
+        mock_unassign.assert_called_once_with("ep-1")
+
+    def test_stop_session_info_tracked_falls_back_to_unassign(self) -> None:
+        tracked = colab_runner.SessionInfo("comfy-l4", "ep-2", "L4", "Standard", "GPU")
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.stop_session") as mock_cli_stop,
+            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]
+            ) as mock_wait,
+        ):
+            colab_runner.stop_session_info(tracked)
+        mock_cli_stop.assert_called_once_with("comfy-l4")
+        mock_unassign.assert_called_once_with("ep-2")
+        self.assertEqual(mock_wait.call_count, 2)
+
+    def test_stop_session_info_survives_colab_stop_error(self) -> None:
+        tracked = colab_runner.SessionInfo("comfy-l4", "ep-4", "L4", "Standard", "GPU")
+        with (
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.stop_session",
+                side_effect=colab_runner.ColabCliError("colab stop exploded"),
+            ),
+            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]
+            ),
+        ):
+            colab_runner.stop_session_info(tracked)
+        mock_unassign.assert_called_once_with("ep-4")
+
+    def test_stop_session_info_raises_when_session_survives(self) -> None:
+        untracked = colab_runner.SessionInfo("?", "ep-3", "L4", "Standard", "GPU")
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint"),
+            mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", return_value=False),
+        ):
+            with self.assertRaises(colab_runner.ColabCliError):
+                colab_runner.stop_session_info(untracked)
+
+    def test_unassign_endpoint_retries_with_body_on_411(self) -> None:
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        class _FakeResp:
+            token = "tok123"
+
+        class _FakeClient:
+            colab_domain = "https://colab.research.google.com"
+
+            def __init__(self, env: object, creds: object) -> None:
+                pass
+
+            def unassign(self, endpoint: str) -> None:
+                raise RuntimeError("Failed to issue request POST ...: Length Required")
+
+            def _issue_request(
+                self, url: str, method: str = "GET", headers: object = None, schema: object = None, **kwargs: object
+            ) -> object:
+                calls.append((method, dict(kwargs)))
+                if method == "GET":
+                    return _FakeResp()
+                return None
+
+        auth_mod = types.ModuleType("colab_cli.auth")
+        auth_mod.AuthProvider = mock.Mock()  # type: ignore[attr-defined]
+        auth_mod.get_credentials = lambda path, provider=None: object()  # type: ignore[attr-defined]
+        client_mod = types.ModuleType("colab_cli.client")
+        client_mod.Client = _FakeClient  # type: ignore[attr-defined]
+        client_mod.Prod = object  # type: ignore[attr-defined]
+        client_mod.TUN_ENDPOINT = "/tun/m"  # type: ignore[attr-defined]
+        client_mod.COLAB_XSRF_TOKEN_HEADER = {"key": "X-Goog-Colab-Token", "value": ""}  # type: ignore[attr-defined]
+        client_mod.GetUnassignRequest = object  # type: ignore[attr-defined]
+        pkg_mod = types.ModuleType("colab_cli")
+        pkg_mod.__path__ = []  # type: ignore[attr-defined]
+
+        with mock.patch.dict(
+            sys.modules,
+            {"colab_cli": pkg_mod, "colab_cli.auth": auth_mod, "colab_cli.client": client_mod},
+        ):
+            colab_runner.unassign_endpoint("gpu-l4-s-x")
+
+        posts = [kw for method, kw in calls if method == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0].get("data"), b"{}")
+
+    def test_stop_local_tunnels_posix(self) -> None:
+        ps_out = (
+            "  4242 ssh -N -L 8188:127.0.0.1:8188 -o ProxyCommand=colab root@colab-runtime\n"
+            "  5555 ssh -N -L 9999:127.0.0.1:8188 root@colab-runtime\n"
+            "  6666 /usr/bin/python3 unrelated.py\n"
+        )
+        with (
+            mock.patch(
+                "comfy_kit.cloud.ssh_tunnel.subprocess.run",
+                return_value=subprocess.CompletedProcess(["ps"], 0, ps_out, ""),
+            ) as mock_run,
+            mock.patch("comfy_kit.cloud.ssh_tunnel.os.kill") as mock_kill,
+        ):
+            killed = ssh_tunnel._stop_local_tunnels_posix(8188, None)
+        self.assertEqual(killed, 1)
+        mock_kill.assert_called_once()
+        self.assertEqual(mock_kill.call_args.args[0], 4242)
+        # The POSIX path must enumerate via ps, never via PowerShell.
+        self.assertEqual(mock_run.call_args.args[0][0], "ps")
+
+    def test_cmd_down_untracked_session(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        untracked = colab_runner.SessionInfo("?", "gpu-l4-s-x", "L4", "Standard", "GPU")
+        usage = colab_runner.UsageInfo(balance=980.0, rate_hourly=0.0, active_assignments=0)
+        args = argparse.Namespace(session=None, all=False, port=None)
+        with (
+            mock.patch(
+                "comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], []]
+            ),
+            mock.patch("comfy_kit.cloud.cli_cloud.stop_session_info") as mock_stop,
+            mock.patch("comfy_kit.cloud.cli_cloud.get_usage", return_value=usage),
+            mock.patch("comfy_kit.cloud.cli_cloud.stop_local_tunnels", return_value=0),
+        ):
+            rc = cli_cloud.cmd_down(cfg, args)
+        self.assertEqual(rc, 0)
+        mock_stop.assert_called_once_with(untracked)
+
+    def test_cmd_down_failure_returns_nonzero(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        untracked = colab_runner.SessionInfo("?", "gpu-l4-s-x", "L4", "Standard", "GPU")
+        usage = colab_runner.UsageInfo(balance=980.0, rate_hourly=2.33, active_assignments=1)
+        args = argparse.Namespace(session=None, all=False, port=None)
+        with (
+            mock.patch(
+                "comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], [untracked]]
+            ),
+            mock.patch(
+                "comfy_kit.cloud.cli_cloud.stop_session_info",
+                side_effect=colab_runner.ColabCliError("still active"),
+            ),
+            mock.patch("comfy_kit.cloud.cli_cloud.get_usage", return_value=usage),
+            mock.patch("comfy_kit.cloud.cli_cloud.stop_local_tunnels", return_value=0),
+        ):
+            rc = cli_cloud.cmd_down(cfg, args)
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

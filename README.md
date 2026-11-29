@@ -119,3 +119,5 @@ comfy-cloud watch --gpu L4 --up
 comfy-cloud sync --live -s comfy-l4 --restart
 comfy-cloud down comfy-l4
 ```
+
+> `down` 同样能关掉在 Colab 网页端开启的会话（这类会话在 `colab sessions` 里显示为 `[?]`，官方 CLI 按名字关不掉）：它会按 endpoint 直接终止，并核实会话确实从服务器消失后才报告成功；只要还有会话在跑，退出码就是非零。

@@ -26,6 +26,9 @@ class TooManySessionsError(ColabCliError):
     """Raised when Colab rejects provisioning because max active sessions are in use."""
 
 
+UNTRACKED_SESSION_NAME = "?"
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     name: str
@@ -33,6 +36,15 @@ class SessionInfo:
     hardware: str
     shape: str
     variant: str
+
+    @property
+    def is_tracked(self) -> bool:
+        """False for sessions the local `colab` CLI did not create (e.g. opened in the web UI).
+
+        The CLI lists such server-side assignments with the placeholder name ``?`` and
+        cannot stop them by name; they must be terminated by endpoint instead.
+        """
+        return self.name != UNTRACKED_SESSION_NAME
 
 
 @dataclass(frozen=True)
@@ -198,6 +210,92 @@ def stop_session(name: str) -> None:
     if res.returncode != 0:
         combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
         raise ColabCliError(f"`colab stop -s {name}` failed (exit {res.returncode}):\n{combined}")
+
+
+def _build_colab_client():
+    """Build a google-colab-cli API client reusing the CLI's own stored OAuth credentials.
+
+    The import is lazy and local: comfy-kit treats `colab` as an external tool, so a
+    missing/incompatible Python package must degrade to a clear error, not an import crash.
+    """
+    try:
+        from colab_cli.auth import AuthProvider, get_credentials
+        from colab_cli.client import Client, Prod
+    except ImportError as exc:
+        raise ColabCliError(
+            "The `google-colab-cli` Python package is not importable, so this session "
+            "cannot be terminated by endpoint. Terminate it from the Colab web UI instead."
+        ) from exc
+    config_path = pathlib.Path.home() / ".colab-cli-oauth-config.json"
+    creds = get_credentials(str(config_path), provider=AuthProvider.OAUTH2)
+    return Client(Prod(), creds)
+
+
+def unassign_endpoint(endpoint: str) -> None:
+    """Terminate a Colab assignment server-side by endpoint.
+
+    This is the backend operation `colab stop` performs for sessions it tracks
+    locally; calling it directly also works for sessions created elsewhere
+    (web UI, another machine) that the local CLI cannot resolve by name.
+    """
+    client = _build_colab_client()
+    try:
+        client.unassign(endpoint)
+        return
+    except Exception as exc:
+        if "Length Required" not in str(exc):
+            raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
+
+    # Some proxies mangle empty-body POSTs and the backend answers HTTP 411
+    # "Length Required". Repeat the same two-step unassign with an explicit body.
+    try:
+        from urllib.parse import urljoin
+
+        import colab_cli.client as colab_client_mod
+        from pydantic import BaseModel
+
+        url = urljoin(client.colab_domain, f"{colab_client_mod.TUN_ENDPOINT}/unassign/{endpoint}")
+        resp = client._issue_request(url, schema=colab_client_mod.GetUnassignRequest)
+        headers = {colab_client_mod.COLAB_XSRF_TOKEN_HEADER["key"]: resp.token}
+        client._issue_request(url, method="POST", headers=headers, schema=BaseModel, data=b"{}")
+    except Exception as exc:
+        raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
+
+
+def wait_until_gone(endpoint: str, *, timeout_s: float = 45.0, poll_s: float = 3.0) -> bool:
+    """Poll the assignment list until `endpoint` disappears (or the deadline passes)."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        if all(s.endpoint != endpoint for s in list_sessions()):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+
+
+def stop_session_info(session: SessionInfo, *, verify_timeout_s: float = 45.0) -> None:
+    """Stop a session and verify it is actually gone before returning.
+
+    `colab stop` exits 0 even when it cannot find the session locally, so its exit
+    code is never trusted here: tracked sessions are stopped by name first and the
+    result is verified against the server-side assignment list; anything still
+    present afterwards (and every untracked session) is unassigned by endpoint.
+    Raises ColabCliError if the session is still active at the end.
+    """
+    if session.is_tracked:
+        try:
+            stop_session(session.name)
+        except ColabCliError:
+            # Even a *failed* `colab stop` is not fatal: fall through and remove
+            # the assignment by endpoint instead of trusting the CLI either way.
+            pass
+        if wait_until_gone(session.endpoint, timeout_s=10.0):
+            return
+    unassign_endpoint(session.endpoint)
+    if not wait_until_gone(session.endpoint, timeout_s=verify_timeout_s):
+        raise ColabCliError(
+            f"Session '{session.name}' ({session.endpoint}) is still active after stop attempts."
+        )
 
 
 def restart_kernel(name: str) -> None:

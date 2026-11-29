@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -85,20 +87,73 @@ def build_ssh_cmd(
     ]
 
 
+def _tunnel_cmdline_matches(cmdline: str, port: int | None, session: str | None) -> bool:
+    if "colab-runtime" not in cmdline:
+        return False
+    if port is not None and f"{port}:127.0.0.1:" not in cmdline and f"{port}:localhost:" not in cmdline:
+        return False
+    if session is not None and f"-s {session} " not in cmdline and f'-s {session}"' not in cmdline:
+        return False
+    return True
+
+
 def stop_local_tunnels(port: int | None = None, session: str | None = None) -> int:
-    """Stop only ssh.exe processes forwarding `colab-runtime` (matching port/session if given)."""
+    """Stop only ssh processes forwarding `colab-runtime` (matching port/session if given).
+
+    Tunnel cleanup is best-effort housekeeping before a session stop; it must never
+    crash the caller, so a missing process tool simply means "nothing to clean up".
+    """
+    if os.name == "nt":
+        return _stop_local_tunnels_windows(port, session)
+    return _stop_local_tunnels_posix(port, session)
+
+
+def _stop_local_tunnels_posix(port: int | None, session: str | None) -> int:
+    try:
+        res = subprocess.run(
+            ["ps", "-eo", "pid=,args="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError:
+        return 0
+    killed = 0
+    for line in (res.stdout or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid == os.getpid():
+            continue
+        if not _tunnel_cmdline_matches(parts[1], port, session):
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed += 1
+        except (ProcessLookupError, PermissionError):
+            pass
+    return killed
+
+
+def _stop_local_tunnels_windows(port: int | None, session: str | None) -> int:
     ps_cmd = (
         "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" "
         "| Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
     )
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps_cmd],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError:
+        return 0
     raw = (res.stdout or "").strip()
     if res.returncode != 0 or not raw:
         return 0
@@ -122,11 +177,7 @@ def stop_local_tunnels(port: int | None = None, session: str | None = None) -> i
         pid = proc.get("ProcessId")
         cmdline_raw = proc.get("CommandLine")
         cmdline = cmdline_raw if isinstance(cmdline_raw, str) else ""
-        if "colab-runtime" not in cmdline:
-            continue
-        if port is not None and f"{port}:127.0.0.1:" not in cmdline and f"{port}:localhost:" not in cmdline:
-            continue
-        if session is not None and f"-s {session} " not in cmdline and f'-s {session}"' not in cmdline:
+        if not _tunnel_cmdline_matches(cmdline, port, session):
             continue
         if isinstance(pid, int) and pid > 0:
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
