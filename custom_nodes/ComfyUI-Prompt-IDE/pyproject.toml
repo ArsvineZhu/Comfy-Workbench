@@ -1,0 +1,9 @@
+[project]
+name = "comfyui-prompt-ide"
+version = "1.0.0"
+description = "A prompt editor and native portrait workflow for ComfyUI"
+requires-python = ">=3.12"
+dependencies = ["jsonschema==4.26.0"]
+
+[tool.comfy]
+DisplayName = "ComfyUI Prompt IDE"

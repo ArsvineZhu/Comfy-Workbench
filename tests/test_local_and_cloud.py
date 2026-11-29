@@ -1,0 +1,205 @@
+"""Unit tests for GPU checks, junction linking, sync protections, Colab runner, verifier, and CLI."""
+
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from comfy_kit import cli, gpu, local_env, manifest, verifier
+from comfy_kit.cloud import colab_runner, ssh_tunnel, syncer
+from comfy_kit.types import SyncConfig
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class TestGpuAndLocalEnv(unittest.TestCase):
+    def test_blackwell_driver_check(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        ok_smi = "NVIDIA GeForce RTX 5070 Ti, 16303, 572.60\n"
+        bad_smi = "NVIDIA GeForce RTX 5070 Ti, 16303, 560.94\n"
+
+        parsed_ok = gpu.parse_nvidia_smi_output(ok_smi)
+        self.assertIsNotNone(parsed_ok)
+        assert parsed_ok is not None
+        self.assertTrue(gpu.is_blackwell_50_series(parsed_ok.name))
+
+        with mock.patch("comfy_kit.gpu.detect_nvidia_gpu", return_value=parsed_ok):
+            info, warnings, errors = gpu.check_gpu_and_driver(cfg, "cu130")
+            self.assertIsNotNone(info)
+            self.assertEqual(warnings, [])
+            self.assertEqual(errors, [])
+
+        parsed_bad = gpu.parse_nvidia_smi_output(bad_smi)
+        self.assertIsNotNone(parsed_bad)
+        with mock.patch("comfy_kit.gpu.detect_nvidia_gpu", return_value=parsed_bad):
+            _, _, errors_bad = gpu.check_gpu_and_driver(cfg, "cu130")
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("572.0", errors_bad[0])
+
+    def test_create_dir_link_and_sync_protection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "src_node"
+            src.mkdir()
+            marker = src / "keep_me.py"
+            marker.write_text("VALUE = 42\n", encoding="utf-8")
+
+            dst = root / "comfy/custom_nodes/FineKnobs"
+            mode1 = local_env.create_dir_link(src, dst)
+            self.assertIn(mode1, {"junction", "symlink", "copy"})
+            self.assertTrue((dst / "keep_me.py").is_file())
+
+            # Re-linking an existing link must never delete files inside the original target directory.
+            src2 = root / "src_node_v2"
+            src2.mkdir()
+            (src2 / "new_file.py").write_text("VALUE = 99\n", encoding="utf-8")
+            local_env.create_dir_link(src2, dst)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "VALUE = 42\n")
+            self.assertTrue((dst / "new_file.py").is_file())
+
+            # sync_from_local respects sync_ide_from_local=False
+            repo_dir = root / "repo"
+            local_comfy = root / "local_comfy"
+            (repo_dir / "workflows").mkdir(parents=True)
+            (repo_dir / "custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
+            sentinel = repo_dir / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py"
+            sentinel.write_text("# clean snapshot\n", encoding="utf-8")
+
+            (local_comfy / "user/default/workflows").mkdir(parents=True)
+            (local_comfy / "user/default/workflows/dummy.json").write_text("{}", encoding="utf-8")
+            (local_comfy / "custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
+            (local_comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# broken\n", encoding="utf-8")
+
+            base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+            test_local = dataclasses.replace(base_cfg.local, comfy_root=local_comfy, sync_ide_from_local=False)
+            test_sync = SyncConfig(prompt_ide_files=["__init__.py"], prompt_ide_dirs=[], workflows=["dummy.json"])
+            test_cfg = dataclasses.replace(base_cfg, repo_root=repo_dir, local=test_local, sync=test_sync)
+
+            res = local_env.sync_from_local(test_cfg)
+            self.assertEqual(res["workflows"], ["dummy.json"])
+            self.assertEqual(res["prompt_ide_files"], 0)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "# clean snapshot\n")
+            self.assertTrue((repo_dir / "workflows/dummy.json").is_file())
+
+
+class TestCloudAndCli(unittest.TestCase):
+    def test_parse_sessions_and_usage(self) -> None:
+        sample = (
+            "[comfy-l4] gpu-l4-s-ass1a1-p7blq7zji9m9 | Hardware: L4 | Shape: Standard | Variant: GPU\n"
+            "[fetch] m-s-usc1c11-3lbeppy4616n9 | Hardware: CPU | Shape: Standard | Variant: DEFAULT\n"
+        )
+        sessions = colab_runner.parse_sessions(sample)
+        self.assertEqual(len(sessions), 2)
+        self.assertEqual(sessions[0].name, "comfy-l4")
+        self.assertEqual(sessions[0].hardware, "L4")
+        self.assertEqual(sessions[1].variant, "DEFAULT")
+
+        usage = colab_runner.parse_usage(
+            "Current balance: 995.69 compute units\nUsage rate: 2.33/hr\nActive assignments: 1\n"
+        )
+        self.assertAlmostEqual(usage.balance, 995.69)
+        self.assertAlmostEqual(usage.rate_hourly, 2.33)
+        self.assertEqual(usage.active_assignments, 1)
+
+    def test_mount_drive_and_exec_retries(self) -> None:
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.subprocess.run",
+                return_value=subprocess.CompletedProcess(["colab.exe"], 0),
+            ) as mock_run,
+            mock.patch("comfy_kit.cloud.colab_runner.check_drive_mounted", side_effect=[False, True]) as mock_check,
+            mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+        ):
+            colab_runner.mount_drive("comfy-l4", "/content/drive/MyDrive/ComfyUI_Cloud")
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_check.call_count, 2)
+
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner._stream_process",
+                side_effect=[(1, "RuntimeError: Connection was lost.\n"), (0, "COMFYUI_READY\n")],
+            ) as mock_stream,
+            mock.patch("comfy_kit.cloud.colab_runner.get_session_status", return_value="Status: IDLE"),
+            mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
+        ):
+            rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=1, stream=True)
+            self.assertEqual(rc, 0)
+            self.assertIn("COMFYUI_READY", out)
+            self.assertEqual(mock_stream.call_count, 2)
+
+    def test_collect_prompt_ide_and_ssh_cmd(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        files = syncer.collect_prompt_ide_files(REPO_ROOT, cfg)
+        self.assertGreater(len(files), 10)
+        rels = [rel for _, rel in files]
+        self.assertIn("__init__.py", rels)
+        self.assertIn("web/prompt-ide.js", rels)
+        forbidden = {"__pycache__", "node_modules", "frontend", "fixtures", "tests", "dist", "venv", "user", ".cache"}
+        for _, rel in files:
+            self.assertEqual(set(pathlib.Path(rel).parts) & forbidden, set(), f"Forbidden path leaked: {rel}")
+            self.assertFalse(rel.endswith((".pyc", ".pyo")), f"Bytecode leaked: {rel}")
+
+        cmd = ssh_tunnel.build_ssh_cmd(
+            r"C:\Users\Arsvine\.local\bin\colab.exe",
+            "comfy-l4",
+            pathlib.Path(r"C:\Users\Arsvine\.ssh\colab_ed25519"),
+            8188,
+            8188,
+        )
+        joined = " ".join(cmd)
+        self.assertIn("IdentitiesOnly=yes", joined)
+        self.assertIn("BatchMode=yes", joined)
+        self.assertIn("ExitOnForwardFailure=yes", joined)
+        self.assertIn("8188:127.0.0.1:8188", joined)
+        self.assertIn("root@colab-runtime", joined)
+
+    def test_verifier_and_cli_parsers(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        stats: dict[str, object] = {
+            "system": {"comfyui_version": "0.46.0", "python_version": "3.13", "pytorch_version": "2.14.1"},
+            "devices": [{"name": "cuda:0 NVIDIA RTX 5070 Ti", "vram_total": 16 * 1024**3}],
+        }
+        object_info: dict[str, object] = {n: {"input": {"required": {}}} for n in cfg.verify.required_nodes}
+        grouped_models: dict[str, dict[str, object]] = {}
+        for key, vals in cfg.verify.required_models.items():
+            node_name, field_name = key.split(".", 1)
+            grouped_models.setdefault(node_name, {})[field_name] = [list(vals), {}]
+        for node_name, req_map in grouped_models.items():
+            object_info[node_name] = {"input": {"required": req_map}}
+        res = verifier.check_object_info(cfg, stats, object_info, cfg.verify.workflows)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.lora_count, 2)
+
+        kit_parser = cli.build_kit_parser()
+        for argv in (
+            ["setup", "--cuda", "cu130", "--hf-mirror", "--group", "core"],
+            ["update", "--skip-models"],
+            ["start", "--port", "8188", "--open"],
+            ["verify", "--json"],
+            ["doctor", "--json"],
+            ["models", "verify", "--sha256", "--json"],
+            ["models", "sync", "--hf-mirror", "--skip-release"],
+            ["models", "import", "."],
+            ["release", "publish", "--dry-run"],
+            ["release", "status", "--json"],
+            ["sync-from-local"],
+            ["cloud", "status", "--json"],
+        ):
+            ns = kit_parser.parse_args(argv)
+            self.assertEqual(ns.command, argv[0])
+
+        cloud_parser = cli.build_cloud_parser()
+        for argv in (["up", "--gpu", "L4"], ["status", "--json"], ["down", "--all"], ["doctor"]):
+            ns = cloud_parser.parse_args(argv)
+            self.assertEqual(ns.cloud_command, argv[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

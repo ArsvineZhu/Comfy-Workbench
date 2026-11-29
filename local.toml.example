@@ -1,0 +1,24 @@
+# Copy to `local.toml` (gitignored) to override local paths, mirrors, or tokens.
+
+[local]
+# "managed" = self-contained install inside ./runtime (recommended for fresh PCs)
+# "existing" = reuse an existing portable ComfyUI install without re-downloading models
+mode = "managed"
+# comfy_root = "C:/Path/To/ComfyUI"
+# models_root = "C:/Path/To/ComfyUI/models"
+# python_exe = "C:/Path/To/python.exe"
+cuda = "cu130"
+sync_ide_from_local = true
+
+[models]
+# Uncomment to use a HuggingFace mirror (e.g. https://hf-mirror.com)
+# hf_endpoint = "https://hf-mirror.com"
+
+[github]
+# Optional read-only PAT if `gh` CLI is not logged in (needs `Contents: Read` on ArsvineZhu/comfy-kit)
+# token = ""
+
+[colab]
+# Optional overrides for Google Colab cloud workflows (not needed for local-only users)
+# staging_root = "C:/Path/To/ComfyUI_Cloud_Upload"
+# ssh_key_path = "~/.ssh/colab_ed25519"

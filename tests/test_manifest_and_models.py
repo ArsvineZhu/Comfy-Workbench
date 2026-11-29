@@ -1,0 +1,241 @@
+"""Unit tests for manifest integrity, local overrides, resumable model sync, and offline import."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import pathlib
+import tempfile
+import threading
+import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TYPE_CHECKING, cast
+
+from comfy_kit import manifest, model_manager
+from comfy_kit.types import KitConfig, ModelSpec
+
+if TYPE_CHECKING:
+    from socketserver import BaseServer
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _make_range_server(payload: bytes) -> tuple[ThreadingHTTPServer, threading.Thread, str]:
+    class RangeHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                start_str = rng.removeprefix("bytes=").split("-", 1)[0]
+                start = int(start_str)
+                body = payload[start:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:
+            _ = (format, args)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv, thread, f"http://127.0.0.1:{port}/model.safetensors"
+
+
+def _stop_server(srv: BaseServer, thread: threading.Thread) -> None:
+    srv.shutdown()
+    srv.server_close()
+    thread.join(timeout=2.0)
+
+
+class TestManifestConfig(unittest.TestCase):
+    def test_manifest_models_nodes_and_remote_scripts(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        self.assertEqual(cfg.local.mode, "managed")
+        self.assertEqual(cfg.repo.github, "ArsvineZhu/comfy-kit")
+        self.assertEqual(len(cfg.custom_nodes), 5)
+        self.assertEqual(len(cfg.verify.required_nodes), 12)
+        self.assertEqual(len(cfg.models), 26)
+
+        usdu = next(n for n in cfg.custom_nodes if n.name == "ComfyUI_UltimateSDUpscale")
+        self.assertTrue(usdu.recursive)
+        self.assertEqual(usdu.commit, "a5547db")
+
+        seen_ids: set[str] = set()
+        seen_rel: set[str] = set()
+        for spec in cfg.models:
+            self.assertNotIn(spec.id, seen_ids)
+            self.assertNotIn(spec.rel_posix, seen_rel)
+            seen_ids.add(spec.id)
+            seen_rel.add(spec.rel_posix)
+            self.assertGreater(spec.bytes, 0)
+            self.assertEqual(len(spec.sha256), 64)
+            int(spec.sha256, 16)
+            if spec.source == "github_release":
+                self.assertTrue(spec.release_asset)
+                self.assertTrue(spec.release_asset.isascii())
+                self.assertNotIn("'", spec.release_asset)
+                self.assertNotIn(" ", spec.release_asset)
+
+        ext_manifest = pathlib.Path(r"G:\Cunnylite_PRO\models.manifest.json")
+        if ext_manifest.is_file():
+            raw_obj: object = json.loads(ext_manifest.read_text(encoding="utf-8"))
+            self.assertIsInstance(raw_obj, dict)
+            raw_dict = cast(dict[str, object], raw_obj)
+            models_raw = cast(list[dict[str, object]], raw_dict["models"])
+            by_save_as = {spec.save_as: spec for spec in cfg.models}
+            for item in models_raw:
+                save_as = str(item["save_as"])
+                self.assertIn(save_as, by_save_as)
+                self.assertEqual(by_save_as[save_as].sha256, str(item["sha256"]).lower())
+                self.assertEqual(by_save_as[save_as].bytes, int(cast(int, item["bytes"])))
+
+        payload = manifest.build_remote_payload(cfg, include_fineknobs=True)
+        fk_path = REPO_ROOT / "custom_nodes/FineKnobs/__init__.py"
+        if fk_path.is_file():
+            self.assertEqual(payload["fineknobs_fallback"], fk_path.read_text(encoding="utf-8"))
+
+        for name in ("setup.py", "fetch_hf_models.py", "link_and_start.py"):
+            rendered = manifest.render_remote_script(name, payload)
+            magics = [i + 1 for i, ln in enumerate(rendered.splitlines()) if ln.lstrip().startswith(("%", "!"))]
+            self.assertEqual(magics, [], f"{name} has IPython magics on lines {magics}")
+            ast.parse(rendered)
+
+    def test_local_toml_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            manifest_copy = root / "manifest.toml"
+            manifest_copy.write_text((REPO_ROOT / "manifest.toml").read_text(encoding="utf-8"), encoding="utf-8")
+            comfy_dir = root / "CustomComfy"
+            comfy_dir.mkdir()
+            py_exe = root / "py.exe"
+            py_exe.write_text("", encoding="utf-8")
+            local_toml = root / "local.toml"
+            local_toml.write_text(
+                "\n".join(
+                    [
+                        "[local]",
+                        'mode = "existing"',
+                        f'comfy_root = "{comfy_dir.as_posix()}"',
+                        f'python_exe = "{py_exe.as_posix()}"',
+                        "sync_ide_from_local = false",
+                        "[models]",
+                        'hf_endpoint = "https://hf-mirror.com"',
+                        "[colab]",
+                        'gpu = "A100"',
+                        'session = "custom-a100"',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cfg = manifest.load_kit_config(manifest_copy, local_toml)
+            self.assertEqual(cfg.local.mode, "existing")
+            self.assertEqual(cfg.local.comfy_root, comfy_dir.resolve())
+            self.assertEqual(cfg.local.models_root, (comfy_dir / "models").resolve())
+            self.assertFalse(cfg.local.sync_ide_from_local)
+            self.assertEqual(cfg.local.hf_endpoint, "https://hf-mirror.com")
+            self.assertEqual(cfg.colab.gpu, "A100")
+            self.assertEqual(cfg.colab.session, "custom-a100")
+
+
+class TestModelManager(unittest.TestCase):
+    def test_hf_mirror_rewrite_and_cross_host_redirect_strips_auth(self) -> None:
+        spec = ModelSpec(
+            id="wai",
+            dest="models/checkpoints",
+            save_as="model.safetensors",
+            source="hf",
+            group="core",
+            bytes=10,
+            sha256="0" * 64,
+            url="https://huggingface.co/Org/Repo/resolve/main/model.safetensors",
+        )
+        rewritten = model_manager.resolve_model_url(spec, hf_endpoint="https://hf-mirror.com/")
+        self.assertEqual(rewritten, "https://hf-mirror.com/Org/Repo/resolve/main/model.safetensors")
+
+        handler = model_manager.NoAuthCrossHostRedirectHandler()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/a/b/releases/assets/1",
+            headers={"Authorization": "Bearer secret-tok", "Accept": "application/octet-stream"},
+        )
+        import io
+        from http.client import HTTPMessage
+
+        redirected = handler.redirect_request(
+            req,
+            io.BytesIO(b""),
+            302,
+            "Found",
+            HTTPMessage(),
+            "https://objects.githubusercontent.com/some-blob",
+        )
+        self.assertIsNotNone(redirected)
+        assert redirected is not None
+        all_keys = {k.lower() for k in (*redirected.headers, *redirected.unredirected_hdrs)}
+        self.assertNotIn("authorization", all_keys)
+
+    def test_resumable_download_and_offline_import(self) -> None:
+        sample = b"comfy-kit-resumable-test-payload-" * 2048
+        digest = hashlib.sha256(sample).hexdigest()
+        srv, thread, url = _make_range_server(sample)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                dest = root / "models/checkpoints/test_model.safetensors"
+                part = dest.with_name(dest.name + ".part")
+                part.parent.mkdir(parents=True, exist_ok=True)
+                split = len(sample) // 2
+                part.write_bytes(sample[:split])
+
+                model_manager.download_file_resumable(url, dest, len(sample), digest, label="test")
+                self.assertTrue(dest.is_file())
+                self.assertFalse(part.exists())
+                self.assertEqual(dest.read_bytes(), sample)
+                self.assertEqual(model_manager.sha256_file(dest), digest)
+
+                # Test offline import matching both renamed alias and asset name while skipping wrong SHA.
+                base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+                tiny_spec = ModelSpec(
+                    id="kaltsit_esperanta",
+                    dest="models/loras",
+                    save_as="kal'tsit_esperanta.safetensors",
+                    source="github_release",
+                    group="extra_loras",
+                    bytes=len(sample),
+                    sha256=digest,
+                    release_asset="lora_kaltsit_esperanta.safetensors",
+                )
+                import dataclasses
+
+                custom_local = dataclasses.replace(base_cfg.local, models_root=root / "target_models")
+                cfg: KitConfig = dataclasses.replace(base_cfg, models=[tiny_spec], local=custom_local)
+
+                drop_dir = root / "offline_pack"
+                drop_dir.mkdir()
+                (drop_dir / "arbitrary_alias.safetensors").write_bytes(sample)
+                (drop_dir / "corrupted_same_size.safetensors").write_bytes(b"X" * len(sample))
+
+                imp = model_manager.import_models_from_dir(cfg, drop_dir)
+                self.assertEqual(imp["imported"], ["models/loras/kal'tsit_esperanta.safetensors"])
+                self.assertEqual(len(imp["unmatched_same_size"]), 1)
+                expected_dst = root / "target_models/loras/kal'tsit_esperanta.safetensors"
+                self.assertTrue(expected_dst.is_file())
+                self.assertEqual(expected_dst.read_bytes(), sample)
+                verified = model_manager.verify_models(cfg, full_sha256=True)
+                self.assertEqual(len(verified), 1)
+                self.assertEqual(verified[0].state, "OK")
+        finally:
+            _stop_server(srv, thread)
+
+
+if __name__ == "__main__":
+    unittest.main()

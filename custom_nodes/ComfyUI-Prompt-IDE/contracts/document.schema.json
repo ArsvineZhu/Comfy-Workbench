@@ -1,0 +1,1066 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:prompt-ide:document",
+  "$ref": "#/$defs/PromptDocument",
+  "$defs": {
+    "TextRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "Facet": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "subjectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "ExternalReference": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "image",
+            "model",
+            "workflow"
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "fileName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "provider",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "ItemOrigin": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "manual"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "import"
+            },
+            "source": {
+              "type": "string"
+            },
+            "workflowId": {
+              "type": "string"
+            },
+            "nodeId": {
+              "type": "string"
+            },
+            "field": {
+              "type": "string"
+            },
+            "originalRange": {
+              "$ref": "#/$defs/TextRange"
+            }
+          },
+          "required": [
+            "kind",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "search"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "externalId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "model-trigger"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "modelId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ItemInterpretation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "opaque"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tag"
+            },
+            "canonical": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PromptItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raw": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "interpretation": {
+          "$ref": "#/$defs/ItemInterpretation"
+        },
+        "origin": {
+          "$ref": "#/$defs/ItemOrigin"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Facet"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "before",
+        "raw",
+        "enabled",
+        "locked",
+        "interpretation",
+        "origin",
+        "categories"
+      ],
+      "additionalProperties": false
+    },
+    "OpaqueRun": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "opaque"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/ItemOrigin"
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "before",
+        "enabled",
+        "locked",
+        "origin",
+        "raw"
+      ],
+      "additionalProperties": false
+    },
+    "TokenRun": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "tokens"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/ItemOrigin"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        },
+        "separator": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptItem"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "before",
+        "enabled",
+        "locked",
+        "origin",
+        "prefix",
+        "suffix",
+        "separator",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "PromptRun": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OpaqueRun"
+        },
+        {
+          "$ref": "#/$defs/TokenRun"
+        }
+      ]
+    },
+    "PromptLane": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "separator": {
+          "type": "string"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptRun"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "separator",
+        "runs"
+      ],
+      "additionalProperties": false
+    },
+    "PromptGroup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Facet"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "before": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "negative": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        },
+        "lanes": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "$ref": "#/$defs/PromptLane"
+            },
+            "negative": {
+              "$ref": "#/$defs/PromptLane"
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "scope",
+        "categories",
+        "enabled",
+        "locked",
+        "before",
+        "lanes"
+      ],
+      "additionalProperties": false
+    },
+    "PromptContent": {
+      "type": "object",
+      "properties": {
+        "groupSeparator": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "type": "string"
+            },
+            "negative": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptGroup"
+          }
+        }
+      },
+      "required": [
+        "groupSeparator",
+        "groups"
+      ],
+      "additionalProperties": false
+    },
+    "PromptAsset": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "prompt-ide.asset"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "content": {
+          "$ref": "#/$defs/PromptContent"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalReference"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "description",
+        "tags",
+        "content",
+        "references"
+      ],
+      "additionalProperties": false
+    },
+    "AssetSnapshot": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset": {
+          "$ref": "#/$defs/PromptAsset"
+        }
+      },
+      "required": [
+        "revision",
+        "asset"
+      ],
+      "additionalProperties": false
+    },
+    "LocalBlock": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "local"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "before": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "negative": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        },
+        "content": {
+          "$ref": "#/$defs/PromptContent"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label",
+        "slot",
+        "enabled",
+        "locked",
+        "before",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "AssetBlock": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "asset"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "before": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "negative": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        },
+        "pinned": {
+          "$ref": "#/$defs/AssetSnapshot"
+        },
+        "working": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PromptContent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label",
+        "slot",
+        "enabled",
+        "locked",
+        "before",
+        "pinned",
+        "working"
+      ],
+      "additionalProperties": false
+    },
+    "PromptBlock": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LocalBlock"
+        },
+        {
+          "$ref": "#/$defs/AssetBlock"
+        }
+      ]
+    },
+    "PromptDocument": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "prompt-ide.document"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "blockSeparator": {
+          "type": "object",
+          "properties": {
+            "positive": {
+              "type": "string"
+            },
+            "negative": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "positive",
+            "negative"
+          ],
+          "additionalProperties": false
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptBlock"
+          }
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalReference"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "blockSeparator",
+        "blocks",
+        "references"
+      ],
+      "additionalProperties": false
+    },
+    "NodeLocator": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "block"
+            },
+            "instanceId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "group"
+            },
+            "instanceId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "groupId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "groupId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "lane"
+            },
+            "instanceId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "groupId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "polarity": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "groupId",
+            "polarity"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "run"
+            },
+            "instanceId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "groupId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "polarity": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            },
+            "runId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "groupId",
+            "polarity",
+            "runId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "item"
+            },
+            "instanceId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "groupId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "polarity": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            },
+            "runId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "itemId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "groupId",
+            "polarity",
+            "runId",
+            "itemId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SourceMapSegment": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "owner": {
+          "$ref": "#/$defs/NodeLocator"
+        },
+        "part": {
+          "enum": [
+            "raw",
+            "before",
+            "prefix",
+            "suffix",
+            "default-separator"
+          ]
+        },
+        "rawRange": {
+          "$ref": "#/$defs/TextRange"
+        },
+        "origin": {
+          "$ref": "#/$defs/ItemOrigin"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "owner",
+        "part"
+      ],
+      "additionalProperties": false
+    },
+    "PromptSourceMap": {
+      "type": "object",
+      "properties": {
+        "positive": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceMapSegment"
+          }
+        },
+        "negative": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceMapSegment"
+          }
+        }
+      },
+      "required": [
+        "positive",
+        "negative"
+      ],
+      "additionalProperties": false
+    },
+    "FrozenPromptDocument": {
+      "type": "object",
+      "properties": {
+        "freezeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "document": {
+          "$ref": "#/$defs/PromptDocument"
+        },
+        "positive": {
+          "type": "string"
+        },
+        "negative": {
+          "type": "string"
+        },
+        "sourceMap": {
+          "$ref": "#/$defs/PromptSourceMap"
+        }
+      },
+      "required": [
+        "freezeId",
+        "createdAt",
+        "document",
+        "positive",
+        "negative",
+        "sourceMap"
+      ],
+      "additionalProperties": false
+    },
+    "StoredAsset": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset": {
+          "$ref": "#/$defs/PromptAsset"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "revision",
+        "asset",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "StoredWork": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "freeze": {
+          "$ref": "#/$defs/FrozenPromptDocument"
+        }
+      },
+      "required": [
+        "revision",
+        "updatedAt",
+        "freeze"
+      ],
+      "additionalProperties": false
+    },
+    "ImportBundle": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "prompt-ide.bundle"
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssetSnapshot"
+          }
+        },
+        "works": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrozenPromptDocument"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "assets",
+        "works"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

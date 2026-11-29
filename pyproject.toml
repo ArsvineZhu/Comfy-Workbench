@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfy-kit"
+version = "0.2.0"
+description = "Portable ComfyUI workbench for local NVIDIA GPUs (RTX 50-series/cu130) and Google Colab"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Arsvine Zhu", email = "arsvinezhu@gmail.com" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.29",
+    "ruff>=0.11",
+    "pytest>=8.3",
+]
+
+[project.scripts]
+comfy-kit = "comfy_kit.cli:main"
+comfy-cloud = "comfy_kit.cli:main_cloud"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"comfy_kit" = ["py.typed"]
+"comfy_kit.cloud.remote" = ["*.py"]
+
+[tool.basedpyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+exclude = ["custom_nodes", "runtime", "notebooks"]
+extraPaths = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "tests"]
+extend-exclude = ["custom_nodes", "runtime", "notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID"]
+ignore = ["S603", "S607", "S310"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S101", "S105", "S106", "S108", "PLW1510"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

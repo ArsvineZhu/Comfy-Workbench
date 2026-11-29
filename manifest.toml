@@ -1,0 +1,390 @@
+# repo-kit: allow length reason="Unified 26-model SHA256 registry and pinned runtime manifest"
+# Unified Single Source of Truth for comfy-kit (local Windows PC + Google Colab)
+
+[repo]
+github = "ArsvineZhu/comfy-kit"
+release_tag = "models-v1"
+
+[runtime]
+python_version = "3.13"
+cuda_default = "cu130"
+cuda_fallback = "cu128"
+pytorch_index_cu130 = "https://download.pytorch.org/whl/cu130"
+pytorch_index_cu128 = "https://download.pytorch.org/whl/cu128"
+min_nvidia_driver_cu130 = "572.0"
+torch_packages = ["torch", "torchvision", "torchaudio"]
+
+[comfyui]
+repo = "https://github.com/Comfy-Org/ComfyUI.git"
+commit = "a277b5bf213e8a44fa34817b7770b54f86ef4cea"
+version = "0.46.0"
+
+[[custom_nodes]]
+name = "ComfyUI-AnimePose"
+repo = "https://github.com/dalai2/ComfyUI-AnimePose.git"
+commit = "315e758"
+recursive = false
+
+[[custom_nodes]]
+name = "ComfyUI-Impact-Pack"
+repo = "https://github.com/ltdrdata/ComfyUI-Impact-Pack.git"
+commit = "49b02c47"
+recursive = false
+
+[[custom_nodes]]
+name = "ComfyUI-Impact-Subpack"
+repo = "https://github.com/ltdrdata/ComfyUI-Impact-Subpack.git"
+commit = "b4bf952"
+recursive = false
+
+[[custom_nodes]]
+name = "ComfyUI_IPAdapter_plus"
+repo = "https://github.com/cubiq/ComfyUI_IPAdapter_plus.git"
+commit = "a0f451a"
+recursive = false
+
+[[custom_nodes]]
+name = "ComfyUI_UltimateSDUpscale"
+repo = "https://github.com/ssitu/ComfyUI_UltimateSDUpscale.git"
+commit = "a5547db"
+recursive = true
+
+[local_custom_nodes]
+bundled = ["FineKnobs", "ComfyUI-Prompt-IDE"]
+
+[dependencies]
+node_pip_deps = [
+    "kornia",
+    "ultralytics>=8.3.162",
+    "segment-anything",
+    "piexif",
+    "dill",
+    "scikit-image",
+    "opencv-python-headless",
+    "matplotlib",
+    "scipy",
+    "numpy",
+    "transformers",
+    "safetensors",
+    "jsonschema==4.26.0",
+]
+
+[sync]
+prompt_ide_files = ["__init__.py", "pyproject.toml", "requirements.txt"]
+prompt_ide_dirs = ["contracts", "data", "prompt_ide", "services", "sources", "web", "workflows"]
+workflows = [
+    "Cunnylite_PRO_v4.json",
+    "Cunnylite_PRO_v4.app.json",
+    "CunnyLite-Pro.json",
+    "CunnyLite-Pro-用途分组.json",
+]
+
+[verify]
+required_nodes = [
+    "FineFloat",
+    "FineShiftImage",
+    "AnimePoseEstimator",
+    "IPAdapterModelLoader",
+    "IPAdapterAdvanced",
+    "UltimateSDUpscale",
+    "FaceDetailer",
+    "UltralyticsDetectorProvider",
+    "ComfyMathExpression",
+    "PromptIDE",
+    "PromptIDEWorkflowModes",
+    "PromptIDEImagePlacement",
+]
+workflows = ["Cunnylite_PRO_v4.json", "Cunnylite_PRO_v4.app.json", "CunnyLite-Pro.json"]
+
+[verify.required_models]
+"CheckpointLoaderSimple.ckpt_name" = ["waiIllustriousSDXL_v170.safetensors"]
+"LoraLoader.lora_name" = ["si_illustrious_v1.safetensors", "CunnystyleV9.2.safetensors"]
+"ControlNetLoader.control_net_name" = ["openpose_noob.safetensors"]
+"IPAdapterModelLoader.ipadapter_file" = ["NoobIPA-Mark1.safetensors"]
+"CLIPVisionLoader.clip_name" = ["CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"]
+"UpscaleModelLoader.model_name" = ["4x-AnimeSharp.safetensors"]
+"UltralyticsDetectorProvider.model_name" = ["bbox/anime_face_v1.4_s.pt"]
+
+[colab_defaults]
+gpu = "L4"
+session = "comfy-l4"
+local_port = 8188
+remote_port = 8188
+drive_root = "/content/drive/MyDrive/ComfyUI_Cloud"
+remote_comfy_root = "/content/ComfyUI"
+remote_nvme_models = "/content/models_nvme"
+ssh_key_path = "~/.ssh/colab_ed25519"
+stage_models_to_nvme = true
+ephemeral_output = false
+persist_prompt_ide = true
+pin_commits = true
+
+# ==============================================================================
+# All 26 verified models (~15.73 GiB total)
+# Tier 1  : Public HuggingFace / GitHub direct links (auto-download, resumable)
+# Tier 2  : Private GitHub Release (`models-v1`) or offline `models import`
+# ==============================================================================
+
+[[models]]
+id = "wai"
+dest = "models/checkpoints"
+save_as = "waiIllustriousSDXL_v170.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/LyliaEngine/waiIllustriousSDXL_v170/resolve/main/waiIllustriousSDXL_v170.safetensors"
+bytes = 6938040682
+sha256 = "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04"
+
+[[models]]
+id = "openpose"
+dest = "models/controlnet"
+save_as = "openpose_noob.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/Laxhar/noob_openpose/resolve/main/openpose_pre.safetensors"
+bytes = 2502140008
+sha256 = "918cfc4d7def165ea7a06bee10841fe525332515f8a0486c5cb2a171ec40b873"
+
+[[models]]
+id = "noobipa"
+dest = "models/ipadapter"
+save_as = "NoobIPA-Mark1.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/subby2006/noob-ipa/resolve/main/noobIPAMARK1_mark1.safetensors"
+bytes = 1405172056
+sha256 = "5cdb6a00be1b12579745b5bed0c7b83f0869073d8a864fa8cd50a9356601919a"
+
+[[models]]
+id = "bigg"
+dest = "models/clip_vision"
+save_as = "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/image_encoder/model.safetensors"
+bytes = 3689912664
+sha256 = "657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d"
+
+[[models]]
+id = "animesharp"
+dest = "models/upscale_models"
+save_as = "4x-AnimeSharp.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.safetensors"
+bytes = 33467822
+sha256 = "7fc60054d291579acac4fb537efd91c80611cbd281ef8b90f434048cc1313b39"
+
+[[models]]
+id = "animeface"
+dest = "models/ultralytics/bbox"
+save_as = "anime_face_v1.4_s.pt"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/deepghs/anime_face_detection/resolve/main/face_detect_v1.4_s/model.pt"
+bytes = 22498488
+sha256 = "13e0d8356e62fecb5a5796f5b1db3aaee3beb2c17dd41a6aadcb6ffe2f63b6b8"
+
+[[models]]
+id = "animepose_head"
+dest = "models/anime_pose"
+save_as = "anime_pose_head.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/mrpm/ComfyUI-AnimePose-weights/resolve/main/anime_pose_head.safetensors"
+bytes = 37519052
+sha256 = "615bd06091dbc029c45acc34c74e43b34ba5e0552cdcf84addf93ff36cc2a771"
+
+[[models]]
+id = "animepose_seg"
+dest = "models/anime_pose"
+save_as = "character_bg_seg.safetensors"
+source = "hf"
+group = "core"
+url = "https://huggingface.co/mrpm/ComfyUI-AnimePose-weights/resolve/main/character_bg_seg.safetensors"
+bytes = 233293960
+sha256 = "f7ccb9a7b4c8c91618aae8f84e8981ddec91bf1ee3b0cdae475db9cf5ff35ec4"
+
+[[models]]
+id = "face_yolov8m"
+dest = "models/ultralytics/bbox"
+save_as = "face_yolov8m.pt"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/Bingsu/adetailer/resolve/main/face_yolov8m.pt"
+bytes = 52026019
+sha256 = "717923c19b3f4bbf5250b728f1fa6b2cb72a33aed1d236ea9caf0e21ad943e5f"
+
+[[models]]
+id = "realesrgan_x2"
+dest = "models/upscale_models"
+save_as = "RealESRGAN_x2plus.pth"
+source = "url"
+group = "extra"
+url = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"
+bytes = 67061725
+sha256 = "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb"
+
+# --- Private / Login-gated LoRAs (10 files, via GitHub Release or `models import`) ---
+
+[[models]]
+id = "cunnystyle"
+dest = "models/loras"
+save_as = "CunnystyleV9.2.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "lora_CunnystyleV9.2.safetensors"
+bytes = 170732516
+sha256 = "2ea64e0435cc540f5f7a5bf22d2637ef3d50b61ec4661928412c2ffe6863de82"
+
+[[models]]
+id = "si_illustrious"
+dest = "models/loras"
+save_as = "si_illustrious_v1.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "lora_si_illustrious_v1.safetensors"
+bytes = 228471812
+sha256 = "62d75aa704950bb0c57747fe82ff9c2d4955edcc7941af28aa0ee047f27da87f"
+
+[[models]]
+id = "lindverne_epoch10"
+dest = "models/loras"
+save_as = "Lindverne_Sunbringer_illustrious_3425623_epoch_10.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "lora_Lindverne_Sunbringer_illustrious_3425623_epoch_10.safetensors"
+bytes = 228466660
+sha256 = "5ad94d401db6b3c308c0d28d1a50f4a69855327ef1f785fa2922230e6b420724"
+
+[[models]]
+id = "cyrene"
+dest = "models/loras"
+save_as = "cyrene_illustrious_v1.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_cyrene_illustrious_v1.safetensors"
+bytes = 170560068
+sha256 = "ef7dfdd9969975762c1f9c2d753266bdb3f43c4d69e41fa3ca9346d69c07c364"
+
+[[models]]
+id = "kaltsit_esperanta"
+dest = "models/loras"
+save_as = "kal'tsit_esperanta.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_kaltsit_esperanta.safetensors"
+bytes = 256056360
+sha256 = "dc341d1599b6488fdb85aa14641735e8be39f4c242fb4abe6e41aae953809c97"
+
+[[models]]
+id = "kaltsit_v25"
+dest = "models/loras"
+save_as = "kaltsit_v2.5.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_kaltsit_v2.5.safetensors"
+bytes = 228463532
+sha256 = "e340602d2be4407ec93c4617d2c3db5a1a82085516c366893f7ad045459bc38c"
+
+[[models]]
+id = "lindverne_v2"
+dest = "models/loras"
+save_as = "lindverne_illustrious_v2.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_lindverne_illustrious_v2.safetensors"
+bytes = 228476884
+sha256 = "213fbf4ad2253ebf1cdd21f5eb7e36f5fc8170b64036849d1b7ea2a1686a91b6"
+
+[[models]]
+id = "mint_arknights"
+dest = "models/loras"
+save_as = "mint_arknights_for_IL-000010.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_mint_arknights_for_IL-000010.safetensors"
+bytes = 114438860
+sha256 = "740fa71d2eacd3a8c371a0bf61636bc7a6f64acafe8efc4888bfc7a918542ff0"
+
+[[models]]
+id = "timeless_waiv16"
+dest = "models/loras"
+save_as = "timeless_nascence_aug_waiv16.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_timeless_nascence_aug_waiv16.safetensors"
+bytes = 85429324
+sha256 = "4a15a89c20d94c93fff53bd05c9fb05c2a27d344b32e1c550984cc5974824796"
+
+[[models]]
+id = "timeless_illu11"
+dest = "models/loras"
+save_as = "timeless-nascence_Illu_v1.1.safetensors"
+source = "github_release"
+group = "extra_loras"
+release_asset = "lora_timeless-nascence_Illu_v1.1.safetensors"
+bytes = 185717744
+sha256 = "908959fd93ee6dddce73761fb2c782e15459ede89ead49df544ac730bb2245e3"
+
+# --- Tiny TAESD preview weights (6 files, archived in Release) ---
+
+[[models]]
+id = "taef1_decoder"
+dest = "models/vae_approx"
+save_as = "taef1_decoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taef1_decoder.safetensors"
+bytes = 2464414
+sha256 = "bb41500b646d5b8b592b7f3ca5d20d888c3075e209d178d99af609cd7e02a1d4"
+
+[[models]]
+id = "taef1_encoder"
+dest = "models/vae_approx"
+save_as = "taef1_encoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taef1_encoder.safetensors"
+bytes = 2464424
+sha256 = "19f5a854ce575fd0a1c0a52938410cf5fb4dc4b8ae71c8887533646d8fe47030"
+
+[[models]]
+id = "taesd_decoder"
+dest = "models/vae_approx"
+save_as = "taesd_decoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taesd_decoder.safetensors"
+bytes = 2450590
+sha256 = "d903e7cc3ae58f21d985a3498a841fa8b230edccff7ac5d27607b0c557945c6f"
+
+[[models]]
+id = "taesd_encoder"
+dest = "models/vae_approx"
+save_as = "taesd_encoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taesd_encoder.safetensors"
+bytes = 2450568
+sha256 = "a6b8c0fda4aad50784e543389e0239c72c5e31e9775c9e612ea8333bf3a77dcb"
+
+[[models]]
+id = "taesdxl_decoder"
+dest = "models/vae_approx"
+save_as = "taesdxl_decoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taesdxl_decoder.safetensors"
+bytes = 2450590
+sha256 = "ae5256b046b01d577279ed93a55bbb1fb2689e55aa14cfc0f7f841e0160202a5"
+
+[[models]]
+id = "taesdxl_encoder"
+dest = "models/vae_approx"
+save_as = "taesdxl_encoder.safetensors"
+source = "github_release"
+group = "core"
+release_asset = "vae_approx_taesdxl_encoder.safetensors"
+bytes = 2450568
+sha256 = "3d78013286676a1a51074831230f90972e573698fe4b11416d6f28e0cd5bbe7e"

@@ -1,0 +1,108 @@
+# comfy-kit
+
+统一的 ComfyUI 可迁移工作台：一套代码与 [manifest.toml](manifest.toml) 清单同时支持：
+
+1. **朋友本地 PC（Windows + RTX 5070 Ti 16G / 32G RAM 等，无需 Google 账号或 Colab）**：零系统 Python 污染，一键创建独立 Python 3.13 + PyTorch `cu130`（原生支持 Blackwell `sm_120`）环境，锁定 ComfyUI 与全部插件 commit，自动断点续传下载并按 SHA256 校验全部模型。
+2. **作者本机（复用已有 `ComfyUI_windows_portable`）**：通过 `local.toml` 开启 `mode = "existing"`，原地复用现有 16 GB 模型与环境，同步工作流或向私有 GitHub Release 发版模型。
+3. **作者云端 Colab**：内置完整 `comfy-kit cloud` / 兼容别名 `comfy-cloud`，与本地共享同一份 `manifest.toml` 版本与模型元数据。
+
+> **隐私与边界说明**：本仓库不包含任何生成结果（`output/`）与参考素材（`input/`）；如果某条工作流需要参考图/遮罩图，请单独获取并放入对应 ComfyUI 的 `input/` 目录。仓库内的所有 `.safetensors` / `.pt` / `.pth` 等权重文件不进入 Git，而是通过 **公开 HuggingFace / GitHub 直链 + 私有 GitHub Release（`models-v1`）+ 离线导入** 分发。
+
+---
+
+## 一、朋友端部署指南（Windows / RTX 5070 Ti 16G / 零 Google 依赖）
+
+### 1. 前置条件
+1. **NVIDIA 显卡驱动 ≥ 572.x**（RTX 5070 Ti / 50 系列必须使用支持 CUDA 12.8/13.0 的驱动）。
+2. 安装 **Git for Windows**：<https://git-scm.com/download/win>
+3. 私有 LoRA 获取方式二选一：
+   - **在线拉取**：登录有该私有仓库只读权限的 GitHub 账号（推荐安装 [GitHub CLI (`gh`)](https://cli.github.com/) 后运行 `gh auth login`，或准备一个带 `Contents: Read` 权限的 Fine-grained PAT）。
+   - **离线导入**：如果作者直接把 LoRA 文件夹传给了你，记住目录路径即可（无需登录 GitHub 也能用）。
+
+### 2. 一键初始化与下载模型
+
+```powershell
+git clone https://github.com/ArsvineZhu/comfy-kit.git
+cd comfy-kit
+
+# 标准全自动部署（首次会安装 uv、Python 3.13、PyTorch cu130、ComfyUI 与全部插件，并校验下载 26 个模型 ≈ 15.73 GiB）
+.\bootstrap.ps1
+```
+
+常用可选参数：
+- **使用 HuggingFace 国内镜像**：
+  ```powershell
+  .\bootstrap.ps1 -HfMirror
+  ```
+- **已离线拿到 LoRA 文件夹**（先自动按 SHA256 归位本地文件夹，其余公开大模型再从网上下）：
+  ```powershell
+  .\bootstrap.ps1 -ImportDir "D:\收到的LoRA文件夹" -SkipRelease
+  ```
+- **先只拉核心模型（约 14.3 GiB，跳过额外角色 LoRA 加快体验）**：
+  ```powershell
+  .\bootstrap.ps1 -Group core
+  ```
+- **不用 `gh` CLI，临时传 PAT 下载私有 Release**：
+  ```powershell
+  .\bootstrap.ps1 -GithubToken "github_pat_xxx"
+  ```
+
+> 说明：16 GB 显存 + 32 GB 内存请直接使用默认配置运行，**不要加 `--lowvram`**。全部运行文件装在仓库内被 `.gitignore` 忽略的 `runtime/` 目录中，不会改动系统全局 Python。
+
+### 3. 日常启动、自检与同步更新
+
+```powershell
+# 启动本机 ComfyUI 并自动校验节点/模型后打开浏览器 http://127.0.0.1:8188
+.\start.ps1
+# 或直接调用全局命令：
+comfy-kit start --open
+
+# 环境与驱动/模型自检
+comfy-kit doctor
+comfy-kit models verify --sha256
+
+# 跟进作者后续推送的工作流或插件更新
+git pull
+comfy-kit update
+```
+
+如后续想再补齐离线传入的模型或切换 `hf-mirror` 长期配置，可复制 [local.toml.example](local.toml.example) 为 `local.toml`（已被 `.gitignore` 忽略）。
+
+---
+
+## 二、作者维护与云端指南（本机 `existing` + Release + Colab）
+
+### 1. 本机 `local.toml`（已忽略，不入库）
+在本机 `comfy-kit/local.toml` 中设置：
+```toml
+[local]
+mode = "existing"
+comfy_root = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/ComfyUI"
+python_exe = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/python_embeded/python.exe"
+sync_ide_from_local = false  # 仓库保留干净上云版 Prompt-IDE，避免被本机改坏版误覆盖
+```
+
+### 2. 日常维护与 Release 发版
+```powershell
+# 查看 26 个模型本地状态
+comfy-kit models verify
+
+# 本机新增/更新了工作流后，按文件名安全同步进仓库并推送（默认不读取内容、不覆盖 Prompt-IDE）
+comfy-kit sync-from-local
+git add -A && git commit -m "chore: update workflows" && git push
+
+# 把新增/替换的私有 LoRA 或 TAESD 上传到私有 Release (`models-v1`)
+comfy-kit release publish --source-dir "C:\Users\Arsvine\ComfyUI\ComfyUI_windows_portable\ComfyUI_Cloud_Upload\models"
+comfy-kit release status
+```
+
+### 3. Google Colab 云端调度（兼容原 `comfy-cloud` 命令）
+`comfy-kit cloud ...` 与 `comfy-cloud ...` 完全等价，均读取同一份 `manifest.toml`：
+```powershell
+comfy-cloud doctor
+comfy-cloud status
+comfy-cloud up --gpu L4 --fallback A100 --open
+comfy-cloud watch --gpu L4 --up
+comfy-cloud sync --live -s comfy-l4 --restart
+comfy-cloud down comfy-l4
+```

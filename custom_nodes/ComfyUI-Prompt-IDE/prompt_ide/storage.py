@@ -1,0 +1,196 @@
+"""Atomic JSON records in the current ComfyUI user directory."""
+
+import asyncio
+from datetime import UTC, datetime
+import json
+import os
+from pathlib import Path
+import tempfile
+from threading import RLock
+from typing import Callable, Literal, TypedDict
+from uuid import UUID, uuid4
+
+
+class StorageError(Exception):
+    def __init__(self, code: str, message: str, details: dict | None = None, retryable: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+        self.retryable = retryable
+
+
+class StoredJsonScan(TypedDict):
+    objects: list[dict]
+    unreadable: list[dict]
+
+
+def data_root() -> Path:
+    import folder_paths
+
+    return Path(folder_paths.get_user_directory()) / "prompt-ide"
+
+
+def object_uuid(value: str) -> str:
+    try:
+        parsed = UUID(value)
+    except (ValueError, TypeError, AttributeError) as error:
+        raise StorageError("INVALID_ID", "对象 ID 必须是 UUID。", {"id": value}) from error
+    if str(parsed) != value.lower():
+        raise StorageError("INVALID_ID", "对象 ID 必须使用标准 UUID 格式。", {"id": value})
+    return str(parsed)
+
+
+def revision_error(current: str | None) -> StorageError:
+    return StorageError("REVISION_MISMATCH", "此记录已在其他会话更改。", {"currentRevision": current})
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"Unsupported JSON number: {name}")
+
+
+class AtomicJsonStore:
+    _locks = {area: RLock() for area in ("assets", "works", "runs")}
+
+    def __init__(self, area: Literal["assets", "works", "runs"], validate_record: Callable[[dict], dict] | None = None):
+        if area not in self._locks:
+            raise ValueError(f"Unknown Prompt IDE storage area: {area}")
+        self.area = area
+        self.lock = self._locks[area]
+        self.validate_record = validate_record
+        self._cached: dict[Path, tuple[tuple[int, int, int], dict]] = {}
+
+    def _read(self, path: Path) -> dict:
+        try:
+            with path.open(encoding="utf-8") as stream:
+                fields = json.load(stream, parse_constant=_reject_constant)
+            if not isinstance(fields, dict) or not isinstance(fields.get("revision"), str) or not isinstance(fields.get("updatedAt"), str):
+                raise ValueError("Missing record metadata")
+            return self.validate_record(fields) if self.validate_record else fields
+        except FileNotFoundError as error:
+            raise StorageError("NOT_FOUND", "找不到这条记录。", {"id": path.stem}) from error
+        except (ValueError, OSError, RecursionError) as error:
+            raise StorageError("STORAGE_FAILED", "无法读取记录文件。", {"id": path.stem, "reason": str(error)}) from error
+
+    def _list(self) -> StoredJsonScan:
+        result: StoredJsonScan = {"objects": [], "unreadable": []}
+        directory = data_root() / self.area
+        with self.lock:
+            paths = set()
+            for path in directory.glob("*.json"):
+                paths.add(path)
+                try:
+                    object_uuid(path.stem)
+                    stat = path.stat()
+                    stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                    cached = self._cached.get(path)
+                    if cached is None or cached[0] != stamp:
+                        cached = (stamp, self._read(path))
+                        self._cached[path] = cached
+                    result["objects"].append(cached[1])
+                except (StorageError, OSError) as error:
+                    result["unreadable"].append({
+                        "id": path.stem,
+                        "code": error.code if isinstance(error, StorageError) else "STORAGE_FAILED",
+                        "message": str(error),
+                    })
+            self._cached = {path: cached for path, cached in self._cached.items() if path in paths}
+        return result
+
+    async def read(self, object_id: str) -> dict:
+        path = data_root() / self.area / f"{object_uuid(object_id)}.json"
+        return await asyncio.to_thread(self._read, path)
+
+    async def list(self) -> StoredJsonScan:
+        return await asyncio.to_thread(self._list)
+
+    @staticmethod
+    def _write(path: Path, fields: dict) -> None:
+        temporary = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+                prefix=f".{path.stem}.", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump(fields, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            raise StorageError("STORAGE_FAILED", "无法保存记录。", {"id": path.stem, "reason": str(error)}, True) from error
+        finally:
+            if temporary:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _put(self, object_id: str, fields: dict, expected_revision: str | None, create: bool) -> dict:
+        path = data_root() / self.area / f"{object_uuid(object_id)}.json"
+        if not create and expected_revision is None:
+            raise StorageError("PRECONDITION_REQUIRED", "保存更新前需要一份当前 revision。")
+        with self.lock:
+            if path.exists():
+                current = self._read(path)["revision"]
+                if create or current != expected_revision:
+                    raise revision_error(current)
+            elif not create:
+                raise revision_error(None)
+            record = {**fields, "revision": str(uuid4()), "updatedAt": datetime.now(UTC).isoformat(timespec="microseconds")}
+            self._write(path, record)
+            self._cached.pop(path, None)
+            return record
+
+    async def put(self, object_id: str, fields: dict, *, expected_revision: str | None, create: bool = False) -> dict:
+        return await asyncio.to_thread(self._put, object_id, fields, expected_revision, create)
+
+    def _trash(self, object_id: str, expected_revision: str) -> dict:
+        root = data_root()
+        original = root / self.area / f"{object_uuid(object_id)}.json"
+        token = str(uuid4())
+        destination = root / "trash" / token
+        kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
+        with self.lock:
+            revision = self._read(original)["revision"]
+            if revision != expected_revision:
+                raise revision_error(revision)
+            try:
+                destination.mkdir(parents=True)
+                os.replace(original, destination / f"{kind}-{original.name}")
+                self._cached.pop(original, None)
+            except OSError as error:
+                raise StorageError("STORAGE_FAILED", "无法移除这条记录。", {"id": object_id, "reason": str(error)}, True) from error
+        return {"kind": kind, "id": object_id, "undoToken": token}
+
+    async def trash(self, object_id: str, expected_revision: str) -> dict:
+        return await asyncio.to_thread(self._trash, object_id, expected_revision)
+
+    def _restore(self, undo_token: str) -> dict:
+        root = data_root()
+        directory = root / "trash" / object_uuid(undo_token)
+        kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
+        with self.lock:
+            stored = next(directory.glob(f"{kind}-*.json"), None)
+            if stored is None:
+                raise StorageError("NOT_FOUND", "找不到可恢复的记录。", {"undoToken": undo_token})
+            object_id = object_uuid(stored.stem[len(kind) + 1:])
+            original = root / self.area / f"{object_id}.json"
+            if original.exists():
+                raise StorageError("RESTORE_TARGET_EXISTS", "该记录 ID 已被使用。", {"id": object_id})
+            try:
+                original.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stored, original)
+            except OSError as error:
+                raise StorageError("STORAGE_FAILED", "无法恢复这条记录。", {"id": object_id, "reason": str(error)}, True) from error
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+            self._cached.pop(original, None)
+            return {"kind": kind, "id": object_id}
+
+    async def restore(self, undo_token: str) -> dict:
+        return await asyncio.to_thread(self._restore, undo_token)

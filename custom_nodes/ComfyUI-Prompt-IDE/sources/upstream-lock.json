@@ -1,0 +1,1057 @@
+{
+  "title": "Prompt IDE 上游事实与依赖锁定",
+  "observedDate": "2026-11-28",
+  "evidence": "实际读取 GitHub 指定提交源码、Hugging Face API/文件头与注册表；时间字段保留提供方原值。未安装插件或启动模型。",
+  "repositories": [
+    {
+      "repository": "dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge",
+      "revision": "00b5db390b9f67a052820251c5a7b1c1e96ddc3a",
+      "commitDate": "2026-11-09T06:33:40Z",
+      "version": "0.4.38",
+      "license": "MIT",
+      "licenseObserved": true,
+      "role": "随包词典与数据格式复用",
+      "sources": [
+        {
+          "path": "nodes.py",
+          "permalink": "https://github.com/dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge/blob/00b5db390b9f67a052820251c5a7b1c1e96ddc3a/nodes.py",
+          "retrievedSha256": "a756948beba4c85f7cbc55a6e4b081f1879a20458c3b2c4f636ee1d37d3edb18"
+        },
+        {
+          "path": "THIRD_PARTY_NOTICES.md",
+          "permalink": "https://github.com/dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge/blob/00b5db390b9f67a052820251c5a7b1c1e96ddc3a/THIRD_PARTY_NOTICES.md",
+          "retrievedSha256": "3008394a1cd563e0bed71571d69f2056fe81dec49dba3e6e17026ae53d1d1135"
+        },
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge/blob/00b5db390b9f67a052820251c5a7b1c1e96ddc3a/LICENSE",
+          "retrievedSha256": "c2c6e3505538b1ab51d6a68ad864b1dcb2a44b5ac313fecfcc83a93f6abe3358"
+        },
+        {
+          "path": "data/a1111-sd-webui-tagcomplete/tags/danbooru.csv",
+          "permalink": "https://github.com/dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge/blob/00b5db390b9f67a052820251c5a7b1c1e96ddc3a/data/a1111-sd-webui-tagcomplete/tags/danbooru.csv",
+          "retrievedSha256": "f936684fa0b041e9a55d35f2052588e28d95eef8672be6829241f8b1a7214732"
+        },
+        {
+          "path": "data/a1111-sd-webui-tagcomplete/tags/Tags-zh-full-pack.csv",
+          "permalink": "https://github.com/dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge/blob/00b5db390b9f67a052820251c5a7b1c1e96ddc3a/data/a1111-sd-webui-tagcomplete/tags/Tags-zh-full-pack.csv",
+          "retrievedSha256": "47aa8d7b21eb8105362cf609a28c1ceab127c1753d715f00823b69ff0559f85f"
+        }
+      ]
+    },
+    {
+      "repository": "SuzumiyaAkizuki/DanbooruSearchOnline",
+      "revision": "07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6",
+      "commitDate": "2026-11-28T10:57:27Z",
+      "version": null,
+      "license": "GPL-3.0",
+      "licenseObserved": true,
+      "role": "独立 CPU 语义服务完整源码",
+      "sources": [
+        {
+          "path": "api_fastapi.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/api_fastapi.py",
+          "retrievedSha256": "b9019ed890ee2d64b4dc58621af82f3e864dd872167c48a93bcca5efe09cfd46"
+        },
+        {
+          "path": "core/engine.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/core/engine.py",
+          "retrievedSha256": "5a294574eb97cd149b89f50da2a0d22a13bd8149ba0b09ec7e55e84a86eccc24"
+        },
+        {
+          "path": "core/models.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/core/models.py",
+          "retrievedSha256": "0f06e99f9d05c505c365d2559e0bea0cf909509472b81fb53ed99df9bbab4450"
+        },
+        {
+          "path": "core/tag_aliases.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/core/tag_aliases.py",
+          "retrievedSha256": "5b28231b68d853078bd5a1db3c54e0d9ebe82182d14445680c58eb517de10a79"
+        },
+        {
+          "path": "core/work_queue.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/core/work_queue.py",
+          "retrievedSha256": "e86f739faf9eecd2b909c95d1c33e27462e064abd0b3ce6b4c0ae3381fdbc03f"
+        },
+        {
+          "path": "platform_utils.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/platform_utils.py",
+          "retrievedSha256": "07a667ceabdd695fb19b9400d5387fac95584ce6411264431d6de01e2d209743"
+        },
+        {
+          "path": "requirements.txt",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/requirements.txt",
+          "retrievedSha256": "cac626d42641e90debc00c26b44af76ba4df834b273d7eb9ba2c8660b5cac315"
+        },
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/SuzumiyaAkizuki/DanbooruSearchOnline/blob/07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6/LICENSE",
+          "retrievedSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      ]
+    },
+    {
+      "repository": "MajoorWaldi/ComfyUI-Majoor-AssetsManager",
+      "revision": "d89b3e89e5fc90a08bd0b262b012d2aeb92663ad",
+      "commitDate": "2026-11-13T10:10:25Z",
+      "version": "2.5.4",
+      "license": "GPL-3.0",
+      "licenseObserved": true,
+      "role": "独立插件 HTTP 集成",
+      "sources": [
+        {
+          "path": "mjr_am_backend/routes/handlers/search_impl.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/handlers/search_impl.py",
+          "retrievedSha256": "62d15d239b36b3ea2e65d4c78829e36c7ae2cb262e9806a33a12ec57345e3cd4"
+        },
+        {
+          "path": "mjr_am_backend/routes/handlers/scan_staging.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/handlers/scan_staging.py",
+          "retrievedSha256": "200df982c37f24f1a592de61193f80a3f04f373a2a964ad31fba16385c95856a"
+        },
+        {
+          "path": "mjr_am_backend/routes/handlers/metadata.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/handlers/metadata.py",
+          "retrievedSha256": "518c9e36886ed92b946869db0edb4965400079dcdb2915cc610fa765a2fb7df6"
+        },
+        {
+          "path": "mjr_am_backend/routes/handlers/custom_roots.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/handlers/custom_roots.py",
+          "retrievedSha256": "6782ed5a4d301603d532359416c8826b3a7ca22672a3dfc0aea1b8286b831b98"
+        },
+        {
+          "path": "mjr_am_backend/routes/handlers/integration.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/handlers/integration.py",
+          "retrievedSha256": "93b2b9e3c4122c9b0a6f90392308a8f9323fdc88dd8eaf568102ad2135d4208d"
+        },
+        {
+          "path": "mjr_am_backend/routes/core/response.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/routes/core/response.py",
+          "retrievedSha256": "bc7c1c90f1c3aa8fc95cc809748f0e5da65705bd222ae6ce30f71e0ea50cbb2d"
+        },
+        {
+          "path": "mjr_am_backend/features/index/search_hydration.py",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/mjr_am_backend/features/index/search_hydration.py",
+          "retrievedSha256": "4d790c9fe3e797be141e6516d6eee34653c56527ee537e7533a0e505bd0f7cff"
+        },
+        {
+          "path": "ui/api/endpoints.ts",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/ui/api/endpoints.ts",
+          "retrievedSha256": "c45b4d00e174cfc83523b185e3641d39ef2db2f7125a8124e3cfb53f22040d98"
+        },
+        {
+          "path": "ui/api/clientAuth.ts",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/ui/api/clientAuth.ts",
+          "retrievedSha256": "016e1c988a9177500f9ac5a7c8435a3c95f325aa1c0e4a460eea104cec333442"
+        },
+        {
+          "path": "pyproject.toml",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/pyproject.toml",
+          "retrievedSha256": "d726e3a2164f25cc43a1b850c83dc3094b82cc908cd97e90da2d302f4f3ebc3d"
+        },
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/MajoorWaldi/ComfyUI-Majoor-AssetsManager/blob/d89b3e89e5fc90a08bd0b262b012d2aeb92663ad/LICENSE",
+          "retrievedSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      ]
+    },
+    {
+      "repository": "willmiao/ComfyUI-Lora-Manager",
+      "revision": "c53ba1206a4fb392dad2515ff7938f4a0b42fe80",
+      "commitDate": "2026-11-28T01:04:11Z",
+      "version": "1.3.0",
+      "license": "GPL-3.0",
+      "licenseObserved": true,
+      "role": "独立插件 HTTP 集成",
+      "sources": [
+        {
+          "path": "py/routes/model_route_registrar.py",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/py/routes/model_route_registrar.py",
+          "retrievedSha256": "c9d32df9d647b3936da691f7e50178b57177d7be992379212a7a3d2d7b1c8fa0"
+        },
+        {
+          "path": "py/routes/handlers/model_handlers.py",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/py/routes/handlers/model_handlers.py",
+          "retrievedSha256": "b3f717117f053d3c5d8341f5a750bc6f75967e065f79550d360f9286d8e25d49"
+        },
+        {
+          "path": "py/services/lora_service.py",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/py/services/lora_service.py",
+          "retrievedSha256": "6d242de05844333e3096516ce9d976fa2d83a4b151bb648fd71180f826bfcc3e"
+        },
+        {
+          "path": "py/services/base_model_service.py",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/py/services/base_model_service.py",
+          "retrievedSha256": "5f361a2a80ea5c48ec74d300aed9fc0dfdd38b81e78d90338d598c0fea54d8b7"
+        },
+        {
+          "path": "requirements.txt",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/requirements.txt",
+          "retrievedSha256": "c2c6cfc6d2f44c75d41fd7de6f6418bf7b9b002017fc6170f1f2ecb15eb44a56"
+        },
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/willmiao/ComfyUI-Lora-Manager/blob/c53ba1206a4fb392dad2515ff7938f4a0b42fe80/LICENSE",
+          "retrievedSha256": "809305978e6a73045059f7a97d83af3c6197f35a84072d6677e501cd1950e11c"
+        }
+      ]
+    },
+    {
+      "repository": "SuzumiyaAkizuki/ComfyUI-DanbooruSearcher",
+      "revision": "3522854610d9cb51193ffcdd5b9a3059d4a686be",
+      "commitDate": "2026-05-18T07:50:20Z",
+      "version": "1.2.7",
+      "license": null,
+      "licenseObserved": false,
+      "role": "设计参考，不复制源码",
+      "sources": [
+        {
+          "path": "nodes.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/ComfyUI-DanbooruSearcher/blob/3522854610d9cb51193ffcdd5b9a3059d4a686be/nodes.py",
+          "retrievedSha256": "ad9a86a1f80f188026853ebb98b7bb2bafb347b72f9c8c8bc31b0eb84bba43b1"
+        },
+        {
+          "path": "pyproject.toml",
+          "permalink": "https://github.com/SuzumiyaAkizuki/ComfyUI-DanbooruSearcher/blob/3522854610d9cb51193ffcdd5b9a3059d4a686be/pyproject.toml",
+          "retrievedSha256": "e66fcb822203fbddb1b7943970659159234aa8db2c59611a7783b37ae10bcc6a"
+        },
+        {
+          "path": "requirements.txt",
+          "permalink": "https://github.com/SuzumiyaAkizuki/ComfyUI-DanbooruSearcher/blob/3522854610d9cb51193ffcdd5b9a3059d4a686be/requirements.txt",
+          "retrievedSha256": "f0e976c9c29d34d8d64478d103ee82d78256cb75fbef09cddc49ce8ffa46e429"
+        }
+      ]
+    },
+    {
+      "repository": "SuzumiyaAkizuki/danbooru-tag-pipeline",
+      "revision": "a5a2d0ef085748eaa4a67e77eecee37a6680f776",
+      "commitDate": "2026-06-27T14:51:56Z",
+      "version": null,
+      "license": null,
+      "licenseObserved": false,
+      "role": "数据来源与生成流程参考，不复制或运行采集器",
+      "sources": [
+        {
+          "path": "README.md",
+          "permalink": "https://github.com/SuzumiyaAkizuki/danbooru-tag-pipeline/blob/a5a2d0ef085748eaa4a67e77eecee37a6680f776/README.md",
+          "retrievedSha256": "737ea9056d558705fe24896ab4724d03a8f457188c076b759152e0b8fc88acc1"
+        },
+        {
+          "path": "config.yaml",
+          "permalink": "https://github.com/SuzumiyaAkizuki/danbooru-tag-pipeline/blob/a5a2d0ef085748eaa4a67e77eecee37a6680f776/config.yaml",
+          "retrievedSha256": "c419e2862b91a0b63c785b8ef74918b6102de7fd371d7469f099aa77a525b174"
+        },
+        {
+          "path": "main.py",
+          "permalink": "https://github.com/SuzumiyaAkizuki/danbooru-tag-pipeline/blob/a5a2d0ef085748eaa4a67e77eecee37a6680f776/main.py",
+          "retrievedSha256": "dec5d7943dc24ca4a07ec6da9475b0610125f243a281b6ed841e3124f47303c6"
+        }
+      ]
+    },
+    {
+      "repository": "d3vamin/comfyui_prompt_composer",
+      "revision": "afc2d9a40b8a9c77b9897a0c355ae401103526a4",
+      "commitDate": "2026-11-01T12:30:59Z",
+      "version": "1.0.261007",
+      "license": "GPL-3.0",
+      "licenseObserved": true,
+      "role": "交互与模块组织参考，不引入第二文档内核",
+      "sources": [
+        {
+          "path": "web/js/composer_state.js",
+          "permalink": "https://github.com/d3vamin/comfyui_prompt_composer/blob/afc2d9a40b8a9c77b9897a0c355ae401103526a4/web/js/composer_state.js",
+          "retrievedSha256": "f1a59ebe6b7109db6bf2bccdcb87444d1a2f8c1b7d80036981175b44d6c7e4b3"
+        },
+        {
+          "path": "web/js/library_search.js",
+          "permalink": "https://github.com/d3vamin/comfyui_prompt_composer/blob/afc2d9a40b8a9c77b9897a0c355ae401103526a4/web/js/library_search.js",
+          "retrievedSha256": "bce68c9930cb895adb45a6477e52f3d5fcf5b946751b4d9c4a7427ad8a231763"
+        },
+        {
+          "path": "web/js/workflow_restore.js",
+          "permalink": "https://github.com/d3vamin/comfyui_prompt_composer/blob/afc2d9a40b8a9c77b9897a0c355ae401103526a4/web/js/workflow_restore.js",
+          "retrievedSha256": "e3072ba780c5c477013406762f1ad84acdefda07034c7619c0966109b9faa551"
+        },
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/d3vamin/comfyui_prompt_composer/blob/afc2d9a40b8a9c77b9897a0c355ae401103526a4/LICENSE",
+          "retrievedSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      ]
+    },
+    {
+      "repository": "DominikDoom/a1111-sd-webui-tagcomplete",
+      "revision": "2706e306f65fb1d3f4a150e6eb57b874ab8ee240",
+      "commitDate": "2026-11-27T09:43:00Z",
+      "version": null,
+      "license": "MIT",
+      "licenseObserved": true,
+      "role": "英文标签上游来源；实际交付数据取 Bridge 锁定副本",
+      "sources": [
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/DominikDoom/a1111-sd-webui-tagcomplete/blob/2706e306f65fb1d3f4a150e6eb57b874ab8ee240/LICENSE",
+          "retrievedSha256": "c1532c29734187eddd3948321379fa95ba79191bc3cb41d2787d7dff6e5913b5"
+        },
+        {
+          "path": "README.md",
+          "permalink": "https://github.com/DominikDoom/a1111-sd-webui-tagcomplete/blob/2706e306f65fb1d3f4a150e6eb57b874ab8ee240/README.md",
+          "retrievedSha256": "eae4ec82917aa27a2fd3766aafea007fc79beebab9959cb065eb3972c7a775c3"
+        }
+      ]
+    },
+    {
+      "repository": "byzod/a1111-sd-webui-tagcomplete-CN",
+      "revision": "78ed7862b8cb22df58efad19b5bd4bcf8160d7c7",
+      "commitDate": "2022-11-07T12:02:32Z",
+      "license": "MIT",
+      "licenseObserved": true,
+      "role": "中文词典来源；实际交付数据取 Bridge 锁定副本",
+      "sources": [
+        {
+          "path": "LICENSE",
+          "permalink": "https://github.com/byzod/a1111-sd-webui-tagcomplete-CN/blob/78ed7862b8cb22df58efad19b5bd4bcf8160d7c7/LICENSE",
+          "retrievedSha256": "c1532c29734187eddd3948321379fa95ba79191bc3cb41d2787d7dff6e5913b5"
+        }
+      ]
+    }
+  ],
+  "frontendToolchain": [
+    {
+      "name": "vue",
+      "version": "3.5.46",
+      "engines": null,
+      "peerDependencies": {
+        "typescript": "*"
+      },
+      "source": "https://registry.npmjs.org/vue/3.5.46"
+    },
+    {
+      "name": "typescript",
+      "version": "7.0.2",
+      "engines": {
+        "node": ">=16.20.0"
+      },
+      "peerDependencies": null,
+      "source": "https://registry.npmjs.org/typescript/7.0.2"
+    },
+    {
+      "name": "vite",
+      "version": "8.4.0",
+      "engines": {
+        "node": "^20.19.0 || >=22.12.0"
+      },
+      "peerDependencies": {
+        "tsx": "^4.8.1",
+        "jiti": ">=1.21.0",
+        "less": "^4.0.0",
+        "sass": "^1.70.0",
+        "yaml": "^2.4.2",
+        "stylus": ">=0.54.8",
+        "terser": "^5.16.0",
+        "esbuild": "^0.27.0 || ^0.28.0",
+        "sugarss": "^5.0.0",
+        "@types/node": "^20.19.0 || >=22.12.0",
+        "sass-embedded": "^1.70.0",
+        "@vitejs/devtools": "^0.7.1 || ^0.8.0"
+      },
+      "source": "https://registry.npmjs.org/vite/8.4.0"
+    },
+    {
+      "name": "vitest",
+      "version": "5.1.2",
+      "engines": {
+        "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+      },
+      "peerDependencies": {
+        "vite": "^6.4.0 || ^7.0.0 || ^8.0.0",
+        "jsdom": "*",
+        "happy-dom": "*",
+        "@vitest/ui": "5.1.2",
+        "@types/node": "^22.0.0 || >=24.0.0",
+        "@edge-runtime/vm": "*",
+        "@opentelemetry/api": "^1.9.0",
+        "@vitest/coverage-v8": "5.1.2",
+        "@vitest/browser-preview": "5.1.2",
+        "@vitest/coverage-istanbul": "5.1.2",
+        "@vitest/browser-playwright": "5.1.2",
+        "@vitest/browser-webdriverio": "^5.0.0-beta.5 || >=5.0.0"
+      },
+      "source": "https://registry.npmjs.org/vitest/5.1.2"
+    },
+    {
+      "name": "@vitejs/plugin-vue",
+      "version": "6.0.11",
+      "engines": {
+        "node": "^20.19.0 || >=22.12.0"
+      },
+      "peerDependencies": {
+        "vue": "^3.2.25 || ^3.6.0-rc.15",
+        "vite": "^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0"
+      },
+      "source": "https://registry.npmjs.org/@vitejs/plugin-vue/6.0.11"
+    },
+    {
+      "name": "vue-tsc",
+      "version": "3.3.14",
+      "engines": null,
+      "peerDependencies": {
+        "typescript": ">=5.0.0"
+      },
+      "source": "https://registry.npmjs.org/vue-tsc/3.3.14"
+    },
+    {
+      "name": "pnpm",
+      "version": "12.23.0",
+      "engines": {
+        "node": ">=18"
+      },
+      "peerDependencies": null,
+      "source": "https://registry.npmjs.org/pnpm/12.23.0"
+    },
+    {
+      "name": "ajv",
+      "version": "8.20.0",
+      "engines": null,
+      "peerDependencies": null,
+      "source": "https://registry.npmjs.org/ajv/8.20.0"
+    },
+    {
+      "name": "ajv-formats",
+      "version": "3.0.1",
+      "engines": null,
+      "peerDependencies": {
+        "ajv": "^8.0.0"
+      },
+      "source": "https://registry.npmjs.org/ajv-formats/3.0.1"
+    }
+  ],
+  "corePythonDependency": {
+    "name": "jsonschema",
+    "version": "4.26.0",
+    "requiresPython": ">=3.10",
+    "source": "https://pypi.org/pypi/jsonschema/4.26.0/json"
+  },
+  "keyword": {
+    "library": {
+      "name": "minisearch",
+      "version": "7.2.0",
+      "license": "MIT",
+      "repository": "lucaong/minisearch",
+      "revision": "3d239d1c3ae7aef1bf5d8945dd7b5f0709f646f5",
+      "commitDate": "2025-09-16T12:42:13Z",
+      "source": "https://github.com/lucaong/minisearch/blob/3d239d1c3ae7aef1bf5d8945dd7b5f0709f646f5/src/MiniSearch.ts",
+      "registry": "https://registry.npmjs.org/minisearch/7.2.0",
+      "dist": {
+        "shasum": "3dc30e41e9464b3836553b6d969b656614f8f359",
+        "tarball": "https://registry.npmjs.org/minisearch/-/minisearch-7.2.0.tgz",
+        "fileCount": 37,
+        "integrity": "sha512-dqT2XBYUOZOiC5t2HRnwADjhNS2cecp9u+TJRiJ1Qp/f5qjkeT5APcGPjHw+bz89Ms8Jp+cG4AlE+QZ/QnDglg==",
+        "signatures": [
+          {
+            "sig": "MEUCIQC1J6nF28PEOIvGza3h32aBXvbmMqF9YbWziE0ywu/9agIgVggbC6oZVmmcde9Lpbr6qKhkI8eGEymnZIRDHLUJPhY=",
+            "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+          }
+        ],
+        "unpackedSize": 826513
+      }
+    },
+    "dictionaryRepository": "dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge",
+    "dictionaryRevision": "00b5db390b9f67a052820251c5a7b1c1e96ddc3a",
+    "files": [
+      {
+        "filename": "danbooru.csv",
+        "bytes": 3518020,
+        "sha256": "f936684fa0b041e9a55d35f2052588e28d95eef8672be6829241f8b1a7214732",
+        "nonemptyRecords": 140782,
+        "license": "MIT",
+        "sourcePath": "data/a1111-sd-webui-tagcomplete/tags/danbooru.csv"
+      },
+      {
+        "filename": "Tags-zh-full-pack.csv",
+        "bytes": 310341,
+        "sha256": "47aa8d7b21eb8105362cf609a28c1ceab127c1753d715f00823b69ff0559f85f",
+        "nonemptyRecords": 10633,
+        "license": "MIT",
+        "sourcePath": "data/a1111-sd-webui-tagcomplete/tags/Tags-zh-full-pack.csv"
+      }
+    ]
+  },
+  "semantic": {
+    "repository": "SuzumiyaAkizuki/DanbooruSearchOnline",
+    "revision": "07d0d6a2b1186680da1cc5f0e78f2bd0dc892af6",
+    "deployment": {
+      "app": "api_fastapi.app",
+      "host": "127.0.0.1",
+      "defaultPort": 8766,
+      "routes": [
+        "POST /search",
+        "POST /related",
+        "GET /health"
+      ],
+      "niceguiAlternativePrefix": "/api",
+      "workers": 1,
+      "idleSeconds": 600,
+      "startupDeadlineSeconds": 300,
+      "queryUpstreamTimeoutSeconds": 120
+    },
+    "bucket": {
+      "id": "SAkizuki/DanbooruSearchEmbedding",
+      "api": "https://huggingface.co/api/buckets/SAkizuki/DanbooruSearchEmbedding/tree",
+      "schemaVersion": 4,
+      "versionData": {
+        "schema_version": 4,
+        "updated_at": "2026-11-28 17:54:41"
+      },
+      "bytes": 506089272,
+      "licenseFieldObserved": null,
+      "files": [
+        {
+          "type": "file",
+          "path": "origin_database/cooccurrence_clean.parquet",
+          "size": 17953685,
+          "xetHash": "2593785b2ecfcfa23edb52d46452055627a36f9390b734ef9aab9222afd0cf32",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/cooccurrence_clean.parquet"
+        },
+        {
+          "type": "file",
+          "path": "origin_database/tag_aliases.parquet",
+          "size": 1968193,
+          "xetHash": "dbbfa122cf6accaac9e295d884b1cd8ff3c6b86be044ae1e5790464362e39126",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/tag_aliases.parquet"
+        },
+        {
+          "type": "file",
+          "path": "origin_database/tag_aliases_metadata.json",
+          "size": 245,
+          "xetHash": "fb9105f1765cf4c55d91d90cb7dfc6ce873df57dcaacd11062df5f505b8443e0",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/tag_aliases_metadata.json"
+        },
+        {
+          "type": "file",
+          "path": "origin_database/tag_artist_cooc.parquet",
+          "size": 16555805,
+          "xetHash": "f60c1421d67917041ba74725eb70aecfbd1e81c9e1e40941552c9b539cf79e8b",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/tag_artist_cooc.parquet"
+        },
+        {
+          "type": "file",
+          "path": "origin_database/tag_groups.json",
+          "size": 1366721,
+          "xetHash": "e26f800b5a499437f54f8bfe53043bf083734a56ed3f9321823ebf6b6edaae93",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/tag_groups.json"
+        },
+        {
+          "type": "file",
+          "path": "origin_database/tags_enhanced.csv",
+          "size": 8250115,
+          "xetHash": "be6c56fa3a241108b9900d860e6e6f962bb390af12823cb6937f1faddbdd60a2",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/origin_database/tags_enhanced.csv"
+        },
+        {
+          "type": "file",
+          "path": "tags_embedding/danbooru_multiview_embeddings.safetensors",
+          "size": 450789720,
+          "xetHash": "3a68b9582afd6f0dc6b4071b7280653ce6208c918c400bef027dcfedafee9ced",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/tags_embedding/danbooru_multiview_embeddings.safetensors"
+        },
+        {
+          "type": "file",
+          "path": "tags_embedding/tags_metadata.parquet",
+          "size": 9204717,
+          "xetHash": "9b8b9cb9763f16b3fbf2b50235bea51623697366e0ac596c58d520cb3019fb26",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/tags_embedding/tags_metadata.parquet"
+        },
+        {
+          "type": "file",
+          "path": "tags_embedding/version_data.json",
+          "size": 71,
+          "xetHash": "42b1f34cd84375d972ecd78a0dc0af17c445e8fe2d648a48401206e7c66eb1d0",
+          "uploadedAt": "2026-11-28T10:50:17.988Z",
+          "url": "https://huggingface.co/buckets/SAkizuki/DanbooruSearchEmbedding/resolve/tags_embedding/version_data.json"
+        }
+      ],
+      "tensorHeader": {
+        "emb_cn": {
+          "dtype": "F16",
+          "shape": [
+            55028,
+            1024
+          ],
+          "data_offsets": [
+            0,
+            112697344
+          ]
+        },
+        "emb_cn_core": {
+          "dtype": "F16",
+          "shape": [
+            55028,
+            1024
+          ],
+          "data_offsets": [
+            112697344,
+            225394688
+          ]
+        },
+        "emb_en": {
+          "dtype": "F16",
+          "shape": [
+            55028,
+            1024
+          ],
+          "data_offsets": [
+            225394688,
+            338092032
+          ]
+        },
+        "emb_wiki": {
+          "dtype": "F16",
+          "shape": [
+            55028,
+            1024
+          ],
+          "data_offsets": [
+            338092032,
+            450789376
+          ]
+        }
+      },
+      "loadedFp32TensorBytes": 901578752
+    },
+    "model": {
+      "id": "BAAI/bge-m3",
+      "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "license": "MIT",
+      "embeddingDimensions": 1024,
+      "bytes": 2293315801,
+      "files": [
+        {
+          "path": "1_Pooling/config.json",
+          "size": 191,
+          "gitBlob": "9bd85925f325e25246d94c4918dc02ab98f2a1b7",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/1_Pooling/config.json"
+        },
+        {
+          "path": "config.json",
+          "size": 687,
+          "gitBlob": "e6eda1c72da8f9dc30fdd9b69c73d35af3b7a7ad",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/config.json"
+        },
+        {
+          "path": "config_sentence_transformers.json",
+          "size": 123,
+          "gitBlob": "1fba91c78a6c8e17227058ab6d4d3acb5d8630a9",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/config_sentence_transformers.json"
+        },
+        {
+          "path": "modules.json",
+          "size": 349,
+          "gitBlob": "952a9b81c0bfd99800fabf352f69c7ccd46c5e43",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/modules.json"
+        },
+        {
+          "path": "pytorch_model.bin",
+          "size": 2271145830,
+          "gitBlob": "88e71f33b1af45aa960f3fbf6883edc6f014452a",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/pytorch_model.bin",
+          "sha256": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38",
+          "xetHash": "61c2417ef33baa8496de69bd4394784d9b887a9027830afeac7e2ab8b4e1a6f1"
+        },
+        {
+          "path": "sentence_bert_config.json",
+          "size": 54,
+          "gitBlob": "0140ba1eac83a3c9b857d64baba91969d988624b",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/sentence_bert_config.json"
+        },
+        {
+          "path": "sentencepiece.bpe.model",
+          "size": 5069051,
+          "gitBlob": "7a3f40a75f870bc1f21700cd414dc2acc431583c",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/sentencepiece.bpe.model",
+          "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+          "xetHash": "8b03b9e079abc849bdd27d0942fa6a77f9e7836db188512be97e4b3d52f415a8"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "size": 964,
+          "gitBlob": "b1879d702821e753ffe4245048eee415d54a9385",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/special_tokens_map.json"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 17098108,
+          "gitBlob": "c8fd8778874b9aa8bdafaa3bbd760f236d237dd6",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/tokenizer.json",
+          "sha256": "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
+          "xetHash": "cdfc491bf5688aac5406092735a63d64decbc5e6e7b9b614bedb73aad514d404"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 444,
+          "gitBlob": "dc69ac559dcba2694012009aaa108c614541789a",
+          "url": "https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/tokenizer_config.json"
+        }
+      ],
+      "upstreamCacheModelRevisionRecorded": false
+    },
+    "assetDownloadBytes": 2799405073,
+    "runtime": {
+      "uvVersion": "0.13.10",
+      "uvReleaseUrl": "https://github.com/astral-sh/uv/releases/tag/0.13.10",
+      "uvAssets": [
+        {
+          "name": "uv-x86_64-pc-windows-msvc.zip",
+          "bytes": 15641577,
+          "digest": "sha256:297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+          "bytes": 17113138,
+          "digest": "sha256:bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz"
+        }
+      ],
+      "pythonVersion": "3.12.16",
+      "managedBy": "uv",
+      "platforms": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "torchVersion": "2.15.0+cpu",
+      "torchWheelUrls": [
+        "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3",
+        "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_amd64.whl#sha256=5af9fb357790db09e62484b12032304f046c22c4b1895ca88c4cf5987ea369ca"
+      ],
+      "directRequirements": [
+        "nicegui==4.1.0",
+        "pandas==3.1.1",
+        "sentence-transformers==6.3.0",
+        "torch==2.15.0+cpu",
+        "jieba==0.42.1",
+        "pyarrow==26.0.1",
+        "safetensors==0.8.0",
+        "fastapi==0.165.0",
+        "uvicorn==0.54.0",
+        "modelscope==1.40.3",
+        "oss2==2.19.1",
+        "tldextract==5.4.0",
+        "httpx==0.29.0",
+        "certifi==2026.11.20",
+        "PyJWT[crypto]==2.15.1",
+        "markdown-it-py==4.3.0",
+        "Jinja2==3.1.6",
+        "PyYAML==6.0.4",
+        "transformers==5.24.1",
+        "huggingface-hub==2.5.0",
+        "mcp==1.27.0"
+      ],
+      "resolvedRequirements": {
+        "linux": [
+          "aiofiles==25.1.0",
+          "aiohappyeyeballs==2.7.1",
+          "aiohttp==3.14.5",
+          "aiosignal==1.4.0",
+          "aliyun-python-sdk-core==2.16.1",
+          "aliyun-python-sdk-kms==2.16.5",
+          "annotated-doc==0.0.7",
+          "annotated-types==0.8.0",
+          "anyio==4.16.0",
+          "attrs==26.1.0",
+          "bidict==0.24.1",
+          "certifi==2026.11.20",
+          "cffi==2.1.1",
+          "charset-normalizer==3.5.3",
+          "click==8.5.1",
+          "cloudpickle==3.1.3",
+          "crcmod==1.7",
+          "cryptography==50.0.2",
+          "docutils==0.23",
+          "fastapi==0.165.0",
+          "filelock==4.3.2",
+          "frozenlist==1.8.0",
+          "fsspec==2026.9.0",
+          "h11==0.16.0",
+          "hf-xet==1.8.0",
+          "httpcore==1.0.9",
+          "httpcore2==2.16.2",
+          "httptools==0.9.0",
+          "httpx==0.29.0",
+          "httpx-sse==0.4.3",
+          "httpx2==2.16.2",
+          "huggingface-hub==2.5.0",
+          "idna==3.20",
+          "ifaddr==0.2.0",
+          "itsdangerous==2.2.0",
+          "jieba==0.42.1",
+          "jinja2==3.1.6",
+          "jmespath==1.1.0",
+          "joblib==1.6.0",
+          "jsonschema==4.26.0",
+          "jsonschema-specifications==2025.9.1",
+          "markdown-it-py==4.3.0",
+          "markdown2==2.5.5",
+          "markupsafe==3.0.4",
+          "mcp==1.27.0",
+          "mdurl==0.1.2",
+          "modelscope==1.40.3",
+          "modelscope-hub==0.7.2",
+          "mpmath==1.3.0",
+          "multidict==7.2.1",
+          "narwhals==2.29.0",
+          "networkx==3.7",
+          "nicegui==4.1.0",
+          "numpy==2.5.5",
+          "opentelemetry-api==1.45.2",
+          "orjson==3.13.0",
+          "oss2==2.19.1",
+          "packaging==26.4",
+          "pandas==3.1.1",
+          "propcache==0.5.4",
+          "pyarrow==26.0.1",
+          "pycparser==3.12",
+          "pycryptodome==4.6.0",
+          "pydantic==2.14.4",
+          "pydantic-core==2.50.5",
+          "pydantic-settings==2.16.3",
+          "pygments==2.21.0",
+          "pyjwt==2.15.1",
+          "python-dateutil==4.0.0",
+          "python-dotenv==1.2.4",
+          "python-engineio==4.15.1",
+          "python-multipart==0.0.34",
+          "python-socketio==5.18.1",
+          "pyyaml==6.0.4",
+          "referencing==0.37.0",
+          "regex==2026.11.25",
+          "requests==2.34.2",
+          "requests-file==3.0.1",
+          "rich==15.0.0",
+          "rpds-py==2026.9.1",
+          "safetensors==0.8.0",
+          "scikit-learn==1.9.1",
+          "scipy==1.18.1",
+          "sentence-transformers==6.3.0",
+          "setuptools==84.2.1",
+          "shellingham==1.5.4",
+          "simple-websocket==1.1.0",
+          "six==1.17.0",
+          "sse-starlette==3.7.1",
+          "starlette==1.10.0",
+          "sympy==1.14.0",
+          "threadpoolctl==3.8.0",
+          "tinycss2==1.5.1",
+          "tldextract==5.4.0",
+          "tokenizers==0.23.3",
+          "torch==2.15.0+cpu",
+          "tqdm==4.70.1",
+          "transformers==5.24.1",
+          "truststore==0.10.5",
+          "typer==0.29.3",
+          "typing-extensions==4.16.0",
+          "typing-inspection==0.4.5",
+          "tzdata==2026.6",
+          "urllib3==2.8.0",
+          "uvicorn==0.54.0",
+          "uvloop==0.23.0",
+          "watchfiles==1.3.0",
+          "webencodings==0.6.1",
+          "websockets==17.4",
+          "wsproto==1.3.2",
+          "yarl==1.25.1"
+        ],
+        "windows": [
+          "aiofiles==25.1.0",
+          "aiohappyeyeballs==2.7.1",
+          "aiohttp==3.14.5",
+          "aiosignal==1.4.0",
+          "aliyun-python-sdk-core==2.16.1",
+          "aliyun-python-sdk-kms==2.16.5",
+          "annotated-doc==0.0.7",
+          "annotated-types==0.8.0",
+          "anyio==4.16.0",
+          "attrs==26.1.0",
+          "bidict==0.24.1",
+          "certifi==2026.11.20",
+          "cffi==2.1.1",
+          "charset-normalizer==3.5.3",
+          "click==8.5.1",
+          "cloudpickle==3.1.3",
+          "colorama==0.4.6",
+          "crcmod==1.7",
+          "cryptography==50.0.2",
+          "docutils==0.23",
+          "fastapi==0.165.0",
+          "filelock==4.3.2",
+          "frozenlist==1.8.0",
+          "fsspec==2026.9.0",
+          "h11==0.16.0",
+          "hf-xet==1.8.0",
+          "httpcore==1.0.9",
+          "httpcore2==2.16.2",
+          "httptools==0.9.0",
+          "httpx==0.29.0",
+          "httpx-sse==0.4.3",
+          "httpx2==2.16.2",
+          "huggingface-hub==2.5.0",
+          "idna==3.20",
+          "ifaddr==0.2.0",
+          "itsdangerous==2.2.0",
+          "jieba==0.42.1",
+          "jinja2==3.1.6",
+          "jmespath==1.1.0",
+          "joblib==1.6.0",
+          "jsonschema==4.26.0",
+          "jsonschema-specifications==2025.9.1",
+          "markdown-it-py==4.3.0",
+          "markdown2==2.5.5",
+          "markupsafe==3.0.4",
+          "mcp==1.27.0",
+          "mdurl==0.1.2",
+          "modelscope==1.40.3",
+          "modelscope-hub==0.7.2",
+          "mpmath==1.3.0",
+          "multidict==7.2.1",
+          "narwhals==2.29.0",
+          "networkx==3.7",
+          "nicegui==4.1.0",
+          "numpy==2.5.5",
+          "opentelemetry-api==1.45.2",
+          "orjson==3.13.0",
+          "oss2==2.19.1",
+          "packaging==26.4",
+          "pandas==3.1.1",
+          "propcache==0.5.4",
+          "pyarrow==26.0.1",
+          "pycparser==3.12",
+          "pycryptodome==4.6.0",
+          "pydantic==2.14.4",
+          "pydantic-core==2.50.5",
+          "pydantic-settings==2.16.3",
+          "pygments==2.21.0",
+          "pyjwt==2.15.1",
+          "python-dateutil==4.0.0",
+          "python-dotenv==1.2.4",
+          "python-engineio==4.15.1",
+          "python-multipart==0.0.34",
+          "python-socketio==5.18.1",
+          "pywin32==312",
+          "pyyaml==6.0.4",
+          "referencing==0.37.0",
+          "regex==2026.11.25",
+          "requests==2.34.2",
+          "requests-file==3.0.1",
+          "rich==15.0.0",
+          "rpds-py==2026.9.1",
+          "safetensors==0.8.0",
+          "scikit-learn==1.9.1",
+          "scipy==1.18.1",
+          "sentence-transformers==6.3.0",
+          "setuptools==84.2.1",
+          "shellingham==1.5.4",
+          "simple-websocket==1.1.0",
+          "six==1.17.0",
+          "sse-starlette==3.7.1",
+          "starlette==1.10.0",
+          "sympy==1.14.0",
+          "threadpoolctl==3.8.0",
+          "tinycss2==1.5.1",
+          "tldextract==5.4.0",
+          "tokenizers==0.23.3",
+          "torch==2.15.0+cpu",
+          "tqdm==4.70.1",
+          "transformers==5.24.1",
+          "truststore==0.10.5",
+          "typer==0.29.3",
+          "typing-extensions==4.16.0",
+          "typing-inspection==0.4.5",
+          "tzdata==2026.6",
+          "urllib3==2.8.0",
+          "uvicorn==0.54.0",
+          "watchfiles==1.3.0",
+          "webencodings==0.6.1",
+          "websockets==17.4",
+          "wsproto==1.3.2",
+          "yarl==1.25.1"
+        ]
+      },
+      "resolutionEvidence": {
+        "toolVersion": "uv 0.13.9",
+        "pythonVersion": "3.12",
+        "index": "https://pypi.org/simple",
+        "torchBackend": "cpu",
+        "result": "两平台均成功解析；未执行安装或模型导入"
+      },
+      "environment": {
+        "CUDA_VISIBLE_DEVICES": "",
+        "DANBOORU_TORCH_THREADS": "2",
+        "DANBOORU_CPU_CONCURRENCY": "1",
+        "DANBOORU_RECOMMENDATION_CONCURRENCY": "1",
+        "API_KEY_MODE": "off",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1"
+      },
+      "removeInheritedEnvironment": [
+        "SPACE_ID",
+        "MODELSCOPE_ENVIRONMENT",
+        "STUDIO_ID",
+        "OSS_ACCESS_KEY_ID",
+        "OSS_ACCESS_KEY_SECRET",
+        "OSS_ENDPOINT",
+        "OSS_BUCKET_NAME"
+      ]
+    },
+    "provenance": {
+      "dataInputs": [
+        "Danbooru tags/wiki API",
+        "作者生成的中文扩展与释义",
+        "Bangumi API 角色名称"
+      ],
+      "codeLicense": "GPL-3.0",
+      "modelLicense": "MIT",
+      "dataDelivery": "用户启用后从作者 bucket 下载，清单记录来源，不将其归入 MIT 双语词典"
+    }
+  },
+  "externalPlugins": {
+    "majoor": {
+      "version": "2.5.4",
+      "revision": "d89b3e89e5fc90a08bd0b262b012d2aeb92663ad",
+      "prefix": "/mjr/am",
+      "pagination": "offset/limit",
+      "businessErrors": "HTTP 200, ok:false, code/error/meta",
+      "stageBody": "files[{filename,subfolder,type,root_id?,dest_subfolder}],purpose,index",
+      "stageSuccess": "data.staged[{name,subfolder,path}],data.errors",
+      "thumbnailQuery": "filepath,size",
+      "metadataFullText": "geninfo.positive.value / geninfo.negative.value; positive_prompt convenience field is truncated"
+    },
+    "loraManager": {
+      "version": "1.3.0",
+      "revision": "c53ba1206a4fb392dad2515ff7938f4a0b42fe80",
+      "prefixes": [
+        "/api/lm/loras",
+        "/api/lm/checkpoints"
+      ],
+      "pagination": "page/page_size",
+      "listEnvelope": "items,total,page,page_size,total_pages",
+      "metadataQuery": "file_path",
+      "triggerSource": "list.items[].civitai.trainedWords or metadata.trainedWords",
+      "loaderPath": "folder/file_name compared with host combo options"
+    }
+  },
+  "implementationValidationRemaining": [
+    "在独立环境导入锁定依赖并实际预热 BAAI/bge-m3 与作者缓存",
+    "测量 CPU 内存与查询耗时",
+    "在已安装 Majoor/LoRA Manager 的 ComfyUI 中走完应用闭环",
+    "Windows Portable 与 Linux x64 的真实运行"
+  ]
+}
