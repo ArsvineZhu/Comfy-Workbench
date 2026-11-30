@@ -47,7 +47,7 @@ class SemanticLifecycleTests(unittest.IsolatedAsyncioTestCase):
             phase: object,
             _run: object,
         ) -> None:
-            self.assertEqual(root, self.path)
+            self.assertTrue(root.samefile(self.path))
             if callable(phase):
                 phase("dependencies")
             entered.set()
@@ -60,7 +60,7 @@ class SemanticLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(missing.exception.error["code"], "PROVIDER_NOT_INSTALLED")
         with patch("prompt_ide.integrations.semantic_manager.run_install", install):
             self.assertEqual((await self.manager.install())["state"], "loading")
-            _ = await entered.wait()
+            _ = await asyncio.wait_for(entered.wait(), timeout=5)
             first_task = self.manager.install_task
             if first_task is None:
                 self.fail("Expected active install task")
