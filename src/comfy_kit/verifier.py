@@ -118,7 +118,25 @@ def verify_endpoint(cfg: KitConfig, port: int, retries: int = 8, delay: float = 
     except (OSError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
         return VerifyResult(ok=False, error=f"API query failed on {base}: {exc}")
 
-    return check_object_info(cfg, stats, object_info, workflows)
+    result = check_object_info(cfg, stats, object_info, workflows)
+    if "PromptIDE" in cfg.verify.required_nodes:
+        result.keyword_dictionary = False
+        if "PromptIDE" in object_info:
+            try:
+                integration = as_opt_table(_get_json(f"{base}/api/prompt-ide/integrations/status"))
+                payload = (
+                    as_opt_table(integration.get("data"))
+                    if integration and integration.get("ok") is True else None
+                )
+                providers = as_opt_list(payload.get("providers")) if payload else None
+                result.keyword_dictionary = any(
+                    provider.get("id") == "keyword" and provider.get("state") == "ready"
+                    for provider in as_table_list(providers or [], "Prompt IDE providers")
+                )
+            except (OSError, TimeoutError, ValueError, RuntimeError):
+                pass
+        result.ok = result.ok and result.keyword_dictionary
+    return result
 
 
 def format_verify_summary(res: VerifyResult, port: int) -> str:
@@ -132,6 +150,9 @@ def format_verify_summary(res: VerifyResult, port: int) -> str:
         lines.append(f"  GPU       : {dev.get('name')} ({vram_gb:.2f} GiB VRAM)")
     lines.append(f"  Nodes     : {res.total_nodes} total | missing core: {res.missing_nodes or 'none'}")
     lines.append(f"  Models    : LoRAs={res.lora_count} | missing core: {res.missing_models or 'none'}")
+    if res.keyword_dictionary is not None:
+        state = "ready" if res.keyword_dictionary else "unavailable; sync the full Prompt IDE runtime to this host"
+        lines.append(f"  Prompt IDE keyword dictionary: {state}")
     lines.append(
         f"  Workflows : {len(res.workflows)} visible {res.workflows} | missing: {res.missing_workflows or 'none'}"
     )

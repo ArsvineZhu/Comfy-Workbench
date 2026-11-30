@@ -7,10 +7,21 @@ negative / overflowing offsets without erroring; a fully off-canvas paste
 returns the plain background.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar, Literal
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+type FloatInput = tuple[Literal["FLOAT"], dict[str, float]]
+type ImageInput = tuple[Literal["IMAGE"]]
+type IntInput = tuple[Literal["INT"], dict[str, int]]
+
 
 class FineFloat:
     @classmethod
-    def INPUT_TYPES(cls):
+    def INPUT_TYPES(cls) -> dict[Literal["required"], dict[Literal["value"], FloatInput]]:
         return {
             "required": {
                 "value": ("FLOAT", {
@@ -22,18 +33,18 @@ class FineFloat:
             }
         }
 
-    RETURN_TYPES = ("FLOAT",)
-    RETURN_NAMES = ("FLOAT",)
-    FUNCTION = "get_value"
-    CATEGORY = "utils/knobs"
+    RETURN_TYPES: ClassVar[tuple[str]] = ("FLOAT",)
+    RETURN_NAMES: ClassVar[tuple[str]] = ("FLOAT",)
+    FUNCTION: ClassVar[str] = "get_value"
+    CATEGORY: ClassVar[str] = "utils/knobs"
 
-    def get_value(self, value):
+    def get_value(self, value: float) -> tuple[float]:
         return (value,)
 
 
 class FineShiftImage:
     @classmethod
-    def INPUT_TYPES(cls):
+    def INPUT_TYPES(cls) -> dict[Literal["required"], dict[str, ImageInput | IntInput]]:
         return {
             "required": {
                 "background": ("IMAGE",),
@@ -43,12 +54,12 @@ class FineShiftImage:
             }
         }
 
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("IMAGE",)
-    FUNCTION = "shift"
-    CATEGORY = "utils/knobs"
+    RETURN_TYPES: ClassVar[tuple[str]] = ("IMAGE",)
+    RETURN_NAMES: ClassVar[tuple[str]] = ("IMAGE",)
+    FUNCTION: ClassVar[str] = "shift"
+    CATEGORY: ClassVar[str] = "utils/knobs"
 
-    def shift(self, background, image, x, y):
+    def shift(self, background: Tensor, image: Tensor, x: int, y: int) -> tuple[Tensor]:
         out = background.clone()
         bh, bw = background.shape[1], background.shape[2]
         sh, sw = image.shape[1], image.shape[2]
@@ -62,8 +73,11 @@ class FineShiftImage:
         return (out,)
 
 
-NODE_CLASS_MAPPINGS = {"FineFloat": FineFloat, "FineShiftImage": FineShiftImage}
-NODE_DISPLAY_NAME_MAPPINGS = {
+NODE_CLASS_MAPPINGS: dict[str, type[FineFloat] | type[FineShiftImage]] = {
+    "FineFloat": FineFloat,
+    "FineShiftImage": FineShiftImage,
+}
+NODE_DISPLAY_NAME_MAPPINGS: dict[str, str] = {
     "FineFloat": "Fine Float (step 0.01)",
     "FineShiftImage": "Fine Shift Image (crop overflow)",
 }

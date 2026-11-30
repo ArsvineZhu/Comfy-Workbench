@@ -326,4 +326,5 @@ class VerifyResult:
     lora_count: int = 0
     workflows: list[str] = field(default_factory=list)
     missing_workflows: list[str] = field(default_factory=list)
+    keyword_dictionary: bool | None = None
     error: str = ""

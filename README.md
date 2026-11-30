@@ -122,6 +122,8 @@ comfy-cloud up --gpu L4 --share   # 起会话时附带一个手机能打开的�
 comfy-cloud share -s comfy-l4     # 给已在运行的会话补开手机链接
 ```
 
+Prompt IDE 的离线词库随 `web/` 一起同步到 Colab。通过 SSH 隧道或分享链接打开 ComfyUI 时，浏览器从云端宿主获取词库和查词程序。启动检查会显示 `Prompt IDE keyword dictionary: ready`。若显示不可用，重新同步完整插件并重启云端 ComfyUI。
+
 > `down` 同样能关掉在 Colab 网页端开启的会话（这类会话在 `colab sessions` 里显示为 `[?]`，官方 CLI 按名字关不掉）：它会按 endpoint 直接终止，并核实会话确实从服务器消失后才报告成功；只要还有会话在跑，退出码就是非零。
 >
 > `--share` / `share` 会在 Colab VM 上拉起 cloudflared 快速隧道并打印一个 `*.trycloudflare.com` 链接，手机浏览器打开即是 ComfyUI。链接是公开的（有链接就能用），每次随机、随会话关闭失效，别外传。
