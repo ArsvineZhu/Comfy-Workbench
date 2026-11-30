@@ -5,16 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import shutil
 from dataclasses import asdict
 
-from comfy_kit.cloud.ssh_tunnel import is_port_open
-from comfy_kit.gpu import check_gpu_and_driver
+from comfy_kit.gpu import installed_torch_backend, select_backend
+from comfy_kit.host_tools import find_tool, is_port_open
 from comfy_kit.local_env import setup_local, start_local, sync_from_local, sync_to_local
 from comfy_kit.model_manager import import_models_from_dir, sync_models, verify_models
 from comfy_kit.release_manager import publish_release, release_status
-from comfy_kit.types import KitConfig, as_opt_list
-from comfy_kit.verifier import format_verify_summary, probe_endpoint, verify_endpoint
+from comfy_kit.types import KitConfig, as_opt_list, as_port
+from comfy_kit.verifier import endpoint_url, format_verify_summary, probe_endpoint, probe_host, verify_endpoint
 
 HF_MIRROR_URL = "https://hf-mirror.com"
 
@@ -29,9 +28,9 @@ def _ns_opt_str(args: argparse.Namespace, name: str) -> str | None:
     return val if isinstance(val, str) and val else None
 
 
-def _ns_int(args: argparse.Namespace, name: str, default: int = 0) -> int:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, int) and not isinstance(val, bool) else default
+def _local_port(cfg: KitConfig, args: argparse.Namespace) -> int:
+    val: object = getattr(args, "port", None)
+    return cfg.local.port if val is None else as_port(val, "--port")
 
 
 def _ns_bool(args: argparse.Namespace, name: str) -> bool:
@@ -55,31 +54,14 @@ def _resolve_hf_endpoint(args: argparse.Namespace) -> str | None:
 def cmd_setup(cfg: KitConfig, args: argparse.Namespace) -> int:
     setup_local(
         cfg,
-        cuda=_ns_opt_str(args, "cuda"),
+        backend=_ns_opt_str(args, "backend"),
         skip_deps=_ns_bool(args, "skip_deps"),
         force_workflows=_ns_bool(args, "force_workflows"),
         apply_existing=_ns_bool(args, "apply_existing"),
     )
-    if _ns_bool(args, "skip_models"):
-        return 0
-    res = sync_models(
-        cfg,
-        group=_ns_str(args, "group", "all"),
-        hf_endpoint=_resolve_hf_endpoint(args),
-        github_token=_ns_opt_str(args, "github_token"),
-        skip_release=_ns_bool(args, "skip_release"),
-    )
-    return 2 if res["missing"] else 0
-
-
-def cmd_update(cfg: KitConfig, args: argparse.Namespace) -> int:
-    setup_local(
-        cfg,
-        cuda=_ns_opt_str(args, "cuda"),
-        skip_deps=False,
-        force_workflows=_ns_bool(args, "force_workflows"),
-        apply_existing=_ns_bool(args, "apply_existing"),
-    )
+    if source_dir := _ns_opt_str(args, "import_dir"):
+        result = import_models_from_dir(cfg, pathlib.Path(source_dir).expanduser().resolve())
+        print(f"[comfy-kit] Imported {len(result['imported'])} matching models")
     if _ns_bool(args, "skip_models"):
         return 0
     res = sync_models(
@@ -98,8 +80,9 @@ def cmd_start(cfg: KitConfig, args: argparse.Namespace) -> int:
         extra = extra[1:]
     return start_local(
         cfg,
-        port=_ns_int(args, "port", 8188),
-        listen=_ns_str(args, "listen", "127.0.0.1"),
+        port=_local_port(cfg, args),
+        listen=_ns_str(args, "listen", cfg.local.listen),
+        backend=_ns_opt_str(args, "backend"),
         open_browser=_ns_bool(args, "open"),
         verify=not _ns_bool(args, "no_verify"),
         extra_args=extra,
@@ -107,22 +90,24 @@ def cmd_start(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_verify(cfg: KitConfig, args: argparse.Namespace) -> int:
-    port = _ns_int(args, "port", 8188)
-    res = verify_endpoint(cfg, port=port, retries=3, delay=1.0)
+    port = _local_port(cfg, args)
+    host = probe_host(_ns_str(args, "listen", cfg.local.listen))
+    res = verify_endpoint(cfg, port=port, retries=3, delay=1.0, host=host)
     if _ns_bool(args, "json"):
         print(json.dumps(asdict(res), indent=2, ensure_ascii=False))
     else:
-        print(format_verify_summary(res, port))
+        print(format_verify_summary(res, port, host=host))
     return 0 if res.ok else 1
 
 
 def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
-    gpu, warnings, errors = check_gpu_and_driver(cfg, cfg.local.cuda)
-    uv_exe = shutil.which("uv")
-    git_exe = shutil.which("git")
-    gh_exe = shutil.which("gh")
-    colab_exe = shutil.which("colab")
-    ssh_exe = shutil.which("ssh")
+    selection = select_backend(cfg)
+    gpu = selection.gpu
+    uv_exe = find_tool("uv")
+    git_exe = find_tool("git")
+    gh_exe = find_tool("gh")
+    colab_exe = find_tool("colab")
+    ssh_exe = find_tool("ssh")
 
     comfy_ok = (cfg.local.comfy_root / "main.py").is_file()
     py_ok = cfg.local.python_exe.is_file()
@@ -133,13 +118,15 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
     ok_models = sum(1 for s in statuses if s.state == "OK")
     missing_models = [s.spec.rel_posix for s in statuses if s.state != "OK"]
 
-    port = _ns_int(args, "port", 8188)
-    port_open = is_port_open(port)
-    comfy_alive, _ = probe_endpoint(port) if port_open else (False, None)
+    port = _local_port(cfg, args)
+    host = probe_host(_ns_str(args, "listen", cfg.local.listen))
+    port_open = is_port_open(port, host=host)
+    comfy_alive, _ = probe_endpoint(port, host=host) if port_open else (False, None)
+    installed_backend = installed_torch_backend(cfg.local.python_exe) if py_ok else None
 
-    issues = list(errors)
-    if not git_exe:
-        issues.append("`git` not found in PATH")
+    issues = [selection.error] if selection.error else []
+    if cfg.local.mode == "managed" and not git_exe:
+        issues.append("`git` is required for managed setup")
     if cfg.local.mode == "managed" and not uv_exe:
         issues.append("`uv` not found in PATH (required for managed mode)")
     if not fk_ok or not ide_ok:
@@ -150,10 +137,9 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         "manifest_path": str(cfg.manifest_path),
         "local_config_path": str(cfg.local_config_path) if cfg.local_config_path else None,
         "mode": cfg.local.mode,
-        "cuda": cfg.local.cuda,
+        "backend": selection.name,
+        "installed_torch_backend": installed_backend,
         "gpu": asdict(gpu) if gpu else None,
-        "gpu_warnings": warnings,
-        "gpu_errors": errors,
         "tools": {
             "git": git_exe,
             "uv": uv_exe,
@@ -176,6 +162,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
             "missing_or_mismatch": missing_models,
         },
         "port": {
+            "url": endpoint_url(port, host=host),
             "port": port,
             "listening": port_open,
             "comfy_responding": comfy_alive,
@@ -188,17 +175,15 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         return 1 if issues else 0
 
     print(f"Repo        : {cfg.repo_root}")
-    print(f"Local config: {cfg.local_config_path or '(default managed mode)'} [mode={cfg.local.mode}]")
+    print(f"Local config: {cfg.local_config_path or cfg.manifest_path} [mode={cfg.local.mode}]")
+    print(f"Backend     : {selection.name} (installed: {installed_backend or 'unavailable'})")
     if gpu:
         print(f"[OK] GPU    : {gpu.name} ({gpu.vram_mib / 1024:.2f} GiB VRAM, driver {gpu.driver_version})")
-    else:
-        print("[WARN] GPU  : no NVIDIA GPU detected via nvidia-smi")
-    for w in warnings:
-        print(f"[WARN]      : {w}")
-    for e in errors:
-        print(f"[FAIL]      : {e}")
+    if selection.note:
+        print(selection.note)
 
-    print(f"[{'OK' if git_exe else 'FAIL'}] git    : {git_exe or 'missing'}")
+    git_tag = "OK" if git_exe else ("FAIL" if cfg.local.mode == "managed" else "INFO")
+    print(f"[{git_tag}] git    : {git_exe or 'not installed'}")
     uv_tag = "OK" if uv_exe else ("FAIL" if cfg.local.mode == "managed" else "INFO")
     print(f"[{uv_tag}] uv     : {uv_exe or 'not installed'}")
     print(f"[{'OK' if gh_exe else 'INFO'}] gh     : {gh_exe or 'not installed (optional)'}")

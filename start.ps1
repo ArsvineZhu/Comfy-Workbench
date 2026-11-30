@@ -1,25 +1,30 @@
 [CmdletBinding()]
 param(
-    [int]$Port = 8188,
-    [string]$Listen = "127.0.0.1",
+    [int]$Port,
+    [string]$Listen,
+    [string]$Backend,
     [switch]$NoBrowser,
-    [switch]$NoVerify
+    [switch]$NoVerify,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ComfyArguments
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = $PSScriptRoot
-$localBin = Join-Path $env:USERPROFILE ".local\bin"
-if ((Test-Path $localBin) -and ($env:PATH -notlike "*$localBin*")) {
-    $env:PATH = "$localBin;$env:PATH"
+$uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$uvDir = if ($env:UV_INSTALL_DIR) { $env:UV_INSTALL_DIR } else { Join-Path $env:USERPROFILE ".local\bin" }
+$uvPath = if ($uv) { $uv.Source } else { Join-Path $uvDir "uv.exe" }
+if (-not (Test-Path -LiteralPath $uvPath -PathType Leaf)) {
+    throw "uv is required. Run bootstrap.ps1 or install uv first."
 }
 
-$env:COMFY_KIT_HOME = $RepoRoot
-$argsList = @("start", "--port", "$Port", "--listen", $Listen)
-if (-not $NoBrowser) { $argsList += "--open" }
-if ($NoVerify) { $argsList += "--no-verify" }
+$manifest = Join-Path $PSScriptRoot "manifest.toml"
+$launchArgs = @("--manifest", $manifest, "start")
+if ($PSBoundParameters.ContainsKey("Port")) { $launchArgs += @("--port", "$Port") }
+if ($Listen) { $launchArgs += @("--listen", $Listen) }
+if ($Backend) { $launchArgs += @("--backend", $Backend) }
+if (-not $NoBrowser) { $launchArgs += "--open" }
+if ($NoVerify) { $launchArgs += "--no-verify" }
+if ($ComfyArguments) { $launchArgs += @("--") + $ComfyArguments }
 
-& comfy-kit @argsList
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ComfyUI exited with code $LASTEXITCODE." -ForegroundColor Red
-    exit $LASTEXITCODE
-}
+& $uvPath run --project $PSScriptRoot --no-dev --locked comfy-kit @launchArgs
+exit $LASTEXITCODE

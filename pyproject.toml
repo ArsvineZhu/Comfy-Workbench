@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "comfy-kit"
 version = "0.2.0"
-description = "Portable ComfyUI workbench for local NVIDIA GPUs (RTX 50-series/cu130) and Google Colab"
+description = "Portable ComfyUI workbench for local inference and Google Colab"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Arsvine Zhu", email = "arsvinezhu@gmail.com" }]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
+    "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
@@ -19,13 +20,17 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = ["psutil>=7.0"]
+
+[project.optional-dependencies]
+cloud = ["google-colab-cli>=0.8,<0.9"]
 
 [dependency-groups]
 dev = [
     "basedpyright>=1.29",
     "ruff>=0.11",
     "pytest>=8.3",
+    "types-psutil>=7.0",
 ]
 
 [project.scripts]

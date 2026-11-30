@@ -14,13 +14,11 @@ from comfy_kit.cloud.colab_runner import ColabCliError, exec_script
 
 SHARE_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
-_CLOUDFLARED_URL = (
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-)
+_CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
 
 # Runs on the Colab VM via `colab exec`. Detached (start_new_session) so the
 # tunnel survives the exec, exactly like the ComfyUI server started by deploy.
-_SHARE_SCRIPT_TEMPLATE = '''
+_SHARE_SCRIPT_TEMPLATE = """
 import os
 import re
 import subprocess
@@ -84,7 +82,7 @@ if not url:
     raise SystemExit("[share] cloudflared did not produce a public URL in time")
 
 print("SHARE_URL=" + url, flush=True)
-'''
+"""
 
 
 def extract_share_url(text: str) -> str | None:
@@ -95,9 +93,7 @@ def extract_share_url(text: str) -> str | None:
 
 def build_share_script(remote_port: int) -> str:
     """Render the on-VM script that installs (if needed) and starts cloudflared."""
-    return _SHARE_SCRIPT_TEMPLATE.replace("__PORT__", str(remote_port)).replace(
-        "__DOWNLOAD_URL__", _CLOUDFLARED_URL
-    )
+    return _SHARE_SCRIPT_TEMPLATE.replace("__PORT__", str(remote_port)).replace("__DOWNLOAD_URL__", _CLOUDFLARED_URL)
 
 
 def start_share_tunnel(session: str, remote_port: int) -> str:

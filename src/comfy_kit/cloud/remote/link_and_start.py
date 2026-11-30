@@ -35,8 +35,10 @@ def _as_str(val: object, ctx: str = "value") -> str:
     return val
 
 
-def _as_int(val: object, default: int) -> int:
-    return val if isinstance(val, int) and not isinstance(val, bool) else default
+def _port(val: object) -> int:
+    if type(val) is not int or not 1 <= val <= 65535:
+        raise ValueError("Invalid remote_port")
+    return val
 
 
 def link_dir(src_target: pathlib.Path, dst_local: pathlib.Path) -> None:
@@ -74,10 +76,13 @@ def _copy_one_model(src: pathlib.Path, dst: pathlib.Path, rel: pathlib.Path) -> 
 
 
 def stage_models_to_nvme(drive_models: pathlib.Path, nvme_models: pathlib.Path) -> pathlib.Path:
-    free_bytes = shutil.disk_usage("/content").free
+    nvme_models.parent.mkdir(parents=True, exist_ok=True)
+    free_bytes = shutil.disk_usage(nvme_models.parent).free
     if free_bytes < MIN_FREE_BYTES_FOR_NVME:
         free_gib = free_bytes / (1024**3)
-        print(f"[WARN] /content free space {free_gib:.2f} GiB < 25 GiB; using Drive FUSE symlink.", flush=True)
+        print(
+            f"[WARN] {nvme_models.parent} free space {free_gib:.2f} GiB < 25 GiB; using Drive FUSE symlink.", flush=True
+        )
         return drive_models
 
     t0 = time.time()
@@ -146,12 +151,12 @@ def main() -> int:
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
     nvme_models_dir = pathlib.Path(_as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
-    log_path = pathlib.Path("/content/comfyui.log")
+    log_path = comfy_root.parent / "comfyui.log"
 
     ephemeral_output = bool(cfg.get("ephemeral_output", False))
     persist_prompt_ide = bool(cfg.get("persist_prompt_ide", True))
     stage_to_nvme = bool(cfg.get("stage_models_to_nvme", True))
-    remote_port = _as_int(cfg.get("remote_port"), 8188)
+    remote_port = _port(cfg["remote_port"])
     restart_comfy = bool(cfg.get("restart_comfyui", False)) or os.environ.get("RESTART_COMFYUI", "0") == "1"
 
     if not drive_root.exists():

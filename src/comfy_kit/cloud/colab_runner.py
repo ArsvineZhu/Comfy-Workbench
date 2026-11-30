@@ -6,12 +6,18 @@ import contextlib
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
+from operator import attrgetter
+from typing import Protocol, cast
+from urllib.parse import urljoin
+
+from comfy_kit.host_tools import child_session, find_tool, stop_child
 
 
 class ColabCliError(RuntimeError):
@@ -85,13 +91,10 @@ def is_transient_transport_error(output: str) -> bool:
 
 
 def find_colab_exe() -> str:
-    found = shutil.which("colab")
+    found = find_tool("colab")
     if found:
         return found
-    candidate = pathlib.Path.home() / ".local/bin/colab.exe"
-    if candidate.is_file():
-        return str(candidate)
-    raise ColabCliError("Could not find `colab` CLI executable in PATH or ~/.local/bin/colab.exe")
+    raise ColabCliError("Install google-colab-cli with uv tool install google-colab-cli or add colab to PATH.")
 
 
 def _base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -212,23 +215,52 @@ def stop_session(name: str) -> None:
         raise ColabCliError(f"`colab stop -s {name}` failed (exit {res.returncode}):\n{combined}")
 
 
-def _build_colab_client():
+class _ColabClient(Protocol):
+    colab_domain: str
+
+    def unassign(self, endpoint: str) -> object: ...
+
+
+class _ColabIssueRequest(Protocol):
+    def __call__(
+        self,
+        endpoint: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        schema: object = None,
+        data: bytes | None = None,
+    ) -> object: ...
+
+
+class _ColabClientModule(Protocol):
+    Client: Callable[[object, object], _ColabClient]
+    Prod: Callable[[], object]
+    TUN_ENDPOINT: str
+    GetUnassignRequest: type
+    COLAB_XSRF_TOKEN_HEADER: dict[str, str]
+
+
+class _ColabAuthModule(Protocol):
+    def get_credentials(self, config_path: str) -> object: ...
+
+
+def _build_colab_client() -> tuple[_ColabClient, _ColabClientModule]:
     """Build a google-colab-cli API client reusing the CLI's own stored OAuth credentials.
 
     The import is lazy and local: comfy-kit treats `colab` as an external tool, so a
     missing/incompatible Python package must degrade to a clear error, not an import crash.
     """
     try:
-        from colab_cli.auth import AuthProvider, get_credentials
-        from colab_cli.client import Client, Prod
+        auth = cast(_ColabAuthModule, import_module("colab_cli.auth"))
+        module = cast(_ColabClientModule, import_module("colab_cli.client"))
     except ImportError as exc:
         raise ColabCliError(
-            "The `google-colab-cli` Python package is not importable, so this session "
-            "cannot be terminated by endpoint. Terminate it from the Colab web UI instead."
+            "Stopping a session by endpoint requires the cloud extra. "
+            "Run `uv run --extra cloud comfy-cloud down` or stop the session in the Colab web UI."
         ) from exc
     config_path = pathlib.Path.home() / ".colab-cli-oauth-config.json"
-    creds = get_credentials(str(config_path), provider=AuthProvider.OAUTH2)
-    return Client(Prod(), creds)
+    return module.Client(module.Prod(), auth.get_credentials(str(config_path))), module
 
 
 def unassign_endpoint(endpoint: str) -> None:
@@ -238,7 +270,7 @@ def unassign_endpoint(endpoint: str) -> None:
     locally; calling it directly also works for sessions created elsewhere
     (web UI, another machine) that the local CLI cannot resolve by name.
     """
-    client = _build_colab_client()
+    client, module = _build_colab_client()
     try:
         client.unassign(endpoint)
         return
@@ -249,15 +281,14 @@ def unassign_endpoint(endpoint: str) -> None:
     # Some proxies mangle empty-body POSTs and the backend answers HTTP 411
     # "Length Required". Repeat the same two-step unassign with an explicit body.
     try:
-        from urllib.parse import urljoin
-
-        import colab_cli.client as colab_client_mod
-        from pydantic import BaseModel
-
-        url = urljoin(client.colab_domain, f"{colab_client_mod.TUN_ENDPOINT}/unassign/{endpoint}")
-        resp = client._issue_request(url, schema=colab_client_mod.GetUnassignRequest)
-        headers = {colab_client_mod.COLAB_XSRF_TOKEN_HEADER["key"]: resp.token}
-        client._issue_request(url, method="POST", headers=headers, schema=BaseModel, data=b"{}")
+        url = urljoin(client.colab_domain, f"{module.TUN_ENDPOINT}/unassign/{endpoint}")
+        issue_request = cast(_ColabIssueRequest, attrgetter("_issue_request")(client))
+        response = issue_request(url, schema=module.GetUnassignRequest)
+        token = getattr(response, "token", None)
+        if not isinstance(token, str):
+            raise ColabCliError("Colab did not return an unassign token.")
+        headers = {module.COLAB_XSRF_TOKEN_HEADER["key"]: token}
+        issue_request(url, method="POST", headers=headers, data=b"{}")
     except Exception as exc:
         raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
 
@@ -283,19 +314,14 @@ def stop_session_info(session: SessionInfo, *, verify_timeout_s: float = 45.0) -
     Raises ColabCliError if the session is still active at the end.
     """
     if session.is_tracked:
-        try:
+        # Verify the server-side state even if the local stop command fails.
+        with contextlib.suppress(ColabCliError):
             stop_session(session.name)
-        except ColabCliError:
-            # Even a *failed* `colab stop` is not fatal: fall through and remove
-            # the assignment by endpoint instead of trusting the CLI either way.
-            pass
         if wait_until_gone(session.endpoint, timeout_s=10.0):
             return
     unassign_endpoint(session.endpoint)
     if not wait_until_gone(session.endpoint, timeout_s=verify_timeout_s):
-        raise ColabCliError(
-            f"Session '{session.name}' ({session.endpoint}) is still active after stop attempts."
-        )
+        raise ColabCliError(f"Session '{session.name}' ({session.endpoint}) is still active after stop attempts.")
 
 
 def restart_kernel(name: str) -> None:
@@ -346,22 +372,6 @@ def mount_drive(name: str, drive_root: str) -> None:
             )
 
 
-def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    else:
-        proc.kill()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=5)
-
-
 def _stream_process(
     cmd: list[str],
     extra_env: dict[str, str] | None = None,
@@ -376,6 +386,7 @@ def _stream_process(
         text=True,
         encoding="utf-8",
         errors="replace",
+        **child_session(),
     )
     if proc.stdout is None:
         raise ColabCliError("Missing stdout pipe when streaming colab CLI process.")
@@ -392,15 +403,15 @@ def _stream_process(
                 try:
                     proc.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
-                    _kill_process_tree(proc)
+                    stop_child(proc)
                 break
     except KeyboardInterrupt:
-        _kill_process_tree(proc)
+        stop_child(proc)
         raise
     try:
         rc = proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
-        _kill_process_tree(proc)
+        stop_child(proc)
         rc = 1
     return (rc if (rc != 0 or not ws_aborted) else 1), "".join(lines)
 

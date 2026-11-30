@@ -1,13 +1,15 @@
-"""NVIDIA GPU and driver detection helpers."""
+"""Local PyTorch backend selection and NVIDIA driver detection."""
 
 from __future__ import annotations
 
-import re
-import shutil
+import pathlib
+import platform
 import subprocess
+import sys
 from dataclasses import dataclass
 
-from comfy_kit.types import KitConfig
+from comfy_kit.host_tools import find_tool
+from comfy_kit.types import KitConfig, RuntimeConfig
 
 
 @dataclass(frozen=True)
@@ -17,16 +19,12 @@ class GpuInfo:
     driver_version: str
 
 
-_BLACKWELL_RE = re.compile(r"\bRTX\s*50\d{2}\b|\bBlackwell\b", re.IGNORECASE)
-
-
-def parse_driver_tuple(version: str) -> tuple[int, ...]:
-    nums = [int(part) for part in re.findall(r"\d+", version)]
-    return tuple(nums) if nums else (0,)
-
-
-def is_blackwell_50_series(gpu_name: str) -> bool:
-    return bool(_BLACKWELL_RE.search(gpu_name or ""))
+@dataclass(frozen=True)
+class BackendSelection:
+    name: str
+    gpu: GpuInfo | None = None
+    note: str = ""
+    error: str = ""
 
 
 def parse_nvidia_smi_output(raw: str) -> GpuInfo | None:
@@ -48,42 +46,101 @@ def parse_nvidia_smi_output(raw: str) -> GpuInfo | None:
 
 
 def detect_nvidia_gpu() -> GpuInfo | None:
-    smi = shutil.which("nvidia-smi")
+    smi = find_tool("nvidia-smi")
     if not smi:
         return None
-    res = subprocess.run(
-        [smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            [smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if res.returncode != 0:
         return None
     return parse_nvidia_smi_output(res.stdout)
 
 
-def check_gpu_and_driver(cfg: KitConfig, cuda: str) -> tuple[GpuInfo | None, list[str], list[str]]:
-    """Return (gpu_info, warnings, errors) for target CUDA runtime."""
-    gpu = detect_nvidia_gpu()
-    warnings: list[str] = []
-    errors: list[str] = []
+def _driver_version(version: str) -> tuple[int, ...]:
+    parts = tuple(int(value) for value in version.split("."))
+    return (*parts, *(0 for _ in range(3 - len(parts))))
 
+
+def _cuda_backends(runtime: RuntimeConfig) -> dict[str, str]:
+    return {
+        backend: drivers[sys.platform]
+        for backend, drivers in runtime.cuda_minimum_drivers.items()
+        if sys.platform in drivers
+    }
+
+
+def select_backend(cfg: KitConfig, requested: str | None = None) -> BackendSelection:
+    backend = requested or cfg.local.backend
+    if cfg.local.mode == "existing":
+        return BackendSelection(backend, note="Using the existing PyTorch installation.")
+    if sys.platform == "darwin" and platform.machine() != "arm64":
+        return BackendSelection(backend, error="Managed macOS setup requires an Apple Silicon Python environment.")
+    if backend == "cpu":
+        return BackendSelection(backend)
+    if sys.platform == "darwin" and backend in {"auto", "mps"}:
+        return BackendSelection("mps")
+    if backend == "mps":
+        return BackendSelection(backend, error="The MPS backend requires macOS.")
+
+    cuda_backends = _cuda_backends(cfg.runtime)
+    if backend != "auto" and backend not in cuda_backends:
+        return BackendSelection(backend, error=f"The {backend} backend is unavailable on {sys.platform}.")
+
+    gpu = detect_nvidia_gpu() if cuda_backends else None
     if gpu is None:
-        warnings.append("nvidia-smi not detected or no NVIDIA GPU visible.")
-        return None, warnings, errors
+        if backend == "auto":
+            return BackendSelection("cpu")
+        return BackendSelection(backend, error=f"{backend} requires an NVIDIA GPU and a working nvidia-smi.")
 
-    actual_drv = parse_driver_tuple(gpu.driver_version)
-    min_drv = parse_driver_tuple(cfg.runtime.min_nvidia_driver_cu130)
-    if is_blackwell_50_series(gpu.name) and actual_drv < min_drv:
-        errors.append(
-            f"GPU '{gpu.name}' uses Blackwell (sm_120) and requires NVIDIA driver >= "
-            f"{cfg.runtime.min_nvidia_driver_cu130}, but found {gpu.driver_version}. Please update the driver first."
+    try:
+        driver = _driver_version(gpu.driver_version)
+    except ValueError:
+        return BackendSelection(backend, gpu, error=f"Unrecognized NVIDIA driver version {gpu.driver_version!r}.")
+
+    compatible = [name for name, minimum in cuda_backends.items() if driver >= _driver_version(minimum)]
+    if backend == "auto":
+        if compatible:
+            return BackendSelection(compatible[0], gpu)
+        return BackendSelection(
+            backend, gpu, error=f"NVIDIA driver {gpu.driver_version} is too old. Update it or choose --backend cpu."
         )
-    elif cuda.lower() == "cu130" and actual_drv < min_drv:
-        warnings.append(
-            f"Driver {gpu.driver_version} is below recommended {cfg.runtime.min_nvidia_driver_cu130} for {cuda}; "
-            f"consider `--cuda {cfg.runtime.cuda_fallback}` or upgrading driver."
+    if backend not in compatible:
+        return BackendSelection(
+            backend,
+            gpu,
+            error=f"{backend} requires NVIDIA driver {cuda_backends[backend]} or newer (found {gpu.driver_version}). "
+            "Update the driver or choose another backend.",
         )
-    return gpu, warnings, errors
+    return BackendSelection(backend, gpu)
+
+
+def installed_torch_backend(python: pathlib.Path) -> str | None:
+    """Identify the installed wheel variant or active non-CUDA accelerator."""
+    code = """
+import torch
+if torch.version.hip:
+    print('rocm')
+elif torch.version.cuda:
+    print('cu' + torch.version.cuda.replace('.', ''))
+elif torch.backends.mps.is_available():
+    print('mps')
+elif hasattr(torch, 'xpu') and torch.xpu.is_available():
+    print('xpu')
+else:
+    print('cpu')
+"""
+    try:
+        result = subprocess.run([str(python), "-c", code], capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None

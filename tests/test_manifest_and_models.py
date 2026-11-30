@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, cast
 from unittest import mock
 
-from comfy_kit import manifest, model_manager
+from comfy_kit import cli, manifest, model_manager
 from comfy_kit.types import KitConfig, ModelSpec
 
 if TYPE_CHECKING:
@@ -130,6 +131,10 @@ class TestManifestConfig(unittest.TestCase):
                         'mode = "existing"',
                         f'comfy_root = "{comfy_dir.as_posix()}"',
                         f'python_exe = "{py_exe.as_posix()}"',
+                        'models_root = "shared-models"',
+                        'backend = "cpu"',
+                        'listen = "::"',
+                        "port = 18299",
                         "[models]",
                         'hf_endpoint = "https://hf-mirror.com"',
                         "[colab]",
@@ -142,10 +147,49 @@ class TestManifestConfig(unittest.TestCase):
             cfg = manifest.load_kit_config(manifest_copy, local_toml)
             self.assertEqual(cfg.local.mode, "existing")
             self.assertEqual(cfg.local.comfy_root, comfy_dir.resolve())
-            self.assertEqual(cfg.local.models_root, (comfy_dir / "models").resolve())
+            self.assertEqual(cfg.local.models_root, root / "shared-models")
             self.assertEqual(cfg.local.hf_endpoint, "https://hf-mirror.com")
             self.assertEqual(cfg.colab.gpu, "A100")
             self.assertEqual(cfg.colab.session, "custom-a100")
+
+    def test_start_uses_configured_python_port_backend_and_models(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            comfy_dir = root / "ComfyUI"
+            comfy_dir.mkdir()
+            main = comfy_dir / "main.py"
+            main.write_text(
+                """from pathlib import Path
+import json
+import sys
+
+Path('launch.json').write_text(json.dumps(sys.argv[1:]))
+""",
+                encoding="utf-8",
+            )
+            local_toml = root / "local.toml"
+            local_toml.write_text(
+                f"""[local]
+mode = "existing"
+comfy_root = {json.dumps(comfy_dir.as_posix())}
+python_exe = {json.dumps(pathlib.Path(sys.executable).as_posix())}
+models_root = {json.dumps((root / "model bank").as_posix())}
+backend = "cpu"
+listen = "::"
+port = 18299
+""",
+                encoding="utf-8",
+            )
+            status = cli.main(
+                ["--manifest", str(REPO_ROOT / "manifest.toml"), "--local", str(local_toml), "start", "--no-verify"]
+            )
+            self.assertEqual(status, 0)
+            args = cast(list[str], json.loads((comfy_dir / "launch.json").read_text(encoding="utf-8")))
+            self.assertEqual(args[:4], ["--listen", "::", "--port", "18299"])
+            self.assertIn("--cpu", args)
+            models_root = root / "model bank"
+            self.assertEqual(args[args.index("--models-directory") + 1], str(models_root))
+            self.assertTrue(models_root.is_dir())
 
 
 class TestModelManager(unittest.TestCase):

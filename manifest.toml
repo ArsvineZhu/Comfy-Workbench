@@ -1,5 +1,5 @@
 # repo-kit: allow length reason="Unified 26-model SHA256 registry and pinned runtime manifest"
-# Unified Single Source of Truth for comfy-kit (local Windows PC + Google Colab)
+# ComfyUI, workflow, model, and runtime defaults for local installs and Google Colab.
 
 [repo]
 github = "ArsvineZhu/comfy-kit"
@@ -7,12 +7,22 @@ release_tag = "models-v1"
 
 [runtime]
 python_version = "3.13"
-cuda_default = "cu130"
-cuda_fallback = "cu128"
-pytorch_index_cu130 = "https://download.pytorch.org/whl/cu130"
-pytorch_index_cu128 = "https://download.pytorch.org/whl/cu128"
-min_nvidia_driver_cu130 = "572.0"
 torch_packages = ["torch", "torchvision", "torchaudio"]
+
+[runtime.cuda_minimum_drivers.cu130]
+win32 = "580"
+linux = "580.65.06"
+
+[runtime.cuda_minimum_drivers.cu128]
+win32 = "570.65"
+linux = "570.26"
+
+[local_defaults]
+mode = "managed"
+runtime_dir = "runtime"
+backend = "auto"
+listen = "127.0.0.1"
+port = 8188
 
 [comfyui]
 repo = "https://github.com/Comfy-Org/ComfyUI.git"
@@ -114,6 +124,8 @@ drive_root = "/content/drive/MyDrive/ComfyUI_Cloud"
 remote_comfy_root = "/content/ComfyUI"
 remote_nvme_models = "/content/models_nvme"
 ssh_key_path = "~/.ssh/colab_ed25519"
+ssh_connect_timeout = 90
+ssh_startup_timeout = 120
 stage_models_to_nvme = true
 ephemeral_output = false
 persist_prompt_ide = true

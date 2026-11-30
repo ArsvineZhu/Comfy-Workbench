@@ -6,6 +6,8 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import TypedDict, cast
 
+LOCAL_BACKENDS = ("auto", "cpu", "mps", "cu130", "cu128")
+
 
 def as_table(value: object, ctx: str = "value") -> dict[str, object]:
     if not isinstance(value, dict):
@@ -59,6 +61,13 @@ def as_int(value: object, ctx: str = "value") -> int:
     return value
 
 
+def as_port(value: object, ctx: str) -> int:
+    port = as_int(value, ctx)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"{ctx} must be between 1 and 65535.")
+    return port
+
+
 def as_float(value: object, ctx: str = "value") -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Expected number for {ctx}, got {type(value).__name__}")
@@ -84,20 +93,8 @@ class RepoConfig:
 @dataclass(frozen=True)
 class RuntimeConfig:
     python_version: str
-    cuda_default: str
-    cuda_fallback: str
-    pytorch_index_cu130: str
-    pytorch_index_cu128: str
-    min_nvidia_driver_cu130: str
+    cuda_minimum_drivers: dict[str, dict[str, str]]
     torch_packages: list[str]
-
-    def index_url_for(self, cuda: str) -> str:
-        c = cuda.lower().strip()
-        if c == "cu130":
-            return self.pytorch_index_cu130
-        if c == "cu128":
-            return self.pytorch_index_cu128
-        raise ValueError(f"Unsupported CUDA target '{cuda}'; choose 'cu130' or 'cu128'.")
 
 
 @dataclass(frozen=True)
@@ -155,7 +152,9 @@ class LocalConfig:
     models_root: pathlib.Path
     venv_dir: pathlib.Path
     python_exe: pathlib.Path
-    cuda: str
+    backend: str
+    listen: str
+    port: int
     hf_endpoint: str
     github_token: str
 
@@ -170,6 +169,8 @@ class ColabConfig:
     remote_comfy_root: str
     remote_nvme_models: str
     ssh_key_path: pathlib.Path
+    ssh_connect_timeout: int
+    ssh_startup_timeout: int
     staging_root: pathlib.Path
     stage_models_to_nvme: bool
     ephemeral_output: bool
@@ -242,7 +243,7 @@ class RemotePayload(TypedDict):
 
 class SetupResult(TypedDict, total=False):
     mode: str
-    cuda: str
+    backend: str
     comfy_root: str
     installed_nodes: list[str]
     copied_workflows: list[str]

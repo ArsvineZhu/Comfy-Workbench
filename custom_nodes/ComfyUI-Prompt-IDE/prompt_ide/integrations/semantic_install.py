@@ -24,6 +24,7 @@ type RunChildCallback = Callable[[Sequence[ChildArg], dict[str, str]], Awaitable
 
 
 class UvAsset(TypedDict):
+    platform: str
     name: str
     url: str
     bytes: int
@@ -92,6 +93,7 @@ def _load_manifest() -> tuple[str, str, str, SemanticRuntimeConfig, SemanticDepl
         if not is_json_dict(item):
             raise RuntimeError("Invalid manifest uvAsset item")
         assets.append({
+            "platform": _expect_str(item, "platform"),
             "name": _expect_str(item, "name"),
             "url": _expect_str(item, "url"),
             "bytes": _expect_int(item, "bytes"),
@@ -167,10 +169,15 @@ def download(url: str, destination: Path) -> None:
 
 
 def prepare_uv(root: Path) -> Path:
-    if platform.machine().lower() not in {"amd64", "x86_64"} or sys.platform not in {"win32", "linux"}:
-        raise RuntimeError("中文语义检索需要 Windows x64 或 Linux x64。")
+    machine = platform.machine().lower()
+    architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    target = {"win32": "pc-windows-msvc", "linux": "unknown-linux-gnu", "darwin": "apple-darwin"}.get(sys.platform)
+    asset = next((item for item in RUNTIME["uvAssets"] if item["platform"] == f"{architecture}-{target}"), None)
+    if asset is None:
+        raise RuntimeError("中文语义检索支持 Windows x64、Linux x64 和搭载 Apple 芯片的 Mac（macOS 14 或更新版本）。")
+    if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0]) < 14:
+        raise RuntimeError("中文语义检索需要 macOS 14 或更新版本。")
     windows = sys.platform == "win32"
-    asset = next(item for item in RUNTIME["uvAssets"] if ("windows" in item["name"]) == windows)
     folder = root / "uv"
     folder.mkdir(exist_ok=True)
     archive = folder / asset["name"]
@@ -282,7 +289,7 @@ async def run_install(
     phase("source")
     await asyncio.to_thread(prepare_source, root)
     phase("dependencies")
-    requirements = SERVICE / ("requirements-windows.txt" if sys.platform == "win32" else "requirements-linux.txt")
+    requirements = SERVICE / "requirements.txt"
     await run_child([uv, "pip", "sync", "--python", venv_python, "--torch-backend", "cpu", requirements], env)
     phase("data")
     await run_child([venv_python, SERVICE / "download_assets.py", "--root", root], env)

@@ -24,28 +24,27 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class TestGpuAndLocalEnv(unittest.TestCase):
-    def test_blackwell_driver_check(self) -> None:
+    def test_nvidia_driver_selects_compatible_pytorch_wheel(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
-        ok_smi = "NVIDIA GeForce RTX 5070 Ti, 16303, 572.60\n"
-        bad_smi = "NVIDIA GeForce RTX 5070 Ti, 16303, 560.94\n"
+        fallback_gpu = gpu.parse_nvidia_smi_output("NVIDIA GeForce RTX 5070 Ti, 16303, 572.60\n")
+        with (
+            mock.patch.object(gpu.sys, "platform", "win32"),
+            mock.patch.object(gpu, "detect_nvidia_gpu", return_value=fallback_gpu),
+        ):
+            self.assertEqual(gpu.select_backend(cfg).name, "cu128")
+            self.assertIn("580", gpu.select_backend(cfg, "cu130").error)
 
-        parsed_ok = gpu.parse_nvidia_smi_output(ok_smi)
-        self.assertIsNotNone(parsed_ok)
-        assert parsed_ok is not None
-        self.assertTrue(gpu.is_blackwell_50_series(parsed_ok.name))
+        with mock.patch.object(gpu.sys, "platform", "linux"), mock.patch.object(gpu, "detect_nvidia_gpu") as detect:
+            detect.return_value = gpu.GpuInfo("NVIDIA GeForce RTX 5070 Ti", 16303, "580.65.06")
+            self.assertEqual(gpu.select_backend(cfg).name, "cu130")
+            detect.return_value = None
+            self.assertEqual(gpu.select_backend(cfg).name, "cpu")
 
-        with mock.patch("comfy_kit.gpu.detect_nvidia_gpu", return_value=parsed_ok):
-            info, warnings, errors = gpu.check_gpu_and_driver(cfg, "cu130")
-            self.assertIsNotNone(info)
-            self.assertEqual(warnings, [])
-            self.assertEqual(errors, [])
-
-        parsed_bad = gpu.parse_nvidia_smi_output(bad_smi)
-        self.assertIsNotNone(parsed_bad)
-        with mock.patch("comfy_kit.gpu.detect_nvidia_gpu", return_value=parsed_bad):
-            _, _, errors_bad = gpu.check_gpu_and_driver(cfg, "cu130")
-            self.assertEqual(len(errors_bad), 1)
-            self.assertIn("572.0", errors_bad[0])
+        with (
+            mock.patch.object(gpu.sys, "platform", "darwin"),
+            mock.patch.object(gpu.platform, "machine", return_value="arm64"),
+        ):
+            self.assertEqual(gpu.select_backend(cfg).name, "mps")
 
     def test_sync_from_local_imports_only_workflows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +195,7 @@ class TestCloudAndCli(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch("comfy_kit.cloud.colab_runner.subprocess.Popen", return_value=fake_proc),
-            mock.patch("comfy_kit.cloud.colab_runner._kill_process_tree") as mock_kill,
+            mock.patch("comfy_kit.cloud.colab_runner.stop_child") as mock_kill,
         ):
             rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=0, stream=False)
         self.assertEqual(rc, 1)
@@ -343,6 +342,7 @@ class TestCloudAndCli(unittest.TestCase):
             pathlib.Path(r"C:\Users\Arsvine\.ssh\colab_ed25519"),
             8188,
             8188,
+            connect_timeout=cfg.colab.ssh_connect_timeout,
         )
         joined = " ".join(cmd)
         self.assertIn("IdentitiesOnly=yes", joined)
@@ -350,6 +350,26 @@ class TestCloudAndCli(unittest.TestCase):
         self.assertIn("ExitOnForwardFailure=yes", joined)
         self.assertIn("8188:127.0.0.1:8188", joined)
         self.assertIn("root@colab-runtime", joined)
+
+    def test_tunnel_allows_a_slow_proxy_handshake(self) -> None:
+        key = pathlib.Path("test-key")
+        with (
+            mock.patch.object(ssh_tunnel, "find_colab_exe", return_value="colab"),
+            mock.patch.object(ssh_tunnel, "ensure_ssh_key"),
+            mock.patch.object(ssh_tunnel, "check_ssh_key_unencrypted", return_value=True),
+            mock.patch.object(ssh_tunnel, "is_port_open", side_effect=[False, False, True]),
+            mock.patch.object(ssh_tunnel.time, "monotonic", side_effect=[0.0, 0.0, 35.0]),
+            mock.patch.object(ssh_tunnel.time, "sleep"),
+            mock.patch.object(ssh_tunnel.subprocess, "Popen") as spawn,
+        ):
+            spawn.return_value.poll.side_effect = [None, None, 0]
+            spawn.return_value.wait.return_value = 0
+            ready = mock.Mock()
+            self.assertEqual(
+                ssh_tunnel.run_tunnel("test", key, 8194, 8197, connect_timeout=90, startup_timeout=120, on_ready=ready),
+                0,
+            )
+            ready.assert_called_once_with(8194)
 
     def test_plugin_only_cloud_archive_matches_kit_runtime(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
@@ -411,7 +431,6 @@ class TestCloudAndCli(unittest.TestCase):
             ns = cloud_parser.parse_args(argv)
             self.assertEqual(ns.cloud_command, argv[0])
 
-
     def test_parse_untracked_session(self) -> None:
         sessions = colab_runner.parse_sessions(
             "[?] gpu-l4-s-ass1a1-clcb1egsuh9m | Hardware: L4 | Shape: Standard | Variant: GPU\n"
@@ -437,9 +456,7 @@ class TestCloudAndCli(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.stop_session") as mock_cli_stop,
             mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
-            mock.patch(
-                "comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]
-            ) as mock_wait,
+            mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]) as mock_wait,
         ):
             colab_runner.stop_session_info(tracked)
         mock_cli_stop.assert_called_once_with("comfy-l4")
@@ -454,9 +471,7 @@ class TestCloudAndCli(unittest.TestCase):
                 side_effect=colab_runner.ColabCliError("colab stop exploded"),
             ),
             mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
-            mock.patch(
-                "comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]
-            ),
+            mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]),
         ):
             colab_runner.stop_session_info(tracked)
         mock_unassign.assert_called_once_with("ep-4")
@@ -471,7 +486,7 @@ class TestCloudAndCli(unittest.TestCase):
             colab_runner.stop_session_info(untracked)
 
     def test_unassign_endpoint_retries_with_body_on_411(self) -> None:
-        calls: list[tuple[str, dict[str, object]]] = []
+        calls: list[tuple[str, str, object, dict[str, object]]] = []
 
         class _FakeResp:
             token = "tok123"
@@ -488,22 +503,23 @@ class TestCloudAndCli(unittest.TestCase):
             def _issue_request(
                 self, url: str, method: str = "GET", headers: object = None, schema: object = None, **kwargs: object
             ) -> object:
-                calls.append((method, dict(kwargs)))
+                calls.append((url, method, headers, kwargs))
                 if method == "GET":
                     return _FakeResp()
                 return None
 
         auth_mod = types.ModuleType("colab_cli.auth")
-        auth_mod.AuthProvider = mock.Mock()  # type: ignore[attr-defined]
-        auth_mod.get_credentials = lambda path, provider=None: object()  # type: ignore[attr-defined]
+        vars(auth_mod)["get_credentials"] = mock.Mock(return_value=object())
         client_mod = types.ModuleType("colab_cli.client")
-        client_mod.Client = _FakeClient  # type: ignore[attr-defined]
-        client_mod.Prod = object  # type: ignore[attr-defined]
-        client_mod.TUN_ENDPOINT = "/tun/m"  # type: ignore[attr-defined]
-        client_mod.COLAB_XSRF_TOKEN_HEADER = {"key": "X-Goog-Colab-Token", "value": ""}  # type: ignore[attr-defined]
-        client_mod.GetUnassignRequest = object  # type: ignore[attr-defined]
+        vars(client_mod).update(
+            Client=_FakeClient,
+            Prod=object,
+            TUN_ENDPOINT="/tun/m",
+            COLAB_XSRF_TOKEN_HEADER={"key": "X-Goog-Colab-Token", "value": ""},
+            GetUnassignRequest=object,
+        )
         pkg_mod = types.ModuleType("colab_cli")
-        pkg_mod.__path__ = []  # type: ignore[attr-defined]
+        vars(pkg_mod)["__path__"] = []
 
         with mock.patch.dict(
             sys.modules,
@@ -511,29 +527,33 @@ class TestCloudAndCli(unittest.TestCase):
         ):
             colab_runner.unassign_endpoint("gpu-l4-s-x")
 
-        posts = [kw for method, kw in calls if method == "POST"]
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0].get("data"), b"{}")
-
-    def test_stop_local_tunnels_posix(self) -> None:
-        ps_out = (
-            "  4242 ssh -N -L 8188:127.0.0.1:8188 -o ProxyCommand=colab root@colab-runtime\n"
-            "  5555 ssh -N -L 9999:127.0.0.1:8188 root@colab-runtime\n"
-            "  6666 /usr/bin/python3 unrelated.py\n"
+        url = "https://colab.research.google.com/tun/m/unassign/gpu-l4-s-x"
+        self.assertEqual(
+            calls, [(url, "GET", None, {}), (url, "POST", {"X-Goog-Colab-Token": "tok123"}, {"data": b"{}"})]
         )
+
+    def test_stop_only_matching_kit_tunnel(self) -> None:
+        def ssh(port: int, session: str) -> mock.Mock:
+            proc = mock.Mock()
+            proc.name.return_value = "ssh"
+            proc.cmdline.return_value = [
+                "ssh",
+                "-L",
+                f"{port}:127.0.0.1:8188",
+                "-o",
+                f"ProxyCommand=colab ssh --proxy-mode -s {session} --identity key",
+                "root@colab-runtime",
+            ]
+            return proc
+
+        active = ssh(9191, "first")
+        processes = [active, ssh(9191, "second"), ssh(19191, "first")]
         with (
-            mock.patch(
-                "comfy_kit.cloud.ssh_tunnel.subprocess.run",
-                return_value=subprocess.CompletedProcess(["ps"], 0, ps_out, ""),
-            ) as mock_run,
-            mock.patch("comfy_kit.cloud.ssh_tunnel.os.kill") as mock_kill,
+            mock.patch.object(ssh_tunnel.psutil, "process_iter", return_value=processes),
+            mock.patch.object(ssh_tunnel, "stop_process_tree") as stop,
         ):
-            killed = ssh_tunnel._stop_local_tunnels_posix(8188, None)
-        self.assertEqual(killed, 1)
-        mock_kill.assert_called_once()
-        self.assertEqual(mock_kill.call_args.args[0], 4242)
-        # The POSIX path must enumerate via ps, never via PowerShell.
-        self.assertEqual(mock_run.call_args.args[0][0], "ps")
+            self.assertEqual(ssh_tunnel.stop_local_tunnels(9191, "first"), 1)
+            stop.assert_called_once_with(active)
 
     def test_cmd_down_untracked_session(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
@@ -541,9 +561,7 @@ class TestCloudAndCli(unittest.TestCase):
         usage = colab_runner.UsageInfo(balance=980.0, rate_hourly=0.0, active_assignments=0)
         args = argparse.Namespace(session=None, all=False, port=None)
         with (
-            mock.patch(
-                "comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], []]
-            ),
+            mock.patch("comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], []]),
             mock.patch("comfy_kit.cloud.cli_cloud.stop_session_info") as mock_stop,
             mock.patch("comfy_kit.cloud.cli_cloud.get_usage", return_value=usage),
             mock.patch("comfy_kit.cloud.cli_cloud.stop_local_tunnels", return_value=0),
@@ -554,8 +572,7 @@ class TestCloudAndCli(unittest.TestCase):
 
     def test_share_url_extraction_and_script(self) -> None:
         log = (
-            "2026-11-30T00:00:00Z INF +---+\n"
-            "2026-11-30T00:00:00Z INF |  https://brave-otter-42.trycloudflare.com  |\n"
+            "2026-11-30T00:00:00Z INF +---+\n2026-11-30T00:00:00Z INF |  https://brave-otter-42.trycloudflare.com  |\n"
         )
         self.assertEqual(share.extract_share_url(log), "https://brave-otter-42.trycloudflare.com")
         self.assertIsNone(share.extract_share_url("no url here"))
@@ -629,9 +646,7 @@ class TestCloudAndCli(unittest.TestCase):
         usage = colab_runner.UsageInfo(balance=980.0, rate_hourly=2.33, active_assignments=1)
         args = argparse.Namespace(session=None, all=False, port=None)
         with (
-            mock.patch(
-                "comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], [untracked]]
-            ),
+            mock.patch("comfy_kit.cloud.cli_cloud.list_sessions", side_effect=[[untracked], [untracked]]),
             mock.patch(
                 "comfy_kit.cloud.cli_cloud.stop_session_info",
                 side_effect=colab_runner.ColabCliError("still active"),

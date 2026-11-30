@@ -1,4 +1,4 @@
-"""Local ComfyUI environment management (RTX 50-series/cu130 & existing portable installs)."""
+"""Set up, start, and sync local ComfyUI installations."""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ import time
 import webbrowser
 
 from comfy_kit.bundled_nodes import install_bundled_nodes
-from comfy_kit.gpu import check_gpu_and_driver
-from comfy_kit.types import KitConfig, SetupResult
-from comfy_kit.verifier import format_verify_summary, probe_endpoint, verify_endpoint
+from comfy_kit.gpu import installed_torch_backend, select_backend
+from comfy_kit.host_tools import find_tool, is_port_open, stop_child
+from comfy_kit.types import KitConfig, SetupResult, as_port
+from comfy_kit.verifier import endpoint_url, format_verify_summary, probe_endpoint, probe_host, verify_endpoint
 
 
 class LocalEnvError(RuntimeError):
@@ -55,32 +56,18 @@ def _copy_workflows(cfg: KitConfig, *, force: bool = False) -> tuple[list[str], 
 def setup_local(
     cfg: KitConfig,
     *,
-    cuda: str | None = None,
+    backend: str | None = None,
     skip_deps: bool = False,
     force_workflows: bool = False,
     apply_existing: bool = False,
 ) -> SetupResult:
     """Install/update local ComfyUI environment according to `manifest.toml` and `local.toml`."""
-    target_cuda = (cuda or cfg.local.cuda or cfg.runtime.cuda_default).lower()
-    gpu, warnings, errors = check_gpu_and_driver(cfg, target_cuda)
-    for w in warnings:
-        print(f"[comfy-kit] WARN: {w}", file=sys.stderr, flush=True)
-    if errors:
-        raise LocalEnvError("\n".join(errors))
-
-    if gpu:
-        print(
-            f"[comfy-kit] GPU: {gpu.name} ({gpu.vram_mib / 1024:.2f} GiB VRAM, driver {gpu.driver_version}) "
-            f"| CUDA backend: {target_cuda}",
-            flush=True,
-        )
-
     if cfg.local.mode == "existing":
         if not (cfg.local.comfy_root / "main.py").is_file():
             raise LocalEnvError(f"Existing ComfyUI not found at {cfg.local.comfy_root}")
         if not cfg.local.python_exe.is_file():
             raise LocalEnvError(f"Existing python executable not found at {cfg.local.python_exe}")
-        print(f"[comfy-kit] local.toml uses mode='existing' ({cfg.local.comfy_root}); skipping venv/torch rebuild.")
+        print(f"[comfy-kit] Using existing ComfyUI at {cfg.local.comfy_root}", flush=True)
         installed: list[str] = []
         copied_wf: list[str] = []
         kept_wf: list[str] = []
@@ -95,55 +82,34 @@ def setup_local(
             "kept_workflows": kept_wf,
         }
 
-    git_exe = shutil.which("git")
-    uv_exe = shutil.which("uv")
+    git_exe = find_tool("git")
+    uv_exe = find_tool("uv") if not skip_deps else None
     if not git_exe:
-        raise LocalEnvError("`git` not found in PATH. Install Git for Windows first.")
-    if not uv_exe:
-        raise LocalEnvError("`uv` not found in PATH. Run `bootstrap.ps1` or install uv first.")
+        raise LocalEnvError("Git is required for managed setup. Install it and retry.")
+    if not skip_deps and not uv_exe:
+        raise LocalEnvError("uv is required for managed setup. Install it and retry.")
 
-    cfg.local.runtime_dir.mkdir(parents=True, exist_ok=True)
-    venv_dir = cfg.local.venv_dir
-    py_exe = cfg.local.python_exe
-    if not py_exe.exists():
-        print(f"[comfy-kit] [1/5] Creating Python {cfg.runtime.python_version} venv via uv...", flush=True)
-        _run_checked([uv_exe, "venv", str(venv_dir), "--python", cfg.runtime.python_version])
-    else:
-        print(f"[comfy-kit] [1/5] Reusing venv at {venv_dir}", flush=True)
-
-    if not skip_deps:
-        print(f"[comfy-kit] [2/5] Ensuring PyTorch ({target_cuda})...", flush=True)
-        _run_checked(
-            [
-                uv_exe,
-                "pip",
-                "install",
-                "--python",
-                str(py_exe),
-                "--torch-backend",
-                target_cuda,
-                *cfg.runtime.torch_packages,
-            ]
+    selection = select_backend(cfg, backend) if not skip_deps else None
+    if selection and selection.error:
+        raise LocalEnvError(selection.error)
+    if selection and selection.gpu:
+        gpu = selection.gpu
+        print(
+            f"[comfy-kit] GPU: {gpu.name} ({gpu.vram_mib / 1024:.2f} GiB VRAM, driver {gpu.driver_version})",
+            flush=True,
         )
 
+    cfg.local.runtime_dir.mkdir(parents=True, exist_ok=True)
     comfy_root = cfg.local.comfy_root
     if not (comfy_root / ".git").exists():
-        print(f"[comfy-kit] [3/5] Cloning ComfyUI into {comfy_root}...", flush=True)
+        print(f"[comfy-kit] Cloning ComfyUI into {comfy_root}...", flush=True)
         _run_checked([git_exe, "clone", cfg.comfyui_repo, str(comfy_root)])
     else:
-        print(f"[comfy-kit] [3/5] Syncing ComfyUI @ {cfg.comfyui_commit[:8]}...", flush=True)
+        print(f"[comfy-kit] Syncing ComfyUI @ {cfg.comfyui_commit[:8]}...", flush=True)
         _run_checked([git_exe, "-C", str(comfy_root), "fetch", "--tags", "-q"])
     _run_checked([git_exe, "-C", str(comfy_root), "checkout", "-q", cfg.comfyui_commit])
 
-    if not skip_deps:
-        req_cmd = [uv_exe, "pip", "install", "--python", str(py_exe), "--torch-backend", target_cuda]
-        for req_name in ("requirements.txt", "manager_requirements.txt"):
-            req_file = comfy_root / req_name
-            if req_file.is_file():
-                req_cmd.extend(["-r", str(req_file)])
-        _run_checked(req_cmd, cwd=comfy_root)
-
-    print("[comfy-kit] [4/5] Syncing custom nodes...", flush=True)
+    print("[comfy-kit] Syncing custom nodes...", flush=True)
     nodes_dir = comfy_root / "custom_nodes"
     nodes_dir.mkdir(parents=True, exist_ok=True)
     for spec in cfg.custom_nodes:
@@ -161,33 +127,58 @@ def setup_local(
             _run_checked([git_exe, "-C", str(dst), "submodule", "update", "--init", "--recursive", "-q"])
         print(f"  [OK] {spec.name} @ {spec.commit}", flush=True)
 
+    if uv_exe and selection:
+        _install_dependencies(cfg, uv_exe, selection.name)
+
     installed = sync_to_local(cfg)
-    for item in installed:
-        print(f"  [OK] bundled: {item}", flush=True)
-
-    if not skip_deps and cfg.node_pip_deps:
-        print("[comfy-kit] Installing custom node Python dependencies...", flush=True)
-        _run_checked(
-            [uv_exe, "pip", "install", "--python", str(py_exe), "--torch-backend", target_cuda, *cfg.node_pip_deps]
-        )
-
-    print("[comfy-kit] [5/5] Copying workflows...", flush=True)
     copied_wf, kept_wf = _copy_workflows(cfg, force=force_workflows)
-    return {
+    result: SetupResult = {
         "mode": "managed",
-        "cuda": target_cuda,
         "comfy_root": str(comfy_root),
         "installed_nodes": installed,
         "copied_workflows": copied_wf,
         "kept_workflows": kept_wf,
     }
+    if selection:
+        result["backend"] = selection.name
+    return result
+
+
+def _install_dependencies(cfg: KitConfig, uv_exe: str, backend: str) -> None:
+    py_exe = cfg.local.python_exe
+    if not py_exe.is_file():
+        print(
+            f"[comfy-kit] Creating Python {cfg.runtime.python_version} environment at {cfg.local.venv_dir}...",
+            flush=True,
+        )
+        _run_checked([uv_exe, "venv", "--python", cfg.runtime.python_version, str(cfg.local.venv_dir)])
+        if not py_exe.is_file():
+            raise LocalEnvError(f"No Python executable at {py_exe}. Check local.python_exe and local.venv_dir.")
+
+    print(f"[comfy-kit] Installing Python dependencies for {backend}...", flush=True)
+    cmd = [uv_exe, "pip", "install", "--python", str(py_exe)]
+    # The native macOS wheel exposes MPS and works for CPU mode too.
+    cmd.extend(["--torch-backend", "cpu" if sys.platform == "darwin" else backend])
+    if sys.platform != "darwin":
+        current = installed_torch_backend(py_exe)
+        if current and current != backend:
+            for package in cfg.runtime.torch_packages:
+                cmd.extend(["--reinstall-package", package])
+    comfy_root = cfg.local.comfy_root
+    for name in ("requirements.txt", "manager_requirements.txt"):
+        req = comfy_root / name
+        if req.is_file():
+            cmd.extend(["-r", str(req)])
+    cmd.extend([*cfg.runtime.torch_packages, *cfg.node_pip_deps])
+    _run_checked(cmd, cwd=comfy_root)
 
 
 def start_local(
     cfg: KitConfig,
     *,
-    port: int = 8188,
-    listen: str = "127.0.0.1",
+    port: int | None = None,
+    listen: str | None = None,
+    backend: str | None = None,
     open_browser: bool = False,
     verify: bool = True,
     extra_args: list[str] | None = None,
@@ -200,34 +191,50 @@ def start_local(
     if not py_exe.is_file():
         raise LocalEnvError(f"Python executable not found at {py_exe}. Run `comfy-kit setup` first.")
 
-    cmd = [
-        str(py_exe),
-        str(main_py),
-        "--listen",
-        listen,
-        "--port",
-        str(port),
-        "--enable-manager",
-        *(extra_args or []),
-    ]
-    print(f"[comfy-kit] Starting ComfyUI at http://127.0.0.1:{port} ...", flush=True)
+    port = cfg.local.port if port is None else as_port(port, "--port")
+    listen = ",".join(address.strip() for address in (cfg.local.listen if listen is None else listen).split(","))
+    host = probe_host(listen)
+    url = endpoint_url(port, host=host)
+    if is_port_open(port, host=host):
+        raise LocalEnvError(f"The port at {url} is in use. Choose another --port.")
+    extra = list(extra_args or [])
+    if any(option.partition("=")[0] in {"--listen", "--port", "--models-directory"} for option in extra):
+        raise LocalEnvError("Set --listen and --port on comfy-kit start and set models_root in local.toml.")
+    selected = backend or cfg.local.backend
+    if "--cpu" not in extra and (
+        selected == "cpu" or (selected == "auto" and installed_torch_backend(py_exe) == "cpu")
+    ):
+        extra.append("--cpu")
 
-    proc = subprocess.Popen(cmd, cwd=str(comfy_root))
+    cmd = [str(py_exe), str(main_py), "--listen", listen, "--port", str(port)]
+    if (comfy_root / "manager_requirements.txt").is_file():
+        cmd.append("--enable-manager")
+    if cfg.local.models_root != (comfy_root / "models").resolve():
+        cfg.local.models_root.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--models-directory", str(cfg.local.models_root)])
+
+    print(f"[comfy-kit] Starting ComfyUI at {url} ...", flush=True)
+    return _run_comfyui(cfg, [*cmd, *extra], port, host, open_browser=open_browser, verify=verify)
+
+
+def _run_comfyui(cfg: KitConfig, cmd: list[str], port: int, host: str, *, open_browser: bool, verify: bool) -> int:
+    url = endpoint_url(port, host=host)
+    proc = subprocess.Popen(cmd, cwd=str(cfg.local.comfy_root))
 
     def _watch_ready() -> None:
-        deadline = time.time() + 180.0
-        while time.time() < deadline:
+        deadline = time.monotonic() + 180.0
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return
-            alive, _ = probe_endpoint(port, timeout=1.5)
+            alive, _ = probe_endpoint(port, timeout=1.5, host=host)
             if alive:
                 if verify:
-                    res = verify_endpoint(cfg, port=port, retries=3, delay=1.0)
-                    print("\n" + format_verify_summary(res, port), flush=True)
+                    res = verify_endpoint(cfg, port=port, retries=3, delay=1.0, host=host)
+                    print("\n" + format_verify_summary(res, port, host=host), flush=True)
                 else:
-                    print(f"\n[comfy-kit] ComfyUI listening on http://127.0.0.1:{port}", flush=True)
+                    print(f"\n[comfy-kit] ComfyUI listening on {url}", flush=True)
                 if open_browser:
-                    webbrowser.open(f"http://127.0.0.1:{port}")
+                    webbrowser.open(url)
                 return
             time.sleep(1.5)
 
@@ -238,11 +245,7 @@ def start_local(
         return proc.wait()
     except KeyboardInterrupt:
         print("\n[comfy-kit] Stopping ComfyUI...", flush=True)
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        stop_child(proc)
         return 0
 
 

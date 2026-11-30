@@ -230,28 +230,34 @@
     "uvReleaseUrl": "https://github.com/astral-sh/uv/releases/tag/0.13.10",
     "uvAssets": [
       {
+        "platform": "x86_64-pc-windows-msvc",
         "name": "uv-x86_64-pc-windows-msvc.zip",
         "bytes": 15641577,
         "digest": "sha256:297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683",
         "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip"
       },
       {
+        "platform": "x86_64-unknown-linux-gnu",
         "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
         "bytes": 17113138,
         "digest": "sha256:bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
         "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      {
+        "platform": "aarch64-apple-darwin",
+        "name": "uv-aarch64-apple-darwin.tar.gz",
+        "bytes": 14700626,
+        "digest": "sha256:e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d",
+        "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-aarch64-apple-darwin.tar.gz"
       }
     ],
     "pythonVersion": "3.12.16",
     "managedBy": "uv",
-    "platforms": [
-      "x86_64-pc-windows-msvc",
-      "x86_64-unknown-linux-gnu"
-    ],
-    "torchVersion": "2.15.0+cpu",
+    "torchVersion": "2.15.0",
     "torchWheelUrls": [
       "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3",
-      "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_amd64.whl#sha256=5af9fb357790db09e62484b12032304f046c22c4b1895ca88c4cf5987ea369ca"
+      "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_amd64.whl#sha256=5af9fb357790db09e62484b12032304f046c22c4b1895ca88c4cf5987ea369ca",
+      "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl#sha256=593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438"
     ],
     "environment": {
       "CUDA_VISIBLE_DEVICES": "",

@@ -10,6 +10,19 @@ import urllib.request
 from comfy_kit.types import KitConfig, VerifyResult, as_opt_list, as_opt_table, as_seq, as_table, as_table_list
 
 
+def probe_host(listen: str) -> str:
+    addresses = [address.strip() for address in listen.split(",")]
+    if not all(addresses):
+        raise ValueError("The listen address must contain an IP address or hostname.")
+    hosts = {"0.0.0.0": "127.0.0.1", "::": "::1"}  # noqa: S104 - normalize the bind address to a probe address
+    return hosts.get(addresses[0], addresses[0])
+
+
+def endpoint_url(port: int, *, host: str = "127.0.0.1") -> str:
+    address = f"[{host}]" if ":" in host else host
+    return f"http://{address}:{port}"
+
+
 def _get_json(url: str, timeout: float = 10.0) -> object:
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         status = int(getattr(resp, "status", 200))
@@ -22,9 +35,11 @@ def _get_json(url: str, timeout: float = 10.0) -> object:
         return decoded
 
 
-def probe_endpoint(port: int, timeout: float = 2.5) -> tuple[bool, dict[str, object] | None]:
+def probe_endpoint(
+    port: int, timeout: float = 2.5, *, host: str = "127.0.0.1"
+) -> tuple[bool, dict[str, object] | None]:
     try:
-        raw = _get_json(f"http://127.0.0.1:{port}/system_stats", timeout=timeout)
+        raw = _get_json(f"{endpoint_url(port, host=host)}/system_stats", timeout=timeout)
         return (True, as_table(raw, "system_stats"))
     except (OSError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError, json.JSONDecodeError):
         return (False, None)
@@ -96,8 +111,10 @@ def check_object_info(
     )
 
 
-def verify_endpoint(cfg: KitConfig, port: int, retries: int = 8, delay: float = 1.5) -> VerifyResult:
-    base = f"http://127.0.0.1:{port}"
+def verify_endpoint(
+    cfg: KitConfig, port: int, retries: int = 8, delay: float = 1.5, *, host: str = "127.0.0.1"
+) -> VerifyResult:
+    base = endpoint_url(port, host=host)
     stats: dict[str, object] | None = None
     last_err = ""
     for _ in range(max(1, retries)):
@@ -125,8 +142,7 @@ def verify_endpoint(cfg: KitConfig, port: int, retries: int = 8, delay: float = 
             try:
                 integration = as_opt_table(_get_json(f"{base}/api/prompt-ide/integrations/status"))
                 payload = (
-                    as_opt_table(integration.get("data"))
-                    if integration and integration.get("ok") is True else None
+                    as_opt_table(integration.get("data")) if integration and integration.get("ok") is True else None
                 )
                 providers = as_opt_list(payload.get("providers")) if payload else None
                 result.keyword_dictionary = any(
@@ -139,10 +155,10 @@ def verify_endpoint(cfg: KitConfig, port: int, retries: int = 8, delay: float = 
     return result
 
 
-def format_verify_summary(res: VerifyResult, port: int) -> str:
+def format_verify_summary(res: VerifyResult, port: int, *, host: str = "127.0.0.1") -> str:
     if res.error:
         return f"VERIFY FAILED: {res.error}"
-    lines = [f"ComfyUI {res.comfy_version} ready at http://127.0.0.1:{port}"]
+    lines = [f"ComfyUI {res.comfy_version} ready at {endpoint_url(port, host=host)}"]
     for dev in res.devices:
         raw_vram = dev.get("vram_total", 0)
         vram_num = float(raw_vram) if isinstance(raw_vram, (int, float)) else 0.0

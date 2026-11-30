@@ -20,59 +20,61 @@ from comfy_kit.commands import (
     cmd_start,
     cmd_sync_from_local,
     cmd_sync_to_local,
-    cmd_update,
     cmd_verify,
 )
 from comfy_kit.local_env import LocalEnvError
 from comfy_kit.manifest import load_kit_config
 from comfy_kit.release_manager import ReleaseError
+from comfy_kit.types import LOCAL_BACKENDS
+
+
+def _add_setup_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--backend", "--cuda", choices=LOCAL_BACKENDS, help="PyTorch backend for managed setup")
+    parser.add_argument("--hf-mirror", action="store_true", help="Use https://hf-mirror.com for HuggingFace downloads")
+    parser.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
+    parser.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"], help="Model group")
+    parser.add_argument("--skip-deps", action="store_true", help="Skip setting up the Python environment")
+    parser.add_argument("--skip-models", action="store_true", help="Skip downloading models")
+    parser.add_argument("--skip-release", action="store_true", help="Skip private model downloads")
+    parser.add_argument("--import-dir", help="Import matching local model files before downloading")
+    parser.add_argument("--github-token", help="GitHub token for private releases")
+    parser.add_argument("--force-workflows", action="store_true", help="Overwrite existing local workflow JSONs")
+    parser.add_argument("--apply-existing", action="store_true", help="Apply bundled nodes and workflows")
+
+
+def _add_local_endpoint_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--port", type=int, help="Override the local port in the configuration")
+    parser.add_argument("--listen", help="Override the local address in the configuration")
 
 
 def build_kit_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="comfy-kit",
-        description="Portable ComfyUI workbench for local NVIDIA GPUs and Google Colab.",
+        description="ComfyUI workbench for Windows, Linux, macOS, and Google Colab.",
     )
     parser.add_argument("--manifest", help="Optional path to manifest.toml")
     parser.add_argument("--local", dest="local_cfg", help="Optional path to local.toml")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_setup = sub.add_parser("setup", help="Set up local ComfyUI environment, custom nodes, workflows, and models")
-    p_setup.add_argument("--cuda", choices=["cu130", "cu128"], help="PyTorch CUDA backend (default: cu130)")
-    p_setup.add_argument("--hf-mirror", action="store_true", help="Use https://hf-mirror.com for HuggingFace downloads")
-    p_setup.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
-    p_setup.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"], help="Model group")
-    p_setup.add_argument("--skip-deps", action="store_true", help="Skip uv venv / pip install steps")
-    p_setup.add_argument("--skip-models", action="store_true", help="Skip downloading models")
-    p_setup.add_argument("--skip-release", action="store_true", help="Skip GitHub Release private LoRA download")
-    p_setup.add_argument("--github-token", help="GitHub PAT for private release download")
-    p_setup.add_argument("--force-workflows", action="store_true", help="Overwrite existing local workflow JSONs")
-    p_setup.add_argument("--apply-existing", action="store_true", help="Install Kit's bundled nodes in existing mode")
+    _add_setup_arguments(p_setup)
 
     p_upd = sub.add_parser("update", help="Sync pinned ComfyUI, custom nodes, workflows, and models after git pull")
-    p_upd.add_argument("--cuda", choices=["cu130", "cu128"], help="PyTorch CUDA backend")
-    p_upd.add_argument("--hf-mirror", action="store_true", help="Use https://hf-mirror.com")
-    p_upd.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
-    p_upd.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"])
-    p_upd.add_argument("--skip-models", action="store_true")
-    p_upd.add_argument("--skip-release", action="store_true")
-    p_upd.add_argument("--github-token")
-    p_upd.add_argument("--force-workflows", action="store_true")
-    p_upd.add_argument("--apply-existing", action="store_true")
+    _add_setup_arguments(p_upd)
 
     p_start = sub.add_parser("start", help="Start local ComfyUI and verify readiness")
-    p_start.add_argument("--port", type=int, default=8188)
-    p_start.add_argument("--listen", default="127.0.0.1")
-    p_start.add_argument("--open", action="store_true", help="Open browser once ComfyUI responds")
+    _add_local_endpoint_arguments(p_start)
+    p_start.add_argument("--backend", choices=["auto", "cpu"], help="Use the installed backend or force CPU execution")
+    p_start.add_argument("--open", action=argparse.BooleanOptionalAction, help="Open browser once ComfyUI responds")
     p_start.add_argument("--no-verify", action="store_true")
     p_start.add_argument("extra", nargs=argparse.REMAINDER, help="Extra arguments passed through to main.py")
 
     p_ver = sub.add_parser("verify", help="Verify running ComfyUI nodes, models, and workflows")
-    p_ver.add_argument("--port", type=int, default=8188)
+    _add_local_endpoint_arguments(p_ver)
     p_ver.add_argument("--json", action="store_true")
 
     p_doc = sub.add_parser("doctor", help="Check local GPU/driver, toolchain, repo assets, models, and port")
-    p_doc.add_argument("--port", type=int, default=8188)
+    _add_local_endpoint_arguments(p_doc)
     p_doc.add_argument("--json", action="store_true")
 
     p_mod = sub.add_parser("models", help="Inspect, verify, download, or import models")
@@ -138,14 +140,12 @@ def _opt_arg(args: argparse.Namespace, name: str) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_kit_parser()
     args = parser.parse_args(argv)
-    cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
     command = _opt_arg(args, "command") or ""
 
     try:
-        if command == "setup":
+        cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
+        if command in {"setup", "update"}:
             return cmd_setup(cfg, args)
-        if command == "update":
-            return cmd_update(cfg, args)
         if command == "start":
             return cmd_start(cfg, args)
         if command == "verify":
@@ -181,9 +181,9 @@ def main(argv: list[str] | None = None) -> int:
 def main_cloud(argv: list[str] | None = None) -> int:
     parser = build_cloud_parser()
     args = parser.parse_args(argv)
-    cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
     c_cmd = _opt_arg(args, "cloud_command") or ""
     try:
+        cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
         return CLOUD_HANDLERS[c_cmd](cfg, args)
     except (ColabCliError, LocalEnvError, OSError, ValueError, RuntimeError) as exc:
         print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)

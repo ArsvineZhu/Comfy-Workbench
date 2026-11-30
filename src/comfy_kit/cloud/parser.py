@@ -12,7 +12,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_up.add_argument("--gpu", help="GPU type: L4, A100, T4, G4, H100 (default from manifest.toml)")
     p_up.add_argument("--fallback", help="Fallback GPU if primary returns 503 (e.g. A100)")
     p_up.add_argument("-s", "--session", help="Colab session name")
-    p_up.add_argument("--port", type=int, help="Local forwarded port (default: 8188)")
+    p_up.add_argument("--port", type=int, help="Local forwarded port (from Colab configuration)")
     p_up.add_argument("--ephemeral", action="store_true", help="Keep outputs on remote temporary disk instead of Drive")
     p_up.add_argument("--no-nvme", action="store_true", help="Symlink Drive models directly instead of copying to NVMe")
     p_up.add_argument(
@@ -29,7 +29,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     )
 
     p_watch = sub.add_parser("watch", help="Poll until target GPU becomes available and reserve it")
-    p_watch.add_argument("--gpu", help="Target GPU (default: L4)")
+    p_watch.add_argument("--gpu", help="Target GPU (from Colab configuration)")
     p_watch.add_argument("-s", "--session", help="Session name to reserve (default: comfy-<gpu>)")
     p_watch.add_argument("--interval", type=int, default=120, help="Seconds between probes (default: 120)")
     p_watch.add_argument("--max", type=int, default=30, help="Max probe attempts (default: 30)")
@@ -38,18 +38,16 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
 
     p_tun = sub.add_parser("tunnel", help="Open or reconnect local OpenSSH port-forward tunnel")
     p_tun.add_argument("-s", "--session", help="Colab session name")
-    p_tun.add_argument("--port", type=int, help="Local port (default: 8188)")
-    p_tun.add_argument("--remote-port", type=int, help="Remote ComfyUI port (default: 8188)")
+    p_tun.add_argument("--port", type=int, help="Local port (from Colab configuration)")
+    p_tun.add_argument("--remote-port", type=int, help="Remote ComfyUI port (from Colab configuration)")
     p_tun.add_argument("--reconnect", action="store_true", help="Auto-reconnect if SSH drops while session is alive")
 
-    p_sh = sub.add_parser(
-        "share", help="Open a public cloudflared quick tunnel to a running session (phone access)"
-    )
+    p_sh = sub.add_parser("share", help="Open a public cloudflared quick tunnel to a running session (phone access)")
     p_sh.add_argument("-s", "--session", help="Colab session name")
-    p_sh.add_argument("--remote-port", type=int, help="Remote ComfyUI port (default: 8188)")
+    p_sh.add_argument("--remote-port", type=int, help="Remote ComfyUI port (from Colab configuration)")
 
     p_st = sub.add_parser("status", help="Show active Colab sessions, CU rate/balance, and local ComfyUI status")
-    p_st.add_argument("--port", type=int, help="Local port to probe (default: 8188)")
+    p_st.add_argument("--port", type=int, help="Local port to probe (from Colab configuration)")
     p_st.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_dn = sub.add_parser("down", help="Close local tunnel(s), stop Colab session(s), and confirm 0 CU burn")
@@ -64,11 +62,11 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     sync_scope = p_sy.add_mutually_exclusive_group()
     sync_scope.add_argument("--workflows-only", action="store_true", help="Sync only workflow JSONs")
     sync_scope.add_argument("--plugins-only", action="store_true", help="Sync only Kit's bundled plugins")
-    p_sy.add_argument("--port", type=int, help="Remote ComfyUI port for --restart (default: 8188)")
+    p_sy.add_argument("--port", type=int, help="Remote ComfyUI port for --restart (from Colab configuration)")
 
     p_fm = sub.add_parser("fetch-models", help="Download/verify public HF models on a free CPU session")
     p_fm.add_argument("-s", "--session", help="CPU session name (default: fetch)")
     p_fm.add_argument("--verify", action="store_true", help="Re-hash existing Drive models against SHA256")
 
     p_doc = sub.add_parser("doctor", help="Check colab CLI, OpenSSH key, OAuth, local files, and port status")
-    p_doc.add_argument("--port", type=int, help="Local port to inspect (default: 8188)")
+    p_doc.add_argument("--port", type=int, help="Local port to inspect (from Colab configuration)")

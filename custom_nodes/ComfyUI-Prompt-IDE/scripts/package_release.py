@@ -14,6 +14,7 @@ REQUIRED = [
     "contracts/document.schema.json",
     "data/tags/NOTICE.md",
     "services/semantic/manifest.json",
+    "services/semantic/requirements.txt",
     "sources/upstream-lock.json",
     "workflows/portrait-production.json",
     "workflows/erase-mask.png",

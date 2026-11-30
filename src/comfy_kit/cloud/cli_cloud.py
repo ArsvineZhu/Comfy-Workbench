@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import time
 from collections.abc import Callable
@@ -25,8 +24,9 @@ from comfy_kit.cloud.colab_runner import (
 )
 from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
 from comfy_kit.cloud.share import start_share_tunnel
-from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, is_port_open, run_tunnel, stop_local_tunnels
+from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live, sync_to_staging
+from comfy_kit.host_tools import find_tool, is_port_open
 from comfy_kit.manifest import build_remote_payload, render_remote_script
 from comfy_kit.types import KitConfig, as_opt_table, as_table_list
 from comfy_kit.verifier import probe_endpoint
@@ -189,6 +189,10 @@ def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
         else:
             session = cfg.colab.session
 
+    if session not in {entry.name for entry in sessions if entry.is_tracked}:
+        print(f"[comfy-cloud] No tracked active session named '{session}'.", file=sys.stderr)
+        return 1
+
     local_port = arg_int(args, "port", cfg.colab.local_port)
     remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
 
@@ -210,6 +214,8 @@ def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
         local_port=local_port,
         remote_port=remote_port,
         reconnect=arg_bool(args, "reconnect"),
+        connect_timeout=cfg.colab.ssh_connect_timeout,
+        startup_timeout=cfg.colab.ssh_startup_timeout,
         on_ready=_on_ready,
     )
 
@@ -391,7 +397,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         print(f"[FAIL] colab  : {exc}")
         issues += 1
 
-    ssh_exe = shutil.which("ssh")
+    ssh_exe = find_tool("ssh")
     if ssh_exe:
         print(f"[OK] ssh      : {ssh_exe}")
     else:

@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import json
 import os
 import pathlib
-import shutil
-import signal
-import socket
+import shlex
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 
+import psutil
+
 from comfy_kit.cloud.colab_runner import ColabCliError, find_colab_exe, list_sessions
-from comfy_kit.types import as_opt_list, as_opt_table, as_table
+from comfy_kit.host_tools import child_session, find_tool, is_port_open, stop_child, stop_process_tree
 
 
 def ensure_ssh_key(key_path: pathlib.Path) -> pathlib.Path:
@@ -22,7 +21,17 @@ def ensure_ssh_key(key_path: pathlib.Path) -> pathlib.Path:
     key_path.parent.mkdir(parents=True, exist_ok=True)
     if not key_path.exists():
         subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-f", str(key_path), "-N", "", "-C", "colab-cli"],
+            [
+                find_tool("ssh-keygen") or "ssh-keygen",
+                "-t",
+                "ed25519",
+                "-f",
+                str(key_path),
+                "-N",
+                "",
+                "-C",
+                "colab-cli",
+            ],
             check=True,
         )
     return key_path
@@ -33,20 +42,12 @@ def check_ssh_key_unencrypted(key_path: pathlib.Path) -> bool:
     if not key_path.exists():
         return False
     res = subprocess.run(
-        ["ssh-keygen", "-y", "-P", "", "-f", str(key_path)],
+        [find_tool("ssh-keygen") or "ssh-keygen", "-y", "-P", "", "-f", str(key_path)],
         capture_output=True,
         text=True,
         check=False,
     )
     return res.returncode == 0 and bool(res.stdout.strip())
-
-
-def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.8) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
 
 
 def build_ssh_cmd(
@@ -55,11 +56,19 @@ def build_ssh_cmd(
     key_path: pathlib.Path,
     local_port: int,
     remote_port: int,
+    *,
+    connect_timeout: int,
 ) -> list[str]:
-    ssh_exe = shutil.which("ssh") or "ssh"
-    colab_fwd = str(colab_exe).replace("\\", "/")
-    key_fwd = str(key_path).replace("\\", "/")
-    proxy_cmd = f'"{colab_fwd}" ssh --proxy-mode -s {session} --identity "{key_fwd}"'
+    ssh_exe = find_tool("ssh") or "ssh"
+    proxy_args = [colab_exe, "ssh", "--proxy-mode", "-s", session, "--identity", str(key_path)]
+    # ProxyCommand is reparsed by OpenSSH, then by the host command interpreter.
+    if os.name == "nt":
+        proxy_args[0] = pathlib.Path(colab_exe).as_posix()
+        proxy_args[-1] = key_path.as_posix()
+        proxy_cmd = subprocess.list2cmdline(proxy_args)
+    else:
+        proxy_cmd = shlex.join(proxy_args)
+    proxy_cmd = proxy_cmd.replace("%", "%%")
     return [
         ssh_exe,
         "-N",
@@ -76,9 +85,11 @@ def build_ssh_cmd(
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
-        "UserKnownHostsFile=NUL",
+        f"UserKnownHostsFile={os.devnull}",
         "-o",
         "ExitOnForwardFailure=yes",
+        "-o",
+        f"ConnectTimeout={connect_timeout}",
         "-o",
         "ServerAliveInterval=30",
         "-o",
@@ -87,102 +98,31 @@ def build_ssh_cmd(
     ]
 
 
-def _tunnel_cmdline_matches(cmdline: str, port: int | None, session: str | None) -> bool:
-    if "colab-runtime" not in cmdline:
-        return False
-    if port is not None and f"{port}:127.0.0.1:" not in cmdline and f"{port}:localhost:" not in cmdline:
-        return False
-    if session is not None and f"-s {session} " not in cmdline and f'-s {session}"' not in cmdline:
-        return False
-    return True
-
-
 def stop_local_tunnels(port: int | None = None, session: str | None = None) -> int:
-    """Stop only ssh processes forwarding `colab-runtime` (matching port/session if given).
-
-    Tunnel cleanup is best-effort housekeeping before a session stop; it must never
-    crash the caller, so a missing process tool simply means "nothing to clean up".
-    """
-    if os.name == "nt":
-        return _stop_local_tunnels_windows(port, session)
-    return _stop_local_tunnels_posix(port, session)
-
-
-def _stop_local_tunnels_posix(port: int | None, session: str | None) -> int:
-    try:
-        res = subprocess.run(
-            ["ps", "-eo", "pid=,args="],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except FileNotFoundError:
-        return 0
-    killed = 0
-    for line in (res.stdout or "").splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit():
-            continue
-        pid = int(parts[0])
-        if pid == os.getpid():
-            continue
-        if not _tunnel_cmdline_matches(parts[1], port, session):
-            continue
+    """Close only Kit SSH forwards matching the requested port and session."""
+    stopped = 0
+    for process in psutil.process_iter():
         try:
-            os.kill(pid, signal.SIGTERM)
-            killed += 1
-        except (ProcessLookupError, PermissionError):
-            pass
-    return killed
-
-
-def _stop_local_tunnels_windows(port: int | None, session: str | None) -> int:
-    ps_cmd = (
-        "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" "
-        "| Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
-    )
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except FileNotFoundError:
-        return 0
-    raw = (res.stdout or "").strip()
-    if res.returncode != 0 or not raw:
-        return 0
-    try:
-        decoded: object = json.loads(raw)
-    except json.JSONDecodeError:
-        return 0
-
-    rows: list[dict[str, object]]
-    one = as_opt_table(decoded, "ssh_proc")
-    if one is not None:
-        rows = [one]
-    else:
-        many = as_opt_list(decoded)
-        if many is None:
-            return 0
-        rows = [as_table(item, "ssh_proc") for item in many]
-
-    killed = 0
-    for proc in rows:
-        pid = proc.get("ProcessId")
-        cmdline_raw = proc.get("CommandLine")
-        cmdline = cmdline_raw if isinstance(cmdline_raw, str) else ""
-        if not _tunnel_cmdline_matches(cmdline, port, session):
+            if process.name().lower() not in {"ssh", "ssh.exe"}:
+                continue
+            argv = process.cmdline()
+            if not argv or argv[-1] != "root@colab-runtime" or "-L" not in argv:
+                continue
+            forward = argv[argv.index("-L") + 1].split(":")
+            if len(forward) != 3 or forward[1] != "127.0.0.1" or (port is not None and forward[0] != str(port)):
+                continue
+            proxy = next((arg.removeprefix("ProxyCommand=") for arg in argv if arg.startswith("ProxyCommand=")), "")
+            try:
+                args = shlex.split(proxy.replace("%%", "%"))
+            except ValueError:
+                continue
+            if len(args) < 5 or args[1:4] != ["ssh", "--proxy-mode", "-s"] or (session and args[4] != session):
+                continue
+            stop_process_tree(process)
+            stopped += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        if isinstance(pid, int) and pid > 0:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
-            killed += 1
-    return killed
+    return stopped
 
 
 def run_tunnel(
@@ -191,6 +131,8 @@ def run_tunnel(
     local_port: int,
     remote_port: int,
     *,
+    connect_timeout: int,
+    startup_timeout: int,
     reconnect: bool = False,
     on_ready: Callable[[int], None] | None = None,
 ) -> int:
@@ -208,14 +150,15 @@ def run_tunnel(
             print(f"[comfy-cloud] ERROR: Local port {local_port} is already in use.", file=sys.stderr)
             return 1
 
-        cmd = build_ssh_cmd(colab_exe, session, key_path, local_port, remote_port)
+        cmd = build_ssh_cmd(colab_exe, session, key_path, local_port, remote_port, connect_timeout=connect_timeout)
         print(f"[comfy-cloud] Starting SSH tunnel for '{session}' -> http://127.0.0.1:{local_port}", flush=True)
-        proc = subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, **child_session())
 
         try:
-            deadline = time.time() + 25.0
+            # Let SSH report handshake failures itself. Also bound a stalled authentication.
+            deadline = time.monotonic() + startup_timeout
             ready = False
-            while time.time() < deadline:
+            while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     break
                 if is_port_open(local_port):
@@ -224,10 +167,17 @@ def run_tunnel(
                 time.sleep(0.4)
 
             if not ready:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                print(f"[comfy-cloud] Tunnel failed to open local port {local_port}.", file=sys.stderr)
+                rc = proc.poll()
+                if rc is None:
+                    print(
+                        f"[comfy-cloud] SSH startup timed out after {startup_timeout}s for session '{session}'.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"[comfy-cloud] SSH exited with code {rc} before forwarding local port {local_port}.",
+                        file=sys.stderr,
+                    )
                 if not reconnect:
                     return 1
             else:
@@ -242,13 +192,9 @@ def run_tunnel(
                 print(f"[comfy-cloud] Tunnel exited (code {rc}); checking session '{session}'...", flush=True)
         except KeyboardInterrupt:
             print("\n[comfy-cloud] Closing tunnel...", flush=True)
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
             return 0
+        finally:
+            stop_child(proc)
 
         try:
             active = {s.name for s in list_sessions()}

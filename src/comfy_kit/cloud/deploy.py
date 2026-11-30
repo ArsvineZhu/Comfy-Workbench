@@ -51,9 +51,9 @@ def run_remote_deploy(
     start_payload = build_remote_payload(
         cfg,
         include_fineknobs=True,
-        stage_models_to_nvme=not no_nvme,
-        ephemeral_output=ephemeral,
-        persist_prompt_ide=not no_persist_ide,
+        stage_models_to_nvme=cfg.colab.stage_models_to_nvme and not no_nvme,
+        ephemeral_output=cfg.colab.ephemeral_output or ephemeral,
+        persist_prompt_ide=cfg.colab.persist_prompt_ide and not no_persist_ide,
         remote_port=remote_port,
     )
     start_script = render_remote_script("link_and_start.py", start_payload)
@@ -119,5 +119,7 @@ def deploy_and_tunnel(
         local_port=local_port,
         remote_port=remote_port,
         reconnect=False,
+        connect_timeout=cfg.colab.ssh_connect_timeout,
+        startup_timeout=cfg.colab.ssh_startup_timeout,
         on_ready=_on_ready,
     )

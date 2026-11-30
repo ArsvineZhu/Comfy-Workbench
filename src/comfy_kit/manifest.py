@@ -11,6 +11,7 @@ import tomllib
 from importlib import resources
 
 from comfy_kit.types import (
+    LOCAL_BACKENDS,
     ColabConfig,
     CustomNodePayload,
     CustomNodeSpec,
@@ -25,6 +26,7 @@ from comfy_kit.types import (
     VerifyConfig,
     as_bool,
     as_int,
+    as_port,
     as_str,
     as_str_list,
     as_table,
@@ -62,13 +64,12 @@ def _load_local_overrides(
     repo_root: pathlib.Path,
     local_path: str | pathlib.Path | None,
 ) -> tuple[dict[str, object], pathlib.Path | None]:
-    if local_path:
-        candidate = pathlib.Path(os.path.expanduser(str(local_path))).resolve()
-    else:
-        env_local = os.environ.get("COMFY_KIT_LOCAL", "").strip()
-        candidate = pathlib.Path(os.path.expanduser(env_local)).resolve() if env_local else (repo_root / "local.toml")
+    explicit = local_path or os.environ.get("COMFY_KIT_LOCAL", "").strip()
+    candidate = pathlib.Path(explicit).expanduser().resolve() if explicit else (repo_root / "local.toml")
 
     if not candidate.is_file():
+        if explicit:
+            raise FileNotFoundError(f"Local configuration not found at {candidate}")
         return {}, None
     with open(candidate, "rb") as fh:
         loaded: object = tomllib.load(fh)
@@ -78,43 +79,45 @@ def _load_local_overrides(
 def _build_local_config(
     repo_root: pathlib.Path,
     local_raw: dict[str, object],
-    rt_cfg: RuntimeConfig,
+    defaults: dict[str, object],
 ) -> LocalConfig:
-    loc_sec = as_table(local_raw.get("local", {}), "local")
+    loc_sec = defaults | as_table(local_raw.get("local", {}), "local")
     models_sec = as_table(local_raw.get("models", {}), "models")
     gh_sec = as_table(local_raw.get("github", {}), "github")
 
-    mode = as_str(loc_sec.get("mode", "managed"), "local.mode").strip().lower()
+    mode = as_str(loc_sec["mode"], "local.mode").strip().lower()
     if mode not in {"managed", "existing"}:
         raise ValueError(f"Invalid [local].mode '{mode}'; must be 'managed' or 'existing'.")
 
-    runtime_dir = _resolve_path(as_str(loc_sec.get("runtime_dir", "runtime"), "local.runtime_dir"), repo_root)
-
-    raw_comfy = loc_sec.get("comfy_root")
-    if isinstance(raw_comfy, str) and raw_comfy.strip():
-        comfy_root = _resolve_path(raw_comfy, repo_root)
-    else:
-        comfy_root = runtime_dir / "ComfyUI"
-
-    raw_venv = loc_sec.get("venv_dir")
-    if isinstance(raw_venv, str) and raw_venv.strip():
-        venv_dir = _resolve_path(raw_venv, repo_root)
-    else:
-        venv_dir = runtime_dir / ".venv"
-
-    raw_py = loc_sec.get("python_exe")
-    if isinstance(raw_py, str) and raw_py.strip():
-        python_exe = _resolve_path(raw_py, repo_root)
+    runtime_dir = _resolve_path(as_str(loc_sec["runtime_dir"], "local.runtime_dir"), repo_root)
+    comfy_root = _resolve_path(
+        as_str(loc_sec.get("comfy_root", str(runtime_dir / "ComfyUI")), "local.comfy_root"), repo_root
+    )
+    venv_dir = _resolve_path(as_str(loc_sec.get("venv_dir", str(runtime_dir / ".venv")), "local.venv_dir"), repo_root)
+    venv_python = pathlib.Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    raw_py = as_str(loc_sec.get("python_exe", ""), "local.python_exe").strip()
+    if raw_py:
+        # Keep venv interpreter symlinks intact so Python finds the environment's pyvenv.cfg.
+        python_exe = pathlib.Path(os.path.abspath(repo_root / pathlib.Path(raw_py).expanduser()))
     elif mode == "managed":
-        python_exe = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python_exe = venv_dir / venv_python
     else:
-        python_exe = pathlib.Path(sys.executable)
+        candidates = [comfy_root / name / venv_python for name in (".venv", "venv")]
+        if os.name == "nt":
+            candidates.insert(0, comfy_root.parent / "python_embeded/python.exe")
+        if "venv_dir" in loc_sec:
+            candidates.insert(0, venv_dir / venv_python)
+        python_exe = next((candidate for candidate in candidates if candidate.is_file()), pathlib.Path(sys.executable))
 
-    raw_models = loc_sec.get("models_root")
-    if isinstance(raw_models, str) and raw_models.strip():
-        models_root = _resolve_path(raw_models, repo_root)
-    else:
-        models_root = comfy_root / "models"
+    models_root = _resolve_path(
+        as_str(loc_sec.get("models_root", str(comfy_root / "models")), "local.models_root"), repo_root
+    )
+    backend = as_str(loc_sec["backend"], "local.backend").strip().lower()
+    if backend not in LOCAL_BACKENDS:
+        raise ValueError(f"local.backend must be one of {', '.join(LOCAL_BACKENDS)}.")
+    listen = as_str(loc_sec["listen"], "local.listen").strip()
+    if not listen:
+        raise ValueError("local.listen must contain a bind address.")
 
     return LocalConfig(
         mode=mode,
@@ -123,7 +126,9 @@ def _build_local_config(
         models_root=models_root,
         venv_dir=venv_dir,
         python_exe=python_exe,
-        cuda=as_str(loc_sec.get("cuda", rt_cfg.cuda_default), "local.cuda").lower(),
+        backend=backend,
+        listen=listen,
+        port=as_port(loc_sec["port"], "local.port"),
         hf_endpoint=as_str(models_sec.get("hf_endpoint", ""), "models.hf_endpoint").strip(),
         github_token=as_str(gh_sec.get("token", ""), "github.token").strip(),
     )
@@ -139,15 +144,21 @@ def _build_colab_config(
         return c_ov[key] if key in c_ov else c_def.get(key, default)
 
     staging_raw = as_str(_pick("staging_root", str(runtime_dir / "staging")), "colab.staging_root")
+    connect_timeout = as_int(_pick("ssh_connect_timeout"), "colab.ssh_connect_timeout")
+    startup_timeout = as_int(_pick("ssh_startup_timeout"), "colab.ssh_startup_timeout")
+    if not 0 < connect_timeout < startup_timeout:
+        raise ValueError("Colab SSH timeouts must satisfy 0 < ssh_connect_timeout < ssh_startup_timeout.")
     return ColabConfig(
         gpu=as_str(_pick("gpu"), "colab.gpu"),
         session=as_str(_pick("session"), "colab.session"),
-        local_port=as_int(_pick("local_port"), "colab.local_port"),
-        remote_port=as_int(_pick("remote_port"), "colab.remote_port"),
+        local_port=as_port(_pick("local_port"), "colab.local_port"),
+        remote_port=as_port(_pick("remote_port"), "colab.remote_port"),
         drive_root=as_str(_pick("drive_root"), "colab.drive_root"),
         remote_comfy_root=as_str(_pick("remote_comfy_root"), "colab.remote_comfy_root"),
         remote_nvme_models=as_str(_pick("remote_nvme_models"), "colab.remote_nvme_models"),
         ssh_key_path=_resolve_path(as_str(_pick("ssh_key_path"), "colab.ssh_key_path"), repo_root),
+        ssh_connect_timeout=connect_timeout,
+        ssh_startup_timeout=startup_timeout,
         staging_root=_resolve_path(staging_raw, repo_root),
         stage_models_to_nvme=as_bool(_pick("stage_models_to_nvme"), "colab.stage_models_to_nvme"),
         ephemeral_output=as_bool(_pick("ephemeral_output"), "colab.ephemeral_output"),
@@ -179,13 +190,13 @@ def load_kit_config(
     )
 
     rt_sec = as_table(raw["runtime"], "runtime")
+    cuda_drivers = as_table(rt_sec["cuda_minimum_drivers"], "runtime.cuda_minimum_drivers")
     rt_cfg = RuntimeConfig(
         python_version=as_str(rt_sec["python_version"], "runtime.python_version"),
-        cuda_default=as_str(rt_sec["cuda_default"], "runtime.cuda_default"),
-        cuda_fallback=as_str(rt_sec["cuda_fallback"], "runtime.cuda_fallback"),
-        pytorch_index_cu130=as_str(rt_sec["pytorch_index_cu130"], "runtime.pytorch_index_cu130"),
-        pytorch_index_cu128=as_str(rt_sec["pytorch_index_cu128"], "runtime.pytorch_index_cu128"),
-        min_nvidia_driver_cu130=as_str(rt_sec["min_nvidia_driver_cu130"], "runtime.min_nvidia_driver_cu130"),
+        cuda_minimum_drivers={
+            backend: {platform: as_str(value, f"{backend}.{platform}") for platform, value in as_table(drivers).items()}
+            for backend, drivers in cuda_drivers.items()
+        },
         torch_packages=as_str_list(rt_sec["torch_packages"], "runtime.torch_packages"),
     )
 
@@ -233,7 +244,7 @@ def load_kit_config(
         for m in as_table_list(raw["models"], "models")
     ]
 
-    local_cfg = _build_local_config(repo_root, local_raw, rt_cfg)
+    local_cfg = _build_local_config(repo_root, local_raw, as_table(raw["local_defaults"], "local_defaults"))
     colab_cfg = _build_colab_config(
         repo_root,
         local_cfg.runtime_dir,
