@@ -147,7 +147,7 @@ class TestManifestConfig(unittest.TestCase):
             cfg = manifest.load_kit_config(manifest_copy, local_toml)
             self.assertEqual(cfg.local.mode, "existing")
             self.assertEqual(cfg.local.comfy_root, comfy_dir.resolve())
-            self.assertEqual(cfg.local.models_root, root / "shared-models")
+            self.assertEqual(cfg.local.models_root, (root / "shared-models").resolve())
             self.assertEqual(cfg.local.hf_endpoint, "https://hf-mirror.com")
             self.assertEqual(cfg.colab.gpu, "A100")
             self.assertEqual(cfg.colab.session, "custom-a100")
@@ -188,7 +188,7 @@ port = 18299
             self.assertEqual(args[:4], ["--listen", "::", "--port", "18299"])
             self.assertIn("--cpu", args)
             models_root = root / "model bank"
-            self.assertEqual(args[args.index("--models-directory") + 1], str(models_root))
+            self.assertTrue(models_root.samefile(args[args.index("--models-directory") + 1]))
             self.assertTrue(models_root.is_dir())
 
 
