@@ -132,6 +132,7 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
 
   const works = new Map<string, StoredWork>();
   const assets = new Map<string, StoredAsset>();
+  const bindings = new Map<string, Record<string, unknown>>();
 
   const seedWork: StoredWork = { revision: newId(), updatedAt: NOW, freeze: initialFreeze };
   works.set(initialFreeze.document.id, seedWork);
@@ -196,6 +197,30 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
     const url = new URL(path, "http://localhost");
     const method = (init?.method ?? "GET").toUpperCase();
 
+    if (url.pathname === "/prompt-ide/bindings") {
+      const workflowId = url.searchParams.get("workflowId") ?? "";
+      const nodeLocatorId = url.searchParams.get("nodeLocatorId") ?? "";
+      const key = `${workflowId}:${nodeLocatorId}`;
+      if (method === "GET") {
+        const record = bindings.get(key);
+        return record
+          ? Response.json({ ok: true, data: record })
+          : Response.json({ ok: false, error: { code: "NOT_FOUND", message: "未找到绑定记录", retryable: false } }, { status: 404 });
+      }
+      if (method === "PUT") {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as {
+          workflowId: string; nodeLocatorId: string; freeze: FrozenPromptDocument;
+          savedWorkId: string | null; savedRevision: string | null;
+        };
+        const bKey = `${payload.workflowId}:${payload.nodeLocatorId}`;
+        const saved = { ...payload, revision: newId(), updatedAt: new Date().toISOString() };
+        bindings.set(bKey, saved);
+        return Response.json({ ok: true, data: saved });
+      }
+      if (method === "DELETE") {
+        return Response.json({ ok: true, data: { deleted: bindings.delete(key) } });
+      }
+    }
     if (url.pathname === "/prompt-ide/works" && method === "GET") {
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       const list = [...works.values()]

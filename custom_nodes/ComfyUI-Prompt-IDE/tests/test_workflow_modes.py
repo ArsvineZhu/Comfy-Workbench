@@ -152,3 +152,46 @@ class WorkflowModesTests(unittest.TestCase):
     def test_no_modes_keeps_unrelated_prompt(self) -> None:
         custom: PromptNodeMap = {"id": node("UnknownNode", samples="value")}
         self.assertIs(normalize_production_prompt(custom), custom)
+
+    def test_dual_ipadapter_keeps_style_path_when_empty_and_character_ipa_disabled(self) -> None:
+        graph = deepcopy(self.graph)
+        graph["9"] = node("ImageScale", image=["scene", 0])
+        graph["119"] = node("PromptIDEImageDesaturate", image=["9", 0])
+        graph["120"] = node("ImageBlur", image=["119", 0])
+        graph["encode"] = node("VAEEncode", pixels=["120", 0])
+        graph["35"] = node("LoadImage", image="char_ref.png")
+        graph["34"] = node("CLIPVisionLoader", clip_name="clip_vision.safetensors")
+        _inputs(graph, "ipa:apply")["image"] = ["35", 0]
+        _inputs(graph, "ipa:apply")["clip_vision"] = ["34", 0]
+        graph["121"] = node(
+            "IPAdapterAdvanced",
+            model=["ipa:switch", 0],
+            ipadapter=["ipa", 0],
+            clip_vision=["34", 0],
+            image=["scene", 0],
+            weight=0.65,
+            weight_type="style transfer",
+        )
+        graph["122"] = node(
+            "ComfySwitchNode",
+            switch=True,
+            on_false=["ipa:switch", 0],
+            on_true=["121", 0],
+        )
+        _inputs(graph, "sample")["model"] = ["122", 0]
+        _inputs(graph, "m").update(source="empty", ipadapter_enabled=False)
+
+        registry = {
+            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
+            for value in graph.values()
+        }
+        with patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}):
+            result = normalize_production_prompt(graph)
+
+        for required in ("scene", "ipa", "34", "121", "122", "ipa:switch", "sample"):
+            self.assertIn(required, result)
+        for pruned in ("9", "119", "120", "encode", "35", "ipa:apply"):
+            self.assertNotIn(pruned, result)
+        self.assertEqual(_inputs(result, "ipa:switch"), {"switch": False, "on_false": ["model", 0]})
+        self.assertEqual(_inputs(result, "121")["image"], ["scene", 0])
+        self.assertEqual(_inputs(result, "sample")["denoise"], 1.0)

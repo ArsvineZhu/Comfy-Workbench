@@ -1,4 +1,4 @@
-import type { ComfyHost, ComfyNode } from './host'
+import type { ComfyGraph, ComfyHost, ComfyNode } from './host'
 import { mountSidebar, openEditorForActiveBinding } from './panel'
 import { configureEditorHost } from '../document/registry'
 import { flushDraft } from '../document/drafts'
@@ -12,6 +12,34 @@ import { connectRunEvents } from './history'
 import { installApplicationEditor } from './appMode'
 import { includeExistingNestedImages } from './loadImageChoices'
 import { followHostTheme } from '../ui/theme'
+
+function clearLinkedClipText(root: ComfyGraph) {
+  const graphs = [root, ...(root.subgraphs?.values() ?? [])]
+  for (const graph of graphs) {
+    for (const node of graph.nodes) {
+      if (node.type === 'CLIPTextEncode') {
+        const linked = node.inputs?.some(slot => slot.name === 'text' && slot.link != null)
+        const textWidget = node.widgets?.find(widget => widget.name === 'text')
+        if (linked && textWidget && textWidget.value !== '') {
+          textWidget.value = ''
+          node.setDirtyCanvas?.(true, false)
+        }
+        continue
+      }
+      if (root.subgraphs?.has(node.type)) {
+        for (const slot of node.inputs ?? []) {
+          if ((slot.name === 'text' || slot.name === 'text_1') && slot.link != null) {
+            const proxy = node.widgets?.find(widget => widget.name === slot.widget?.name || widget.name === slot.name)
+            if (proxy && proxy.value !== '') {
+              proxy.value = ''
+              node.setDirtyCanvas?.(true, false)
+            }
+          }
+        }
+      }
+    }
+  }
+}
 
 export function registerPromptIDE(host: ComfyHost) {
   const { app, api } = host
@@ -73,8 +101,14 @@ export function registerPromptIDE(host: ComfyHost) {
     beforeConfigureGraph() { configuring = true },
     async afterConfigureGraph() {
       configuring = false
+      const graph = rootGraph(app)
+      const promptIdeExtra = graph.extra?.prompt_ide
+      if (promptIdeExtra && typeof promptIdeExtra === 'object' && 'run' in promptIdeExtra) {
+        delete (promptIdeExtra as Record<string, unknown>).run
+      }
+      clearLinkedClipText(graph)
       configureWorkflowControls(app)
-      for (const node of promptNodes(rootGraph(app))) bind(node)
+      for (const node of promptNodes(graph)) bind(node)
       await includeExistingNestedImages(host)
       application?.update()
     },

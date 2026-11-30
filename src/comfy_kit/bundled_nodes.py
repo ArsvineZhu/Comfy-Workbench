@@ -37,6 +37,28 @@ def bundled_node_files(cfg: KitConfig) -> dict[str, list[tuple[pathlib.Path, str
     return result
 
 
+def _sync_directory_in_place(incoming: pathlib.Path, target: pathlib.Path) -> None:
+    expected_files: set[str] = set()
+    for src in incoming.rglob("*"):
+        if not src.is_file():
+            continue
+        rel = src.relative_to(incoming)
+        expected_files.add(rel.as_posix())
+        dst = target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    for entry in sorted(target.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        rel = entry.relative_to(target)
+        if _EXCLUDED.intersection(rel.parts):
+            continue
+        if entry.is_symlink() or entry.is_file():
+            if rel.as_posix() not in expected_files:
+                entry.unlink()
+        elif entry.is_dir() and not any(entry.iterdir()):
+            entry.rmdir()
+
+
 def install_bundled_nodes(cfg: KitConfig, target_dir: pathlib.Path) -> dict[str, list[tuple[pathlib.Path, str]]]:
     """Copy only the runtime to a host or staging directory."""
     source_dir = (cfg.repo_root / "custom_nodes").resolve()
@@ -58,7 +80,13 @@ def install_bundled_nodes(cfg: KitConfig, target_dir: pathlib.Path) -> dict[str,
                 shutil.copy2(source, output)
             had_target = target.exists() or target.is_symlink()
             if had_target:
-                target.rename(previous)
+                try:
+                    target.rename(previous)
+                except PermissionError:
+                    if target.is_dir() and not target.is_symlink():
+                        _sync_directory_in_place(incoming, target)
+                        continue
+                    raise
             try:
                 incoming.rename(target)
             except OSError:

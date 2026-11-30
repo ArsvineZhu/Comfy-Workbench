@@ -102,12 +102,11 @@ async def prepare_run(submission_id: str, fields: object) -> tuple[JsonObject, b
     extra = workflow.get("extra")
     extension = extra.get("prompt_ide") if is_json_dict(extra) else None
     association = extension.get("run") if is_json_dict(extension) else None
-    if not is_json_dict(association) or any(
-        association.get(key) != expected for key, expected in (
-            ("submissionId", submission_id),
-            ("createdAt", prepared["createdAt"]),
-            ("documents", prepared["documents"]),
-        )
+    if (
+        not is_json_dict(association)
+        or association.get("submissionId") != submission_id
+        or association.get("createdAt") != prepared["createdAt"]
+        or ("documents" in association and association.get("documents") != prepared["documents"])
     ):
         raise invalid("工作流中的运行关联与本次提交不一致。")
 

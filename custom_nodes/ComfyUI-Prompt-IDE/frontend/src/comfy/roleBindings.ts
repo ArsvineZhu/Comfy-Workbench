@@ -5,7 +5,7 @@ import { locateNode, rootGraph } from './workflowIdentity'
 
 type Role = 'reference' | 'lora' | 'checkpoint' | 'weight'
 const slots: Record<string, [Role, string]> = {
-  scene: ['reference', '场景图'],
+  scene: ['reference', '场景 / 光影参考'],
   pose: ['reference', '估姿源图'],
   drawnPose: ['reference', '手绘骨骼'],
   reference: ['reference', '配色参考'],
@@ -32,6 +32,9 @@ const controlLabels: Record<string, string> = {
   wash_enabled: '洗平', upscale_enabled: '分块精修', face_enabled: '修脸',
   seed: '随机种子', steps: '采样步数', cfg: '提示词引导（CFG）', sampler_name: '采样器',
   scheduler: '调度器', denoise: '降噪', upscale_by: '放大倍率', batch_size: '批次大小',
+  saturation: '场景饱和度', blur_radius: '场景模糊半径', sigma: '场景模糊 Sigma',
+  style_enabled: '使用光影风格参考', style_weight: '光影风格参考强度',
+  style_weight_type: '光影风格注入模式', style_start_at: '光影风格起始步', style_end_at: '光影风格结束步',
 }
 
 function labelControl(widget: ComfyWidget | undefined, label: string | undefined) {

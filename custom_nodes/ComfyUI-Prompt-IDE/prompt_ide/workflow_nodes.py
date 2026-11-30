@@ -85,3 +85,41 @@ class PromptIDEImagePlacement:
             sx0, sy0 = dx0 - x, dy0 - y
             result[:, dy0:dy1, dx0:dx1, :] = aligned[:, sy0:sy0 + dy1 - dy0, sx0:sx0 + dx1 - dx0, :]
         return (result,)
+
+
+class PromptIDEImageDesaturate:
+    @classmethod
+    def INPUT_TYPES(cls) -> dict[str, dict[str, InputSpec]]:
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "saturation": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": 0.0,
+                        "max": 2.0,
+                        "step": 0.01,
+                        "tooltip": "0.0 为纯灰度（只留明暗不借色），1.0 为原图饱和度",
+                    },
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("IMAGE",)
+    FUNCTION = "desaturate"
+    CATEGORY = "Prompt IDE"
+
+    def desaturate(self, image: torch.Tensor, saturation: float) -> tuple[torch.Tensor]:
+        if image.ndim != 4 or image.shape[-1] < 3:
+            raise ValueError("输入图像必须使用 B×H×W×C（至少 3 通道）的 IMAGE 格式")
+        rgb = image[..., :3]
+        luma = rgb[..., 0:1] * 0.2126 + rgb[..., 1:2] * 0.7152 + rgb[..., 2:3] * 0.0722
+        gray = luma.expand_as(rgb)
+        factor = float(saturation)
+        adjusted = gray if factor == 0.0 else torch.lerp(gray, rgb, factor)
+        adjusted = adjusted.clamp(0.0, 1.0)
+        if image.shape[-1] > 3:
+            return (torch.cat((adjusted, image[..., 3:]), dim=-1),)
+        return (adjusted,)

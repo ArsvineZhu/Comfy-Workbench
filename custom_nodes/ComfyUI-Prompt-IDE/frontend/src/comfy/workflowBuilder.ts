@@ -377,6 +377,8 @@ export function prepareFlatWorkflow(host: ComfyHost): Map<SwitchRole | 'prompt' 
 
   connect(graph, [prompt.id, 0], 29, 'text')
   connect(graph, [prompt.id, 1], 30, 'text')
+  widget(node(graph, 29), 'text').value = ''
+  widget(node(graph, 30), 'text').value = ''
   connect(graph, [5, 0], modes.id, 'controlnet_strength')
   connect(graph, [6, 0], modes.id, 'ipadapter_strength')
   connect(graph, [7, 0], modes.id, 'lower_erase_ratio')

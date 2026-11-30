@@ -11,7 +11,7 @@ from aiohttp import web
 
 from .._types import JsonObject, RouteServerProtocol, is_json_dict
 from ..storage import StorageError
-from . import repository
+from . import bindings, repository
 
 _STATUS: dict[str, int] = {
     "INVALID_ID": 400, "INVALID_JSON": 400, "INVALID_CURSOR": 400, "INVALID_QUERY": 400,
@@ -128,6 +128,31 @@ def register_library_routes(server: RouteServerProtocol) -> None:
     async def import_items(request: web.Request) -> web.Response:
         return result(await repository.import_bundle(await body(request, 32 * 1024 * 1024)))
 
+    @endpoint
+    async def get_binding(request: web.Request) -> web.Response:
+        record = await bindings.read_binding(
+            request.query.get("workflowId", ""),
+            request.query.get("nodeLocatorId", ""),
+        )
+        return result(record, revision=_revision(record))
+
+    @endpoint
+    async def put_binding(request: web.Request) -> web.Response:
+        record = await bindings.save_binding(await body(request, 16 * 1024 * 1024))
+        return result(record, revision=_revision(record))
+
+    @endpoint
+    async def remove_binding(request: web.Request) -> web.Response:
+        return result(
+            await bindings.delete_binding(
+                request.query.get("workflowId", ""),
+                request.query.get("nodeLocatorId", ""),
+            )
+        )
+
     server.routes.post("/prompt-ide/trash/{undoToken}/restore")(restore_item)
     server.routes.post("/prompt-ide/library/export")(export_items)
     server.routes.post("/prompt-ide/library/import")(import_items)
+    server.routes.get("/prompt-ide/bindings")(get_binding)
+    server.routes.put("/prompt-ide/bindings")(put_binding)
+    server.routes.delete("/prompt-ide/bindings")(remove_binding)

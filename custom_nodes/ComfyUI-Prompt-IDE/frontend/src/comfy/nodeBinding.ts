@@ -1,7 +1,11 @@
 import type { EditorBinding, FrozenPromptDocument } from '../../../contracts/document'
+import type { DocumentStore } from '../document/types'
 import { importRawPrompt, freezeDocument } from '../document/compile'
-import { openFrozenDocument, subscribeBinding } from '../document/registry'
-import { parseFrozenJson } from './freezeWidgets'
+import {
+  activateDocument, currentStoreForBinding, frozenForBinding, hydrateBinding,
+  isHydratedBindingStore, isStarterBindingStore, openFrozenDocument, scheduleBindingSync, subscribeBinding,
+} from '../document/registry'
+import { parseFrozenJson, scrubSerializedPromptNode } from './freezeWidgets'
 import type { ComfyHost, ComfyNode, ComfyWidget } from './host'
 import { locateNode, locatorForNode, promptNodes, rootGraph } from './workflowIdentity'
 
@@ -32,9 +36,15 @@ export function installPromptWidgets(node: ComfyNode) {
   documentWidget ??= widgets.STRING(node, 'document_json', ['STRING', {
     default: '', multiline: true, dynamicPrompts: false,
   }], app).widget
-  documentWidget.serialize = true
+  documentWidget.serialize = false
   documentWidget.options = { ...documentWidget.options, serialize: false }
   documentWidget.hidden = true
+
+  const prevSerialize = node.onSerialize
+  node.onSerialize = function (serialized) {
+    prevSerialize?.call(this, serialized)
+    scrubSerializedPromptNode(serialized)
+  }
 
   const summary = document.createElement('div')
   summary.className = 'prompt-ide-node-summary'
@@ -77,7 +87,7 @@ export function applyFrozenDocument(node: ComfyNode, freeze: FrozenPromptDocumen
   const widgets = widgetsFor(node)
   widgets.positive.value = freeze.positive
   widgets.negative.value = freeze.negative
-  widgets.document.value = JSON.stringify(freeze)
+  widgets.document.value = ''
   widgets.positive.hidden = true
   widgets.negative.hidden = true
   widgets.summary.textContent = ''
@@ -109,10 +119,14 @@ function isCurrent(node: ComfyNode, binding: EditorBinding) {
 }
 
 function duplicateFreeze(node: ComfyNode, freeze: FrozenPromptDocument) {
-  const nodes = promptNodes(rootGraph(host.app))
+  const root = rootGraph(host.app)
+  const nodes = promptNodes(root)
   return nodes.slice(0, nodes.indexOf(node)).some(other => {
-    try { return readFrozenDocument(other)?.document.id === freeze.document.id }
-    catch { return false }
+    try {
+      const otherDoc = frozenForBinding({ workflowId: String(root.id), nodeLocatorId: locatorForNode(root, other) })
+        ?? readFrozenDocument(other)
+      return otherDoc?.document.id === freeze.document.id
+    } catch { return false }
   })
 }
 
@@ -122,37 +136,69 @@ export function bindPromptNode(node: ComfyNode, binding: EditorBinding, recover 
   if (previous && previous.binding.workflowId === binding.workflowId && previous.binding.nodeLocatorId === binding.nodeLocatorId)
     return previous.dispose
   previous?.dispose()
-  let freeze: FrozenPromptDocument
-  try {
-    freeze = (recover ? null : readFrozenDocument(node)) ?? importWidgetText(node, binding)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    loadErrors.set(node, message)
-    widgetsFor(node).summary.textContent = message
-    return () => {}
+
+  const { positive, negative, document: docWidget } = widgetsFor(node)
+  const existing = recover ? undefined : currentStoreForBinding(binding)
+  let store: DocumentStore
+  let shouldHydrate = false
+  let shouldSyncImmediate = false
+
+  if (existing) {
+    store = existing
+  } else {
+    let legacyFreeze: FrozenPromptDocument | null = null
+    try {
+      legacyFreeze = recover ? null : readFrozenDocument(node)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      loadErrors.set(node, message)
+      widgetsFor(node).summary.textContent = message
+      return () => {}
+    }
+    const rawPos = String(positive.value ?? '')
+    const rawNeg = String(negative.value ?? '')
+    if (legacyFreeze || rawPos.length > 0 || rawNeg.length > 0) {
+      let freeze = legacyFreeze ?? importWidgetText(node, binding)
+      if (duplicateFreeze(node, freeze)) {
+        freeze = freezeDocument({ ...freeze.document, id: crypto.randomUUID() },
+          { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
+      }
+      docWidget.value = ''
+      store = openFrozenDocument(freeze, 'workflow', binding)
+      shouldSyncImmediate = true
+    } else {
+      store = activateDocument(binding)
+      shouldHydrate = true
+    }
   }
+
   loadErrors.delete(node)
-  if (duplicateFreeze(node, freeze)) {
-    freeze = freezeDocument({ ...freeze.document, id: crypto.randomUUID() },
-      { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
-  }
   let detachSession = () => {}
-  const store = openFrozenDocument(freeze, 'workflow', binding)
   const publish = (frozen: FrozenPromptDocument) => {
     if (isCurrent(node, binding)) applyFrozenDocument(node, frozen)
   }
-  function attach(current: typeof store) {
+  function attach(current: DocumentStore, initialAttach = false) {
     detachSession()
     publish(current.session.frozen)
-    let last = current.session.frozen.freezeId
-    detachSession = current.subscribe(({ frozen }) => {
-      if (frozen.freezeId === last) return
-      last = frozen.freezeId
+    let lastFreezeId = current.session.frozen.freezeId
+    let lastSavedRev = current.session.saved?.revision
+    if (!initialAttach && !isHydratedBindingStore(current) && !isStarterBindingStore(current)) {
+      scheduleBindingSync(binding, current, true)
+    }
+    detachSession = current.subscribe((nextSession) => {
+      const { frozen, saved } = nextSession
+      if (frozen.freezeId === lastFreezeId && saved?.revision === lastSavedRev) return
+      const savedChanged = saved?.revision !== lastSavedRev
+      lastFreezeId = frozen.freezeId
+      lastSavedRev = saved?.revision
       publish(frozen)
+      scheduleBindingSync(binding, current, savedChanged)
     })
   }
-  const detachBinding = subscribeBinding(binding, attach)
-  attach(store)
+  const detachBinding = subscribeBinding(binding, nextStore => attach(nextStore, false))
+  attach(store, true)
+  if (shouldSyncImmediate) scheduleBindingSync(binding, store, true)
+  if (shouldHydrate) void hydrateBinding(binding, store)
   const dispose = () => {
     detachBinding()
     detachSession()

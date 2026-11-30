@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 
 from ._types import JsonObject, is_json_dict
 
-type StorageArea = Literal["assets", "works", "runs"]
+type StorageArea = Literal["assets", "works", "runs", "bindings"]
 type Stamp = tuple[int, int, int]
 
 
@@ -84,7 +84,7 @@ def _reject_constant(name: str) -> NoReturn:
 
 
 class AtomicJsonStore:
-    _locks: ClassVar[dict[StorageArea, RLock]] = {area: RLock() for area in ("assets", "works", "runs")}
+    _locks: ClassVar[dict[StorageArea, RLock]] = {area: RLock() for area in ("assets", "works", "runs", "bindings")}
 
     def __init__(
         self,
@@ -206,12 +206,43 @@ class AtomicJsonStore:
     ) -> JsonObject:
         return await asyncio.to_thread(self._put, object_id, fields, expected_revision, create)
 
+    def _upsert(self, object_id: str, fields: JsonObject) -> JsonObject:
+        path = data_root() / self.area / f"{object_uuid(object_id)}.json"
+        with self.lock:
+            record: JsonObject = {
+                **fields,
+                "revision": str(uuid4()),
+                "updatedAt": datetime.now(UTC).isoformat(timespec="microseconds"),
+            }
+            self._write(path, record)
+            self._cached.pop(path, None)
+            return record
+
+    async def upsert(self, object_id: str, fields: JsonObject) -> JsonObject:
+        return await asyncio.to_thread(self._upsert, object_id, fields)
+
+    def _delete(self, object_id: str) -> bool:
+        path = data_root() / self.area / f"{object_uuid(object_id)}.json"
+        with self.lock:
+            existed = path.exists()
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                raise StorageError("STORAGE_FAILED", "无法删除记录。", {"id": object_id, "reason": str(error)}, True) from error
+            self._cached.pop(path, None)
+            return existed
+
+    async def delete(self, object_id: str) -> bool:
+        return await asyncio.to_thread(self._delete, object_id)
+
     def _trash(self, object_id: str, expected_revision: str) -> TrashResult:
         root = data_root()
         original = root / self.area / f"{object_uuid(object_id)}.json"
         token = str(uuid4())
         destination = root / "trash" / token
-        kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
+        kind = {"assets": "asset", "works": "work", "runs": "run"}.get(self.area)
+        if kind is None:
+            raise ValueError(f"Trash is unsupported for area: {self.area}")
         with self.lock:
             revision = self._read(original).get("revision")
             if not isinstance(revision, str) or revision != expected_revision:
@@ -230,7 +261,9 @@ class AtomicJsonStore:
     def _restore(self, undo_token: str) -> RestoreResult:
         root = data_root()
         directory = root / "trash" / object_uuid(undo_token)
-        kind = {"assets": "asset", "works": "work", "runs": "run"}[self.area]
+        kind = {"assets": "asset", "works": "work", "runs": "run"}.get(self.area)
+        if kind is None:
+            raise ValueError(f"Restore is unsupported for area: {self.area}")
         with self.lock:
             stored = next(directory.glob(f"{kind}-*.json"), None)
             if stored is None:

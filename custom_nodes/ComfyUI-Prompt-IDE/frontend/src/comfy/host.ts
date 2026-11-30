@@ -43,6 +43,7 @@ export interface ComfyNode {
   setPos?(x: number, y: number): void
   onRemoved?: (...args: unknown[]) => void
   onAdded?: (...args: unknown[]) => void
+  onSerialize?: (serialized: Record<string, unknown>) => void
   addWidget(type: string, name: string, value: unknown, callback: () => void, options?: Record<string, unknown>): ComfyWidget
   addDOMWidget(name: string, type: string, element: HTMLElement, options?: Record<string, unknown>): ComfyWidget
   setDirtyCanvas?(foreground: boolean, background: boolean): void

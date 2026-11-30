@@ -316,15 +316,14 @@
       ],
       "title": "①场景图",
       "properties": {
-        "Node name for S&R": "LoadImage",
-        "image": "clipspace-painted-masked-1795771394795.png [input]"
+        "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "64cd89fed526da15103bd382a6670e02_720.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "64cd89fed526da15103bd382a6670e02_720.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -523,11 +522,11 @@
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "64cd89fed526da15103bd382a6670e02_720.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "64cd89fed526da15103bd382a6670e02_720.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -1553,11 +1552,11 @@
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "jsspsi-head.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "jsspsi-head.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -3332,11 +3331,11 @@
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "擦除板黑板图.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "擦除板黑板图.png",
+        "image": "example.png",
         "upload": "image"
       }
     },

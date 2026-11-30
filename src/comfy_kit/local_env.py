@@ -15,6 +15,7 @@ from comfy_kit.gpu import installed_torch_backend, select_backend
 from comfy_kit.host_tools import find_tool, is_port_open, stop_child
 from comfy_kit.types import KitConfig, SetupResult, as_port
 from comfy_kit.verifier import endpoint_url, format_verify_summary, probe_endpoint, probe_host, verify_endpoint
+from comfy_kit.workflow_sanitizer import sanitize_workflow_file
 
 
 class LocalEnvError(RuntimeError):
@@ -259,6 +260,6 @@ def sync_from_local(cfg: KitConfig) -> list[str]:
     for name in cfg.sync.workflows:
         source = src_wf_dir / name
         if source.is_file():
-            shutil.copy2(source, dst_wf_dir / name)
+            sanitize_workflow_file(source, dst_wf_dir / name, scrub_private_images=True)
             synced.append(name)
     return synced

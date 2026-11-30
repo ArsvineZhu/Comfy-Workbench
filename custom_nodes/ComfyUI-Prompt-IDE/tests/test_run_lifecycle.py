@@ -11,6 +11,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from prompt_ide._types import JsonObject, PromptNodeMap, QueueTuple, is_json_dict, is_object_list
+from prompt_ide.history.hooks import on_prompt
 from prompt_ide.history.reconcile import RunReconciler
 from prompt_ide.history.repository import prepare_run, read_run, record_submission
 from prompt_ide.storage import StorageError
@@ -105,3 +106,102 @@ class HistoryLifecycleTest(unittest.IsolatedAsyncioTestCase):
             empty_prompt: JsonObject = {}
             _ = await prepare_run(self.submission_id, self.prepared | {"submittedPrompt": empty_prompt})
         self.assertEqual(conflict.exception.code, "RUN_ID_CONFLICT")
+
+    async def test_prepare_run_accepts_scrubbed_workflow_without_inline_documents(self) -> None:
+        workflow_no_docs: JsonObject = {
+            "id": self.workflow["id"],
+            "nodes": [],
+            "extra": {"prompt_ide": {"run": {"submissionId": self.submission_id, "createdAt": self.created_at}}},
+        }
+        record, created = await prepare_run(self.submission_id, self.prepared | {"workflow": workflow_no_docs})
+        self.assertTrue(created)
+        self.assertEqual(record["documents"], [])
+        saved_wf = record["workflow"]
+        if not is_json_dict(saved_wf):
+            self.fail("Expected dict workflow in prepared run")
+        extra = saved_wf.get("extra")
+        ext = extra.get("prompt_ide") if is_json_dict(extra) else None
+        run_meta = ext.get("run") if is_json_dict(ext) else None
+        if not is_json_dict(run_meta):
+            self.fail("Expected prompt_ide.run metadata")
+        self.assertNotIn("documents", run_meta)
+
+    def test_on_prompt_scrubs_extra_pnginfo_and_retains_execution_inputs(self) -> None:
+        workflow_payload: JsonObject = {
+            "id": str(uuid4()),
+            "nodes": [
+                {
+                    "id": 10,
+                    "type": "PromptIDE",
+                    "widgets_values": ["secret pos", "secret neg", '{"freezeId":"x"}'],
+                    "widgets_values_named": {"positive": "secret pos", "negative": "secret neg"},
+                }
+            ],
+            "definitions": {
+                "subgraphs": [
+                    {
+                        "id": "sg-1",
+                        "nodes": [
+                            {
+                                "id": 20,
+                                "type": "PromptIDE",
+                                "widgets_values": ["nested pos", "nested neg"],
+                            }
+                        ],
+                    }
+                ]
+            },
+            "extra": {
+                "prompt_ide": {
+                    "run": {
+                        "submissionId": self.submission_id,
+                        "createdAt": self.created_at,
+                        "documents": [{"nodeExecutionId": "10"}],
+                    }
+                }
+            },
+        }
+        request: JsonObject = {
+            "prompt": {
+                "10": {"class_type": "PromptIDE", "inputs": {"positive": "secret pos", "negative": "secret neg"}}
+            },
+            "extra_data": {"extra_pnginfo": {"workflow": workflow_payload}},
+        }
+
+        _ = on_prompt(request)
+
+        extra_data = request["extra_data"]
+        if not is_json_dict(extra_data):
+            self.fail("Expected dict extra_data")
+        png = extra_data["extra_pnginfo"]
+        if not is_json_dict(png):
+            self.fail("Expected dict extra_pnginfo")
+        self.assertEqual(png.get("prompt_ide"), {"submissionId": self.submission_id, "createdAt": self.created_at})
+
+        wf = png["workflow"]
+        if not is_json_dict(wf):
+            self.fail("Expected dict workflow")
+        extra = wf["extra"]
+        ext = extra.get("prompt_ide") if is_json_dict(extra) else None
+        run_meta = ext.get("run") if is_json_dict(ext) else None
+        if not is_json_dict(run_meta):
+            self.fail("Expected prompt_ide.run")
+        self.assertNotIn("documents", run_meta)
+
+        nodes = wf["nodes"]
+        if not is_object_list(nodes) or not is_json_dict(nodes[0]):
+            self.fail("Expected root PromptIDE node")
+        self.assertEqual(nodes[0]["widgets_values"], ["", ""])
+        self.assertEqual(nodes[0]["widgets_values_named"], {"positive": "", "negative": ""})
+
+        defs = wf["definitions"]
+        sgs = defs.get("subgraphs") if is_json_dict(defs) else None
+        sg_nodes = sgs[0].get("nodes") if is_object_list(sgs) and is_json_dict(sgs[0]) else None
+        if not is_object_list(sg_nodes) or not is_json_dict(sg_nodes[0]):
+            self.fail("Expected nested PromptIDE node")
+        self.assertEqual(sg_nodes[0]["widgets_values"], ["", ""])
+
+        exec_prompt = request["prompt"]
+        if not is_json_dict(exec_prompt) or not is_json_dict(exec_prompt["10"]):
+            self.fail("Expected PromptIDE execution node")
+        self.assertEqual(exec_prompt["10"]["inputs"], {"positive": "secret pos", "negative": "secret neg"})

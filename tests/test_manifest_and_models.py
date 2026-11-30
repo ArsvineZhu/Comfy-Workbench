@@ -67,8 +67,9 @@ class TestManifestConfig(unittest.TestCase):
         self.assertEqual(cfg.local.mode, "managed")
         self.assertEqual(cfg.repo.github, "ArsvineZhu/comfy-kit")
         self.assertEqual(len(cfg.custom_nodes), 5)
-        self.assertEqual(len(cfg.verify.required_nodes), 12)
-        self.assertEqual(len(cfg.models), 26)
+        self.assertEqual(len(cfg.verify.required_nodes), 13)
+        self.assertIn("PromptIDEImageDesaturate", cfg.verify.required_nodes)
+        self.assertEqual(len(cfg.models), 30)
 
         usdu = next(n for n in cfg.custom_nodes if n.name == "ComfyUI_UltimateSDUpscale")
         self.assertTrue(usdu.recursive)

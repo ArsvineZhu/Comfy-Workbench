@@ -8,14 +8,175 @@ import { validateFreeze } from "./validate";
 import type { ApiResult, DocumentOpenSource, DocumentStore, EditorBinding, FrozenPromptDocument, HostInputs, StoredWork } from "./types";
 
 type Listener = (store: DocumentStore) => void;
+type BindingSyncState = {
+  timer: ReturnType<typeof setTimeout> | null;
+  store: DocumentStore;
+  binding: EditorBinding;
+  inFlight?: Promise<void>;
+  pending?: boolean;
+};
 const stores = new Map<string, DocumentStore>();
 const listeners = new Map<string, Set<Listener>>();
 const retained = new Map<string, Map<string, DocumentStore>>();
 const recoveryListeners = new Map<string, Set<() => void>>();
 const failedRecoveries = new WeakSet<DocumentStore>();
+const hydratedStores = new WeakSet<DocumentStore>();
+const starterStores = new WeakSet<DocumentStore>();
+const bindingSyncs = new Map<string, BindingSyncState>();
+const activeHydrations = new Map<string, { workflowId: string; promise: Promise<void> }>();
 let host: HostInputs | undefined;
 
 const keyOf = (binding: EditorBinding) => JSON.stringify([binding.workflowId, binding.nodeLocatorId]);
+
+export function currentStoreForBinding(binding: EditorBinding): DocumentStore | undefined {
+  return stores.get(keyOf(binding));
+}
+
+export function frozenForBinding(binding: EditorBinding): FrozenPromptDocument | null {
+  return stores.get(keyOf(binding))?.session.frozen ?? null;
+}
+
+export function isHydratedBindingStore(store: DocumentStore): boolean {
+  return hydratedStores.has(store);
+}
+
+export function isStarterBindingStore(store: DocumentStore): boolean {
+  return starterStores.has(store);
+}
+
+async function runBindingSync(key: string): Promise<void> {
+  const state = bindingSyncs.get(key);
+  if (!state) return;
+  if (state.inFlight) {
+    state.pending = true;
+    return state.inFlight;
+  }
+  const task = (async () => {
+    do {
+      state.pending = false;
+      if (stores.get(key) !== state.store) break;
+      const { freezeId } = state.store.session.frozen;
+      const { saved } = state.store.session;
+      try {
+        await libraryClient.saveBinding(state.binding, state.store.session.frozen, saved);
+      } catch {
+        // Offline or unconfigured-HTTP test environments skip server binding persistence.
+      }
+      if (stores.get(key) === state.store && state.store.session.frozen.freezeId !== freezeId) {
+        state.pending = true;
+      }
+    } while (state.pending);
+  })().finally(() => {
+    state.inFlight = undefined;
+    if (!state.timer && !state.pending && bindingSyncs.get(key) === state) {
+      bindingSyncs.delete(key);
+    }
+  });
+  state.inFlight = task;
+  return task;
+}
+
+export function scheduleBindingSync(binding: EditorBinding, store: DocumentStore, immediate = false): void {
+  const key = keyOf(binding);
+  const existing = bindingSyncs.get(key);
+  if (existing?.timer) clearTimeout(existing.timer);
+  const state: BindingSyncState = existing ?? {
+    timer: null,
+    store,
+    binding: { ...binding },
+  };
+  state.timer = null;
+  state.store = store;
+  state.binding = { ...binding };
+  if (state.inFlight) state.pending = true;
+  bindingSyncs.set(key, state);
+  if (immediate) {
+    void runBindingSync(key);
+    return;
+  }
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    void runBindingSync(key);
+  }, 500);
+}
+
+async function flushBindingState(key: string, state: BindingSyncState): Promise<void> {
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+    await runBindingSync(key);
+    return;
+  }
+  if (state.inFlight) {
+    await state.inFlight;
+    return;
+  }
+  await runBindingSync(key);
+}
+
+export async function flushBindingSync(binding: EditorBinding): Promise<void> {
+  const key = keyOf(binding);
+  const state = bindingSyncs.get(key);
+  if (!state) return;
+  await flushBindingState(key, state);
+}
+
+export async function flushWorkflowBindings(workflowId: string): Promise<void> {
+  const entries = [...bindingSyncs.entries()].filter(([, state]) => state.binding.workflowId === workflowId);
+  await Promise.all(entries.map(([key, state]) => flushBindingState(key, state)));
+}
+
+export function hydrateBinding(binding: EditorBinding, placeholder: DocumentStore): Promise<void> {
+  const key = keyOf(binding);
+  const placeholderFreezeId = placeholder.session.frozen.freezeId;
+  const canApply = () =>
+    stores.get(key) === placeholder
+    && placeholder.session.past.length === 0
+    && placeholder.session.frozen.freezeId === placeholderFreezeId;
+
+  const promise = (async () => {
+    try {
+      const remote = await libraryClient.getBinding(binding).catch(() => null);
+      if (!canApply()) return;
+      if (remote?.ok) {
+        validateFreeze(remote.data.freeze);
+        let savedWork: StoredWork | null = null;
+        if (remote.data.savedWorkId) {
+          const workRes = await libraryClient.getWork(remote.data.savedWorkId).catch(() => null);
+          if (workRes?.ok) savedWork = workRes.data;
+        }
+        if (!canApply()) return;
+        const hydrated = createDocumentStore(remote.data.freeze, savedWork, binding, host);
+        hydratedStores.add(hydrated);
+        publish(binding, hydrated);
+        return;
+      }
+      const drafts = await listDrafts(binding).catch(() => [] as DraftRecord[]);
+      if (!canApply() || !drafts.length) return;
+      const latest = [...drafts].sort((a, b) => b.freeze.createdAt.localeCompare(a.freeze.createdAt))[0];
+      if (!latest) return;
+      validateFreeze(latest.freeze);
+      if (!canApply()) return;
+      const restored = createDocumentStore(latest.freeze, latest.saved, binding, host);
+      hydratedStores.add(restored);
+      publish(binding, restored);
+      scheduleBindingSync(binding, restored, true);
+    } catch {
+      // Keep the starter store if external binding or draft records are invalid.
+    }
+  })().finally(() => {
+    if (activeHydrations.get(key)?.promise === promise) activeHydrations.delete(key);
+  });
+  activeHydrations.set(key, { workflowId: binding.workflowId, promise });
+  return promise;
+}
+
+export async function waitForWorkflowHydration(workflowId: string): Promise<void> {
+  const pendingHydrations = [...activeHydrations.values()]
+    .filter((entry) => entry.workflowId === workflowId)
+    .map((entry) => entry.promise);
+  if (pendingHydrations.length) await Promise.all(pendingHydrations);
+}
 
 export function configureEditorHost(hostInputs: HostInputs): void {
   host = hostInputs;
@@ -90,7 +251,9 @@ export function activateDocument(binding: EditorBinding): DocumentStore {
     }));
     group.label = null;
   }
-  return openFrozenDocument(freezeDocument(document, { freezeId: newId(), createdAt: new Date().toISOString() }), "workflow", binding);
+  const store = openFrozenDocument(freezeDocument(document, { freezeId: newId(), createdAt: new Date().toISOString() }), "workflow", binding);
+  starterStores.add(store);
+  return store;
 }
 
 export async function openWork(workId: string, binding: EditorBinding, mode: "bind" | "copy"): Promise<ApiResult<DocumentStore>> {

@@ -1,8 +1,8 @@
 {
   "id": "e4f05503-254d-440f-af31-13e24da53edb",
   "revision": 0,
-  "last_node_id": 118,
-  "last_link_id": 409,
+  "last_node_id": 122,
+  "last_link_id": 428,
   "nodes": [
     {
       "id": 1,
@@ -128,7 +128,8 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            245
+            245,
+            417
           ]
         },
         {
@@ -139,15 +140,14 @@
       ],
       "title": "场景图",
       "properties": {
-        "Node name for S&R": "LoadImage",
-        "image": "clipspace-painted-masked-1795771394795.png [input]"
+        "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "image.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "image.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -187,11 +187,11 @@
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "image.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "image.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -312,11 +312,11 @@
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
-        "jsspsi-head.png",
+        "example.png",
         "image"
       ],
       "widgets_values_named": {
-        "image": "jsspsi-head.png",
+        "image": "example.png",
         "upload": "image"
       }
     },
@@ -332,8 +332,7 @@
         340
       ],
       "flags": {
-        "collapsed": true,
-        "pinned": true
+        "collapsed": false
       },
       "order": 27,
       "mode": 0,
@@ -452,7 +451,8 @@
         340
       ],
       "flags": {
-        "collapsed": true
+        "collapsed": false,
+        "pinned": true
       },
       "order": 25,
       "mode": 0,
@@ -714,10 +714,10 @@
         "step": 0.01
       },
       "widgets_values": [
-        0.8
+        0.75
       ],
       "widgets_values_named": {
-        "value": 0.8
+        "value": 0.75
       }
     },
     {
@@ -816,10 +816,10 @@
         "step": 0.01
       },
       "widgets_values": [
-        0.4
+        0.22
       ],
       "widgets_values_named": {
-        "value": 0.4
+        "value": 0.22
       }
     },
     {
@@ -911,14 +911,12 @@
         "Node name for S&R": "PromptIDE"
       },
       "widgets_values": [
-        "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);",
-        "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.",
-        "{\"freezeId\":\"7e681d2c-cda0-47b3-bb59-65c00b27e33d\",\"createdAt\":\"2026-11-29T05:31:11.348Z\",\"document\":{\"kind\":\"prompt-ide.document\",\"id\":\"a9bde272-46b7-4a43-b5f7-5ae615741816\",\"title\":\"未命名作品\",\"references\":[],\"blockSeparator\":{\"positive\":\"\\n\",\"negative\":\"\\n\"},\"blocks\":[{\"id\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"label\":\"用途分区\",\"slot\":null,\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":null},\"kind\":\"local\",\"content\":{\"groupSeparator\":{\"positive\":\"\\n\",\"negative\":\"\\n\"},\"groups\":[{\"id\":\"b9a6b233-f7ee-4da3-a96b-4473bcadf1c0\",\"title\":\"模型触发\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"model-triggers\",\"label\":\"模型触发\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"fb09a87f-ba5f-4d34-bcf7-202894ae4de2\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"(si_endfield:1.2), (cunnystyle)\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":0,\"end\":31}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]}}},{\"id\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"title\":\"画质与色调\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"quality\",\"label\":\"画质与色调\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"78e07204-2a5f-4dea-8303-b09a41d4e180\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":33,\"end\":124}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f1eb703c-ca29-4f77-b2b4-84e254024d23\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":0,\"end\":104}}}]}}},{\"id\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"title\":\"人物锚定\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"character\",\"label\":\"人物锚定\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":\", \"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"478b5c98-c5a9-4b47-9a67-db2c7a13fb89\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":126,\"end\":353}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"3fc9ddfa-0ddc-4625-a90e-6e8f0465975e\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":106,\"end\":346}}}]}}},{\"id\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\",\"title\":\"服装与配饰\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"wardrobe\",\"label\":\"服装与配饰\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\", \",\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"98a5cfdb-1e31-40f8-bec9-025f50aeb19e\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":355,\"end\":651}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]}}},{\"id\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"title\":\"构图与背景\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"composition\",\"label\":\"构图与背景\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":\", \"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f75b890f-a5ff-4629-85db-f1c234702191\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"depth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":653,\"end\":722}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f3813068-3f08-414d-a70d-9ed5cd103284\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"cropped, simple background, flat color, line art, restrained, obscure\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":348,\"end\":417}}}]}}},{\"id\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\",\"title\":\"光影设定\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"lighting\",\"label\":\"光影设定\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"d97c97ec-68c2-40c4-9ed9-2db97d286914\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"bright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":419,\"end\":632}}}]}}},{\"id\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\",\"title\":\"媒介限制\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"medium\",\"label\":\"媒介限制\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"3124bf24-e28a-4d8e-b874-16ffe4f5d1d3\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"3d, render, cgi\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":634,\"end\":649}}}]}}},{\"id\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\",\"title\":\"姿态与角色限制\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"pose\",\"label\":\"姿态与角色限制\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"e2fae545-2dc3-449f-a370-618638b4f237\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"closed legs, cat ears, animal ears, hands behind head;\\ncropped legs, intertwined tails\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":651,\"end\":737}}}]}}},{\"id\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\",\"title\":\"线条与材质\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"finish\",\"label\":\"线条与材质\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"aa3830de-c63d-4fc6-aaa0-a10f0864640c\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":739,\"end\":817}}}]}}}]}}]},\"positive\":\"(si_endfield:1.2), (cunnystyle);\\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);\",\"negative\":\"lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\\n3d, render, cgi;\\nclosed legs, cat ears, animal ears, hands behind head;\\ncropped legs, intertwined tails;\\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.\",\"sourceMap\":{\"positive\":[{\"start\":0,\"end\":31,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"b9a6b233-f7ee-4da3-a96b-4473bcadf1c0\",\"polarity\":\"positive\",\"runId\":\"fb09a87f-ba5f-4d34-bcf7-202894ae4de2\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":31},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":0,\"end\":31}}},{\"start\":31,\"end\":33,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\"},\"part\":\"before\"},{\"start\":33,\"end\":124,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"polarity\":\"positive\",\"runId\":\"78e07204-2a5f-4dea-8303-b09a41d4e180\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":91},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":33,\"end\":124}}},{\"start\":124,\"end\":126,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\"},\"part\":\"before\"},{\"start\":126,\"end\":353,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"polarity\":\"positive\",\"runId\":\"478b5c98-c5a9-4b47-9a67-db2c7a13fb89\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":227},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":126,\"end\":353}}},{\"start\":353,\"end\":355,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\"},\"part\":\"before\"},{\"start\":355,\"end\":651,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\",\"polarity\":\"positive\",\"runId\":\"98a5cfdb-1e31-40f8-bec9-025f50aeb19e\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":296},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":355,\"end\":651}}},{\"start\":651,\"end\":653,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\"},\"part\":\"before\"},{\"start\":653,\"end\":722,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"polarity\":\"positive\",\"runId\":\"f75b890f-a5ff-4629-85db-f1c234702191\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":69},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":653,\"end\":722}}}],\"negative\":[{\"start\":0,\"end\":104,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"polarity\":\"negative\",\"runId\":\"f1eb703c-ca29-4f77-b2b4-84e254024d23\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":104},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":0,\"end\":104}}},{\"start\":104,\"end\":106,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\"},\"part\":\"before\"},{\"start\":106,\"end\":346,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"polarity\":\"negative\",\"runId\":\"3fc9ddfa-0ddc-4625-a90e-6e8f0465975e\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":240},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":106,\"end\":346}}},{\"start\":346,\"end\":348,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\"},\"part\":\"before\"},{\"start\":348,\"end\":417,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"polarity\":\"negative\",\"runId\":\"f3813068-3f08-414d-a70d-9ed5cd103284\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":69},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":348,\"end\":417}}},{\"start\":417,\"end\":419,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\"},\"part\":\"before\"},{\"start\":419,\"end\":632,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\",\"polarity\":\"negative\",\"runId\":\"d97c97ec-68c2-40c4-9ed9-2db97d286914\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":213},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":419,\"end\":632}}},{\"start\":632,\"end\":634,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\"},\"part\":\"before\"},{\"start\":634,\"end\":649,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\",\"polarity\":\"negative\",\"runId\":\"3124bf24-e28a-4d8e-b874-16ffe4f5d1d3\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":15},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":634,\"end\":649}}},{\"start\":649,\"end\":651,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\"},\"part\":\"before\"},{\"start\":651,\"end\":737,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\",\"polarity\":\"negative\",\"runId\":\"e2fae545-2dc3-449f-a370-618638b4f237\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":86},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":651,\"end\":737}}},{\"start\":737,\"end\":739,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\"},\"part\":\"before\"},{\"start\":739,\"end\":817,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\",\"polarity\":\"negative\",\"runId\":\"aa3830de-c63d-4fc6-aaa0-a10f0864640c\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":78},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":739,\"end\":817}}}]}}"
+        "",
+        ""
       ],
       "widgets_values_named": {
-        "positive": "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);",
-        "negative": "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.",
-        "document_json": "{\"freezeId\":\"7e681d2c-cda0-47b3-bb59-65c00b27e33d\",\"createdAt\":\"2026-11-29T05:31:11.348Z\",\"document\":{\"kind\":\"prompt-ide.document\",\"id\":\"a9bde272-46b7-4a43-b5f7-5ae615741816\",\"title\":\"未命名作品\",\"references\":[],\"blockSeparator\":{\"positive\":\"\\n\",\"negative\":\"\\n\"},\"blocks\":[{\"id\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"label\":\"用途分区\",\"slot\":null,\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":null},\"kind\":\"local\",\"content\":{\"groupSeparator\":{\"positive\":\"\\n\",\"negative\":\"\\n\"},\"groups\":[{\"id\":\"b9a6b233-f7ee-4da3-a96b-4473bcadf1c0\",\"title\":\"模型触发\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"model-triggers\",\"label\":\"模型触发\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"fb09a87f-ba5f-4d34-bcf7-202894ae4de2\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"(si_endfield:1.2), (cunnystyle)\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":0,\"end\":31}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]}}},{\"id\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"title\":\"画质与色调\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"quality\",\"label\":\"画质与色调\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"78e07204-2a5f-4dea-8303-b09a41d4e180\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":33,\"end\":124}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f1eb703c-ca29-4f77-b2b4-84e254024d23\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":0,\"end\":104}}}]}}},{\"id\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"title\":\"人物锚定\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"character\",\"label\":\"人物锚定\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":\", \"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"478b5c98-c5a9-4b47-9a67-db2c7a13fb89\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":126,\"end\":353}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"3fc9ddfa-0ddc-4625-a90e-6e8f0465975e\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":106,\"end\":346}}}]}}},{\"id\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\",\"title\":\"服装与配饰\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"wardrobe\",\"label\":\"服装与配饰\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\", \",\"negative\":null},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"98a5cfdb-1e31-40f8-bec9-025f50aeb19e\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":355,\"end\":651}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]}}},{\"id\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"title\":\"构图与背景\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"composition\",\"label\":\"构图与背景\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":\";\\n\",\"negative\":\", \"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f75b890f-a5ff-4629-85db-f1c234702191\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"depth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":653,\"end\":722}}}]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"f3813068-3f08-414d-a70d-9ed5cd103284\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"cropped, simple background, flat color, line art, restrained, obscure\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":348,\"end\":417}}}]}}},{\"id\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\",\"title\":\"光影设定\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"lighting\",\"label\":\"光影设定\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"d97c97ec-68c2-40c4-9ed9-2db97d286914\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"bright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":419,\"end\":632}}}]}}},{\"id\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\",\"title\":\"媒介限制\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"medium\",\"label\":\"媒介限制\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"3124bf24-e28a-4d8e-b874-16ffe4f5d1d3\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"3d, render, cgi\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":634,\"end\":649}}}]}}},{\"id\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\",\"title\":\"姿态与角色限制\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"pose\",\"label\":\"姿态与角色限制\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"e2fae545-2dc3-449f-a370-618638b4f237\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"closed legs, cat ears, animal ears, hands behind head;\\ncropped legs, intertwined tails\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":651,\"end\":737}}}]}}},{\"id\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\",\"title\":\"线条与材质\",\"scope\":{\"key\":\"work\",\"label\":\"作品\"},\"categories\":[{\"key\":\"finish\",\"label\":\"线条与材质\"}],\"enabled\":true,\"locked\":false,\"before\":{\"positive\":null,\"negative\":\";\\n\"},\"lanes\":{\"positive\":{\"enabled\":true,\"separator\":\", \",\"runs\":[]},\"negative\":{\"enabled\":true,\"separator\":\", \",\"runs\":[{\"id\":\"aa3830de-c63d-4fc6-aaa0-a10f0864640c\",\"kind\":\"opaque\",\"enabled\":true,\"locked\":false,\"before\":null,\"raw\":\"(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.\",\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":739,\"end\":817}}}]}}}]}}]},\"positive\":\"(si_endfield:1.2), (cunnystyle);\\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);\",\"negative\":\"lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\\n3d, render, cgi;\\nclosed legs, cat ears, animal ears, hands behind head;\\ncropped legs, intertwined tails;\\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.\",\"sourceMap\":{\"positive\":[{\"start\":0,\"end\":31,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"b9a6b233-f7ee-4da3-a96b-4473bcadf1c0\",\"polarity\":\"positive\",\"runId\":\"fb09a87f-ba5f-4d34-bcf7-202894ae4de2\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":31},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":0,\"end\":31}}},{\"start\":31,\"end\":33,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\"},\"part\":\"before\"},{\"start\":33,\"end\":124,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"polarity\":\"positive\",\"runId\":\"78e07204-2a5f-4dea-8303-b09a41d4e180\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":91},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":33,\"end\":124}}},{\"start\":124,\"end\":126,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\"},\"part\":\"before\"},{\"start\":126,\"end\":353,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"polarity\":\"positive\",\"runId\":\"478b5c98-c5a9-4b47-9a67-db2c7a13fb89\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":227},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":126,\"end\":353}}},{\"start\":353,\"end\":355,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\"},\"part\":\"before\"},{\"start\":355,\"end\":651,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"9f3f91d0-2a91-424f-90af-9fd5b3af6d67\",\"polarity\":\"positive\",\"runId\":\"98a5cfdb-1e31-40f8-bec9-025f50aeb19e\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":296},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":355,\"end\":651}}},{\"start\":651,\"end\":653,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\"},\"part\":\"before\"},{\"start\":653,\"end\":722,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"polarity\":\"positive\",\"runId\":\"f75b890f-a5ff-4629-85db-f1c234702191\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":69},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"positive\",\"originalRange\":{\"start\":653,\"end\":722}}}],\"negative\":[{\"start\":0,\"end\":104,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4e5f2446-f0f2-4dd6-9162-9bad769a7f18\",\"polarity\":\"negative\",\"runId\":\"f1eb703c-ca29-4f77-b2b4-84e254024d23\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":104},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":0,\"end\":104}}},{\"start\":104,\"end\":106,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\"},\"part\":\"before\"},{\"start\":106,\"end\":346,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"0dfbab56-c0c4-4cbe-9a09-49a7ceb0ce52\",\"polarity\":\"negative\",\"runId\":\"3fc9ddfa-0ddc-4625-a90e-6e8f0465975e\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":240},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":106,\"end\":346}}},{\"start\":346,\"end\":348,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\"},\"part\":\"before\"},{\"start\":348,\"end\":417,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"aeb8e9ce-ebb3-4676-98e7-2c546c358ae3\",\"polarity\":\"negative\",\"runId\":\"f3813068-3f08-414d-a70d-9ed5cd103284\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":69},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":348,\"end\":417}}},{\"start\":417,\"end\":419,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\"},\"part\":\"before\"},{\"start\":419,\"end\":632,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"671e58c7-c326-4c60-9d41-f0f8d49d76fb\",\"polarity\":\"negative\",\"runId\":\"d97c97ec-68c2-40c4-9ed9-2db97d286914\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":213},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":419,\"end\":632}}},{\"start\":632,\"end\":634,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\"},\"part\":\"before\"},{\"start\":634,\"end\":649,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"4c733ab9-07e9-441d-bca8-fac396fd2e95\",\"polarity\":\"negative\",\"runId\":\"3124bf24-e28a-4d8e-b874-16ffe4f5d1d3\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":15},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":634,\"end\":649}}},{\"start\":649,\"end\":651,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\"},\"part\":\"before\"},{\"start\":651,\"end\":737,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"c0ecc93d-d5ee-4ab1-abe1-25f42b9e761f\",\"polarity\":\"negative\",\"runId\":\"e2fae545-2dc3-449f-a370-618638b4f237\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":86},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":651,\"end\":737}}},{\"start\":737,\"end\":739,\"owner\":{\"kind\":\"group\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\"},\"part\":\"before\"},{\"start\":739,\"end\":817,\"owner\":{\"kind\":\"run\",\"instanceId\":\"f43228b0-cec3-4e09-b125-9b51c2404d8d\",\"groupId\":\"e439d6ba-d568-4686-b9d4-00bd8e5ee546\",\"polarity\":\"negative\",\"runId\":\"aa3830de-c63d-4fc6-aaa0-a10f0864640c\"},\"part\":\"raw\",\"rawRange\":{\"start\":0,\"end\":78},\"origin\":{\"kind\":\"import\",\"source\":\"workflow\",\"workflowId\":\"e4f05503-254d-440f-af31-13e24da53edb\",\"nodeId\":\"97\",\"field\":\"negative\",\"originalRange\":{\"start\":739,\"end\":817}}}]}}"
+        "positive": "",
+        "negative": ""
       }
     },
     {
@@ -1029,26 +1027,26 @@
         "Node name for S&R": "PromptIDEWorkflowModes"
       },
       "widgets_values": [
-        "scene",
+        "empty",
         "estimated",
         true,
         true,
         true,
+        false,
         true,
         true,
-        true,
-        0.75
+        0.8
       ],
       "widgets_values_named": {
-        "source": "scene",
+        "source": "empty",
         "pose_source": "estimated",
         "controlnet_enabled": true,
         "ipadapter_enabled": true,
         "mask_erase_enabled": true,
-        "wash_enabled": true,
+        "wash_enabled": false,
         "upscale_enabled": true,
         "face_enabled": true,
-        "img2img_denoise": 0.75
+        "img2img_denoise": 0.8
       }
     },
     {
@@ -1109,6 +1107,30 @@
             "name": "batch_size"
           },
           "link": null
+        },
+        {
+          "name": "saturation",
+          "type": "FLOAT",
+          "widget": {
+            "name": "saturation"
+          },
+          "link": null
+        },
+        {
+          "name": "blur_radius",
+          "type": "INT",
+          "widget": {
+            "name": "blur_radius"
+          },
+          "link": null
+        },
+        {
+          "name": "sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1133,13 +1155,19 @@
         1024,
         1024,
         false,
-        1
+        1,
+        0.0,
+        6,
+        2.0
       ],
       "widgets_values_named": {
         "width": 1024,
         "height": 1024,
         "switch": false,
-        "batch_size": 1
+        "batch_size": 1,
+        "saturation": 0.0,
+        "blur_radius": 6,
+        "sigma": 2.0
       }
     },
     {
@@ -1358,7 +1386,9 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            288
+            288,
+            352,
+            382
           ]
         },
         {
@@ -1432,6 +1462,107 @@
             "name": "switch"
           },
           "link": 291
+        },
+        {
+          "name": "ipadapter_file",
+          "type": "COMBO",
+          "widget": {
+            "name": "ipadapter_file"
+          },
+          "link": null
+        },
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "clip_name"
+          },
+          "link": null
+        },
+        {
+          "name": "start_at",
+          "type": "FLOAT",
+          "widget": {
+            "name": "start_at"
+          },
+          "link": null
+        },
+        {
+          "name": "end_at",
+          "type": "FLOAT",
+          "widget": {
+            "name": "end_at"
+          },
+          "link": null
+        },
+        {
+          "name": "weight_type",
+          "type": "COMBO",
+          "widget": {
+            "name": "weight_type"
+          },
+          "link": null
+        },
+        {
+          "name": "combine_embeds",
+          "type": "COMBO",
+          "widget": {
+            "name": "combine_embeds"
+          },
+          "link": null
+        },
+        {
+          "name": "embeds_scaling",
+          "type": "COMBO",
+          "widget": {
+            "name": "embeds_scaling"
+          },
+          "link": null
+        },
+        {
+          "name": "style_image",
+          "type": "IMAGE",
+          "link": 417
+        },
+        {
+          "name": "style_enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "style_enabled"
+          },
+          "link": null
+        },
+        {
+          "name": "style_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_weight"
+          },
+          "link": null
+        },
+        {
+          "name": "style_weight_type",
+          "type": "COMBO",
+          "widget": {
+            "name": "style_weight_type"
+          },
+          "link": null
+        },
+        {
+          "name": "style_start_at",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_start_at"
+          },
+          "link": null
+        },
+        {
+          "name": "style_end_at",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_end_at"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1440,9 +1571,7 @@
           "name": "output",
           "type": "MODEL",
           "links": [
-            319,
-            352,
-            382
+            319
           ]
         }
       ],
@@ -1450,26 +1579,36 @@
         "previewExposures": []
       },
       "widgets_values": [
-        0.4,
+        0.22,
         false,
         "NoobIPA-Mark1.safetensors",
         "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors",
         0,
-        0.7,
+        0.35,
         "linear",
         "concat",
-        "V only"
+        "V only",
+        true,
+        0.65,
+        "style transfer",
+        0.0,
+        0.85
       ],
       "widgets_values_named": {
-        "weight": 0.4,
+        "weight": 0.22,
         "switch": false,
         "ipadapter_file": "NoobIPA-Mark1.safetensors",
         "clip_name": "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors",
         "start_at": 0,
-        "end_at": 0.7,
+        "end_at": 0.35,
         "weight_type": "linear",
         "combine_embeds": "concat",
-        "embeds_scaling": "V only"
+        "embeds_scaling": "V only",
+        "style_enabled": true,
+        "style_weight": 0.65,
+        "style_weight_type": "style transfer",
+        "style_start_at": 0.0,
+        "style_end_at": 0.85
       }
     },
     {
@@ -1537,10 +1676,7 @@
           "name": "output",
           "type": "CONDITIONING",
           "links": [
-            320,
-            335,
-            353,
-            385
+            320
           ]
         },
         {
@@ -1548,7 +1684,22 @@
           "name": "output_1",
           "type": "CONDITIONING",
           "links": [
-            321,
+            321
+          ]
+        },
+        {
+          "name": "pure_positive",
+          "type": "CONDITIONING",
+          "links": [
+            335,
+            353,
+            385
+          ]
+        },
+        {
+          "name": "pure_negative",
+          "type": "CONDITIONING",
+          "links": [
             336,
             354,
             386
@@ -1559,8 +1710,8 @@
         "previewExposures": []
       },
       "widgets_values": [
-        "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);",
-        "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.",
+        "",
+        "",
         0.75,
         false,
         "openpose_noob.safetensors",
@@ -1568,8 +1719,8 @@
         0.946
       ],
       "widgets_values_named": {
-        "text": "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);",
-        "text_1": "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror.",
+        "text": "",
+        "text_1": "",
         "strength": 0.75,
         "switch": false,
         "control_net_name": "openpose_noob.safetensors",
@@ -1695,7 +1846,7 @@
       },
       "widgets_values": [
         113635873431034,
-        0.75,
+        1.0,
         20,
         5.5,
         "euler_ancestral",
@@ -1703,7 +1854,7 @@
       ],
       "widgets_values_named": {
         "seed": 113635873431034,
-        "denoise": 0.75,
+        "denoise": 1.0,
         "steps": 20,
         "cfg": 5.5,
         "sampler_name": "euler_ancestral",
@@ -1863,10 +2014,10 @@
         false,
         744652116883769,
         0.1,
-        0.85,
+        0.6,
         "waiIllustriousSDXL_v170.safetensors",
         "CunnystyleV9.2.safetensors",
-        0.85,
+        0.6,
         20,
         5.5,
         "euler",
@@ -1876,10 +2027,10 @@
         "switch": false,
         "seed": 744652116883769,
         "denoise": 0.1,
-        "strength_model": 0.85,
+        "strength_model": 0.6,
         "ckpt_name": "waiIllustriousSDXL_v170.safetensors",
         "lora_name": "CunnystyleV9.2.safetensors",
-        "strength_clip": 0.85,
+        "strength_clip": 0.6,
         "steps": 20,
         "cfg": 5.5,
         "sampler_name": "euler",
@@ -2035,7 +2186,7 @@
         1024,
         "4x-AnimeSharp.safetensors",
         14,
-        8,
+        5.5,
         "euler_ancestral",
         "normal",
         "Linear",
@@ -2059,7 +2210,7 @@
         "tile_height": 1024,
         "model_name": "4x-AnimeSharp.safetensors",
         "steps": 14,
-        "cfg": 8,
+        "cfg": 5.5,
         "sampler_name": "euler_ancestral",
         "scheduler": "normal",
         "mode_type": "Linear",
@@ -2207,7 +2358,7 @@
         1024,
         "bbox/anime_face_v1.4_s.pt",
         20,
-        8,
+        5.5,
         "euler_ancestral",
         "normal",
         true,
@@ -2231,7 +2382,7 @@
         "max_size": 1024,
         "model_name": "bbox/anime_face_v1.4_s.pt",
         "steps": 20,
-        "cfg": 8,
+        "cfg": 5.5,
         "sampler_name": "euler_ancestral",
         "scheduler": "normal",
         "guide_size_for": true,
@@ -2572,7 +2723,7 @@
     [
       335,
       114,
-      0,
+      2,
       116,
       1,
       "CONDITIONING"
@@ -2580,7 +2731,7 @@
     [
       336,
       114,
-      1,
+      3,
       116,
       2,
       "CONDITIONING"
@@ -2611,8 +2762,8 @@
     ],
     [
       352,
-      113,
-      0,
+      112,
+      1,
       117,
       1,
       "MODEL"
@@ -2620,7 +2771,7 @@
     [
       353,
       114,
-      0,
+      2,
       117,
       2,
       "CONDITIONING"
@@ -2628,7 +2779,7 @@
     [
       354,
       114,
-      1,
+      3,
       117,
       3,
       "CONDITIONING"
@@ -2667,8 +2818,8 @@
     ],
     [
       382,
-      113,
-      0,
+      112,
+      1,
       118,
       1,
       "MODEL"
@@ -2692,7 +2843,7 @@
     [
       385,
       114,
-      0,
+      2,
       118,
       4,
       "CONDITIONING"
@@ -2700,7 +2851,7 @@
     [
       386,
       114,
-      1,
+      3,
       118,
       5,
       "CONDITIONING"
@@ -2728,6 +2879,14 @@
       115,
       6,
       "FLOAT"
+    ],
+    [
+      417,
+      8,
+      0,
+      113,
+      11,
+      "IMAGE"
     ]
   ],
   "groups": [],
@@ -2757,7 +2916,7 @@
         "outputNode": {
           "id": -20,
           "bounding": [
-            2628,
+            3020,
             216.5,
             128,
             68
@@ -2842,6 +3001,42 @@
             "type": "INT",
             "linkIds": [
               252
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "c640cffe-1d0b-538c-83b8-936b991184cc",
+            "name": "saturation",
+            "type": "FLOAT",
+            "linkIds": [
+              412
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "a5527222-84cd-598b-a902-22fc18f964c8",
+            "name": "blur_radius",
+            "type": "INT",
+            "linkIds": [
+              413
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "1114a86d-6976-5b10-8dda-a42b7c5acaaf",
+            "name": "sigma",
+            "type": "FLOAT",
+            "linkIds": [
+              414
             ],
             "pos": [
               0,
@@ -2970,7 +3165,7 @@
                 "localized_name": "像素",
                 "name": "pixels",
                 "type": "IMAGE",
-                "link": 16
+                "link": 411
               },
               {
                 "localized_name": "vae",
@@ -3123,6 +3318,119 @@
             "widgets_values_named": {
               "switch": false
             }
+          },
+          {
+            "id": 119,
+            "type": "PromptIDEImageDesaturate",
+            "pos": [
+              2620,
+              0
+            ],
+            "size": [
+              320,
+              90
+            ],
+            "flags": {},
+            "order": 3,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "图像",
+                "name": "image",
+                "type": "IMAGE",
+                "link": 16
+              },
+              {
+                "localized_name": "饱和度",
+                "name": "saturation",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "saturation"
+                },
+                "link": 412
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "IMAGE",
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  410
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "PromptIDEImageDesaturate"
+            },
+            "widgets_values": [
+              0.0
+            ],
+            "widgets_values_named": {
+              "saturation": 0.0
+            }
+          },
+          {
+            "id": 120,
+            "type": "ImageBlur",
+            "pos": [
+              2620,
+              130
+            ],
+            "size": [
+              320,
+              110
+            ],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "图像",
+                "name": "image",
+                "type": "IMAGE",
+                "link": 410
+              },
+              {
+                "localized_name": "模糊半径",
+                "name": "blur_radius",
+                "type": "INT",
+                "widget": {
+                  "name": "blur_radius"
+                },
+                "link": 413
+              },
+              {
+                "localized_name": "sigma",
+                "name": "sigma",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "sigma"
+                },
+                "link": 414
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "图像",
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  411
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ImageBlur"
+            },
+            "widgets_values": [
+              6,
+              2.0
+            ],
+            "widgets_values_named": {
+              "blur_radius": 6,
+              "sigma": 2.0
+            }
           }
         ],
         "groups": [],
@@ -3131,7 +3439,7 @@
             "id": 16,
             "origin_id": 9,
             "origin_slot": 0,
-            "target_id": 10,
+            "target_id": 119,
             "target_slot": 0,
             "type": "IMAGE"
           },
@@ -3230,6 +3538,46 @@
             "target_id": 9,
             "target_slot": 2,
             "type": "INT"
+          },
+          {
+            "id": 410,
+            "origin_id": 119,
+            "origin_slot": 0,
+            "target_id": 120,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 411,
+            "origin_id": 120,
+            "origin_slot": 0,
+            "target_id": 10,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 412,
+            "origin_id": -10,
+            "origin_slot": 6,
+            "target_id": 119,
+            "target_slot": 1,
+            "type": "FLOAT"
+          },
+          {
+            "id": 413,
+            "origin_id": -10,
+            "origin_slot": 7,
+            "target_id": 120,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 414,
+            "origin_id": -10,
+            "origin_slot": 8,
+            "target_id": 120,
+            "target_slot": 2,
+            "type": "FLOAT"
           }
         ],
         "extra": {}
@@ -5429,6 +5777,46 @@
             "type": "FLOAT"
           },
           {
+            "id": 142,
+            "origin_id": 82,
+            "origin_slot": 1,
+            "target_id": 15,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 143,
+            "origin_id": 83,
+            "origin_slot": 1,
+            "target_id": 15,
+            "target_slot": 2,
+            "type": "INT"
+          },
+          {
+            "id": 29,
+            "origin_id": 20,
+            "origin_slot": 1,
+            "target_id": 23,
+            "target_slot": 3,
+            "type": "INT"
+          },
+          {
+            "id": 163,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 94,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 164,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 94,
+            "target_slot": 2,
+            "type": "INT"
+          },
+          {
             "id": 26,
             "origin_id": -10,
             "origin_slot": 1,
@@ -5541,30 +5929,6 @@
             "type": "FLOAT"
           },
           {
-            "id": 142,
-            "origin_id": 82,
-            "origin_slot": 1,
-            "target_id": 15,
-            "target_slot": 1,
-            "type": "INT"
-          },
-          {
-            "id": 143,
-            "origin_id": 83,
-            "origin_slot": 1,
-            "target_id": 15,
-            "target_slot": 2,
-            "type": "INT"
-          },
-          {
-            "id": 29,
-            "origin_id": 20,
-            "origin_slot": 1,
-            "target_id": 23,
-            "target_slot": 3,
-            "type": "INT"
-          },
-          {
             "id": 148,
             "origin_id": -10,
             "origin_slot": 3,
@@ -5611,22 +5975,6 @@
             "target_id": 85,
             "target_slot": 2,
             "type": "FLOAT,INT,BOOLEAN"
-          },
-          {
-            "id": 163,
-            "origin_id": -10,
-            "origin_slot": 3,
-            "target_id": 94,
-            "target_slot": 1,
-            "type": "INT"
-          },
-          {
-            "id": 164,
-            "origin_id": -10,
-            "origin_slot": 1,
-            "target_id": 94,
-            "target_slot": 2,
-            "type": "INT"
           }
         ],
         "extra": {}
@@ -6164,7 +6512,7 @@
         "outputNode": {
           "id": -20,
           "bounding": [
-            3039,
+            3520,
             272.5,
             128,
             68
@@ -6311,6 +6659,80 @@
               0,
               0
             ]
+          },
+          {
+            "id": "233df67a-12f4-5e5c-9211-4ab3b4e455a6",
+            "name": "style_image",
+            "type": "IMAGE",
+            "linkIds": [
+              418
+            ],
+            "localized_name": "光影参考图",
+            "label": "style_image",
+            "pos": [
+              51,
+              104
+            ]
+          },
+          {
+            "id": "93b0e62b-614c-5efe-b3bd-7a4afc69fe6f",
+            "name": "style_enabled",
+            "type": "BOOLEAN",
+            "linkIds": [
+              419
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "c6407c99-8c93-516a-a7ce-910047307a1e",
+            "name": "style_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              420
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "7318f95d-967e-505a-9ab7-0431f80f9438",
+            "name": "style_weight_type",
+            "type": "COMBO",
+            "linkIds": [
+              421
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "c0bd6c9a-5775-5f9e-883f-54fe5cb77aa8",
+            "name": "style_start_at",
+            "type": "FLOAT",
+            "linkIds": [
+              422
+            ],
+            "pos": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "84bfb75a-eef0-5e43-9e91-628d44261fef",
+            "name": "style_end_at",
+            "type": "FLOAT",
+            "linkIds": [
+              423
+            ],
+            "pos": [
+              0,
+              0
+            ]
           }
         ],
         "outputs": [
@@ -6364,7 +6786,8 @@
                 "name": "IPADAPTER",
                 "type": "IPADAPTER",
                 "links": [
-                  42
+                  42,
+                  425
                 ]
               }
             ],
@@ -6412,7 +6835,8 @@
                 "name": "CLIP_VISION",
                 "type": "CLIP_VISION",
                 "links": [
-                  44
+                  44,
+                  426
                 ]
               }
             ],
@@ -6553,19 +6977,19 @@
               "Node name for S&R": "IPAdapterAdvanced"
             },
             "widgets_values": [
-              0.4,
+              0.22,
               "linear",
               "concat",
               0,
-              0.7,
+              0.35,
               "V only"
             ],
             "widgets_values_named": {
-              "weight": 0.4,
+              "weight": 0.22,
               "weight_type": "linear",
               "combine_embeds": "concat",
               "start_at": 0,
-              "end_at": 0.7,
+              "end_at": 0.35,
               "embeds_scaling": "V only"
             }
           },
@@ -6614,7 +7038,8 @@
                 "name": "output",
                 "type": "MODEL",
                 "links": [
-                  229
+                  424,
+                  428
                 ]
               }
             ],
@@ -6627,6 +7052,205 @@
             ],
             "widgets_values_named": {
               "switch": false
+            }
+          },
+          {
+            "id": 121,
+            "type": "IPAdapterAdvanced",
+            "title": "光影风格参考",
+            "pos": [
+              3020,
+              258
+            ],
+            "size": [
+              385,
+              375
+            ],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "模型",
+                "name": "model",
+                "type": "MODEL",
+                "link": 424
+              },
+              {
+                "localized_name": "IPAdapter",
+                "name": "ipadapter",
+                "type": "IPADAPTER",
+                "link": 425
+              },
+              {
+                "localized_name": "图像",
+                "name": "image",
+                "type": "IMAGE",
+                "link": 418
+              },
+              {
+                "localized_name": "负面图像",
+                "name": "image_negative",
+                "shape": 7,
+                "type": "IMAGE",
+                "link": null
+              },
+              {
+                "localized_name": "遮罩",
+                "name": "attn_mask",
+                "shape": 7,
+                "type": "MASK",
+                "link": null
+              },
+              {
+                "localized_name": "CLIP视觉",
+                "name": "clip_vision",
+                "shape": 7,
+                "type": "CLIP_VISION",
+                "link": 426
+              },
+              {
+                "localized_name": "权重",
+                "name": "weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "weight"
+                },
+                "link": 420
+              },
+              {
+                "localized_name": "权重类型",
+                "name": "weight_type",
+                "type": "COMBO",
+                "widget": {
+                  "name": "weight_type"
+                },
+                "link": 421
+              },
+              {
+                "localized_name": "嵌入合并",
+                "name": "combine_embeds",
+                "type": "COMBO",
+                "widget": {
+                  "name": "combine_embeds"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "开始步数",
+                "name": "start_at",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "start_at"
+                },
+                "link": 422
+              },
+              {
+                "localized_name": "结束步数",
+                "name": "end_at",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "end_at"
+                },
+                "link": 423
+              },
+              {
+                "localized_name": "嵌入缩放",
+                "name": "embeds_scaling",
+                "type": "COMBO",
+                "widget": {
+                  "name": "embeds_scaling"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "模型",
+                "name": "MODEL",
+                "type": "MODEL",
+                "links": [
+                  427
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "IPAdapterAdvanced"
+            },
+            "widgets_values": [
+              0.65,
+              "style transfer",
+              "concat",
+              0.0,
+              0.85,
+              "V only"
+            ],
+            "widgets_values_named": {
+              "weight": 0.65,
+              "weight_type": "style transfer",
+              "combine_embeds": "concat",
+              "start_at": 0.0,
+              "end_at": 0.85,
+              "embeds_scaling": "V only"
+            }
+          },
+          {
+            "id": 122,
+            "type": "ComfySwitchNode",
+            "pos": [
+              3020,
+              10
+            ],
+            "size": [
+              270,
+              78
+            ],
+            "flags": {},
+            "order": 5,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "为假时",
+                "name": "on_false",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 428
+              },
+              {
+                "localized_name": "为真时",
+                "name": "on_true",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 427
+              },
+              {
+                "localized_name": "切换",
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 419
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "输出",
+                "name": "output",
+                "type": "MODEL",
+                "links": [
+                  229
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "widgets_values": [
+              true
+            ],
+            "widgets_values_named": {
+              "switch": true
             }
           }
         ],
@@ -6698,7 +7322,7 @@
           },
           {
             "id": 229,
-            "origin_id": 104,
+            "origin_id": 122,
             "origin_slot": 0,
             "target_id": -20,
             "target_slot": 0,
@@ -6759,6 +7383,94 @@
             "target_id": 36,
             "target_slot": 11,
             "type": "COMBO"
+          },
+          {
+            "id": 418,
+            "origin_id": -10,
+            "origin_slot": 11,
+            "target_id": 121,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 419,
+            "origin_id": -10,
+            "origin_slot": 12,
+            "target_id": 122,
+            "target_slot": 2,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 420,
+            "origin_id": -10,
+            "origin_slot": 13,
+            "target_id": 121,
+            "target_slot": 6,
+            "type": "FLOAT"
+          },
+          {
+            "id": 421,
+            "origin_id": -10,
+            "origin_slot": 14,
+            "target_id": 121,
+            "target_slot": 7,
+            "type": "COMBO"
+          },
+          {
+            "id": 422,
+            "origin_id": -10,
+            "origin_slot": 15,
+            "target_id": 121,
+            "target_slot": 9,
+            "type": "FLOAT"
+          },
+          {
+            "id": 423,
+            "origin_id": -10,
+            "origin_slot": 16,
+            "target_id": 121,
+            "target_slot": 10,
+            "type": "FLOAT"
+          },
+          {
+            "id": 424,
+            "origin_id": 104,
+            "origin_slot": 0,
+            "target_id": 121,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 425,
+            "origin_id": 33,
+            "origin_slot": 0,
+            "target_id": 121,
+            "target_slot": 1,
+            "type": "IPADAPTER"
+          },
+          {
+            "id": 426,
+            "origin_id": 34,
+            "origin_slot": 0,
+            "target_id": 121,
+            "target_slot": 5,
+            "type": "CLIP_VISION"
+          },
+          {
+            "id": 427,
+            "origin_id": 121,
+            "origin_slot": 0,
+            "target_id": 122,
+            "target_slot": 1,
+            "type": "MODEL"
+          },
+          {
+            "id": 428,
+            "origin_id": 104,
+            "origin_slot": 0,
+            "target_id": 122,
+            "target_slot": 0,
+            "type": "MODEL"
           }
         ],
         "extra": {}
@@ -6945,6 +7657,34 @@
               24,
               44
             ]
+          },
+          {
+            "id": "b00492a0-0bf3-5c35-91e2-0127b4323236",
+            "name": "pure_positive",
+            "type": "CONDITIONING",
+            "linkIds": [
+              415
+            ],
+            "localized_name": "pure_positive",
+            "label": "pure_positive",
+            "pos": [
+              24,
+              64
+            ]
+          },
+          {
+            "id": "916f39d5-b18f-5dfa-8ee4-9bb5cb813c6f",
+            "name": "pure_negative",
+            "type": "CONDITIONING",
+            "linkIds": [
+              416
+            ],
+            "localized_name": "pure_negative",
+            "label": "pure_negative",
+            "pos": [
+              24,
+              84
+            ]
           }
         ],
         "widgets": [],
@@ -6989,7 +7729,8 @@
                 "type": "CONDITIONING",
                 "links": [
                   45,
-                  209
+                  209,
+                  415
                 ]
               }
             ],
@@ -6998,10 +7739,10 @@
               "Node name for S&R": "CLIPTextEncode"
             },
             "widgets_values": [
-              "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);"
+              ""
             ],
             "widgets_values_named": {
-              "text": "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);"
+              "text": ""
             }
           },
           {
@@ -7044,7 +7785,8 @@
                 "type": "CONDITIONING",
                 "links": [
                   46,
-                  212
+                  212,
+                  416
                 ]
               }
             ],
@@ -7053,10 +7795,10 @@
               "Node name for S&R": "CLIPTextEncode"
             },
             "widgets_values": [
-              "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror."
+              ""
             ],
             "widgets_values_named": {
-              "text": "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror."
+              "text": ""
             }
           },
           {
@@ -7498,6 +8240,22 @@
             "target_id": 32,
             "target_slot": 7,
             "type": "FLOAT"
+          },
+          {
+            "id": 415,
+            "origin_id": 29,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 2,
+            "type": "CONDITIONING"
+          },
+          {
+            "id": 416,
+            "origin_id": 30,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 3,
+            "type": "CONDITIONING"
           }
         ],
         "extra": {}
@@ -7811,7 +8569,7 @@
               5.5,
               "euler_ancestral",
               "normal",
-              0.75
+              1.0
             ],
             "widgets_values_named": {
               "seed": 113635873431034,
@@ -7820,7 +8578,7 @@
               "cfg": 5.5,
               "sampler_name": "euler_ancestral",
               "scheduler": "normal",
-              "denoise": 0.75
+              "denoise": 1.0
             }
           },
           {
@@ -8354,13 +9112,13 @@
             },
             "widgets_values": [
               "CunnystyleV9.2.safetensors",
-              0.85,
-              0.85
+              0.6,
+              0.6
             ],
             "widgets_values_named": {
               "lora_name": "CunnystyleV9.2.safetensors",
-              "strength_model": 0.85,
-              "strength_clip": 0.85
+              "strength_model": 0.6,
+              "strength_clip": 0.6
             }
           },
           {
@@ -9528,7 +10286,7 @@
               0,
               "fixed",
               14,
-              8,
+              5.5,
               "euler_ancestral",
               "normal",
               0.13,
@@ -9551,7 +10309,7 @@
               "seed": 0,
               "control_after_generate": "fixed",
               "steps": 14,
-              "cfg": 8,
+              "cfg": 5.5,
               "sampler_name": "euler_ancestral",
               "scheduler": "normal",
               "denoise": 0.13,
@@ -10674,7 +11432,7 @@
               777,
               "fixed",
               20,
-              8,
+              5.5,
               "euler_ancestral",
               "normal",
               0.3,
@@ -10705,7 +11463,7 @@
               "seed": 777,
               "control_after_generate": "fixed",
               "steps": 20,
-              "cfg": 8,
+              "cfg": 5.5,
               "sampler_name": "euler_ancestral",
               "scheduler": "normal",
               "denoise": 0.3,
@@ -11058,10 +11816,10 @@
   "extra": {
     "frontendVersion": "1.59.6",
     "ds": {
-      "scale": 0.9,
+      "scale": 0.35049389948139237,
       "offset": [
-        416,
-        110
+        1453.797738472347,
+        383.639000529034
       ]
     },
     "prompt_ide": {
@@ -11268,6 +12026,22 @@
         [
           "e4f05503-254d-440f-af31-13e24da53edb:6:value",
           "value"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_enabled",
+          "style_enabled"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight",
+          "style_weight"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight_type",
+          "style_weight_type"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_end_at",
+          "style_end_at"
         ],
         [
           "e4f05503-254d-440f-af31-13e24da53edb:7:value",

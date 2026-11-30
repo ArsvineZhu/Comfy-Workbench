@@ -1,4 +1,4 @@
-# repo-kit: allow length reason="Unified 26-model SHA256 registry and pinned runtime manifest"
+# repo-kit: allow length reason="Unified 30-model SHA256 registry and pinned runtime manifest"
 # ComfyUI, workflow, model, and runtime defaults for local installs and Google Colab.
 
 [repo]
@@ -103,6 +103,7 @@ required_nodes = [
     "PromptIDE",
     "PromptIDEWorkflowModes",
     "PromptIDEImagePlacement",
+    "PromptIDEImageDesaturate",
 ]
 workflows = ["Cunnylite_PRO_v4.json", "Cunnylite_PRO_v4.app.json", "CunnyLite-Pro.json"]
 
@@ -132,7 +133,7 @@ persist_prompt_ide = true
 pin_commits = true
 
 # ==============================================================================
-# All 26 verified models (~15.73 GiB total)
+# All 30 verified models (~31.49 GiB total)
 # Tier 1  : Public HuggingFace / GitHub direct links (auto-download, resumable)
 # Tier 2  : Private GitHub Release (`models-v1`) or offline `models import`
 # ==============================================================================
@@ -236,6 +237,48 @@ group = "extra"
 url = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"
 bytes = 67061725
 sha256 = "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb"
+
+# --- Extra HF checkpoints, ControlNet & anime segmentation models ---
+
+[[models]]
+id = "noobai_vpred_10"
+dest = "models/checkpoints"
+save_as = "noobai-xl-vpred-v1.0.safetensors"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/Laxhar/noobai-XL-Vpred-1.0/resolve/main/NoobAI-XL-Vpred-v1.0.safetensors"
+bytes = 7105350110
+sha256 = "ea349eeae87ca8d25ba902c93810f7ca83e5c82f920edf12f273af004ae02819"
+
+[[models]]
+id = "noobai_eps_11"
+dest = "models/checkpoints"
+save_as = "NoobAI-XL-v1.1.safetensors"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
+bytes = 7105349958
+sha256 = "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51"
+
+[[models]]
+id = "noob_tile_fp16"
+dest = "models/controlnet"
+save_as = "noob_tile_fp16.safetensors"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/Eugeoter/noob-sdxl-controlnet-tile/resolve/main/diffusion_pytorch_model.fp16.safetensors"
+bytes = 2502139136
+sha256 = "d6d676f29153357ac8d57727e35b8edc090aa4de57e861b878872ff45c432615"
+
+[[models]]
+id = "anime_seg_isnet"
+dest = "models/background_removal"
+save_as = "anime_seg_isnet.safetensors"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/skytnt/anime-seg/resolve/main/model.safetensors"
+bytes = 203982056
+sha256 = "3351563ba8b61a01a66bacb79cf36aabce2da62d88b7606a719f573f23fe5d3e"
 
 # --- Private / Login-gated LoRAs (10 files, via GitHub Release or `models import`) ---
 

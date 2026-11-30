@@ -48,10 +48,42 @@ describe('queue serialization boundary', () => {
     expect(next.run.documents[0]?.freeze).toEqual(later)
     expect(submission.data.workflow.extra?.other_extension).toEqual({ preview: false })
     expect(submission.data.workflow.extra?.prompt_ide).toMatchObject({
-      bindings: { scene: {} }, run: { submissionId: 'submitted-first' },
+      bindings: { scene: {} }, run: { submissionId: 'submitted-first', createdAt: timestamp },
     })
+    const extraPromptIde = submission.data.workflow.extra?.prompt_ide as Record<string, unknown> | undefined
+    const runMeta = extraPromptIde?.run as Record<string, unknown> | undefined
+    expect(runMeta).toEqual({ submissionId: 'submitted-first', createdAt: timestamp })
+    expect(Object.hasOwn(runMeta ?? {}, 'documents')).toBe(false)
+    expect(submission.data.workflow.nodes[0]?.widgets_values).toEqual(['', ''])
     expect(workflow.extra?.prompt_ide).toEqual({ bindings: { scene: {} } })
     expect(submission.run.partialExecutionTargets).toEqual(['12'])
     expect(submission.data.output['12']).toEqual(output['12'])
+  })
+
+  it('resolves freeze externally and keeps serialized PromptIDE nodes scrubbed', () => {
+    const external = frozen('resolved from binding')
+    const workflow: WorkflowJson = {
+      id: 'workflow-id',
+      nodes: [{
+        id: 11,
+        type: 'PromptIDE',
+        widgets_values: ['', ''],
+        widgets_values_named: { positive: '', negative: '' },
+      }],
+    }
+    const output: ApiWorkflow = {
+      '11': { class_type: 'PromptIDE', inputs: { positive: '', negative: '' } },
+    }
+    const submission = captureSubmission(
+      { workflow, output },
+      {},
+      { submissionId: 'submitted-ext', createdAt: timestamp },
+      (_executionId, nodeLocatorId) => (nodeLocatorId === '11' ? external : null),
+    )
+
+    expect(submission.data.output['11']?.inputs).toEqual({ positive: external.positive, negative: external.negative })
+    expect(submission.run.documents).toEqual([{ nodeExecutionId: '11', freeze: external }])
+    expect(submission.data.workflow.nodes[0]?.widgets_values).toEqual(['', ''])
+    expect(submission.data.workflow.nodes[0]?.widgets_values_named).toEqual({ positive: '', negative: '' })
   })
 })

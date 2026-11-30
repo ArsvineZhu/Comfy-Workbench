@@ -81,6 +81,7 @@ def main() -> int:
         "models/upscale_models",
         "models/ultralytics/bbox",
         "models/anime_pose",
+        "models/background_removal",
         "models/vae",
         "models/vae_approx",
         "input",
