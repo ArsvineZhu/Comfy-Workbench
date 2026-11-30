@@ -184,7 +184,9 @@ def run_tunnel(
                 if on_ready is not None:
                     on_ready(local_port)
                 print("[comfy-cloud] Tunnel active. Press Ctrl+C to close.", flush=True)
-                rc = proc.wait()
+                # An unbounded subprocess wait on Windows delays Python's Ctrl+C handler.
+                while (rc := proc.poll()) is None:
+                    time.sleep(0.25)
                 if rc == 0 and not reconnect:
                     return 0
                 if not reconnect:

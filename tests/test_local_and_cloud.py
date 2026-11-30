@@ -362,14 +362,39 @@ class TestCloudAndCli(unittest.TestCase):
             mock.patch.object(ssh_tunnel.time, "sleep"),
             mock.patch.object(ssh_tunnel.subprocess, "Popen") as spawn,
         ):
-            spawn.return_value.poll.side_effect = [None, None, 0]
-            spawn.return_value.wait.return_value = 0
+            spawn.return_value.poll.side_effect = [None, None, 0, 0]
             ready = mock.Mock()
             self.assertEqual(
                 ssh_tunnel.run_tunnel("test", key, 8194, 8197, connect_timeout=90, startup_timeout=120, on_ready=ready),
                 0,
             )
             ready.assert_called_once_with(8194)
+
+    def test_active_tunnel_closes_on_ctrl_c_even_with_reconnect(self) -> None:
+        with (
+            mock.patch.object(ssh_tunnel, "find_colab_exe", return_value="colab"),
+            mock.patch.object(ssh_tunnel, "ensure_ssh_key"),
+            mock.patch.object(ssh_tunnel, "check_ssh_key_unencrypted", return_value=True),
+            mock.patch.object(ssh_tunnel, "is_port_open", side_effect=[False, True]),
+            mock.patch.object(ssh_tunnel.time, "sleep", side_effect=KeyboardInterrupt),
+            mock.patch.object(ssh_tunnel.subprocess, "Popen") as spawn,
+            mock.patch.object(ssh_tunnel, "stop_child") as stop,
+        ):
+            spawn.return_value.poll.return_value = None
+            self.assertEqual(
+                ssh_tunnel.run_tunnel(
+                    "test",
+                    pathlib.Path("test-key"),
+                    8194,
+                    8197,
+                    connect_timeout=90,
+                    startup_timeout=120,
+                    reconnect=True,
+                ),
+                0,
+            )
+            stop.assert_called_once_with(spawn.return_value)
+            spawn.assert_called_once()
 
     def test_plugin_only_cloud_archive_matches_kit_runtime(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
