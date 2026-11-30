@@ -465,6 +465,23 @@ class TestCloudAndCli(unittest.TestCase):
         self.assertFalse(sessions[0].is_tracked)
         self.assertTrue(sessions[1].is_tracked)
 
+    def test_tunnel_selects_a_browser_runtime_without_a_local_name(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        browser = colab_runner.SessionInfo("?", "gpu-l4-browser", "L4", "Standard", "GPU")
+        other = colab_runner.SessionInfo("?", "gpu-l4-other", "L4", "Standard", "GPU")
+        with (
+            mock.patch.object(cli_cloud, "list_sessions", side_effect=[[browser], [other, browser], [other, browser]]),
+            mock.patch.object(cli_cloud, "track_session", return_value=browser.endpoint) as track,
+            mock.patch.object(cli_cloud, "run_tunnel", return_value=0) as tunnel,
+        ):
+            self.assertEqual(cli_cloud.cmd_tunnel(cfg, argparse.Namespace()), 0)
+            self.assertEqual(cli_cloud.cmd_tunnel(cfg, argparse.Namespace(session=browser.endpoint)), 0)
+            with self.assertRaisesRegex(colab_runner.ColabCliError, browser.endpoint):
+                cli_cloud.cmd_tunnel(cfg, argparse.Namespace())
+            self.assertEqual(track.call_args_list, [mock.call(browser), mock.call(browser)])
+            self.assertEqual(tunnel.call_count, 2)
+            self.assertEqual(tunnel.call_args.kwargs["session"], browser.endpoint)
+
     def test_stop_session_info_untracked_goes_straight_to_unassign(self) -> None:
         untracked = colab_runner.SessionInfo("?", "ep-1", "L4", "Standard", "GPU")
         with (

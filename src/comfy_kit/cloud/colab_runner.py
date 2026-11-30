@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from importlib import import_module
 from operator import attrgetter
 from typing import Protocol, cast
@@ -45,11 +46,7 @@ class SessionInfo:
 
     @property
     def is_tracked(self) -> bool:
-        """False for sessions the local `colab` CLI did not create (e.g. opened in the web UI).
-
-        The CLI lists such server-side assignments with the placeholder name ``?`` and
-        cannot stop them by name; they must be terminated by endpoint instead.
-        """
+        """Whether this assignment has a name in the local Colab CLI store."""
         return self.name != UNTRACKED_SESSION_NAME
 
 
@@ -219,6 +216,96 @@ class _ColabClient(Protocol):
     colab_domain: str
 
     def unassign(self, endpoint: str) -> object: ...
+
+
+class _ColabSessionRecord(Protocol):
+    name: str
+    endpoint: str
+
+
+class _ColabProxyInfo(Protocol):
+    token: str
+    url: str
+
+    def expires_at(self) -> datetime: ...
+
+
+class _ColabAssignment(Protocol):
+    endpoint: str
+    runtime_proxy_info: _ColabProxyInfo
+
+
+class _ColabSessionStore(Protocol):
+    def get(self, name: str) -> _ColabSessionRecord | None: ...
+
+    def add(self, state: _ColabSessionRecord) -> None: ...
+
+
+class _ColabRuntimeState(Protocol):
+    @property
+    def store(self) -> _ColabSessionStore: ...
+
+    def sync_sessions(self) -> tuple[dict[str, _ColabSessionRecord], list[_ColabAssignment]]: ...
+
+
+class _ColabStateModule(Protocol):
+    def SessionState(
+        self,
+        *,
+        name: str,
+        endpoint: str,
+        token: str,
+        url: str,
+        token_expires_at: datetime,
+        variant: str,
+        accelerator: str,
+        machine_shape: str,
+    ) -> _ColabSessionRecord: ...
+
+
+def track_session(session: SessionInfo) -> str:
+    """Make a running Colab assignment available to the local SSH proxy."""
+    if session.is_tracked:
+        return session.name
+    try:
+        state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
+        records = cast(_ColabStateModule, import_module("colab_cli.state"))
+    except ImportError as exc:
+        raise ColabCliError(
+            "Connecting to a browser-created Colab runtime requires the cloud extra. "
+            "Run `uv run --extra cloud comfy-cloud tunnel` from the Kit checkout."
+        ) from exc
+
+    tracked, assignments = state.sync_sessions()
+    for record in tracked.values():
+        if record.endpoint == session.endpoint:
+            return record.name
+    assignment = next((entry for entry in assignments if entry.endpoint == session.endpoint), None)
+    if assignment is None:
+        raise ColabCliError(f"Colab runtime '{session.endpoint}' is no longer active.")
+
+    # The endpoint is unique across active assignments and does not reserve a Kit session name.
+    name = session.endpoint
+    existing = state.store.get(name)
+    if existing is not None:
+        if existing.endpoint == session.endpoint:
+            return existing.name
+        raise ColabCliError(f"Colab session name '{name}' is already in use.")
+    proxy = assignment.runtime_proxy_info
+    state.store.add(
+        records.SessionState(
+            name=name,
+            endpoint=assignment.endpoint,
+            token=proxy.token,
+            url=proxy.url,
+            token_expires_at=proxy.expires_at(),
+            variant=session.variant,
+            accelerator=session.hardware,
+            machine_shape=session.shape.upper(),
+        )
+    )
+    print(f"[comfy-cloud] Registered existing Colab runtime as '{name}'.", flush=True)
+    return name
 
 
 class _ColabIssueRequest(Protocol):

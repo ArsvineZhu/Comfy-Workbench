@@ -103,6 +103,8 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 在另一个终端运行 `status` 查看算力用量，使用 `down` 释放 GPU。转发断开时可用 `tunnel -s comfy-l4 --port 8189 --reconnect` 重新连接。更新工作流或插件时用 `sync --live`，只更新其中一项可加 `--workflows-only` 或 `--plugins-only`。手机访问可用 `share -s comfy-l4`，持有临时链接的人均可打开当前 ComfyUI。链接随会话结束失效。
 
+如果唯一的活跃实例是在浏览器里启动的，`tunnel` 会先把它登记到本机 CLI，再连接现有 ComfyUI。有多台实例时，可传入 `status` 列出的实例端点，例如 `tunnel -s <endpoint>`。
+
 ## 维护
 
 有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。修改 Kit 或 Prompt IDE 请参阅 [仓库维护指南](AGENTS.md)。

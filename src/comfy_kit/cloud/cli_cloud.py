@@ -21,6 +21,7 @@ from comfy_kit.cloud.colab_runner import (
     mount_drive,
     stop_session,
     stop_session_info,
+    track_session,
 )
 from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
 from comfy_kit.cloud.share import start_share_tunnel
@@ -179,22 +180,23 @@ def cmd_watch(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
     sessions = list_sessions()
-    session = arg_opt_str(args, "session")
-    if not session:
-        if len(sessions) == 1:
-            session = sessions[0].name
-        elif not sessions:
-            print("[comfy-cloud] ERROR: No active Colab sessions.", file=sys.stderr)
-            return 1
-        else:
-            session = cfg.colab.session
-
-    if session not in {entry.name for entry in sessions if entry.is_tracked}:
-        print(f"[comfy-cloud] No tracked active session named '{session}'.", file=sys.stderr)
-        return 1
+    if not sessions:
+        raise ColabCliError("No active Colab sessions.")
+    selector = arg_opt_str(args, "session")
+    if selector is None and len(sessions) == 1:
+        selected = sessions[0]
+    else:
+        selector = selector or cfg.colab.session
+        selected = next((entry for entry in sessions if entry.is_tracked and entry.name == selector), None)
+        if selected is None:
+            selected = next((entry for entry in sessions if entry.endpoint == selector), None)
+        if selected is None:
+            choices = ", ".join(entry.name if entry.is_tracked else entry.endpoint for entry in sessions)
+            raise ColabCliError(f"No active Colab runtime named '{selector}'. Choose one with -s: {choices}.")
 
     local_port = arg_int(args, "port", cfg.colab.local_port)
     remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
+    session = track_session(selected)
 
     def _on_ready(port: int) -> None:
         alive, stats = probe_endpoint(port)

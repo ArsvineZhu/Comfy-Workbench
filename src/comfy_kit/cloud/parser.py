@@ -37,7 +37,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_watch.add_argument("--port", type=int, help="Local port when --up is passed")
 
     p_tun = sub.add_parser("tunnel", help="Open or reconnect local OpenSSH port-forward tunnel")
-    p_tun.add_argument("-s", "--session", help="Colab session name")
+    p_tun.add_argument("-s", "--session", help="Active Colab session name or runtime endpoint")
     p_tun.add_argument("--port", type=int, help="Local port (from Colab configuration)")
     p_tun.add_argument("--remote-port", type=int, help="Remote ComfyUI port (from Colab configuration)")
     p_tun.add_argument("--reconnect", action="store_true", help="Auto-reconnect if SSH drops while session is alive")
