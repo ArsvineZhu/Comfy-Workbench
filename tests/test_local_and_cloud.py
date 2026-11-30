@@ -17,6 +17,7 @@ from unittest import mock
 
 from comfy_kit import bundled_nodes, cli, gpu, local_env, manifest, verifier
 from comfy_kit.cloud import cli_cloud, colab_runner, share, ssh_tunnel, syncer
+from comfy_kit.cloud.remote import link_and_start
 from comfy_kit.types import LiveSyncResult
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -95,6 +96,37 @@ class TestGpuAndLocalEnv(unittest.TestCase):
 
 
 class TestCloudAndCli(unittest.TestCase):
+    def test_existing_remote_server_reports_ready_without_restarting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drive = root / "drive"
+            comfy = root / "comfy"
+            drive.mkdir()
+            comfy.mkdir()
+            (comfy / "main.py").touch()
+            cfg = {
+                "drive_root": str(drive),
+                "remote_comfy_root": str(comfy),
+                "remote_nvme_models": str(root / "models"),
+                "remote_port": 8197,
+                "stage_models_to_nvme": False,
+            }
+            system_stats = {"devices": [{"name": "NVIDIA L4"}]}
+            with (
+                mock.patch.object(link_and_start, "_load_cfg", return_value=cfg),
+                mock.patch.object(link_and_start, "link_dir"),
+                mock.patch.object(link_and_start, "check_stats", return_value=system_stats) as stats,
+                mock.patch.object(link_and_start, "stop_existing_comfy") as stop,
+                mock.patch.object(link_and_start.subprocess, "Popen") as spawn,
+                mock.patch.dict("os.environ", {"RESTART_COMFYUI": "0"}),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(link_and_start.main(), 0)
+            self.assertIn("COMFYUI_READY", stdout.getvalue())
+            stats.assert_called_once_with(8197)
+            stop.assert_not_called()
+            spawn.assert_not_called()
+
     def test_parse_sessions_and_usage(self) -> None:
         sample = (
             "[comfy-l4] gpu-l4-s-ass1a1-p7blq7zji9m9 | Hardware: L4 | Shape: Standard | Variant: GPU\n"

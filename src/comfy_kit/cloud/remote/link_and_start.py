@@ -201,6 +201,7 @@ def main() -> int:
                     f"ComfyUI already running on 127.0.0.1:{remote_port}. Devices: {stats.get('devices', [])}",
                     flush=True,
                 )
+                print(f"COMFYUI_READY on 127.0.0.1:{remote_port} (already running)", flush=True)
                 return 0
         except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
             pass
