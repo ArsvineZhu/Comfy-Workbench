@@ -1,0 +1,164 @@
+import { libraryClient } from "../library/client";
+import { forkDocument } from "./assets";
+import { freezeDocument, importRawPrompt } from "./compile";
+import { flushDraft, listDrafts, readDraft, writeDraft, type DraftRecord } from "./drafts";
+import { newId, pair, same } from "./model";
+import { createDocumentStore } from "./store";
+import { validateFreeze } from "./validate";
+import type { ApiResult, DocumentOpenSource, DocumentStore, EditorBinding, FrozenPromptDocument, HostInputs, StoredWork } from "./types";
+
+type Listener = (store: DocumentStore) => void;
+const stores = new Map<string, DocumentStore>();
+const listeners = new Map<string, Set<Listener>>();
+const retained = new Map<string, Map<string, DocumentStore>>();
+const recoveryListeners = new Map<string, Set<() => void>>();
+const failedRecoveries = new WeakSet<DocumentStore>();
+let host: HostInputs | undefined;
+
+const keyOf = (binding: EditorBinding) => JSON.stringify([binding.workflowId, binding.nodeLocatorId]);
+
+export function configureEditorHost(hostInputs: HostInputs): void {
+  host = hostInputs;
+}
+
+export function subscribeBinding(binding: EditorBinding, listener: Listener): () => void {
+  const key = keyOf(binding);
+  const active = listeners.get(key) ?? new Set();
+  listeners.set(key, active);
+  active.add(listener);
+  return () => {
+    active.delete(listener);
+    if (!active.size) listeners.delete(key);
+  };
+}
+
+function publish(binding: EditorBinding, store: DocumentStore): DocumentStore {
+  const key = keyOf(binding);
+  stores.set(key, store);
+  for (const listener of listeners.get(key) ?? []) listener(store);
+  return store;
+}
+
+async function persist(binding: EditorBinding, store: DocumentStore | undefined): Promise<void> {
+  if (!store) return;
+  await flushDraft(binding);
+  if (store.session.dirty) await writeDraft(binding, { freeze: store.session.frozen, saved: store.session.saved });
+}
+
+function keepUntilSaved(binding: EditorBinding, store: DocumentStore | undefined) {
+  if (!store) return;
+  const workId = store.session.document.id;
+  const key = keyOf(binding);
+  const entries = retained.get(key) ?? new Map();
+  retained.set(key, entries);
+  entries.set(workId, store);
+  void persist(binding, store).then(() => {
+    if (entries.get(workId) === store) entries.delete(workId);
+    if (!entries.size && retained.get(key) === entries) retained.delete(key);
+  }).catch(() => {
+    failedRecoveries.add(store);
+    for (const listener of recoveryListeners.get(key) ?? []) listener();
+  });
+}
+
+function fork(freeze: FrozenPromptDocument, title: string): FrozenPromptDocument {
+  return freezeDocument(forkDocument(freeze.document, { documentId: newId(), title }),
+    { freezeId: newId(), createdAt: new Date().toISOString() });
+}
+
+export function openFrozenDocument(frozen: FrozenPromptDocument, source: DocumentOpenSource, binding: EditorBinding): DocumentStore {
+  validateFreeze(frozen);
+  const current = stores.get(keyOf(binding));
+  if (source === "workflow" && current?.session.frozen.freezeId === frozen.freezeId) return current;
+  const selected = source === "generation" ? fork(frozen, `${frozen.document.title} · 继续创作`) : frozen;
+  const store = createDocumentStore(selected, null, binding, host);
+  keepUntilSaved(binding, current);
+  return publish(binding, store);
+}
+
+export function activateDocument(binding: EditorBinding): DocumentStore {
+  const active = stores.get(keyOf(binding));
+  if (active) return active;
+  const document = importRawPrompt({ positive: "", negative: "", origin: pair(() => ({ kind: "manual" })) },
+    { title: "新作品", documentId: newId(), newId });
+  const group = document.blocks[0];
+  if (group?.kind === "local") {
+    group.content.groups = ["角色身份", "表情与姿态", "镜头", "光照", "其他描述"].map((title) => ({
+      id: newId(), title, scope: { key: "work", label: "作品" }, categories: [],
+      enabled: true, locked: false, before: pair(() => null),
+      lanes: pair(() => ({ enabled: true, separator: ", ", runs: [] })),
+    }));
+    group.label = null;
+  }
+  return openFrozenDocument(freezeDocument(document, { freezeId: newId(), createdAt: new Date().toISOString() }), "workflow", binding);
+}
+
+export async function openWork(workId: string, binding: EditorBinding, mode: "bind" | "copy"): Promise<ApiResult<DocumentStore>> {
+  const key = keyOf(binding);
+  const current = stores.get(key);
+  const result = await libraryClient.getWork(workId);
+  if (!result.ok) return result;
+  try {
+    validateFreeze(result.data.freeze);
+    await persist(binding, current);
+    if (current !== stores.get(key)) return { ok: false, error: {
+      code: "WORK_SELECTION_CHANGED", message: "当前作品已经切换，请重新选择。", retryable: true,
+    } };
+    const selected = mode === "copy" ? fork(result.data.freeze, `${result.data.freeze.document.title} · 副本`) : result.data.freeze;
+    const store = createDocumentStore(selected, mode === "bind" ? result.data : null, binding, host);
+    return { ok: true, data: publish(binding, store) };
+  } catch (error) {
+    return { ok: false, error: { code: "WORK_OPEN_FAILED", message: error instanceof Error ? error.message : "无法打开作品。", retryable: true } };
+  }
+}
+
+export function forkCurrentDocument(store: DocumentStore, title: string): DocumentStore {
+  return openFrozenDocument(fork(store.session.frozen, title), "workflow", store.session.binding);
+}
+
+export async function availableDraft(binding: EditorBinding, workId: string, saved: StoredWork | null) {
+  const inMemory = retained.get(keyOf(binding))?.get(workId);
+  const draft = inMemory
+    ? { freeze: inMemory.session.frozen, saved: inMemory.session.saved }
+    : await readDraft(binding, workId);
+  if (!draft || (saved && same(draft.freeze.document, saved.freeze.document))
+      || (draft.saved && same(draft.freeze.document, draft.saved.freeze.document))) return null;
+  return draft;
+}
+
+export function watchDraftRecovery(binding: EditorBinding, listener: () => void): () => void {
+  const key = keyOf(binding);
+  const active = recoveryListeners.get(key) ?? new Set();
+  recoveryListeners.set(key, active);
+  active.add(listener);
+  return () => {
+    active.delete(listener);
+    if (!active.size) recoveryListeners.delete(key);
+  };
+}
+
+export async function draftChoices(binding: EditorBinding) {
+  const drafts = new Map<string, { draft: DraftRecord; failed: boolean }>();
+  try {
+    for (const draft of await listDrafts(binding)) drafts.set(draft.freeze.document.id, { draft, failed: false });
+  } catch { /* The in-memory recovery list remains available. */ }
+  const entries = retained.get(keyOf(binding));
+  for (const [id, store] of entries ?? []) {
+    drafts.set(id, { draft: { freeze: store.session.frozen, saved: store.session.saved }, failed: failedRecoveries.has(store) });
+  }
+  return [...drafts.values()].filter(({ draft }) => !draft.saved || !same(draft.freeze.document, draft.saved.freeze.document))
+    .sort((left, right) => right.draft.freeze.createdAt.localeCompare(left.draft.freeze.createdAt))
+    .map(({ draft, failed }) => ({ id: draft.freeze.document.id, title: draft.freeze.document.title, failed }));
+}
+
+export async function restoreBindingDraft(binding: EditorBinding, workId: string): Promise<DocumentStore | null> {
+  const key = keyOf(binding);
+  const current = stores.get(key);
+  const saved = current?.session.document.id === workId ? current.session.saved : null;
+  const inMemory = retained.get(key)?.get(workId);
+  const draft = await availableDraft(binding, workId, saved);
+  if (!draft || current !== stores.get(key) || draft.freeze.freezeId === current?.session.frozen.freezeId) return null;
+  validateFreeze(draft.freeze);
+  if (current && current.session.document.id !== workId) keepUntilSaved(binding, current);
+  return publish(binding, inMemory ?? createDocumentStore(draft.freeze, draft.saved, binding, host));
+}

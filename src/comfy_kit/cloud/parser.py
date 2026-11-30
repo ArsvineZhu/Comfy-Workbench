@@ -25,7 +25,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_up.add_argument(
         "--share",
         action="store_true",
-        help="Also open a public cloudflared quick tunnel and print a phone-friendly URL (link is public; dies with the session)",
+        help="Also open a public cloudflared tunnel for mobile use until the session ends",
     )
 
     p_watch = sub.add_parser("watch", help="Poll until target GPU becomes available and reserve it")
@@ -61,7 +61,9 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_sy.add_argument("--live", action="store_true", help="Push directly to running Colab session + Drive")
     p_sy.add_argument("-s", "--session", help="Target session for --live")
     p_sy.add_argument("--restart", action="store_true", help="Restart remote ComfyUI after --live sync")
-    p_sy.add_argument("--workflows-only", action="store_true", help="Sync only workflow JSONs")
+    sync_scope = p_sy.add_mutually_exclusive_group()
+    sync_scope.add_argument("--workflows-only", action="store_true", help="Sync only workflow JSONs")
+    sync_scope.add_argument("--plugins-only", action="store_true", help="Sync only Kit's bundled plugins")
     p_sy.add_argument("--port", type=int, help="Remote ComfyUI port for --restart (default: 8188)")
 
     p_fm = sub.add_parser("fetch-models", help="Download/verify public HF models on a free CPU session")

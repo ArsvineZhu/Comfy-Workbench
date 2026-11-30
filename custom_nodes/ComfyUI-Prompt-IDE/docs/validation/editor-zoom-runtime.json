@@ -1,0 +1,46 @@
+{
+  "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "settings": "chrome://settings/appearance",
+  "nativeSetting": "200%",
+  "baseline": {
+    "width": 1428,
+    "height": 902,
+    "outerWidth": 1450,
+    "outerHeight": 1000,
+    "clientWidth": 1428,
+    "dpr": 1,
+    "visualScale": 1
+  },
+  "zoomed": {
+    "width": 714,
+    "height": 451,
+    "outerWidth": 1450,
+    "outerHeight": 1000,
+    "clientWidth": 714,
+    "dpr": 2,
+    "visualScale": 1
+  },
+  "actualLayout": {
+    "panelClientWidth": 622,
+    "panelScrollWidth": 622,
+    "dialogClientWidth": 678,
+    "dialogScrollWidth": 678,
+    "dialogLeft": 17,
+    "dialogRight": 697,
+    "viewportWidth": 714
+  },
+  "tabs": [
+    "编辑",
+    "查词与素材",
+    "资产"
+  ],
+  "edited": {
+    "positive": "wide portrait, rim light",
+    "negative": "cropped"
+  },
+  "undone": {
+    "positive": "wide portrait",
+    "negative": "cropped"
+  },
+  "pageErrors": []
+}

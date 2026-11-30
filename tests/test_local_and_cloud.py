@@ -1,4 +1,4 @@
-"""Unit tests for GPU checks, junction linking, sync protections, Colab runner, verifier, and CLI."""
+"""Unit tests for GPU checks, plugin installation, sync protections, Colab runner, verifier, and CLI."""
 
 from __future__ import annotations
 
@@ -9,14 +9,15 @@ import io
 import pathlib
 import subprocess
 import sys
+import tarfile
 import tempfile
 import types
 import unittest
 from unittest import mock
 
-from comfy_kit import cli, gpu, local_env, manifest, verifier
+from comfy_kit import bundled_nodes, cli, gpu, local_env, manifest, verifier
 from comfy_kit.cloud import cli_cloud, colab_runner, share, ssh_tunnel, syncer
-from comfy_kit.types import LiveSyncResult, SyncConfig
+from comfy_kit.types import LiveSyncResult
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -45,51 +46,52 @@ class TestGpuAndLocalEnv(unittest.TestCase):
             self.assertEqual(len(errors_bad), 1)
             self.assertIn("572.0", errors_bad[0])
 
-    def test_create_dir_link_and_sync_protection(self) -> None:
+    def test_sync_from_local_imports_only_workflows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            src = root / "src_node"
-            src.mkdir()
-            marker = src / "keep_me.py"
-            marker.write_text("VALUE = 42\n", encoding="utf-8")
+            repo = root / "kit"
+            comfy = root / "host"
+            source = repo / "custom_nodes/ComfyUI-Prompt-IDE/frontend/src/main.ts"
+            source.parent.mkdir(parents=True)
+            source.write_text("Kit source", encoding="utf-8")
+            override = comfy / "custom_nodes/ComfyUI-Prompt-IDE/frontend/src/main.ts"
+            override.parent.mkdir(parents=True)
+            override.write_text("Local edit", encoding="utf-8")
 
-            dst = root / "comfy/custom_nodes/FineKnobs"
-            mode1 = local_env.create_dir_link(src, dst)
-            self.assertIn(mode1, {"junction", "symlink", "copy"})
-            self.assertTrue((dst / "keep_me.py").is_file())
+            workflows = comfy / "user/default/workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "dummy.json").write_text("{}", encoding="utf-8")
 
-            # Re-linking an existing link must never delete files inside the original target directory.
-            src2 = root / "src_node_v2"
-            src2.mkdir()
-            (src2 / "new_file.py").write_text("VALUE = 99\n", encoding="utf-8")
-            local_env.create_dir_link(src2, dst)
-            self.assertTrue(marker.is_file())
-            self.assertEqual(marker.read_text(encoding="utf-8"), "VALUE = 42\n")
-            self.assertTrue((dst / "new_file.py").is_file())
+            cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+            sync = dataclasses.replace(cfg.sync, workflows=["dummy.json"])
+            local = dataclasses.replace(cfg.local, comfy_root=comfy)
+            cfg = dataclasses.replace(cfg, repo_root=repo, local=local, sync=sync)
 
-            # sync_from_local respects sync_ide_from_local=False
-            repo_dir = root / "repo"
-            local_comfy = root / "local_comfy"
-            (repo_dir / "workflows").mkdir(parents=True)
-            (repo_dir / "custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
-            sentinel = repo_dir / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py"
-            sentinel.write_text("# clean snapshot\n", encoding="utf-8")
+            self.assertEqual(local_env.sync_from_local(cfg), ["dummy.json"])
+            self.assertEqual(source.read_text(encoding="utf-8"), "Kit source")
+            self.assertTrue((repo / "workflows/dummy.json").is_file())
 
-            (local_comfy / "user/default/workflows").mkdir(parents=True)
-            (local_comfy / "user/default/workflows/dummy.json").write_text("{}", encoding="utf-8")
-            (local_comfy / "custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
-            (local_comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# broken\n", encoding="utf-8")
+    def test_sync_to_local_installs_only_runtime_and_removes_previous_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            comfy = pathlib.Path(tmp)
+            (comfy / "main.py").touch()
+            plugin = comfy / "custom_nodes/ComfyUI-Prompt-IDE"
+            old = plugin / "web/assets/old.mjs"
+            old.parent.mkdir(parents=True)
+            old.touch()
+            data = comfy / "user/prompt-ide/work.json"
+            data.parent.mkdir(parents=True)
+            data.write_text("{}", encoding="utf-8")
+            cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+            cfg = dataclasses.replace(cfg, local=dataclasses.replace(cfg.local, comfy_root=comfy))
 
-            base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
-            test_local = dataclasses.replace(base_cfg.local, comfy_root=local_comfy, sync_ide_from_local=False)
-            test_sync = SyncConfig(prompt_ide_files=["__init__.py"], prompt_ide_dirs=[], workflows=["dummy.json"])
-            test_cfg = dataclasses.replace(base_cfg, repo_root=repo_dir, local=test_local, sync=test_sync)
-
-            res = local_env.sync_from_local(test_cfg)
-            self.assertEqual(res["workflows"], ["dummy.json"])
-            self.assertEqual(res["prompt_ide_files"], 0)
-            self.assertEqual(sentinel.read_text(encoding="utf-8"), "# clean snapshot\n")
-            self.assertTrue((repo_dir / "workflows/dummy.json").is_file())
+            self.assertIn("ComfyUI-Prompt-IDE", local_env.sync_to_local(cfg))
+            self.assertTrue((plugin / "web/prompt-ide.js").is_file())
+            self.assertFalse(old.exists())
+            self.assertFalse((plugin / "frontend").exists())
+            self.assertTrue(data.is_file())
+            with self.assertRaisesRegex(ValueError, "over Kit source"):
+                bundled_nodes.install_bundled_nodes(cfg, REPO_ROOT / "custom_nodes")
 
 
 class TestCloudAndCli(unittest.TestCase):
@@ -293,7 +295,7 @@ class TestCloudAndCli(unittest.TestCase):
 
     def test_collect_prompt_ide_and_ssh_cmd(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
-        files = syncer.collect_prompt_ide_files(REPO_ROOT, cfg)
+        files = bundled_nodes.bundled_node_files(cfg)[bundled_nodes.PROMPT_IDE]
         self.assertGreater(len(files), 10)
         rels = [rel for _, rel in files]
         self.assertIn("__init__.py", rels)
@@ -316,6 +318,19 @@ class TestCloudAndCli(unittest.TestCase):
         self.assertIn("ExitOnForwardFailure=yes", joined)
         self.assertIn("8188:127.0.0.1:8188", joined)
         self.assertIn("root@colab-runtime", joined)
+
+    def test_plugin_only_cloud_archive_matches_kit_runtime(self) -> None:
+        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        raw, stats = syncer.build_sync_tar_gz(cfg, plugins_only=True)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+            actual = set(archive.getnames())
+        expected = {
+            f"local_custom_nodes/{name}/{relative}"
+            for name, files in bundled_nodes.bundled_node_files(cfg).items()
+            for _, relative in files
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(stats["workflows"], [])
 
     def test_verifier_and_cli_parsers(self) -> None:
         cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
@@ -419,9 +434,9 @@ class TestCloudAndCli(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint"),
             mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", return_value=False),
+            self.assertRaises(colab_runner.ColabCliError),
         ):
-            with self.assertRaises(colab_runner.ColabCliError):
-                colab_runner.stop_session_info(untracked)
+            colab_runner.stop_session_info(untracked)
 
     def test_unassign_endpoint_retries_with_body_on_411(self) -> None:
         calls: list[tuple[str, dict[str, object]]] = []

@@ -10,6 +10,7 @@ import shutil
 import tarfile
 import tempfile
 
+from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files, install_bundled_nodes
 from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, ssh_run, upload_file
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
 from comfy_kit.manifest import build_remote_payload, render_remote_script
@@ -17,52 +18,6 @@ from comfy_kit.types import KitConfig, LiveSyncResult, StagingSyncResult
 
 _UPLOAD_PART_BYTES = 4 * 1024 * 1024
 _REMOTE_TMP_TAR = "/tmp/_comfy_sync.tar.gz"  # noqa: S108 — remote Linux Colab path, never evaluated on host
-
-FORBIDDEN_PARTS = frozenset(
-    {
-        "__pycache__",
-        "node_modules",
-        "frontend",
-        "fixtures",
-        "tests",
-        "dist",
-        "python_embeded",
-        "venv",
-        "bge-m3",
-        "user",
-        ".cache",
-    }
-)
-
-
-def collect_prompt_ide_files(base_root: pathlib.Path, cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
-    """Collect runtime files for ComfyUI-Prompt-IDE, excluding node_modules/frontend/cache."""
-    pide_root = base_root / "custom_nodes/ComfyUI-Prompt-IDE"
-    if not pide_root.is_dir():
-        pide_root = base_root / "ComfyUI-Prompt-IDE"
-    if not pide_root.is_dir():
-        raise FileNotFoundError(f"ComfyUI-Prompt-IDE not found under {base_root}")
-
-    collected: list[tuple[pathlib.Path, str]] = []
-    for fname in cfg.sync.prompt_ide_files:
-        fp = pide_root / fname
-        if fp.is_file():
-            collected.append((fp, fname))
-
-    for dname in cfg.sync.prompt_ide_dirs:
-        dpath = pide_root / dname
-        if not dpath.is_dir():
-            continue
-        for fp in sorted(dpath.rglob("*")):
-            if not fp.is_file():
-                continue
-            rel = fp.relative_to(pide_root)
-            if set(rel.parts) & FORBIDDEN_PARTS:
-                continue
-            if fp.suffix.lower() in {".pyc", ".pyo"}:
-                continue
-            collected.append((fp, rel.as_posix()))
-    return collected
 
 
 def collect_workflow_files(cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
@@ -81,78 +36,49 @@ def collect_workflow_files(cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
     return items
 
 
-def sync_to_staging(cfg: KitConfig, *, workflows_only: bool = False) -> StagingSyncResult:
+def sync_to_staging(cfg: KitConfig, *, workflows_only: bool = False, plugins_only: bool = False) -> StagingSyncResult:
     staging = cfg.colab.staging_root
-    wf_dst = staging / "workflows"
-    wf_dst.mkdir(parents=True, exist_ok=True)
+    nodes = {} if workflows_only else install_bundled_nodes(cfg, staging / "local_custom_nodes")
+    wf_files = [] if plugins_only else collect_workflow_files(cfg)
+    if wf_files:
+        wf_dst = staging / "workflows"
+        wf_dst.mkdir(parents=True, exist_ok=True)
+        for source, name in wf_files:
+            shutil.copy2(source, wf_dst / name)
 
-    wf_files = collect_workflow_files(cfg)
-    for src, name in wf_files:
-        shutil.copy2(src, wf_dst / name)
-
-    pide_count = 0
-    pide_bytes = 0
-    fineknobs_copied = False
-
-    if not workflows_only:
-        fk_src = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-        if fk_src.is_file():
-            fk_dst = staging / "local_custom_nodes/FineKnobs"
-            fk_dst.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fk_src, fk_dst / "__init__.py")
-            fineknobs_copied = True
-
-        pide_files = collect_prompt_ide_files(cfg.repo_root, cfg)
-        pide_dst = staging / "local_custom_nodes/ComfyUI-Prompt-IDE"
-        if pide_dst.exists():
-            shutil.rmtree(pide_dst)
-        pide_dst.mkdir(parents=True, exist_ok=True)
-        for src, rel_posix in pide_files:
-            dst = pide_dst / rel_posix
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            pide_count += 1
-            pide_bytes += src.stat().st_size
-
+    prompt_ide = nodes.get(PROMPT_IDE, [])
     return {
         "staging_root": str(staging),
         "workflows": [name for _, name in wf_files],
-        "prompt_ide_files": pide_count,
-        "prompt_ide_mb": round(pide_bytes / (1024 * 1024), 2),
-        "fineknobs": fineknobs_copied,
+        "prompt_ide_files": len(prompt_ide),
+        "prompt_ide_mb": round(sum(file.stat().st_size for file, _ in prompt_ide) / (1024 * 1024), 2),
+        "fineknobs": "FineKnobs" in nodes,
     }
 
 
-def build_sync_tar_gz(cfg: KitConfig, *, workflows_only: bool = False) -> tuple[bytes, LiveSyncResult]:
+def build_sync_tar_gz(
+    cfg: KitConfig, *, workflows_only: bool = False, plugins_only: bool = False
+) -> tuple[bytes, LiveSyncResult]:
     buf = io.BytesIO()
-    wf_files = collect_workflow_files(cfg)
-    pide_count = 0
-    fineknobs_included = False
+    wf_files = [] if plugins_only else collect_workflow_files(cfg)
+    nodes = {} if workflows_only else bundled_node_files(cfg)
 
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for src, name in wf_files:
-            tf.add(src, arcname=f"workflows/{name}")
-
-        if not workflows_only:
-            fk_src = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-            if fk_src.is_file():
-                tf.add(fk_src, arcname="local_custom_nodes/FineKnobs/__init__.py")
-                fineknobs_included = True
-
-            for src, rel_posix in collect_prompt_ide_files(cfg.repo_root, cfg):
-                tf.add(src, arcname=f"local_custom_nodes/ComfyUI-Prompt-IDE/{rel_posix}")
-                pide_count += 1
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        for source, name in wf_files:
+            archive.add(source, arcname=f"workflows/{name}")
+        for name, files in nodes.items():
+            for source, relative in files:
+                archive.add(source, arcname=f"local_custom_nodes/{name}/{relative}")
 
     raw = buf.getvalue()
-    stats: LiveSyncResult = {
+    return raw, {
         "archive_mb": round(len(raw) / (1024 * 1024), 2),
         "workflows": [name for _, name in wf_files],
-        "prompt_ide_files": pide_count,
-        "fineknobs": fineknobs_included,
+        "prompt_ide_files": len(nodes.get(PROMPT_IDE, [])),
+        "fineknobs": "FineKnobs" in nodes,
         "transport": "",
         "restarted": False,
     }
-    return raw, stats
 
 
 def _remote_extract_script(
@@ -165,7 +91,7 @@ def _remote_extract_script(
     cleanup_paths: list[str] | None = None,
 ) -> str:
     extra_cleanups = cleanup_paths or []
-    return f"""import hashlib, pathlib, shutil, tarfile
+    return f"""import hashlib, pathlib, shutil, tarfile, tempfile
 drive_root = pathlib.Path({drive_root!r})
 comfy_root = pathlib.Path({comfy_root!r})
 workflows_only = {workflows_only!r}
@@ -182,7 +108,7 @@ if tmp_dir.exists():
     shutil.rmtree(tmp_dir)
 tmp_dir.mkdir(parents=True, exist_ok=True)
 with tarfile.open(tar_path, "r:gz") as tf:
-    tf.extractall(tmp_dir)
+    tf.extractall(tmp_dir, filter="data")
 
 wf_src = tmp_dir / "workflows"
 if wf_src.is_dir():
@@ -199,11 +125,20 @@ if not workflows_only:
             continue
         for dst_parent in (drive_root / "local_custom_nodes", comfy_root / "custom_nodes"):
             dst_node = dst_parent / node_name
-            if dst_node.is_symlink():
-                dst_node.unlink()
-            elif dst_node.exists():
-                shutil.rmtree(dst_node)
-            shutil.copytree(src_node, dst_node)
+            dst_parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".comfy-node-", dir=dst_parent.parent) as staging:
+                incoming = pathlib.Path(staging) / "incoming"
+                previous = pathlib.Path(staging) / "previous"
+                shutil.copytree(src_node, incoming)
+                had_target = dst_node.exists() or dst_node.is_symlink()
+                if had_target:
+                    dst_node.rename(previous)
+                try:
+                    incoming.rename(dst_node)
+                except OSError:
+                    if had_target:
+                        previous.rename(dst_node)
+                    raise
 
 shutil.rmtree(tmp_dir, ignore_errors=True)
 tar_path.unlink(missing_ok=True)
@@ -328,10 +263,11 @@ def sync_live(
     session: str,
     *,
     workflows_only: bool = False,
+    plugins_only: bool = False,
     restart: bool = False,
     port: int | None = None,
 ) -> LiveSyncResult:
-    tar_bytes, stats = build_sync_tar_gz(cfg, workflows_only=workflows_only)
+    tar_bytes, stats = build_sync_tar_gz(cfg, workflows_only=workflows_only, plugins_only=plugins_only)
     digest = hashlib.sha256(tar_bytes).hexdigest()
 
     try:

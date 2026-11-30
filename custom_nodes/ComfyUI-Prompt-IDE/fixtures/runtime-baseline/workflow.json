@@ -1,0 +1,4610 @@
+{
+  "id": "680c6765-c629-52c1-a4b8-74c9c1795664",
+  "revision": 0,
+  "last_node_id": 96,
+  "last_link_id": 170,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "PrimitiveInt",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        345,
+        84
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            1,
+            3,
+            28,
+            132,
+            145,
+            148,
+            163
+          ]
+        }
+      ],
+      "title": "控制台·画布宽",
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        768,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "value": 768,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 2,
+      "type": "PrimitiveInt",
+      "pos": [
+        0,
+        102
+      ],
+      "size": [
+        345,
+        84
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            4,
+            6,
+            26,
+            27,
+            134,
+            146,
+            150,
+            164
+          ]
+        }
+      ],
+      "title": "控制台·画布高",
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        1368,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "value": 1368,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 3,
+      "type": "FineFloat",
+      "pos": [
+        0,
+        204
+      ],
+      "size": [
+        345,
+        80
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            7,
+            8
+          ]
+        }
+      ],
+      "title": "控制台·角色LoRA权重",
+      "properties": {
+        "Node name for S&R": "FineFloat"
+      },
+      "widgets_values": [
+        0.95
+      ],
+      "widgets_values_named": {
+        "value": 0.95
+      }
+    },
+    {
+      "id": 4,
+      "type": "FineFloat",
+      "pos": [
+        0,
+        302
+      ],
+      "size": [
+        345,
+        80
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            9,
+            10
+          ]
+        }
+      ],
+      "title": "控制台·风格LoRA权重",
+      "properties": {
+        "Node name for S&R": "FineFloat"
+      },
+      "widgets_values": [
+        0.8
+      ],
+      "widgets_values_named": {
+        "value": 0.8
+      }
+    },
+    {
+      "id": 5,
+      "type": "FineFloat",
+      "pos": [
+        0,
+        400
+      ],
+      "size": [
+        345,
+        80
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "title": "控制台·ControlNet强度",
+      "properties": {
+        "Node name for S&R": "FineFloat"
+      },
+      "widgets_values": [
+        0.8
+      ],
+      "widgets_values_named": {
+        "value": 0.8
+      }
+    },
+    {
+      "id": 6,
+      "type": "FineFloat",
+      "pos": [
+        0,
+        498
+      ],
+      "size": [
+        345,
+        80
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "title": "控制台·IPA权重",
+      "properties": {
+        "Node name for S&R": "FineFloat"
+      },
+      "widgets_values": [
+        0.4
+      ],
+      "widgets_values_named": {
+        "value": 0.4
+      }
+    },
+    {
+      "id": 7,
+      "type": "FineFloat",
+      "pos": [
+        0,
+        596
+      ],
+      "size": [
+        345,
+        80
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            13,
+            14
+          ]
+        }
+      ],
+      "title": "控制台·去腿比例（底部擦除占比）",
+      "properties": {
+        "Node name for S&R": "FineFloat"
+      },
+      "widgets_values": [
+        0.15
+      ],
+      "widgets_values_named": {
+        "value": 0.15
+      }
+    },
+    {
+      "id": 8,
+      "type": "LoadImage",
+      "pos": [
+        460,
+        0
+      ],
+      "size": [
+        344.98838992008876,
+        425.71803079302384
+      ],
+      "flags": {
+        "collapsed": false
+      },
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            15
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "title": "①场景图",
+      "properties": {
+        "Node name for S&R": "LoadImage",
+        "image": "clipspace-painted-masked-1795771394795.png [input]"
+      },
+      "widgets_values": [
+        "64cd89fed526da15103bd382a6670e02_720.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "64cd89fed526da15103bd382a6670e02_720.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 9,
+      "type": "ImageScale",
+      "pos": [
+        2228,
+        0
+      ],
+      "size": [
+        340,
+        210
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 28,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 15
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 1
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            16,
+            18
+          ]
+        }
+      ],
+      "title": "①场景贴合画布（居中裁剪）",
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "widgets_values": [
+        "lanczos",
+        1024,
+        1024,
+        "center"
+      ],
+      "widgets_values_named": {
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "center"
+      }
+    },
+    {
+      "id": 10,
+      "type": "VAEEncode",
+      "pos": [
+        2228,
+        228
+      ],
+      "size": [
+        305,
+        125
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 34,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "pixels",
+          "type": "IMAGE",
+          "link": 16
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 19
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            155
+          ]
+        }
+      ],
+      "title": "①场景编码（图生图起点）",
+      "properties": {
+        "Node name for S&R": "VAEEncode"
+      }
+    },
+    {
+      "id": 12,
+      "type": "SaveImage",
+      "pos": [
+        2228,
+        549
+      ],
+      "size": [
+        340,
+        420
+      ],
+      "flags": {
+        "collapsed": true,
+        "pinned": true
+      },
+      "order": 35,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 18
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "①场景底图 · 存档与预览",
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "v3/01-scene"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "v3/01-scene"
+      }
+    },
+    {
+      "id": 13,
+      "type": "EmptyLatentImage",
+      "pos": [
+        2228,
+        371
+      ],
+      "size": [
+        340,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 24,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 3
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": []
+        }
+      ],
+      "title": "①纯生成起点（备用，见说明）",
+      "properties": {
+        "Node name for S&R": "EmptyLatentImage"
+      },
+      "widgets_values": [
+        1024,
+        1024,
+        1
+      ],
+      "widgets_values_named": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      }
+    },
+    {
+      "id": 14,
+      "type": "LoadImage",
+      "pos": [
+        460,
+        443.71803079302384
+      ],
+      "size": [
+        345,
+        425
+      ],
+      "flags": {
+        "collapsed": false
+      },
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            131
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "title": "②姿态参考图",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "64cd89fed526da15103bd382a6670e02_720.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "64cd89fed526da15103bd382a6670e02_720.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 15,
+      "type": "ImageScale",
+      "pos": [
+        1493,
+        1758.0000504340271
+      ],
+      "size": [
+        340,
+        210
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 50,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 20
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 142
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 143
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            144
+          ]
+        }
+      ],
+      "title": "③骨骼贴合画布（等比缩放）",
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "widgets_values": [
+        "lanczos",
+        768,
+        1368,
+        "disabled"
+      ],
+      "widgets_values_named": {
+        "upscale_method": "lanczos",
+        "width": 768,
+        "height": 1368,
+        "crop": "disabled"
+      }
+    },
+    {
+      "id": 17,
+      "type": "AnimePoseEstimator",
+      "pos": [
+        440,
+        1758.0000504340271
+      ],
+      "size": [
+        335,
+        245
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 29,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 131
+        }
+      ],
+      "outputs": [
+        {
+          "name": "pose_image",
+          "type": "IMAGE",
+          "links": [
+            20,
+            23,
+            24
+          ]
+        }
+      ],
+      "title": "③AnimePose提取",
+      "properties": {
+        "Node name for S&R": "AnimePoseEstimator"
+      },
+      "widgets_values": [
+        0.25,
+        true,
+        0.05,
+        0,
+        0.05
+      ],
+      "widgets_values_named": {
+        "confidence": 0.25,
+        "mask_gate": true,
+        "mask_tolerance": 0.05,
+        "border_margin": 0,
+        "bbox_trim": 0.05
+      }
+    },
+    {
+      "id": 18,
+      "type": "PreviewImage",
+      "pos": [
+        440,
+        2021.0000504340271
+      ],
+      "size": [
+        335,
+        370
+      ],
+      "flags": {
+        "collapsed": false,
+        "pinned": true
+      },
+      "order": 36,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "③原始骨骼预览",
+      "properties": {
+        "Node name for S&R": "PreviewImage"
+      }
+    },
+    {
+      "id": 19,
+      "type": "GetImageSize",
+      "pos": [
+        440,
+        2409.000050434027
+      ],
+      "size": [
+        245,
+        128
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 37,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 24
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            133,
+            138
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            135,
+            140
+          ]
+        },
+        {
+          "name": "batch_size",
+          "type": "INT",
+          "links": []
+        }
+      ],
+      "title": "③读原骨骼尺寸",
+      "properties": {
+        "Node name for S&R": "GetImageSize"
+      }
+    },
+    {
+      "id": 20,
+      "type": "ComfyMathExpression",
+      "pos": [
+        1147,
+        2114.000050434027
+      ],
+      "size": [
+        320,
+        190
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 26,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 26
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 13
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            29
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③擦除起点y",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "a-max(min(int(a*b), a), 1)"
+      ],
+      "widgets_values_named": {
+        "expression": "a-max(min(int(a*b), a), 1)"
+      }
+    },
+    {
+      "id": 21,
+      "type": "ComfyMathExpression",
+      "pos": [
+        1147,
+        2322.000050434027
+      ],
+      "size": [
+        320,
+        190
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 27,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 27
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 14
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            30
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③黑块高（钳制1~画布高）",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "max(min(int(a*b), a), 1)"
+      ],
+      "widgets_values_named": {
+        "expression": "max(min(int(a*b), a), 1)"
+      }
+    },
+    {
+      "id": 22,
+      "type": "EmptyImage",
+      "pos": [
+        1493,
+        2402.000050434027
+      ],
+      "size": [
+        300,
+        180
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 33,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 28
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 30
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            31
+          ]
+        }
+      ],
+      "title": "③黑块",
+      "properties": {
+        "Node name for S&R": "EmptyImage"
+      },
+      "widgets_values": [
+        1024,
+        410,
+        1,
+        0
+      ],
+      "widgets_values_named": {
+        "width": 1024,
+        "height": 410,
+        "batch_size": 1,
+        "color": 0
+      }
+    },
+    {
+      "id": 23,
+      "type": "ImageCompositeMasked",
+      "pos": [
+        1493,
+        2600.000050434027
+      ],
+      "size": [
+        400,
+        220
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 53,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "destination",
+          "type": "IMAGE",
+          "link": 25
+        },
+        {
+          "name": "source",
+          "type": "IMAGE",
+          "link": 31
+        },
+        {
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "y",
+          "type": "INT",
+          "widget": {
+            "name": "y"
+          },
+          "link": 29
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            166
+          ]
+        }
+      ],
+      "title": "③盖住下半截（旁路此节点=关去腿）",
+      "properties": {
+        "Node name for S&R": "ImageCompositeMasked"
+      },
+      "widgets_values": [
+        0,
+        0,
+        false
+      ],
+      "widgets_values_named": {
+        "x": 0,
+        "y": 0,
+        "resize_source": false
+      }
+    },
+    {
+      "id": 24,
+      "type": "PreviewImage",
+      "pos": [
+        1919,
+        2514.000050434027
+      ],
+      "size": [
+        350,
+        400
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 55,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 169
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "✔检查点3·最终骨骼（最重要）",
+      "properties": {
+        "Node name for S&R": "PreviewImage"
+      }
+    },
+    {
+      "id": 25,
+      "type": "LoadImage",
+      "pos": [
+        841,
+        536
+      ],
+      "size": [
+        330,
+        410
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "title": "③手画骨骼（备用，见说明）",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "images.jpg",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "images.jpg",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 26,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        1347,
+        0
+      ],
+      "size": [
+        350,
+        145
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            34
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            35
+          ]
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            19,
+            61,
+            83,
+            90
+          ]
+        }
+      ],
+      "title": "④WAI底模",
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple"
+      },
+      "widgets_values": [
+        "waiIllustriousSDXL_v170.safetensors"
+      ],
+      "widgets_values_named": {
+        "ckpt_name": "waiIllustriousSDXL_v170.safetensors"
+      }
+    },
+    {
+      "id": 27,
+      "type": "LoraLoader",
+      "pos": [
+        1347,
+        163
+      ],
+      "size": [
+        365,
+        200
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 34
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 35
+        },
+        {
+          "name": "strength_model",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_model"
+          },
+          "link": 7
+        },
+        {
+          "name": "strength_clip",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_clip"
+          },
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            36
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            37
+          ]
+        }
+      ],
+      "title": "④角色LoRA·Raiden版",
+      "properties": {
+        "Node name for S&R": "LoraLoader"
+      },
+      "widgets_values": [
+        "si_illustrious_v1.safetensors",
+        0.85,
+        0.85
+      ],
+      "widgets_values_named": {
+        "lora_name": "si_illustrious_v1.safetensors",
+        "strength_model": 0.85,
+        "strength_clip": 0.85
+      }
+    },
+    {
+      "id": 28,
+      "type": "LoraLoader",
+      "pos": [
+        1347,
+        381
+      ],
+      "size": [
+        365,
+        200
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 38,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 36
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 37
+        },
+        {
+          "name": "strength_model",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_model"
+          },
+          "link": 9
+        },
+        {
+          "name": "strength_clip",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_clip"
+          },
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            38
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            39,
+            40,
+            41
+          ]
+        }
+      ],
+      "title": "④风格LoRA·Cunnystyle",
+      "properties": {
+        "Node name for S&R": "LoraLoader"
+      },
+      "widgets_values": [
+        "CunnystyleV9.2.safetensors",
+        0.85,
+        0.85
+      ],
+      "widgets_values_named": {
+        "lora_name": "CunnystyleV9.2.safetensors",
+        "strength_model": 0.85,
+        "strength_clip": 0.85
+      }
+    },
+    {
+      "id": 29,
+      "type": "CLIPTextEncode",
+      "pos": [
+        841,
+        0
+      ],
+      "size": [
+        416,
+        245
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 43,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 39
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            45
+          ]
+        }
+      ],
+      "title": "④正面提示词（换成你的）",
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);"
+      ],
+      "widgets_values_named": {
+        "text": "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);"
+      }
+    },
+    {
+      "id": 30,
+      "type": "CLIPTextEncode",
+      "pos": [
+        841,
+        263
+      ],
+      "size": [
+        416,
+        255
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 44,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 40
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            46
+          ]
+        }
+      ],
+      "title": "④负面提示词（换成你的）",
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror."
+      ],
+      "widgets_values_named": {
+        "text": "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror."
+      }
+    },
+    {
+      "id": 31,
+      "type": "ControlNetLoader",
+      "pos": [
+        1738,
+        0
+      ],
+      "size": [
+        375,
+        94
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CONTROL_NET",
+          "type": "CONTROL_NET",
+          "links": [
+            47
+          ]
+        }
+      ],
+      "title": "④ControlNet·openpose_noob",
+      "properties": {
+        "Node name for S&R": "ControlNetLoader"
+      },
+      "widgets_values": [
+        "openpose_noob.safetensors"
+      ],
+      "widgets_values_named": {
+        "control_net_name": "openpose_noob.safetensors"
+      }
+    },
+    {
+      "id": 32,
+      "type": "ControlNetApplyAdvanced",
+      "pos": [
+        2594,
+        0
+      ],
+      "size": [
+        370,
+        240
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 56,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 45
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 46
+        },
+        {
+          "name": "control_net",
+          "type": "CONTROL_NET",
+          "link": 47
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 170
+        },
+        {
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": null
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            51,
+            55,
+            57,
+            88
+          ]
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            52,
+            56,
+            58,
+            89
+          ]
+        }
+      ],
+      "title": "④应用ControlNet",
+      "properties": {
+        "Node name for S&R": "ControlNetApplyAdvanced"
+      },
+      "widgets_values": [
+        0.75,
+        0,
+        0.946
+      ],
+      "widgets_values_named": {
+        "strength": 0.75,
+        "start_percent": 0,
+        "end_percent": 0.946
+      }
+    },
+    {
+      "id": 33,
+      "type": "IPAdapterModelLoader",
+      "pos": [
+        1738,
+        112
+      ],
+      "size": [
+        355,
+        98
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 12,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IPADAPTER",
+          "type": "IPADAPTER",
+          "links": [
+            42
+          ]
+        }
+      ],
+      "title": "④IPA模型·NoobIPA",
+      "properties": {
+        "Node name for S&R": "IPAdapterModelLoader"
+      },
+      "widgets_values": [
+        "NoobIPA-Mark1.safetensors"
+      ],
+      "widgets_values_named": {
+        "ipadapter_file": "NoobIPA-Mark1.safetensors"
+      }
+    },
+    {
+      "id": 34,
+      "type": "CLIPVisionLoader",
+      "pos": [
+        1738,
+        228
+      ],
+      "size": [
+        355,
+        98
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP_VISION",
+          "type": "CLIP_VISION",
+          "links": [
+            44
+          ]
+        }
+      ],
+      "title": "④CLIP Vision·bigG",
+      "properties": {
+        "Node name for S&R": "CLIPVisionLoader"
+      },
+      "widgets_values": [
+        "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"
+      ],
+      "widgets_values_named": {
+        "clip_name": "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"
+      }
+    },
+    {
+      "id": 35,
+      "type": "LoadImage",
+      "pos": [
+        460,
+        886.7180307930239
+      ],
+      "size": [
+        355,
+        425
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            43
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "title": "④角色图像（IPA配色参考）",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "jsspsi-head.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "jsspsi-head.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 36,
+      "type": "IPAdapterAdvanced",
+      "pos": [
+        2594,
+        258
+      ],
+      "size": [
+        385,
+        375
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 42,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 38
+        },
+        {
+          "name": "ipadapter",
+          "type": "IPADAPTER",
+          "link": 42
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 43
+        },
+        {
+          "name": "image_negative",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "attn_mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "clip_vision",
+          "shape": 7,
+          "type": "CLIP_VISION",
+          "link": 44
+        },
+        {
+          "name": "weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "weight"
+          },
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            48,
+            50,
+            87
+          ]
+        }
+      ],
+      "title": "④IP-Adapter（配色岗，可旁路）",
+      "properties": {
+        "Node name for S&R": "IPAdapterAdvanced"
+      },
+      "widgets_values": [
+        0.4,
+        "linear",
+        "concat",
+        0,
+        0.7,
+        "V only"
+      ],
+      "widgets_values_named": {
+        "weight": 0.4,
+        "weight_type": "linear",
+        "combine_embeds": "concat",
+        "start_at": 0,
+        "end_at": 0.7,
+        "embeds_scaling": "V only"
+      }
+    },
+    {
+      "id": 37,
+      "type": "KSampler",
+      "pos": [
+        3005,
+        0
+      ],
+      "size": [
+        370,
+        345
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 57,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 48
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 51
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 52
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 155
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            60
+          ]
+        }
+      ],
+      "title": "④主采样（成型）",
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        113635873431034,
+        "fixed",
+        20,
+        5.5,
+        "euler_ancestral",
+        "normal",
+        0.75
+      ],
+      "widgets_values_named": {
+        "seed": 113635873431034,
+        "control_after_generate": "fixed",
+        "steps": 20,
+        "cfg": 5.5,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+        "denoise": 0.75
+      }
+    },
+    {
+      "id": 38,
+      "type": "VAEDecode",
+      "pos": [
+        3005,
+        363
+      ],
+      "size": [
+        273.1529584434003,
+        126.99999738823084
+      ],
+      "flags": {
+        "collapsed": true,
+        "pinned": true
+      },
+      "order": 58,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 60
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 61
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            93,
+            156
+          ]
+        }
+      ],
+      "title": "④解码",
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 41,
+      "type": "UpscaleModelLoader",
+      "pos": [
+        1738,
+        344
+      ],
+      "size": [
+        400,
+        102
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "UPSCALE_MODEL",
+          "type": "UPSCALE_MODEL",
+          "links": [
+            91
+          ]
+        }
+      ],
+      "title": "⑤放大模型·4x-AnimeSharp",
+      "properties": {
+        "Node name for S&R": "UpscaleModelLoader"
+      },
+      "widgets_values": [
+        "4x-AnimeSharp.safetensors"
+      ],
+      "widgets_values_named": {
+        "model_name": "4x-AnimeSharp.safetensors"
+      }
+    },
+    {
+      "id": 42,
+      "type": "UltimateSDUpscale",
+      "pos": [
+        3846,
+        0
+      ],
+      "size": [
+        455,
+        794
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 63,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 86
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 87
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 88
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 89
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 90
+        },
+        {
+          "name": "upscale_model",
+          "type": "UPSCALE_MODEL",
+          "link": 91
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            81,
+            157
+          ]
+        }
+      ],
+      "title": "⑤分块精修·UltimateSD",
+      "properties": {
+        "Node name for S&R": "UltimateSDUpscale"
+      },
+      "widgets_values": [
+        2,
+        0,
+        "fixed",
+        14,
+        8,
+        "euler_ancestral",
+        "normal",
+        0.13,
+        "Linear",
+        1024,
+        1024,
+        8,
+        64,
+        "None",
+        1,
+        64,
+        8,
+        16,
+        true,
+        false,
+        1
+      ],
+      "widgets_values_named": {
+        "upscale_by": 2,
+        "seed": 0,
+        "control_after_generate": "fixed",
+        "steps": 14,
+        "cfg": 8,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+        "denoise": 0.13,
+        "mode_type": "Linear",
+        "tile_width": 1024,
+        "tile_height": 1024,
+        "mask_blur": 8,
+        "tile_padding": 64,
+        "seam_fix_mode": "None",
+        "seam_fix_denoise": 1,
+        "seam_fix_width": 64,
+        "seam_fix_mask_blur": 8,
+        "seam_fix_padding": 16,
+        "force_uniform_tiles": true,
+        "tiled_decode": false,
+        "batch_size": 1
+      }
+    },
+    {
+      "id": 47,
+      "type": "PreviewImage",
+      "pos": [
+        3846,
+        812
+      ],
+      "size": [
+        360,
+        425
+      ],
+      "flags": {
+        "collapsed": true,
+        "pinned": true
+      },
+      "order": 66,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 157
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "⑥分块精修检查点",
+      "properties": {
+        "Node name for S&R": "PreviewImage"
+      }
+    },
+    {
+      "id": 48,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        1347,
+        599
+      ],
+      "size": [
+        340,
+        140
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 16,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            74
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            75
+          ]
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            77,
+            80
+          ]
+        }
+      ],
+      "title": "⑤洗平·底模（同WAI）",
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple"
+      },
+      "widgets_values": [
+        "waiIllustriousSDXL_v170.safetensors"
+      ],
+      "widgets_values_named": {
+        "ckpt_name": "waiIllustriousSDXL_v170.safetensors"
+      }
+    },
+    {
+      "id": 49,
+      "type": "LoraLoader",
+      "pos": [
+        3465,
+        0
+      ],
+      "size": [
+        355,
+        200
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 31,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 74
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 75
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            76
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": []
+        }
+      ],
+      "title": "⑤洗平·仅风格LoRA",
+      "properties": {
+        "Node name for S&R": "LoraLoader"
+      },
+      "widgets_values": [
+        "CunnystyleV9.2.safetensors",
+        0.85,
+        0.85
+      ],
+      "widgets_values_named": {
+        "lora_name": "CunnystyleV9.2.safetensors",
+        "strength_model": 0.85,
+        "strength_clip": 0.85
+      }
+    },
+    {
+      "id": 50,
+      "type": "VAEEncode",
+      "pos": [
+        3465,
+        218
+      ],
+      "size": [
+        290,
+        125
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 59,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "pixels",
+          "type": "IMAGE",
+          "link": 93
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 77
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            78
+          ]
+        }
+      ],
+      "title": "⑤洗平编码",
+      "properties": {
+        "Node name for S&R": "VAEEncode"
+      }
+    },
+    {
+      "id": 51,
+      "type": "KSampler",
+      "pos": [
+        3465,
+        361
+      ],
+      "size": [
+        345,
+        347
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 61,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 76
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 55
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 56
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 78
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            79
+          ]
+        }
+      ],
+      "title": "⑤洗平采样（放大前）",
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        744652116883769,
+        "fixed",
+        20,
+        5.5,
+        "euler",
+        "normal",
+        0.1
+      ],
+      "widgets_values_named": {
+        "seed": 744652116883769,
+        "control_after_generate": "fixed",
+        "steps": 20,
+        "cfg": 5.5,
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "denoise": 0.1
+      }
+    },
+    {
+      "id": 52,
+      "type": "VAEDecode",
+      "pos": [
+        3465,
+        726
+      ],
+      "size": [
+        270,
+        125
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 62,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 79
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 80
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            86,
+            154
+          ]
+        }
+      ],
+      "title": "⑤洗平解码",
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      }
+    },
+    {
+      "id": 53,
+      "type": "UltralyticsDetectorProvider",
+      "pos": [
+        1738,
+        464
+      ],
+      "size": [
+        400,
+        111
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 17,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "BBOX_DETECTOR",
+          "type": "BBOX_DETECTOR",
+          "links": [
+            82
+          ]
+        },
+        {
+          "name": "SEGM_DETECTOR",
+          "type": "SEGM_DETECTOR",
+          "links": []
+        }
+      ],
+      "title": "⑤人脸检测器",
+      "properties": {
+        "Node name for S&R": "UltralyticsDetectorProvider"
+      },
+      "widgets_values": [
+        "bbox/anime_face_v1.4_s.pt"
+      ],
+      "widgets_values_named": {
+        "model_name": "bbox/anime_face_v1.4_s.pt"
+      }
+    },
+    {
+      "id": 54,
+      "type": "FaceDetailer",
+      "pos": [
+        4327,
+        0
+      ],
+      "size": [
+        462,
+        1150
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 65,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 81
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 50
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 41
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 83
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 57
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 58
+        },
+        {
+          "name": "bbox_detector",
+          "type": "BBOX_DETECTOR",
+          "link": 82
+        },
+        {
+          "name": "sam_model_opt",
+          "shape": 7,
+          "type": "SAM_MODEL",
+          "link": null
+        },
+        {
+          "name": "segm_detector_opt",
+          "shape": 7,
+          "type": "SEGM_DETECTOR",
+          "link": null
+        },
+        {
+          "name": "detailer_hook",
+          "shape": 7,
+          "type": "DETAILER_HOOK",
+          "link": null
+        },
+        {
+          "name": "scheduler_func_opt",
+          "shape": 7,
+          "type": "SCHEDULER_FUNC",
+          "link": null
+        },
+        {
+          "label": "在SAM遮罩提示中使用排除提示",
+          "name": "sam_mask_hint_use_negative",
+          "type": "COMBO",
+          "widget": {
+            "name": "sam_mask_hint_use_negative"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [
+            158
+          ]
+        },
+        {
+          "name": "cropped_refined",
+          "shape": 6,
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "cropped_enhanced_alpha",
+          "shape": 6,
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "links": []
+        },
+        {
+          "name": "detailer_pipe",
+          "type": "DETAILER_PIPE",
+          "links": []
+        },
+        {
+          "name": "cnet_images",
+          "shape": 6,
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "⑤修脸·FaceDetailer",
+      "properties": {
+        "Node name for S&R": "FaceDetailer"
+      },
+      "widgets_values": [
+        1024,
+        true,
+        1024,
+        777,
+        "fixed",
+        20,
+        8,
+        "euler_ancestral",
+        "normal",
+        0.3,
+        5,
+        true,
+        "",
+        0.3,
+        10,
+        3,
+        "center-1",
+        0,
+        0.93,
+        0,
+        0.7,
+        "False",
+        10,
+        "",
+        1,
+        false,
+        20,
+        false,
+        false
+      ],
+      "widgets_values_named": {
+        "guide_size": 1024,
+        "guide_size_for": true,
+        "max_size": 1024,
+        "seed": 777,
+        "control_after_generate": "fixed",
+        "steps": 20,
+        "cfg": 8,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+        "denoise": 0.3,
+        "feather": 5,
+        "noise_mask": true,
+        "force_inpaint": "",
+        "bbox_threshold": 0.3,
+        "bbox_dilation": 10,
+        "bbox_crop_factor": 3,
+        "sam_detection_hint": "center-1",
+        "sam_dilation": 0,
+        "sam_threshold": 0.93,
+        "sam_bbox_expansion": 0,
+        "sam_mask_hint_threshold": 0.7,
+        "sam_mask_hint_use_negative": "False",
+        "drop_size": 10,
+        "wildcard": "",
+        "cycle": 1,
+        "inpaint_model": false,
+        "noise_mask_feather": 20,
+        "tiled_encode": false,
+        "tiled_decode": false
+      }
+    },
+    {
+      "id": 57,
+      "type": "Note",
+      "pos": [
+        0,
+        898
+      ],
+      "size": [
+        370,
+        500
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 18,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "【v3 使用说明】\n从左往右处理场景、姿态、骨骼、主生成和后期。对照各段检查点。\n\n· 通用数值在第 0 段控制台。\n· 画布宽高建议设成 8 的倍数。\n· 纯生成：把④主采样的 latent 改接①的「纯生成起点」，主采样降噪改 1.0。\n· 手画骨骼：把④应用 ControlNet 的 image 改接③的「手画骨骼」。\n· 骨骼位置：控制台「骨骼偏移X/Y」平移贴合后的骨骼，默认 0=居中；正数往右/往下，负数往左/往上。平移由 Fine Shift Image 节点执行：偏移任意大都不报错，超出画布的部分自动裁掉。\n· 去腿比例：从底部擦除的占比，0=不擦、1=全擦；旁路③的「盖住下半截」可整个关闭。\n· 骨骼擦除板：想擦骨骼的任意部位，在「③骨骼擦除板」里打开遮罩编辑器涂白，保存即生效；不涂=不擦。擦除结果看检查点 3。\n· IP-Adapter 用于配色（0.4／0.7），整节点旁路即可关闭。\n· 洗平：已接通温和参数（降噪 0.1、CFG 5.5、euler），在放大前运行；旁路洗平采样节点即关闭。\n· 姿态：原图直接提取骨骼，再等比缩放、黑边补齐到画布。不要在提取前把姿态图贴合画布，会改变姿势。\n· 提示词先换成你自己的再运行。"
+      ],
+      "widgets_values_named": {
+        "text": "【v3 使用说明】\n从左往右处理场景、姿态、骨骼、主生成和后期。对照各段检查点。\n\n· 通用数值在第 0 段控制台。\n· 画布宽高建议设成 8 的倍数。\n· 纯生成：把④主采样的 latent 改接①的「纯生成起点」，主采样降噪改 1.0。\n· 手画骨骼：把④应用 ControlNet 的 image 改接③的「手画骨骼」。\n· 骨骼位置：控制台「骨骼偏移X/Y」平移贴合后的骨骼，默认 0=居中；正数往右/往下，负数往左/往上。平移由 Fine Shift Image 节点执行：偏移任意大都不报错，超出画布的部分自动裁掉。\n· 去腿比例：从底部擦除的占比，0=不擦、1=全擦；旁路③的「盖住下半截」可整个关闭。\n· 骨骼擦除板：想擦骨骼的任意部位，在「③骨骼擦除板」里打开遮罩编辑器涂白，保存即生效；不涂=不擦。擦除结果看检查点 3。\n· IP-Adapter 用于配色（0.4／0.7），整节点旁路即可关闭。\n· 洗平：已接通温和参数（降噪 0.1、CFG 5.5、euler），在放大前运行；旁路洗平采样节点即关闭。\n· 姿态：原图直接提取骨骼，再等比缩放、黑边补齐到画布。不要在提取前把姿态图贴合画布，会改变姿势。\n· 提示词先换成你自己的再运行。"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 58,
+      "type": "Note",
+      "pos": [
+        1919,
+        2932.000050434027
+      ],
+      "size": [
+        365,
+        265
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 19,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "【头部/角 · 待加专段】\n角被画成猫耳先用提示词顶：正面 (black horns:1.2)，负面 cat ears, animal ears（已预填在负面里）。\n头部专段（裁头顶放大重绘）等有可靠的头部检测/遮罩方案再加，不硬凑。"
+      ],
+      "widgets_values_named": {
+        "text": "【头部/角 · 待加专段】\n角被画成猫耳先用提示词顶：正面 (black horns:1.2)，负面 cat ears, animal ears（已预填在负面里）。\n头部专段（裁头顶放大重绘）等有可靠的头部检测/遮罩方案再加，不硬凑。"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 59,
+      "type": "Note",
+      "pos": [
+        3846,
+        1255
+      ],
+      "size": [
+        455,
+        325
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 20,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "【分块精修 · 】\n节点已接：UltimateSDUpscale（放大+分块重绘一步完成）。\n装包：ComfyUI-Impact-Pack 的作者之外，另装 ssitu 的 ComfyUI_UltimateSDUpscale（Manager 里搜 UltimateSDUpscale 或 git clone 到 custom_nodes 后重启）。\n当前参数：放大 2 倍、14 步、CFG 8、降噪 0.2、分块 1024、接缝修复关。\n没装包之前这个节点会飘红，整段先旁路它、把精修后预览的线临时接回主生成解码也能跑。"
+      ],
+      "widgets_values_named": {
+        "text": "【分块精修 · 】\n节点已接：UltimateSDUpscale（放大+分块重绘一步完成）。\n装包：ComfyUI-Impact-Pack 的作者之外，另装 ssitu 的 ComfyUI_UltimateSDUpscale（Manager 里搜 UltimateSDUpscale 或 git clone 到 custom_nodes 后重启）。\n当前参数：放大 2 倍、14 步、CFG 8、降噪 0.2、分块 1024、接缝修复关。\n没装包之前这个节点会飘红，整段先旁路它、把精修后预览的线临时接回主生成解码也能跑。"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 75,
+      "type": "SaveImage",
+      "pos": [
+        3005,
+        507.99999738823084
+      ],
+      "size": [
+        348.95243181501104,
+        426.95232282366055
+      ],
+      "flags": {
+        "collapsed": false
+      },
+      "order": 60,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 156
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "④成型图 · 存档与预览",
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "v3/04-main"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "v3/04-main"
+      }
+    },
+    {
+      "id": 77,
+      "type": "SaveImage",
+      "pos": [
+        4327,
+        1168
+      ],
+      "size": [
+        362.90614131331824,
+        440.0000504340271
+      ],
+      "flags": {
+        "collapsed": false,
+        "pinned": true
+      },
+      "order": 67,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 158
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "⑦最终图 · 存档与预览",
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "v3-pro"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "v3-pro"
+      },
+      "shape": 2
+    },
+    {
+      "id": 79,
+      "type": "ComfyMathExpression",
+      "pos": [
+        801,
+        1758.0000504340271
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 40,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 132
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 133
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            136
+          ]
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合·宽比=画布宽/原宽",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "a/b"
+      ],
+      "widgets_values_named": {
+        "expression": "a/b"
+      }
+    },
+    {
+      "id": 80,
+      "type": "ComfyMathExpression",
+      "pos": [
+        801,
+        1936.0000504340271
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 41,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 134
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 135
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            137
+          ]
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合·高比=画布高/原高",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "a/b"
+      ],
+      "widgets_values_named": {
+        "expression": "a/b"
+      }
+    },
+    {
+      "id": 81,
+      "type": "ComfyMathExpression",
+      "pos": [
+        801,
+        2114.000050434027
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 46,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 136
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 137
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [
+            139,
+            141
+          ]
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合·取小比=min(a,b)",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "min(a, b)"
+      ],
+      "widgets_values_named": {
+        "expression": "min(a, b)"
+      }
+    },
+    {
+      "id": 82,
+      "type": "ComfyMathExpression",
+      "pos": [
+        801,
+        2292.000050434027
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 47,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 138
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 139
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            142,
+            149
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合宽=int(a*b)",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "int(a*b)"
+      ],
+      "widgets_values_named": {
+        "expression": "int(a*b)"
+      }
+    },
+    {
+      "id": 83,
+      "type": "ComfyMathExpression",
+      "pos": [
+        801,
+        2470.000050434027
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 48,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 140
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 141
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            143,
+            151
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合高=int(a*b)",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "int(a*b)"
+      ],
+      "widgets_values_named": {
+        "expression": "int(a*b)"
+      }
+    },
+    {
+      "id": 84,
+      "type": "ComfyMathExpression",
+      "pos": [
+        1147,
+        1758.0000504340271
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 49,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 148
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 149
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 159
+        },
+        {
+          "name": "values.d",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            152
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合x=居中+偏移X",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "int((a-b)/2+c)"
+      ],
+      "widgets_values_named": {
+        "expression": "int((a-b)/2+c)"
+      }
+    },
+    {
+      "id": 85,
+      "type": "ComfyMathExpression",
+      "pos": [
+        1147,
+        1936.0000504340271
+      ],
+      "size": [
+        320,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 51,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 150
+        },
+        {
+          "name": "values.b",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 151
+        },
+        {
+          "name": "values.c",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 160
+        },
+        {
+          "name": "values.d",
+          "shape": 7,
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": []
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            153
+          ]
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": []
+        }
+      ],
+      "title": "③贴合y=居中+偏移Y",
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "int((a-b)/2+c)"
+      ],
+      "widgets_values_named": {
+        "expression": "int((a-b)/2+c)"
+      }
+    },
+    {
+      "id": 86,
+      "type": "EmptyImage",
+      "pos": [
+        1493,
+        1986.0000504340271
+      ],
+      "size": [
+        300,
+        160
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 145
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 146
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            147,
+            167
+          ]
+        }
+      ],
+      "title": "③画布黑底（补边用）",
+      "properties": {
+        "Node name for S&R": "EmptyImage"
+      },
+      "widgets_values": [
+        768,
+        1368,
+        1,
+        0
+      ],
+      "widgets_values_named": {
+        "width": 768,
+        "height": 1368,
+        "batch_size": 1,
+        "color": 0
+      }
+    },
+    {
+      "id": 87,
+      "type": "FineShiftImage",
+      "pos": [
+        1493,
+        2164.000050434027
+      ],
+      "size": [
+        400,
+        220
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 52,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "background",
+          "type": "IMAGE",
+          "link": 147
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 144
+        },
+        {
+          "name": "x",
+          "type": "INT",
+          "widget": {
+            "name": "x"
+          },
+          "link": 152
+        },
+        {
+          "name": "y",
+          "type": "INT",
+          "widget": {
+            "name": "y"
+          },
+          "link": 153
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            25
+          ]
+        }
+      ],
+      "title": "③骨骼平移到画布（越界裁剪）",
+      "properties": {
+        "Node name for S&R": "FineShiftImage"
+      },
+      "widgets_values": [
+        0,
+        0
+      ],
+      "widgets_values_named": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 88,
+      "type": "PreviewImage",
+      "pos": [
+        3465,
+        869
+      ],
+      "size": [
+        317.571532976396,
+        327.3184016296834
+      ],
+      "flags": {},
+      "order": 64,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 154
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PreviewImage"
+      }
+    },
+    {
+      "id": 90,
+      "type": "PrimitiveInt",
+      "pos": [
+        0,
+        694
+      ],
+      "size": [
+        345,
+        84
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 21,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            159
+          ]
+        }
+      ],
+      "title": "控制台·骨骼偏移X",
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        0,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "value": 0,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 91,
+      "type": "PrimitiveInt",
+      "pos": [
+        0,
+        796
+      ],
+      "size": [
+        345,
+        84
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 22,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            160
+          ]
+        }
+      ],
+      "title": "控制台·骨骼偏移Y",
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        0,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "value": 0,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 92,
+      "type": "LoadImage",
+      "pos": [
+        841,
+        964
+      ],
+      "size": [
+        330,
+        410
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 23,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            161
+          ]
+        }
+      ],
+      "title": "③骨骼擦除板（涂白=擦除，不涂=不擦）",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "skel_erase_board.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "skel_erase_board.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 93,
+      "type": "MaskToImage",
+      "pos": [
+        1919,
+        1758.0000504340271
+      ],
+      "size": [
+        330,
+        114
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 32,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 161
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            162
+          ]
+        }
+      ],
+      "title": "③擦除蒙版转图",
+      "properties": {
+        "Node name for S&R": "MaskToImage"
+      }
+    },
+    {
+      "id": 94,
+      "type": "ImageScale",
+      "pos": [
+        1919,
+        1890.0000504340271
+      ],
+      "size": [
+        330,
+        210
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 39,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 162
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 163
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 164
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            165
+          ]
+        }
+      ],
+      "title": "③擦除蒙版贴合画布",
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "widgets_values": [
+        "nearest-exact",
+        1024,
+        1024,
+        "center"
+      ],
+      "widgets_values_named": {
+        "upscale_method": "nearest-exact",
+        "width": 1024,
+        "height": 1024,
+        "crop": "center"
+      }
+    },
+    {
+      "id": 95,
+      "type": "ImageToMask",
+      "pos": [
+        1919,
+        2118.000050434027
+      ],
+      "size": [
+        330,
+        140
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 45,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 165
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            168
+          ]
+        }
+      ],
+      "title": "③擦除蒙版",
+      "properties": {
+        "Node name for S&R": "ImageToMask"
+      },
+      "widgets_values": [
+        "red"
+      ],
+      "widgets_values_named": {
+        "channel": "red"
+      }
+    },
+    {
+      "id": 96,
+      "type": "ImageCompositeMasked",
+      "pos": [
+        1919,
+        2276.000050434027
+      ],
+      "size": [
+        400,
+        220
+      ],
+      "flags": {
+        "pinned": true
+      },
+      "order": 54,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "destination",
+          "type": "IMAGE",
+          "link": 166
+        },
+        {
+          "name": "source",
+          "type": "IMAGE",
+          "link": 167
+        },
+        {
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": 168
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            169,
+            170
+          ]
+        }
+      ],
+      "title": "③按蒙版擦除骨骼",
+      "properties": {
+        "Node name for S&R": "ImageCompositeMasked"
+      },
+      "widgets_values": [
+        0,
+        0,
+        false
+      ],
+      "widgets_values_named": {
+        "x": 0,
+        "y": 0,
+        "resize_source": false
+      }
+    }
+  ],
+  "links": [
+    [
+      3,
+      1,
+      0,
+      13,
+      0,
+      "INT"
+    ],
+    [
+      6,
+      2,
+      0,
+      13,
+      1,
+      "INT"
+    ],
+    [
+      11,
+      5,
+      0,
+      32,
+      5,
+      "FLOAT"
+    ],
+    [
+      12,
+      6,
+      0,
+      36,
+      6,
+      "FLOAT"
+    ],
+    [
+      15,
+      8,
+      0,
+      9,
+      0,
+      "IMAGE"
+    ],
+    [
+      16,
+      9,
+      0,
+      10,
+      0,
+      "IMAGE"
+    ],
+    [
+      18,
+      9,
+      0,
+      12,
+      0,
+      "IMAGE"
+    ],
+    [
+      19,
+      26,
+      2,
+      10,
+      1,
+      "VAE"
+    ],
+    [
+      20,
+      17,
+      0,
+      15,
+      0,
+      "IMAGE"
+    ],
+    [
+      23,
+      17,
+      0,
+      18,
+      0,
+      "IMAGE"
+    ],
+    [
+      24,
+      17,
+      0,
+      19,
+      0,
+      "IMAGE"
+    ],
+    [
+      25,
+      87,
+      0,
+      23,
+      0,
+      "IMAGE"
+    ],
+    [
+      28,
+      1,
+      0,
+      22,
+      0,
+      "INT"
+    ],
+    [
+      30,
+      21,
+      1,
+      22,
+      1,
+      "INT"
+    ],
+    [
+      31,
+      22,
+      0,
+      23,
+      1,
+      "IMAGE"
+    ],
+    [
+      34,
+      26,
+      0,
+      27,
+      0,
+      "MODEL"
+    ],
+    [
+      35,
+      26,
+      1,
+      27,
+      1,
+      "CLIP"
+    ],
+    [
+      36,
+      27,
+      0,
+      28,
+      0,
+      "MODEL"
+    ],
+    [
+      37,
+      27,
+      1,
+      28,
+      1,
+      "CLIP"
+    ],
+    [
+      38,
+      28,
+      0,
+      36,
+      0,
+      "MODEL"
+    ],
+    [
+      39,
+      28,
+      1,
+      29,
+      0,
+      "CLIP"
+    ],
+    [
+      40,
+      28,
+      1,
+      30,
+      0,
+      "CLIP"
+    ],
+    [
+      41,
+      28,
+      1,
+      54,
+      2,
+      "CLIP"
+    ],
+    [
+      42,
+      33,
+      0,
+      36,
+      1,
+      "IPADAPTER"
+    ],
+    [
+      43,
+      35,
+      0,
+      36,
+      2,
+      "IMAGE"
+    ],
+    [
+      44,
+      34,
+      0,
+      36,
+      5,
+      "CLIP_VISION"
+    ],
+    [
+      45,
+      29,
+      0,
+      32,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      46,
+      30,
+      0,
+      32,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      47,
+      31,
+      0,
+      32,
+      2,
+      "CONTROL_NET"
+    ],
+    [
+      48,
+      36,
+      0,
+      37,
+      0,
+      "MODEL"
+    ],
+    [
+      50,
+      36,
+      0,
+      54,
+      1,
+      "MODEL"
+    ],
+    [
+      51,
+      32,
+      0,
+      37,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      52,
+      32,
+      1,
+      37,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      55,
+      32,
+      0,
+      51,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      56,
+      32,
+      1,
+      51,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      57,
+      32,
+      0,
+      54,
+      4,
+      "CONDITIONING"
+    ],
+    [
+      58,
+      32,
+      1,
+      54,
+      5,
+      "CONDITIONING"
+    ],
+    [
+      60,
+      37,
+      0,
+      38,
+      0,
+      "LATENT"
+    ],
+    [
+      61,
+      26,
+      2,
+      38,
+      1,
+      "VAE"
+    ],
+    [
+      74,
+      48,
+      0,
+      49,
+      0,
+      "MODEL"
+    ],
+    [
+      75,
+      48,
+      1,
+      49,
+      1,
+      "CLIP"
+    ],
+    [
+      76,
+      49,
+      0,
+      51,
+      0,
+      "MODEL"
+    ],
+    [
+      77,
+      48,
+      2,
+      50,
+      1,
+      "VAE"
+    ],
+    [
+      78,
+      50,
+      0,
+      51,
+      3,
+      "LATENT"
+    ],
+    [
+      79,
+      51,
+      0,
+      52,
+      0,
+      "LATENT"
+    ],
+    [
+      80,
+      48,
+      2,
+      52,
+      1,
+      "VAE"
+    ],
+    [
+      81,
+      42,
+      0,
+      54,
+      0,
+      "IMAGE"
+    ],
+    [
+      82,
+      53,
+      0,
+      54,
+      6,
+      "BBOX_DETECTOR"
+    ],
+    [
+      83,
+      26,
+      2,
+      54,
+      3,
+      "VAE"
+    ],
+    [
+      86,
+      52,
+      0,
+      42,
+      0,
+      "IMAGE"
+    ],
+    [
+      87,
+      36,
+      0,
+      42,
+      1,
+      "MODEL"
+    ],
+    [
+      88,
+      32,
+      0,
+      42,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      89,
+      32,
+      1,
+      42,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      90,
+      26,
+      2,
+      42,
+      4,
+      "VAE"
+    ],
+    [
+      91,
+      41,
+      0,
+      42,
+      5,
+      "UPSCALE_MODEL"
+    ],
+    [
+      93,
+      38,
+      0,
+      50,
+      0,
+      "IMAGE"
+    ],
+    [
+      131,
+      14,
+      0,
+      17,
+      0,
+      "IMAGE"
+    ],
+    [
+      144,
+      15,
+      0,
+      87,
+      1,
+      "IMAGE"
+    ],
+    [
+      145,
+      1,
+      0,
+      86,
+      0,
+      "INT"
+    ],
+    [
+      146,
+      2,
+      0,
+      86,
+      1,
+      "INT"
+    ],
+    [
+      147,
+      86,
+      0,
+      87,
+      0,
+      "IMAGE"
+    ],
+    [
+      152,
+      84,
+      1,
+      87,
+      2,
+      "INT"
+    ],
+    [
+      153,
+      85,
+      1,
+      87,
+      3,
+      "INT"
+    ],
+    [
+      154,
+      52,
+      0,
+      88,
+      0,
+      "IMAGE"
+    ],
+    [
+      155,
+      10,
+      0,
+      37,
+      3,
+      "LATENT"
+    ],
+    [
+      156,
+      38,
+      0,
+      75,
+      0,
+      "IMAGE"
+    ],
+    [
+      157,
+      42,
+      0,
+      47,
+      0,
+      "IMAGE"
+    ],
+    [
+      158,
+      54,
+      0,
+      77,
+      0,
+      "IMAGE"
+    ],
+    [
+      161,
+      92,
+      1,
+      93,
+      0,
+      "MASK"
+    ],
+    [
+      162,
+      93,
+      0,
+      94,
+      0,
+      "IMAGE"
+    ],
+    [
+      165,
+      94,
+      0,
+      95,
+      0,
+      "IMAGE"
+    ],
+    [
+      166,
+      23,
+      0,
+      96,
+      0,
+      "IMAGE"
+    ],
+    [
+      167,
+      86,
+      0,
+      96,
+      1,
+      "IMAGE"
+    ],
+    [
+      168,
+      95,
+      0,
+      96,
+      2,
+      "MASK"
+    ],
+    [
+      169,
+      96,
+      0,
+      24,
+      0,
+      "IMAGE"
+    ],
+    [
+      170,
+      96,
+      0,
+      32,
+      3,
+      "IMAGE"
+    ],
+    [
+      26,
+      2,
+      0,
+      20,
+      0,
+      "INT"
+    ],
+    [
+      13,
+      7,
+      0,
+      20,
+      1,
+      "FLOAT"
+    ],
+    [
+      27,
+      2,
+      0,
+      21,
+      0,
+      "INT"
+    ],
+    [
+      14,
+      7,
+      0,
+      21,
+      1,
+      "FLOAT"
+    ],
+    [
+      132,
+      1,
+      0,
+      79,
+      0,
+      "INT"
+    ],
+    [
+      133,
+      19,
+      0,
+      79,
+      1,
+      "INT"
+    ],
+    [
+      134,
+      2,
+      0,
+      80,
+      0,
+      "INT"
+    ],
+    [
+      135,
+      19,
+      1,
+      80,
+      1,
+      "INT"
+    ],
+    [
+      136,
+      79,
+      0,
+      81,
+      0,
+      "FLOAT"
+    ],
+    [
+      137,
+      80,
+      0,
+      81,
+      1,
+      "FLOAT"
+    ],
+    [
+      138,
+      19,
+      0,
+      82,
+      0,
+      "INT"
+    ],
+    [
+      139,
+      81,
+      0,
+      82,
+      1,
+      "FLOAT"
+    ],
+    [
+      140,
+      19,
+      1,
+      83,
+      0,
+      "INT"
+    ],
+    [
+      141,
+      81,
+      0,
+      83,
+      1,
+      "FLOAT"
+    ],
+    [
+      1,
+      1,
+      0,
+      9,
+      1,
+      "INT"
+    ],
+    [
+      4,
+      2,
+      0,
+      9,
+      2,
+      "INT"
+    ],
+    [
+      142,
+      82,
+      1,
+      15,
+      1,
+      "INT"
+    ],
+    [
+      143,
+      83,
+      1,
+      15,
+      2,
+      "INT"
+    ],
+    [
+      29,
+      20,
+      1,
+      23,
+      3,
+      "INT"
+    ],
+    [
+      7,
+      3,
+      0,
+      27,
+      2,
+      "FLOAT"
+    ],
+    [
+      8,
+      3,
+      0,
+      27,
+      3,
+      "FLOAT"
+    ],
+    [
+      9,
+      4,
+      0,
+      28,
+      2,
+      "FLOAT"
+    ],
+    [
+      10,
+      4,
+      0,
+      28,
+      3,
+      "FLOAT"
+    ],
+    [
+      148,
+      1,
+      0,
+      84,
+      0,
+      "INT"
+    ],
+    [
+      149,
+      82,
+      1,
+      84,
+      1,
+      "INT"
+    ],
+    [
+      159,
+      90,
+      0,
+      84,
+      2,
+      "INT"
+    ],
+    [
+      150,
+      2,
+      0,
+      85,
+      0,
+      "INT"
+    ],
+    [
+      151,
+      83,
+      1,
+      85,
+      1,
+      "INT"
+    ],
+    [
+      160,
+      91,
+      0,
+      85,
+      2,
+      "INT"
+    ],
+    [
+      163,
+      1,
+      0,
+      94,
+      1,
+      "INT"
+    ],
+    [
+      164,
+      2,
+      0,
+      94,
+      2,
+      "INT"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "00 · 控制台",
+      "bounding": [
+        -28,
+        -52,
+        426,
+        1478
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "01 · 输入（图像与提示词）",
+      "bounding": [
+        432,
+        -52,
+        853,
+        1454
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "02 · 模型",
+      "bounding": [
+        1319,
+        -52,
+        847,
+        819
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "03 · 场景与主生成",
+      "bounding": [
+        2200,
+        -52,
+        1203,
+        1049
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 5,
+      "title": "04 · 后期（洗平·放大·修脸）",
+      "bounding": [
+        3437,
+        -52,
+        1380,
+        1688.0000504340271
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 6,
+      "title": "05 · 姿态与骨骼（表达式集中）",
+      "bounding": [
+        412,
+        1706.0000504340271,
+        1935,
+        1518.9999999999998
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "frontendVersion": "1.59.6",
+    "ds": {
+      "scale": 0.5209868481925227,
+      "offset": [
+        -4498.716801690124,
+        298.7523350942551
+      ]
+    }
+  },
+  "version": 0.4
+}

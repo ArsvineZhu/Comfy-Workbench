@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import pathlib
 import shutil
 import subprocess
@@ -11,49 +10,14 @@ import threading
 import time
 import webbrowser
 
+from comfy_kit.bundled_nodes import install_bundled_nodes
 from comfy_kit.gpu import check_gpu_and_driver
-from comfy_kit.types import KitConfig, SetupResult, SyncLocalResult
+from comfy_kit.types import KitConfig, SetupResult
 from comfy_kit.verifier import format_verify_summary, probe_endpoint, verify_endpoint
 
 
 class LocalEnvError(RuntimeError):
     """Raised when local toolchain, driver, or environment setup fails."""
-
-
-def _remove_existing_dir_or_link(dst: pathlib.Path) -> None:
-    is_junc = hasattr(os.path, "isjunction") and os.path.isjunction(dst)
-    if dst.is_symlink():
-        dst.unlink()
-    elif is_junc:
-        # On Windows, rmdir removes an NTFS junction without touching target files.
-        os.rmdir(dst)
-    elif dst.exists():
-        shutil.rmtree(dst)
-
-
-def create_dir_link(src: pathlib.Path, dst: pathlib.Path) -> str:
-    """Link directory `src` at `dst` using NTFS junction on Windows (fallback copy) or symlink on POSIX."""
-    if not src.is_dir():
-        raise LocalEnvError(f"Source directory does not exist: {src}")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    _remove_existing_dir_or_link(dst)
-
-    if os.name == "nt":
-        res = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if res.returncode == 0 and dst.exists():
-            return "junction"
-        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
-        return "copy"
-
-    dst.symlink_to(src, target_is_directory=True)
-    return "symlink"
 
 
 def _run_checked(cmd: list[str], *, cwd: pathlib.Path | None = None, step_desc: str = "") -> None:
@@ -63,18 +27,10 @@ def _run_checked(cmd: list[str], *, cwd: pathlib.Path | None = None, step_desc: 
         raise LocalEnvError(f"Command failed (exit {res.returncode}): {label}")
 
 
-def _link_bundled_nodes(cfg: KitConfig) -> list[str]:
-    results: list[str] = []
-    custom_nodes_dir = cfg.local.comfy_root / "custom_nodes"
-    custom_nodes_dir.mkdir(parents=True, exist_ok=True)
-    for node_name in cfg.bundled_nodes:
-        src = cfg.repo_root / "custom_nodes" / node_name
-        dst = custom_nodes_dir / node_name
-        if not src.is_dir():
-            raise LocalEnvError(f"Bundled custom node missing in repo: {src}")
-        kind = create_dir_link(src, dst)
-        results.append(f"{node_name} ({kind})")
-    return results
+def sync_to_local(cfg: KitConfig) -> list[str]:
+    if not (cfg.local.comfy_root / "main.py").is_file():
+        raise LocalEnvError(f"ComfyUI not found at {cfg.local.comfy_root}")
+    return list(install_bundled_nodes(cfg, cfg.local.comfy_root / "custom_nodes"))
 
 
 def _copy_workflows(cfg: KitConfig, *, force: bool = False) -> tuple[list[str], list[str]]:
@@ -125,16 +81,16 @@ def setup_local(
         if not cfg.local.python_exe.is_file():
             raise LocalEnvError(f"Existing python executable not found at {cfg.local.python_exe}")
         print(f"[comfy-kit] local.toml uses mode='existing' ({cfg.local.comfy_root}); skipping venv/torch rebuild.")
-        linked: list[str] = []
+        installed: list[str] = []
         copied_wf: list[str] = []
         kept_wf: list[str] = []
         if apply_existing:
-            linked = _link_bundled_nodes(cfg)
+            installed = sync_to_local(cfg)
             copied_wf, kept_wf = _copy_workflows(cfg, force=force_workflows)
         return {
             "mode": "existing",
             "comfy_root": str(cfg.local.comfy_root),
-            "linked_nodes": linked,
+            "installed_nodes": installed,
             "copied_workflows": copied_wf,
             "kept_workflows": kept_wf,
         }
@@ -205,8 +161,8 @@ def setup_local(
             _run_checked([git_exe, "-C", str(dst), "submodule", "update", "--init", "--recursive", "-q"])
         print(f"  [OK] {spec.name} @ {spec.commit}", flush=True)
 
-    linked = _link_bundled_nodes(cfg)
-    for item in linked:
+    installed = sync_to_local(cfg)
+    for item in installed:
         print(f"  [OK] bundled: {item}", flush=True)
 
     if not skip_deps and cfg.node_pip_deps:
@@ -221,7 +177,7 @@ def setup_local(
         "mode": "managed",
         "cuda": target_cuda,
         "comfy_root": str(comfy_root),
-        "linked_nodes": linked,
+        "installed_nodes": installed,
         "copied_workflows": copied_wf,
         "kept_workflows": kept_wf,
     }
@@ -290,95 +246,16 @@ def start_local(
         return 0
 
 
-def collect_allowlisted_prompt_ide(src_comfy_root: pathlib.Path, cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
-    """Collect only runtime allowlisted files for ComfyUI-Prompt-IDE without reading user content."""
-    forbidden = frozenset(
-        {
-            "__pycache__",
-            "node_modules",
-            "frontend",
-            "fixtures",
-            "tests",
-            "dist",
-            "python_embeded",
-            "venv",
-            "bge-m3",
-            "user",
-            ".cache",
-        }
-    )
-    pide_root = src_comfy_root / "custom_nodes/ComfyUI-Prompt-IDE"
-    if not pide_root.is_dir():
-        raise FileNotFoundError(f"ComfyUI-Prompt-IDE not found at {pide_root}")
-
-    collected: list[tuple[pathlib.Path, str]] = []
-    for fname in cfg.sync.prompt_ide_files:
-        fp = pide_root / fname
-        if fp.is_file():
-            collected.append((fp, fname))
-
-    for dname in cfg.sync.prompt_ide_dirs:
-        dpath = pide_root / dname
-        if not dpath.is_dir():
-            continue
-        for fp in sorted(dpath.rglob("*")):
-            if not fp.is_file():
-                continue
-            rel = fp.relative_to(pide_root)
-            if set(rel.parts) & forbidden:
-                continue
-            if fp.suffix.lower() in {".pyc", ".pyo"}:
-                continue
-            collected.append((fp, rel.as_posix()))
-    return collected
-
-
-def sync_from_local(
-    cfg: KitConfig,
-    *,
-    force_ide: bool = False,
-    include_fineknobs: bool = False,
-) -> SyncLocalResult:
-    """Copy updated workflows (and optionally bundled nodes) from local ComfyUI into the repo."""
+def sync_from_local(cfg: KitConfig) -> list[str]:
+    """Import selected workflow files from the existing ComfyUI installation."""
     src_wf_dir = cfg.local.comfy_root / "user/default/workflows"
     dst_wf_dir = cfg.repo_root / "workflows"
     dst_wf_dir.mkdir(parents=True, exist_ok=True)
 
-    synced_workflows: list[str] = []
+    synced: list[str] = []
     for name in cfg.sync.workflows:
-        src = src_wf_dir / name
-        if src.is_file():
-            shutil.copy2(src, dst_wf_dir / name)
-            synced_workflows.append(name)
-
-    ide_synced = 0
-    ide_skipped_reason = ""
-    if force_ide or cfg.local.sync_ide_from_local:
-        files = collect_allowlisted_prompt_ide(cfg.local.comfy_root, cfg)
-        dst_ide = cfg.repo_root / "custom_nodes/ComfyUI-Prompt-IDE"
-        if dst_ide.exists():
-            shutil.rmtree(dst_ide)
-        dst_ide.mkdir(parents=True, exist_ok=True)
-        for src, rel_posix in files:
-            dst = dst_ide / rel_posix
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            ide_synced += 1
-    else:
-        ide_skipped_reason = "protected by local.toml (`sync_ide_from_local = false`); pass `--force-ide` to override"
-
-    fineknobs_synced = False
-    if include_fineknobs:
-        fk_src = cfg.local.comfy_root / "custom_nodes/FineKnobs/__init__.py"
-        if fk_src.is_file():
-            fk_dst = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-            fk_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fk_src, fk_dst)
-            fineknobs_synced = True
-
-    return {
-        "workflows": synced_workflows,
-        "prompt_ide_files": ide_synced,
-        "prompt_ide_skipped": ide_skipped_reason,
-        "fineknobs": fineknobs_synced,
-    }
+        source = src_wf_dir / name
+        if source.is_file():
+            shutil.copy2(source, dst_wf_dir / name)
+            synced.append(name)
+    return synced

@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 
+from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files
 from comfy_kit.cloud.colab_runner import (
     ColabCliError,
     GpuUnavailableError,
@@ -25,7 +26,7 @@ from comfy_kit.cloud.colab_runner import (
 from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
 from comfy_kit.cloud.share import start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, is_port_open, run_tunnel, stop_local_tunnels
-from comfy_kit.cloud.syncer import collect_prompt_ide_files, sync_live, sync_to_staging
+from comfy_kit.cloud.syncer import sync_live, sync_to_staging
 from comfy_kit.manifest import build_remote_payload, render_remote_script
 from comfy_kit.types import KitConfig, as_opt_table, as_table_list
 from comfy_kit.verifier import probe_endpoint
@@ -315,6 +316,7 @@ def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
     wf_only = arg_bool(args, "workflows_only")
+    plugins_only = arg_bool(args, "plugins_only")
     if arg_bool(args, "live"):
         sessions = list_sessions()
         session = arg_opt_str(args, "session")
@@ -333,6 +335,7 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
             cfg,
             session,
             workflows_only=wf_only,
+            plugins_only=plugins_only,
             restart=arg_bool(args, "restart"),
             port=arg_int(args, "port", cfg.colab.remote_port),
         )
@@ -343,7 +346,7 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
         )
         return 0
 
-    st_info = sync_to_staging(cfg, workflows_only=wf_only)
+    st_info = sync_to_staging(cfg, workflows_only=wf_only, plugins_only=plugins_only)
     print(
         f"[comfy-cloud] Staging updated at {st_info['staging_root']} "
         f"(prompt_ide_files={st_info['prompt_ide_files']} / {st_info['prompt_ide_mb']} MB, "
@@ -413,7 +416,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         issues += 1
 
     try:
-        pide_files = collect_prompt_ide_files(cfg.repo_root, cfg)
+        pide_files = bundled_node_files(cfg).get(PROMPT_IDE, [])
         total_mb = sum(src.stat().st_size for src, _ in pide_files) / (1024 * 1024)
         print(f"[OK] promptIDE: {len(pide_files)} runtime files ({total_mb:.2f} MB) from repo")
     except OSError as exc:

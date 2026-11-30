@@ -130,7 +130,6 @@ class TestManifestConfig(unittest.TestCase):
                         'mode = "existing"',
                         f'comfy_root = "{comfy_dir.as_posix()}"',
                         f'python_exe = "{py_exe.as_posix()}"',
-                        "sync_ide_from_local = false",
                         "[models]",
                         'hf_endpoint = "https://hf-mirror.com"',
                         "[colab]",
@@ -144,7 +143,6 @@ class TestManifestConfig(unittest.TestCase):
             self.assertEqual(cfg.local.mode, "existing")
             self.assertEqual(cfg.local.comfy_root, comfy_dir.resolve())
             self.assertEqual(cfg.local.models_root, (comfy_dir / "models").resolve())
-            self.assertFalse(cfg.local.sync_ide_from_local)
             self.assertEqual(cfg.local.hf_endpoint, "https://hf-mirror.com")
             self.assertEqual(cfg.colab.gpu, "A100")
             self.assertEqual(cfg.colab.session, "custom-a100")

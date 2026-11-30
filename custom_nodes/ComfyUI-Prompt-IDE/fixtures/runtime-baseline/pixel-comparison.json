@@ -1,0 +1,84 @@
+{
+  "nativeReusedFlatReferences": {
+    "24": true,
+    "75": true,
+    "88": true,
+    "47": true,
+    "77": true
+  },
+  "verifiedPixelComparisons": {
+    "75": {
+      "baseline_to_flat": {
+        "size": [
+          768,
+          1368
+        ],
+        "pixelEqual": true
+      },
+      "flat_to_native": {
+        "size": [
+          768,
+          1368
+        ],
+        "pixelEqual": true
+      }
+    },
+    "47": {
+      "baseline_to_flat": {
+        "size": [
+          1536,
+          2736
+        ],
+        "pixelEqual": true
+      },
+      "flat_to_native": {
+        "size": [
+          1536,
+          2736
+        ],
+        "pixelEqual": true
+      }
+    },
+    "77": {
+      "baseline_to_flat": {
+        "size": [
+          1536,
+          2736
+        ],
+        "pixelEqual": true
+      },
+      "flat_to_native": {
+        "size": [
+          1536,
+          2736
+        ],
+        "pixelEqual": true
+      }
+    }
+  },
+  "previewReferencesReusedByLaterCases": {
+    "24": "drawn-negative-offset",
+    "88": "closed-branches"
+  },
+  "closedStagesEqualMain": true,
+  "drawnPose": {
+    "size": [
+      768,
+      1368
+    ],
+    "nonBlackBox": [
+      139,
+      291,
+      424,
+      1084
+    ]
+  },
+  "individualStageBypass": {
+    "washEqualMain": true,
+    "faceEqualNativeUpscale": true,
+    "faceOutputSize": [
+      1536,
+      2736
+    ]
+  }
+}

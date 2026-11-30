@@ -1,0 +1,23 @@
+{
+  "kind": "prompt-ide.expected-prompts",
+  "documentFixture": "prompt-document.json",
+  "positive": "(si_endfield:1.2), light green hair, blue eyes\nfull body\nrim light",
+  "negative": "cat ears\ncropped legs\ncropped legs",
+  "ids": {
+    "main-work": "f2e7dc04-d2bc-5c5a-9f5c-a93a7d95f2de",
+    "character-instance": "81934690-daeb-50dc-b1ef-478af99ea82f",
+    "character-group": "15b4668d-4943-5c49-a22d-96b996bdb765",
+    "camera-instance": "57fa2eae-e53f-5b06-82c8-e5b63b454cb3",
+    "camera-group": "ac3181da-cfec-5d3c-b00b-b661e1698691",
+    "camera-positive": "fda7b1e5-0a93-538c-974a-918bcab6a15f",
+    "camera-full-body": "05ce72c6-d800-5275-9f93-53822f30fc14",
+    "camera-negative": "9bd88ceb-247e-5c0b-8f20-d23ac711875a",
+    "camera-cropped-legs": "7cade0f3-afaf-5f0d-8bfe-38e432fa6688",
+    "local-instance": "79501dd1-77c9-58ae-891f-f039b13ec6cd",
+    "local-group": "ead84ed8-c7ae-528d-b2c4-f1c60b194e94",
+    "local-positive": "07cd467f-49ea-5696-b390-c6e860d27ff4",
+    "local-light": "b756221f-13ae-5959-a7fa-02be73d70d01",
+    "local-negative": "158f5882-6313-523b-969f-d7933bb3e99c",
+    "local-cropped-legs": "b904f656-5cc5-5a67-9860-09375db5c177"
+  }
+}

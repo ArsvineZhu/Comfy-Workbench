@@ -156,7 +156,6 @@ class LocalConfig:
     venv_dir: pathlib.Path
     python_exe: pathlib.Path
     cuda: str
-    sync_ide_from_local: bool
     hf_endpoint: str
     github_token: str
 
@@ -245,16 +244,9 @@ class SetupResult(TypedDict, total=False):
     mode: str
     cuda: str
     comfy_root: str
-    linked_nodes: list[str]
+    installed_nodes: list[str]
     copied_workflows: list[str]
     kept_workflows: list[str]
-
-
-class SyncLocalResult(TypedDict):
-    workflows: list[str]
-    prompt_ide_files: int
-    prompt_ide_skipped: str
-    fineknobs: bool
 
 
 class ModelSyncResult(TypedDict):

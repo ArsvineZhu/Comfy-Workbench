@@ -27,4 +27,3 @@ typeCheckingMode = "strict"
 include = ["__init__.py", "prompt_ide", "scripts", "tests"]
 # services/semantic runs inside its own isolated runtime virtualenv with separate dependencies.
 exclude = ["frontend", "web", "dist", "services/semantic"]
-extraPaths = ["../.."]

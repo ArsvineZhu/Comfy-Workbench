@@ -10,7 +10,7 @@ from dataclasses import asdict
 
 from comfy_kit.cloud.ssh_tunnel import is_port_open
 from comfy_kit.gpu import check_gpu_and_driver
-from comfy_kit.local_env import setup_local, start_local, sync_from_local
+from comfy_kit.local_env import setup_local, start_local, sync_from_local, sync_to_local
 from comfy_kit.model_manager import import_models_from_dir, sync_models, verify_models
 from comfy_kit.release_manager import publish_release, release_status
 from comfy_kit.types import KitConfig, as_opt_list
@@ -336,16 +336,11 @@ def cmd_release_status(cfg: KitConfig, args: argparse.Namespace) -> int:
     return 0 if (res["release_exists"] and not res["missing"]) else 1
 
 
-def cmd_sync_from_local(cfg: KitConfig, args: argparse.Namespace) -> int:
-    res = sync_from_local(
-        cfg,
-        force_ide=_ns_bool(args, "force_ide"),
-        include_fineknobs=_ns_bool(args, "include_fineknobs"),
-    )
-    print(
-        f"[comfy-kit] Synced workflows={res['workflows']}, "
-        f"prompt_ide_files={res['prompt_ide_files']}, fineknobs={res['fineknobs']}"
-    )
-    if res["prompt_ide_skipped"]:
-        print(f"[comfy-kit] Prompt-IDE: {res['prompt_ide_skipped']}")
+def cmd_sync_from_local(cfg: KitConfig) -> int:
+    print(f"[comfy-kit] Imported workflows: {sync_from_local(cfg)}")
+    return 0
+
+
+def cmd_sync_to_local(cfg: KitConfig) -> int:
+    print(f"[comfy-kit] Installed {', '.join(sync_to_local(cfg))} into {cfg.local.comfy_root}")
     return 0

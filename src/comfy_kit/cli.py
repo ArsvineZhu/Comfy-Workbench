@@ -19,6 +19,7 @@ from comfy_kit.commands import (
     cmd_setup,
     cmd_start,
     cmd_sync_from_local,
+    cmd_sync_to_local,
     cmd_update,
     cmd_verify,
 )
@@ -46,7 +47,7 @@ def build_kit_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--skip-release", action="store_true", help="Skip GitHub Release private LoRA download")
     p_setup.add_argument("--github-token", help="GitHub PAT for private release download")
     p_setup.add_argument("--force-workflows", action="store_true", help="Overwrite existing local workflow JSONs")
-    p_setup.add_argument("--apply-existing", action="store_true", help="Link repo bundled nodes into existing mode")
+    p_setup.add_argument("--apply-existing", action="store_true", help="Install Kit's bundled nodes in existing mode")
 
     p_upd = sub.add_parser("update", help="Sync pinned ComfyUI, custom nodes, workflows, and models after git pull")
     p_upd.add_argument("--cuda", choices=["cu130", "cu128"], help="PyTorch CUDA backend")
@@ -109,9 +110,8 @@ def build_kit_parser() -> argparse.ArgumentParser:
     pr_st = rel_sub.add_parser("status", help="Check release assets against manifest.toml")
     pr_st.add_argument("--json", action="store_true")
 
-    p_sfl = sub.add_parser("sync-from-local", help="Copy updated workflows from local ComfyUI into the repository")
-    p_sfl.add_argument("--force-ide", action="store_true", help="Also overwrite repo ComfyUI-Prompt-IDE from local")
-    p_sfl.add_argument("--include-fineknobs", action="store_true", help="Also copy FineKnobs/__init__.py from local")
+    sub.add_parser("sync-from-local", help="Import selected workflows from local ComfyUI into Kit")
+    sub.add_parser("sync-to-local", help="Install Kit's bundled plugin runtime files into local ComfyUI")
 
     p_cloud = sub.add_parser("cloud", help="Manage ComfyUI on Google Colab (alias: comfy-cloud)")
     add_cloud_subparsers(p_cloud)
@@ -166,7 +166,9 @@ def main(argv: list[str] | None = None) -> int:
             handlers = {"publish": cmd_release_publish, "status": cmd_release_status}
             return handlers[r_cmd](cfg, args)
         if command == "sync-from-local":
-            return cmd_sync_from_local(cfg, args)
+            return cmd_sync_from_local(cfg)
+        if command == "sync-to-local":
+            return cmd_sync_to_local(cfg)
         if command == "cloud":
             c_cmd = _opt_arg(args, "cloud_command") or ""
             return CLOUD_HANDLERS[c_cmd](cfg, args)

@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from copy import deepcopy
+from types import SimpleNamespace
+from typing import override
+from unittest.mock import patch
+
+from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict
+from prompt_ide.workflow_modes import WorkflowModeError, compute_modes, normalize_production_prompt
+
+DEFAULT: JsonObject = {
+    "source": "scene",
+    "pose_source": "estimated",
+    "controlnet_enabled": True,
+    "ipadapter_enabled": True,
+    "mask_erase_enabled": True,
+    "wash_enabled": True,
+    "upscale_enabled": True,
+    "face_enabled": True,
+    "img2img_denoise": 0.75,
+    "controlnet_strength": 0.8,
+    "ipadapter_strength": 0.4,
+    "lower_erase_ratio": 0.15,
+}
+
+
+def node(class_type: str, **inputs: object) -> JsonObject:
+    return {"class_type": class_type, "inputs": dict(inputs)}
+
+
+def _inputs(prompt: PromptNodeMap, node_id: str) -> JsonObject:
+    raw = prompt[node_id].get("inputs")
+    if not is_json_dict(raw):
+        raise AssertionError(f"Expected inputs dict for node {node_id}")
+    return raw
+
+
+def fixture() -> PromptNodeMap:
+    graph: PromptNodeMap = {
+        "m": node("PromptIDEWorkflowModes", **DEFAULT),
+        "float": node("PrimitiveFloat", value=0.8),
+        "scene": node("LoadImage", image="scene.png"),
+        "encode": node("VAEEncode", pixels=["scene", 0]),
+        "empty": node("EmptyLatentImage"),
+        "prepare:latent": node("ComfySwitchNode", switch=["m", 0], on_false=["empty", 0], on_true=["encode", 0]),
+        "pose": node("LoadImage", image="pose.png"),
+        "animepose": node("AnimePoseEstimator", image=["pose", 0]),
+        "drawn": node("LoadImage", image="drawn.png"),
+        "prepare:pose": node("ComfySwitchNode", switch=["m", 1], on_false=["drawn", 0], on_true=["animepose", 0]),
+        "erase": node("ImageCompositeMasked", destination=["prepare:pose", 0]),
+        "prepare:erase": node("ComfySwitchNode", switch=["m", 4], on_false=["prepare:pose", 0], on_true=["erase", 0]),
+        "cn": node("ControlNetLoader", control_net_name="control.safetensors"),
+        "control": node("ControlNetApplyAdvanced", control_net=["cn", 0], image=["prepare:erase", 0], strength=["float", 0]),
+        "text": node("CLIPTextEncode", text="portrait"),
+        "conditions:switch": node("ComfySwitchNode", switch=["m", 2], on_false=["text", 0], on_true=["control", 0]),
+        "model": node("CheckpointLoaderSimple"),
+        "ipa": node("IPAdapterModelLoader", ipadapter_file="ipa.safetensors"),
+        "ipa:apply": node("IPAdapterAdvanced", model=["model", 0], ipadapter=["ipa", 0]),
+        "ipa:switch": node("ComfySwitchNode", switch=["m", 3], on_false=["model", 0], on_true=["ipa:apply", 0]),
+        "sample": node(
+            "KSampler",
+            model=["ipa:switch", 0],
+            latent_image=["prepare:latent", 0],
+            positive=["conditions:switch", 0],
+            denoise=["m", 9],
+        ),
+        "image": node("VAEDecode", samples=["sample", 0]),
+        "wash": node("KSampler", latent_image=["image", 0]),
+        "wash:switch": node("ComfySwitchNode", switch=["m", 6], on_false=["image", 0], on_true=["wash", 0]),
+        "upscale": node("UltimateSDUpscale", image=["wash:switch", 0]),
+        "upscale:switch": node("ComfySwitchNode", switch=["m", 7], on_false=["wash:switch", 0], on_true=["upscale", 0]),
+        "face": node("FaceDetailer", image=["upscale:switch", 0]),
+        "face:switch": node("ComfySwitchNode", switch=["m", 8], on_false=["upscale:switch", 0], on_true=["face", 0]),
+        "output": node("PreviewImage", images=["face:switch", 0]),
+    }
+    _inputs(graph, "m")["controlnet_strength"] = ["float", 0]
+    return graph
+
+
+class WorkflowModesTests(unittest.TestCase):
+    graph: PromptNodeMap
+
+    @override
+    def setUp(self) -> None:
+        self.graph = fixture()
+        registry = {
+            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
+            for value in self.graph.values()
+        }
+        mock = patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)})
+        _ = mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_empty_and_disabled_features(self) -> None:
+        inputs = _inputs(self.graph, "m")
+        inputs.update(
+            source="empty",
+            controlnet_enabled=False,
+            ipadapter_strength=0,
+            wash_enabled=False,
+            upscale_enabled=False,
+            face_enabled=False,
+        )
+        saved = deepcopy(self.graph)
+        result = normalize_production_prompt(self.graph)
+        self.assertEqual(self.graph, saved)
+        for unused in ("m", "scene", "encode", "cn", "pose", "drawn", "ipa", "wash", "upscale", "face"):
+            self.assertNotIn(unused, result)
+        self.assertEqual(_inputs(result, "sample")["denoise"], 1.0)
+        self.assertEqual(_inputs(result, "wash:switch"), {"switch": False, "on_false": ["image", 0]})
+        self.assertEqual(_inputs(result, "upscale:switch"), {"switch": False, "on_false": ["wash:switch", 0]})
+        self.assertEqual(_inputs(result, "face:switch"), {"switch": False, "on_false": ["upscale:switch", 0]})
+
+    def test_drawn_with_zero_erase_and_unknown_branch(self) -> None:
+        _inputs(self.graph, "m").update(pose_source="drawn", lower_erase_ratio=0)
+        self.graph["unknown"] = node("UnavailableThirdPartyNode", image=["pose", 0])
+        result = normalize_production_prompt(self.graph, ["output"])
+        self.assertIn("drawn", result)
+        self.assertIn("pose", result)
+        self.assertIn("unknown", result)
+        self.assertNotIn("animepose", result)
+        self.assertNotIn("erase", result)
+        self.assertEqual(_inputs(result, "prepare:erase")["on_false"], ["prepare:pose", 0])
+
+    def test_zero_controlnet_strength_and_disabled_ipadapter(self) -> None:
+        _inputs(self.graph, "float")["value"] = 0
+        _inputs(self.graph, "m")["ipadapter_enabled"] = False
+        result = normalize_production_prompt(self.graph)
+        for unused in ("float", "cn", "control", "pose", "ipa", "ipa:apply"):
+            self.assertNotIn(unused, result)
+        self.assertEqual(_inputs(result, "conditions:switch"), {"switch": False, "on_false": ["text", 0]})
+        self.assertEqual(_inputs(result, "ipa:switch"), {"switch": False, "on_false": ["model", 0]})
+
+    def test_main_sampler_keeps_inputs_after_face_disabled(self) -> None:
+        original = normalize_production_prompt(self.graph)
+        _inputs(self.graph, "m")["face_enabled"] = False
+        updated = normalize_production_prompt(self.graph)
+        for name in ("sample", "image", "model", "ipa:switch", "conditions:switch", "prepare:latent", "prepare:pose"):
+            self.assertEqual(original[name], updated[name])
+        self.assertNotIn("face", updated)
+
+    def test_bad_parameter_and_missing_branch_are_actionable(self) -> None:
+        with self.assertRaisesRegex(WorkflowModeError, "lower_erase_ratio"):
+            _ = compute_modes({**DEFAULT, "lower_erase_ratio": 1.1})
+        del _inputs(self.graph, "pose")["image"]
+        del _inputs(self.graph, "prepare:pose")["on_true"]
+        with self.assertRaisesRegex(WorkflowModeError, "WORKFLOW_MODE_INPUT_MISSING.*on_true"):
+            _ = normalize_production_prompt(self.graph)
+
+    def test_no_modes_keeps_unrelated_prompt(self) -> None:
+        custom: PromptNodeMap = {"id": node("UnknownNode", samples="value")}
+        self.assertIs(normalize_production_prompt(custom), custom)

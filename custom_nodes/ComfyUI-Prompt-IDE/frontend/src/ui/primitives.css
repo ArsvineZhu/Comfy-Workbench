@@ -1,0 +1,399 @@
+@layer pie-base {
+  .prompt-ide,
+  .prompt-ide-dialog,
+  .pie-subdialog,
+  .yaml-review {
+    font-family: var(--pie-font-ui);
+    font-size: var(--pie-text-base);
+    line-height: 1.5;
+    color: var(--pie-text);
+    background: var(--pie-bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    accent-color: var(--pie-accent-fill);
+  }
+
+  .prompt-ide :is(h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre),
+  .prompt-ide-dialog :is(h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre),
+  .pie-subdialog :is(h1, h2, h3, h4, p, pre),
+  .yaml-review :is(h1, h2, h3, h4, p, ul, pre) {
+    margin: 0;
+  }
+
+  .prompt-ide *,
+  .prompt-ide *::before,
+  .prompt-ide *::after,
+  .prompt-ide-dialog *,
+  .pie-subdialog *,
+  .yaml-review *,
+  .pie-popover * {
+    box-sizing: border-box;
+  }
+
+  .prompt-ide :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
+  .prompt-ide-dialog :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
+  .pie-subdialog :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
+  .yaml-review :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
+  .pie-popover :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--pie-focus);
+    outline-offset: 2px;
+  }
+
+  .prompt-ide :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea),
+  .pie-subdialog :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea),
+  .yaml-review :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea),
+  .pie-popover :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea) {
+    font: inherit;
+    color: var(--pie-text);
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .prompt-ide button,
+  .pie-subdialog button,
+  .yaml-review button,
+  .pie-popover button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-block-size: var(--pie-control-h);
+    padding-inline: 0.75rem;
+    padding-block: 0.375rem;
+    border: 1px solid var(--pie-border-strong);
+    border-radius: var(--pie-radius-sm);
+    background: var(--pie-control);
+    color: var(--pie-text);
+    font-weight: 500;
+    line-height: 1.25;
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+    transition:
+      background-color var(--pie-duration-fast) var(--pie-ease),
+      border-color var(--pie-duration-fast) var(--pie-ease),
+      color var(--pie-duration-fast) var(--pie-ease),
+      box-shadow var(--pie-duration-fast) var(--pie-ease),
+      transform var(--pie-duration-fast) var(--pie-ease);
+  }
+
+  .prompt-ide button:hover:not(:disabled),
+  .pie-subdialog button:hover:not(:disabled),
+  .yaml-review button:hover:not(:disabled),
+  .pie-popover button:hover:not(:disabled) {
+    background: var(--pie-control-hover);
+  }
+
+  .prompt-ide button:active:not(:disabled),
+  .pie-subdialog button:active:not(:disabled),
+  .yaml-review button:active:not(:disabled),
+  .pie-popover button:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .prompt-ide button:disabled,
+  .pie-subdialog button:disabled,
+  .yaml-review button:disabled,
+  .pie-popover button:disabled {
+    opacity: 0.44;
+    cursor: not-allowed;
+  }
+
+  .prompt-ide :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea),
+  .pie-subdialog :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea),
+  .yaml-review :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea),
+  .pie-popover :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) {
+    min-block-size: var(--pie-control-h);
+    padding: 0.4375rem 0.6875rem;
+    border: 1px solid var(--pie-border-strong);
+    border-radius: var(--pie-radius-sm);
+    background: var(--pie-well);
+    color: var(--pie-text);
+    transition:
+      border-color var(--pie-duration-fast) var(--pie-ease),
+      box-shadow var(--pie-duration-fast) var(--pie-ease),
+      background-color var(--pie-duration-fast) var(--pie-ease);
+  }
+
+  .prompt-ide :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea):focus,
+  .pie-subdialog :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea):focus,
+  .pie-popover :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea):focus {
+    border-color: var(--pie-accent-fill);
+    box-shadow: 0 0 0 3px var(--pie-accent-surface);
+  }
+
+  .prompt-ide textarea,
+  .pie-subdialog textarea {
+    display: block;
+    inline-size: 100%;
+    resize: vertical;
+    overflow-wrap: anywhere;
+  }
+
+  .prompt-ide input[type="checkbox"],
+  .pie-popover input[type="checkbox"] {
+    inline-size: 1rem;
+    block-size: 1rem;
+    margin: 0;
+    flex: none;
+    accent-color: var(--pie-accent-fill);
+    cursor: pointer;
+  }
+
+  @supports (corner-shape: squircle) {
+    .prompt-ide .pie-card,
+    .prompt-ide-dialog,
+    .pie-subdialog,
+    .yaml-review,
+    .pie-popover {
+      corner-shape: squircle;
+    }
+  }
+}
+
+@layer pie-components {
+  /* Button hierarchy */
+  .prompt-ide button.pie-primary,
+  .pie-subdialog button.pie-primary,
+  .yaml-review button.pie-primary,
+  .pie-popover button.pie-primary {
+    background: var(--pie-accent-fill);
+    border-color: transparent;
+    color: var(--pie-on-accent);
+    font-weight: 600;
+    box-shadow: var(--pie-shadow-sm);
+  }
+
+  .prompt-ide button.pie-primary:hover:not(:disabled),
+  .pie-subdialog button.pie-primary:hover:not(:disabled),
+  .yaml-review button.pie-primary:hover:not(:disabled),
+  .pie-popover button.pie-primary:hover:not(:disabled) {
+    background: var(--pie-accent-fill-hover);
+  }
+
+  .prompt-ide button.pie-tonal,
+  .pie-subdialog button.pie-tonal,
+  .pie-popover button.pie-tonal {
+    background: var(--pie-accent-surface);
+    border-color: var(--pie-accent-border);
+    color: var(--pie-accent-text);
+    font-weight: 500;
+  }
+
+  .prompt-ide button.pie-tonal:hover:not(:disabled),
+  .pie-subdialog button.pie-tonal:hover:not(:disabled),
+  .pie-popover button.pie-tonal:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--pie-accent-fill) 22%, transparent);
+  }
+
+  .prompt-ide button.pie-quiet,
+  .pie-subdialog button.pie-quiet,
+  .yaml-review button.pie-quiet,
+  .pie-popover button.pie-quiet {
+    background: transparent;
+    border-color: transparent;
+    color: var(--pie-text-secondary);
+  }
+
+  .prompt-ide button.pie-quiet:hover:not(:disabled),
+  .pie-subdialog button.pie-quiet:hover:not(:disabled),
+  .yaml-review button.pie-quiet:hover:not(:disabled),
+  .pie-popover button.pie-quiet:hover:not(:disabled) {
+    background: var(--pie-control);
+    color: var(--pie-text);
+  }
+
+  .prompt-ide button.pie-quiet[aria-pressed="true"],
+  .prompt-ide button.pie-quiet[aria-expanded="true"] {
+    background: var(--pie-accent-surface);
+    border-color: var(--pie-accent-border);
+    color: var(--pie-accent-text);
+  }
+
+  .prompt-ide button.pie-icon-btn,
+  .pie-popover button.pie-icon-btn {
+    min-inline-size: var(--pie-control-h);
+    padding-inline: 0.5rem;
+  }
+
+  .prompt-ide button.pie-danger,
+  .pie-popover button.pie-danger {
+    background: transparent;
+    border-color: transparent;
+    color: var(--pie-danger);
+  }
+
+  .prompt-ide button.pie-danger:hover:not(:disabled),
+  .pie-popover button.pie-danger:hover:not(:disabled) {
+    background: var(--pie-danger-surface);
+    border-color: var(--pie-danger-border);
+  }
+
+  .prompt-ide button.pie-pill,
+  .pie-popover button.pie-pill {
+    border-radius: var(--pie-radius-pill);
+  }
+
+  /* Elevated Apple card & callout */
+  .pie-card {
+    background: var(--pie-surface);
+    border: 1px solid var(--pie-border);
+    border-radius: var(--pie-radius-md);
+    padding: var(--pie-space-3) var(--pie-space-4);
+    box-shadow: var(--pie-shadow-sm);
+    min-inline-size: 0;
+  }
+
+  .pie-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: var(--pie-radius-pill);
+    font-size: var(--pie-text-xs);
+    font-weight: 500;
+    line-height: 1.4;
+    background: var(--pie-control);
+    color: var(--pie-text-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pie-badge-accent {
+    background: var(--pie-accent-surface);
+    color: var(--pie-accent-text);
+  }
+
+  .pie-badge-positive {
+    background: var(--pie-positive-surface);
+    color: var(--pie-positive);
+  }
+
+  .pie-badge-negative {
+    background: var(--pie-negative-surface);
+    color: var(--pie-negative);
+  }
+
+  .pie-badge-warning {
+    background: var(--pie-warning-surface);
+    color: var(--pie-warning);
+  }
+
+  .pie-badge-danger {
+    background: var(--pie-danger-surface);
+    color: var(--pie-danger);
+  }
+
+  .pie-dot {
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    border-radius: 50%;
+    flex: none;
+    background: currentColor;
+  }
+
+  .pie-sr-only {
+    position: absolute;
+    clip-path: inset(50%);
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .pie-mono {
+    font-family: var(--pie-font-mono);
+    font-variant-ligatures: none;
+  }
+
+  .pie-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Native top-layer modal dialogs (with @starting-style & allow-discrete) */
+  :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review) {
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--pie-border-strong);
+    border-radius: var(--pie-radius-lg);
+    box-shadow: var(--pie-shadow-lg);
+    color: var(--pie-text);
+    background: var(--pie-surface);
+    opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: var(--pie-duration-base);
+    transition-timing-function: var(--pie-ease);
+    transition-behavior: allow-discrete;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review) {
+      transform: scale(0.96);
+    }
+  }
+
+  :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review)[open]:where(:not([data-closing])) {
+    opacity: 1;
+    @starting-style {
+      opacity: 0;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(1);
+      @starting-style {
+        transform: scale(0.96);
+      }
+    }
+  }
+
+  :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review):modal {
+    overscroll-behavior: contain;
+  }
+
+  :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review)::backdrop {
+    background-color: transparent;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    transition-property: background-color, backdrop-filter, display, overlay;
+    transition-duration: var(--pie-duration-base);
+    transition-timing-function: var(--pie-ease);
+    transition-behavior: allow-discrete;
+  }
+
+  :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review)[open]:where(:not([data-closing]))::backdrop {
+    background-color: var(--pie-backdrop);
+    backdrop-filter: blur(6px);
+    @starting-style {
+      background-color: transparent;
+      backdrop-filter: blur(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review),
+    :is(.prompt-ide-dialog, .pie-subdialog, .yaml-review)::backdrop,
+    .prompt-ide button,
+    .prompt-ide :is(input, select, textarea) {
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  [data-agent-mode="true"] * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  @media (pointer: coarse) {
+    .prompt-ide button,
+    .prompt-ide select,
+    .prompt-ide input:not([type="checkbox"], [type="radio"]),
+    .pie-popover button {
+      min-block-size: var(--pie-touch-min);
+    }
+
+    .prompt-ide :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+      font-size: 1rem;
+    }
+  }
+}

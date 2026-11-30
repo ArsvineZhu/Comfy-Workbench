@@ -1,0 +1,64 @@
+{
+  "extensionScripts": [
+    "/extensions/ComfyUI-Prompt-IDE/prompt-ide.js"
+  ],
+  "workflowId": "2889c28c-7105-43fe-bf52-370142ebf757",
+  "droppedAcknowledgements": 1,
+  "runs": [
+    {
+      "submissionId": "eadcf74d-1c05-49b7-887f-ced617df8877",
+      "promptId": "06fba1d1-ddb7-460d-87c0-fc0cb0c1fa78",
+      "state": "succeeded",
+      "title": "未命名作品",
+      "positive": "prompt-ide-verification/8bf8e0f3/A",
+      "negative": "smudged ink, uneven borders",
+      "freezeId": "68b182d9-c678-4c10-9b69-9ff0c3e02d6c",
+      "outputs": [
+        {
+          "nodeExecutionId": "3",
+          "filename": "A_00001_.png",
+          "subfolder": "prompt-ide-verification\\8bf8e0f3",
+          "type": "output",
+          "cached": false
+        }
+      ]
+    },
+    {
+      "submissionId": "d6198fa8-1675-415d-9594-b384cd980a47",
+      "promptId": "6358139b-dbb7-4ff5-970a-1e27ea739577",
+      "state": "succeeded",
+      "title": "未命名作品",
+      "positive": "prompt-ide-verification/8bf8e0f3/B",
+      "negative": "uneven borders, low contrast",
+      "freezeId": "77de2658-f140-42cd-8f7b-9242e6e34b4e",
+      "outputs": [
+        {
+          "nodeExecutionId": "3",
+          "filename": "B_00001_.png",
+          "subfolder": "prompt-ide-verification\\8bf8e0f3",
+          "type": "output",
+          "cached": false
+        }
+      ]
+    },
+    {
+      "submissionId": "b0f58dd9-d735-44c5-a924-bbbffa089f30",
+      "promptId": "479a710e-6a57-4642-9af2-4031b839f64d",
+      "state": "succeeded",
+      "title": "历史验证 · 重命名",
+      "positive": "prompt-ide-verification/8bf8e0f3/B",
+      "negative": "uneven borders, low contrast",
+      "freezeId": "6da1a340-06f7-48d0-bf0f-c62c2eb3450d",
+      "outputs": [
+        {
+          "nodeExecutionId": "3",
+          "filename": "B_00001_.png",
+          "subfolder": "prompt-ide-verification\\8bf8e0f3",
+          "type": "output",
+          "cached": true
+        }
+      ]
+    }
+  ],
+  "pageErrors": []
+}

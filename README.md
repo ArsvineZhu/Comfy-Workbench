@@ -10,9 +10,10 @@
 
 ---
 
-## 一、朋友端部署指南（Windows / RTX 5070 Ti 16G / 零 Google 依赖）
+## 一、部署指南
 
 ### 1. 前置条件
+
 1. **NVIDIA 显卡驱动 ≥ 572.x**（RTX 5070 Ti / 50 系列必须使用支持 CUDA 12.8/13.0 的驱动）。
 2. 安装 **Git for Windows**：<https://git-scm.com/download/win>
 3. 私有 LoRA 获取方式二选一（**均无需注册 GitHub 账号**）：
@@ -22,14 +23,17 @@
 ### 2. 一键初始化与下载模型
 
 **方式 A：无 GitHub 账号 + 只读 PAT 一条龙拉齐（推荐，全程自动下载全部 26 个模型 ≈ 15.73 GiB）**
+
 ```powershell
 git clone https://x-access-token:<作者发的只读PAT>@github.com/ArsvineZhu/comfy-kit.git
 cd comfy-kit
 .\bootstrap.ps1
 ```
+
 > 使用上述 URL 克隆后，`comfy-kit` 会自动从本地 `git origin` 读取同款只读 PAT 拉取 `models-v1` 私有 LoRA，后续 `git pull` 与 `comfy-kit update` 也无需再次输入 `-GithubToken` 或登录 `gh`。
 
 **方式 B：已有协作账号登录（`gh auth login`）或离线 LoRA 目录**
+
 ```powershell
 git clone https://github.com/ArsvineZhu/comfy-kit.git
 cd comfy-kit
@@ -37,6 +41,7 @@ cd comfy-kit
 ```
 
 常用可选参数：
+
 - **使用 HuggingFace 国内镜像**：
   ```powershell
   .\bootstrap.ps1 -HfMirror
@@ -80,37 +85,60 @@ comfy-kit update
 ## 二、作者维护与云端指南（本机 `existing` + Release + Colab）
 
 ### 1. 本机 `local.toml`（已忽略，不入库）
+
 在本机 `comfy-kit/local.toml` 中设置：
+
 ```toml
 [local]
 mode = "existing"
 comfy_root = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/ComfyUI"
 python_exe = "C:/Users/Arsvine/ComfyUI/ComfyUI_windows_portable/python_embeded/python.exe"
-sync_ide_from_local = true  # `comfy-kit sync-from-local` 同时安全同步工作流与白名单内的 Prompt-IDE 运行文件
 ```
 
 ### 2. 日常维护与 Release 发版
+
 ```powershell
 # 查看 26 个模型本地状态
 comfy-kit models verify
 
-# 本机新增/更新了工作流或 Prompt-IDE 后，按白名单安全同步进仓库并推送（不读取工作流/素材内容）
+# 将本机编辑过的工作流导入 Kit
 comfy-kit sync-from-local
-git add -A && git commit -m "chore: update workflows" && git push
 
 # 把新增/替换的私有 LoRA 或 TAESD 上传到私有 Release (`models-v1`)
 comfy-kit release publish --source-dir "C:\Users\Arsvine\ComfyUI\ComfyUI_windows_portable\ComfyUI_Cloud_Upload\models"
 comfy-kit release status
 ```
 
+### Prompt IDE 开发与部署
+
+在 `custom_nodes/ComfyUI-Prompt-IDE/` 编辑源码。使用 Node.js 24.22.3 或满足前端版本要求的新版 Node.js，并使用 `frontend/package.json` 指定的 pnpm。在 Kit 根目录运行以下命令。
+
+```powershell
+pnpm --dir custom_nodes/ComfyUI-Prompt-IDE/frontend install --frozen-lockfile
+pnpm --dir custom_nodes/ComfyUI-Prompt-IDE/frontend run typecheck
+pnpm --dir custom_nodes/ComfyUI-Prompt-IDE/frontend run test
+pnpm --dir custom_nodes/ComfyUI-Prompt-IDE/frontend run build
+
+# 更新 local.toml 指向的本机 ComfyUI
+comfy-kit sync-to-local
+
+# 更新 Colab 当前虚拟机和 Google Drive 的插件
+comfy-cloud sync --live --plugins-only -s comfy-l4
+```
+
+提交前端源码时一起提交构建生成的 `web/`。安装和同步使用 Kit 的插件运行文件白名单，用户工作流仍由 `sync-from-local` 单独导入。使用前重启目标 ComfyUI，让它加载新的 Python 节点和前端资源。全套验证与独立 ZIP 打包命令见 [插件维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+
 ### 2.1 给朋友生成单仓库只读 Fine-grained PAT（免对方注册 GitHub 账号）
+
 1. 打开 <https://github.com/settings/personal-access-tokens/new>（或在 GitHub 右上角头像 -> `Settings` -> `Developer settings` -> `Personal access tokens` -> `Fine-grained tokens`）。
 2. `Repository access` 选择 **Only select repositories** -> 仅勾选 **`ArsvineZhu/comfy-kit`**。
 3. `Permissions -> Repository permissions` 中仅将 **`Contents`** 设为 **`Read-only`**（其余全部保留 No access），设定有效期后生成。
 4. 把 `git clone https://x-access-token:<PAT>@github.com/ArsvineZhu/comfy-kit.git` 发给朋友即可；随时在同页面 `Revoke` 即可立即收回访问权限。
 
 ### 3. Google Colab 云端调度（兼容原 `comfy-cloud` 命令）
+
 `comfy-kit cloud ...` 与 `comfy-cloud ...` 完全等价，均读取同一份 `manifest.toml`：
+
 ```powershell
 comfy-cloud doctor
 comfy-cloud status

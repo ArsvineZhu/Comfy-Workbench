@@ -124,7 +124,6 @@ def _build_local_config(
         venv_dir=venv_dir,
         python_exe=python_exe,
         cuda=as_str(loc_sec.get("cuda", rt_cfg.cuda_default), "local.cuda").lower(),
-        sync_ide_from_local=as_bool(loc_sec.get("sync_ide_from_local", True), "local.sync_ide_from_local"),
         hf_endpoint=as_str(models_sec.get("hf_endpoint", ""), "models.hf_endpoint").strip(),
         github_token=as_str(gh_sec.get("token", ""), "github.token").strip(),
     )
@@ -263,15 +262,8 @@ def load_kit_config(
 
 
 def _read_fineknobs_fallback(cfg: KitConfig) -> str:
-    candidates = [
-        cfg.repo_root / "custom_nodes/FineKnobs/__init__.py",
-        cfg.local.comfy_root / "custom_nodes/FineKnobs/__init__.py",
-        cfg.colab.staging_root / "local_custom_nodes/FineKnobs/__init__.py",
-    ]
-    for p in candidates:
-        if p.is_file():
-            return p.read_text(encoding="utf-8")
-    return ""
+    source = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
+    return source.read_text(encoding="utf-8") if source.is_file() else ""
 
 
 def build_remote_payload(

@@ -1,0 +1,79 @@
+{
+  "base": {
+    "label": "图生图降噪",
+    "source": "scene",
+    "sceneDenoise": 0.75,
+    "apiInputs": [
+      "controlnet_enabled",
+      "controlnet_strength",
+      "face_enabled",
+      "img2img_denoise",
+      "ipadapter_enabled",
+      "ipadapter_strength",
+      "lower_erase_ratio",
+      "mask_erase_enabled",
+      "pose_source",
+      "source",
+      "upscale_enabled",
+      "wash_enabled"
+    ]
+  },
+  "nodeGraph": {
+    "label": "图生图降噪（纯生成 1.0）",
+    "source": "empty",
+    "sceneDenoise": 0.75,
+    "apiInputs": [
+      "controlnet_enabled",
+      "controlnet_strength",
+      "face_enabled",
+      "img2img_denoise",
+      "ipadapter_enabled",
+      "ipadapter_strength",
+      "lower_erase_ratio",
+      "mask_erase_enabled",
+      "pose_source",
+      "source",
+      "upscale_enabled",
+      "wash_enabled"
+    ]
+  },
+  "appPure": {
+    "label": "图生图降噪（纯生成 1.0）",
+    "source": "empty",
+    "sceneDenoise": 0.75,
+    "apiInputs": [
+      "controlnet_enabled",
+      "controlnet_strength",
+      "face_enabled",
+      "img2img_denoise",
+      "ipadapter_enabled",
+      "ipadapter_strength",
+      "lower_erase_ratio",
+      "mask_erase_enabled",
+      "pose_source",
+      "source",
+      "upscale_enabled",
+      "wash_enabled"
+    ]
+  },
+  "appScene": {
+    "label": "图生图降噪",
+    "source": "scene",
+    "sceneDenoise": 0.75,
+    "apiInputs": [
+      "controlnet_enabled",
+      "controlnet_strength",
+      "face_enabled",
+      "img2img_denoise",
+      "ipadapter_enabled",
+      "ipadapter_strength",
+      "lower_erase_ratio",
+      "mask_erase_enabled",
+      "pose_source",
+      "source",
+      "upscale_enabled",
+      "wash_enabled"
+    ]
+  },
+  "drawnOnClassicCanvas": true
+}

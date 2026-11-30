@@ -8,7 +8,6 @@ mode = "managed"
 # models_root = "C:/Path/To/ComfyUI/models"
 # python_exe = "C:/Path/To/python.exe"
 cuda = "cu130"
-sync_ide_from_local = true
 
 [models]
 # Uncomment to use a HuggingFace mirror (e.g. https://hf-mirror.com)

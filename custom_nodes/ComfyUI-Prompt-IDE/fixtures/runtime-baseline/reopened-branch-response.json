@@ -1,0 +1,1 @@
+{"prompt_id": "546c1776-321f-4112-8c1a-33286fd39446", "number": 6, "node_errors": {"8": {"errors": [{"type": "custom_validation_failed", "message": "Custom validation failed for node", "details": "image - Invalid image file: __prompt_ide_fixture_missing_8.png", "extra_info": {"input_name": "image"}}], "dependent_outputs": ["77", "88", "47", "75"], "class_type": "LoadImage"}}}

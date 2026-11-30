@@ -1,0 +1,1067 @@
+{
+  "namedValuesRestore": false,
+  "nodes": [
+    {
+      "nodeId": "1",
+      "type": "PrimitiveInt",
+      "values": [
+        {
+          "name": "value",
+          "value": 768
+        },
+        {
+          "name": "control_after_generate",
+          "value": "fixed"
+        }
+      ]
+    },
+    {
+      "nodeId": "2",
+      "type": "PrimitiveInt",
+      "values": [
+        {
+          "name": "value",
+          "value": 1368
+        },
+        {
+          "name": "control_after_generate",
+          "value": "fixed"
+        }
+      ]
+    },
+    {
+      "nodeId": "3",
+      "type": "FineFloat",
+      "values": [
+        {
+          "name": "value",
+          "value": 0.95
+        }
+      ]
+    },
+    {
+      "nodeId": "4",
+      "type": "FineFloat",
+      "values": [
+        {
+          "name": "value",
+          "value": 0.8
+        }
+      ]
+    },
+    {
+      "nodeId": "5",
+      "type": "FineFloat",
+      "values": [
+        {
+          "name": "value",
+          "value": 0.8
+        }
+      ]
+    },
+    {
+      "nodeId": "6",
+      "type": "FineFloat",
+      "values": [
+        {
+          "name": "value",
+          "value": 0.4
+        }
+      ]
+    },
+    {
+      "nodeId": "7",
+      "type": "FineFloat",
+      "values": [
+        {
+          "name": "value",
+          "value": 0.15
+        }
+      ]
+    },
+    {
+      "nodeId": "8",
+      "type": "LoadImage",
+      "values": [
+        {
+          "name": "image",
+          "value": "64cd89fed526da15103bd382a6670e02_720.png"
+        },
+        {
+          "name": "upload",
+          "value": "image"
+        }
+      ]
+    },
+    {
+      "nodeId": "9",
+      "type": "ImageScale",
+      "values": [
+        {
+          "name": "upscale_method",
+          "value": "lanczos"
+        },
+        {
+          "name": "width",
+          "value": 1024
+        },
+        {
+          "name": "height",
+          "value": 1024
+        },
+        {
+          "name": "crop",
+          "value": "center"
+        }
+      ]
+    },
+    {
+      "nodeId": "10",
+      "type": "VAEEncode",
+      "values": []
+    },
+    {
+      "nodeId": "12",
+      "type": "SaveImage",
+      "values": [
+        {
+          "name": "filename_prefix",
+          "value": "v3/01-scene"
+        }
+      ]
+    },
+    {
+      "nodeId": "13",
+      "type": "EmptyLatentImage",
+      "values": [
+        {
+          "name": "width",
+          "value": 1024
+        },
+        {
+          "name": "height",
+          "value": 1024
+        },
+        {
+          "name": "batch_size",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "nodeId": "14",
+      "type": "LoadImage",
+      "values": [
+        {
+          "name": "image",
+          "value": "64cd89fed526da15103bd382a6670e02_720.png"
+        },
+        {
+          "name": "upload",
+          "value": "image"
+        }
+      ]
+    },
+    {
+      "nodeId": "15",
+      "type": "ImageScale",
+      "values": [
+        {
+          "name": "upscale_method",
+          "value": "lanczos"
+        },
+        {
+          "name": "width",
+          "value": 768
+        },
+        {
+          "name": "height",
+          "value": 1368
+        },
+        {
+          "name": "crop",
+          "value": "disabled"
+        }
+      ]
+    },
+    {
+      "nodeId": "17",
+      "type": "AnimePoseEstimator",
+      "values": [
+        {
+          "name": "confidence",
+          "value": 0.25
+        },
+        {
+          "name": "mask_gate",
+          "value": true
+        },
+        {
+          "name": "mask_tolerance",
+          "value": 0.05
+        },
+        {
+          "name": "border_margin",
+          "value": 0
+        },
+        {
+          "name": "bbox_trim",
+          "value": 0.05
+        }
+      ]
+    },
+    {
+      "nodeId": "18",
+      "type": "PreviewImage",
+      "values": []
+    },
+    {
+      "nodeId": "19",
+      "type": "GetImageSize",
+      "values": []
+    },
+    {
+      "nodeId": "20",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "a-max(min(int(a*b), a), 1)"
+        }
+      ]
+    },
+    {
+      "nodeId": "21",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "max(min(int(a*b), a), 1)"
+        }
+      ]
+    },
+    {
+      "nodeId": "22",
+      "type": "EmptyImage",
+      "values": [
+        {
+          "name": "width",
+          "value": 1024
+        },
+        {
+          "name": "height",
+          "value": 410
+        },
+        {
+          "name": "batch_size",
+          "value": 1
+        },
+        {
+          "name": "color",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "nodeId": "23",
+      "type": "ImageCompositeMasked",
+      "values": [
+        {
+          "name": "x",
+          "value": 0
+        },
+        {
+          "name": "y",
+          "value": 0
+        },
+        {
+          "name": "resize_source",
+          "value": false
+        }
+      ]
+    },
+    {
+      "nodeId": "24",
+      "type": "PreviewImage",
+      "values": []
+    },
+    {
+      "nodeId": "25",
+      "type": "LoadImage",
+      "values": [
+        {
+          "name": "image",
+          "value": "images.jpg"
+        },
+        {
+          "name": "upload",
+          "value": "image"
+        }
+      ]
+    },
+    {
+      "nodeId": "26",
+      "type": "CheckpointLoaderSimple",
+      "values": [
+        {
+          "name": "ckpt_name",
+          "value": "waiIllustriousSDXL_v170.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "27",
+      "type": "LoraLoader",
+      "values": [
+        {
+          "name": "lora_name",
+          "value": "si_illustrious_v1.safetensors"
+        },
+        {
+          "name": "strength_model",
+          "value": 0.85
+        },
+        {
+          "name": "strength_clip",
+          "value": 0.85
+        }
+      ]
+    },
+    {
+      "nodeId": "28",
+      "type": "LoraLoader",
+      "values": [
+        {
+          "name": "lora_name",
+          "value": "CunnystyleV9.2.safetensors"
+        },
+        {
+          "name": "strength_model",
+          "value": 0.85
+        },
+        {
+          "name": "strength_clip",
+          "value": 0.85
+        }
+      ]
+    },
+    {
+      "nodeId": "29",
+      "type": "CLIPTextEncode",
+      "values": [
+        {
+          "name": "text",
+          "value": "(si_endfield:1.2), (cunnystyle);\nmasterpiece, best quality, amazing quality, very aesthetic, absurdres, highres, muted color;\n1girl, solo, petite, light green hair, green hair, long hair, hime cut, blunt bangs, double bun, black streaks, blue eyes, pointy ears, parted lips, dragon girl, black and yellow horns, eastern dragon horns, eastern dragon tail, black hairband, gold trim, hair ornament, black ribbons, yellow earrings, white dress, blue stripes, green trim, black high collar, sleeveless, bare shoulders, detached sleeves, black sleeves, arm guards, yellow rope, bead bracelet, white thigh strap, white socks, white panties, blue bow panties;\ndepth of field, wide shot, full body, zettai ryouiki, (barefoot:0.8);"
+        }
+      ]
+    },
+    {
+      "nodeId": "30",
+      "type": "CLIPTextEncode",
+      "values": [
+        {
+          "name": "text",
+          "value": "lowres, worst quality, low quality, normal quality, jpeg artifacts, watermark, signature, text, username, bad anatomy, fewer digits, extra digit, detached hands, bad hands, extra hands, extra fingers, missing fingers, fused fingers, extra limbs, fused limbs, deformed face, asymmetric eyes, bad eyes, deformed eyes, deformed iris, deformed pupils, cropped, simple background, flat color, line art, restrained, obscure;\nbright, daylight, sunlight, spotlight, flashlight, soft light, well-lit, overexposed, (lit lamp), pendant light, glowing lampshade, lamp light, warm glow, ambient light, illuminated room, cold light, flat lighting;\n3d, render, cgi;\nclosed legs, cat ears, animal ears, hands behind head;\ncropped legs, intertwined tails;\n(clean lineart), cel shading, liquid metal, metallic, chrome, mercury, mirror."
+        }
+      ]
+    },
+    {
+      "nodeId": "31",
+      "type": "ControlNetLoader",
+      "values": [
+        {
+          "name": "control_net_name",
+          "value": "openpose_noob.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "32",
+      "type": "ControlNetApplyAdvanced",
+      "values": [
+        {
+          "name": "strength",
+          "value": 0.75
+        },
+        {
+          "name": "start_percent",
+          "value": 0
+        },
+        {
+          "name": "end_percent",
+          "value": 0.946
+        }
+      ]
+    },
+    {
+      "nodeId": "33",
+      "type": "IPAdapterModelLoader",
+      "values": [
+        {
+          "name": "ipadapter_file",
+          "value": "NoobIPA-Mark1.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "34",
+      "type": "CLIPVisionLoader",
+      "values": [
+        {
+          "name": "clip_name",
+          "value": "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "35",
+      "type": "LoadImage",
+      "values": [
+        {
+          "name": "image",
+          "value": "jsspsi-head.png"
+        },
+        {
+          "name": "upload",
+          "value": "image"
+        }
+      ]
+    },
+    {
+      "nodeId": "36",
+      "type": "IPAdapterAdvanced",
+      "values": [
+        {
+          "name": "weight",
+          "value": 0.4
+        },
+        {
+          "name": "weight_type",
+          "value": "linear"
+        },
+        {
+          "name": "combine_embeds",
+          "value": "concat"
+        },
+        {
+          "name": "start_at",
+          "value": 0
+        },
+        {
+          "name": "end_at",
+          "value": 0.7
+        },
+        {
+          "name": "embeds_scaling",
+          "value": "V only"
+        }
+      ]
+    },
+    {
+      "nodeId": "37",
+      "type": "KSampler",
+      "values": [
+        {
+          "name": "seed",
+          "value": 113635873431034
+        },
+        {
+          "name": "control_after_generate",
+          "value": "randomize"
+        },
+        {
+          "name": "steps",
+          "value": 20
+        },
+        {
+          "name": "cfg",
+          "value": 5.5
+        },
+        {
+          "name": "sampler_name",
+          "value": "euler_ancestral"
+        },
+        {
+          "name": "scheduler",
+          "value": "normal"
+        },
+        {
+          "name": "denoise",
+          "value": 0.75
+        }
+      ]
+    },
+    {
+      "nodeId": "38",
+      "type": "VAEDecode",
+      "values": []
+    },
+    {
+      "nodeId": "41",
+      "type": "UpscaleModelLoader",
+      "values": [
+        {
+          "name": "model_name",
+          "value": "4x-AnimeSharp.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "42",
+      "type": "UltimateSDUpscale",
+      "values": [
+        {
+          "name": "upscale_by",
+          "value": 2
+        },
+        {
+          "name": "seed",
+          "value": 0
+        },
+        {
+          "name": "control_after_generate",
+          "value": 14
+        },
+        {
+          "name": "steps",
+          "value": 14
+        },
+        {
+          "name": "cfg",
+          "value": 8
+        },
+        {
+          "name": "sampler_name",
+          "value": "euler_ancestral"
+        },
+        {
+          "name": "scheduler",
+          "value": "normal"
+        },
+        {
+          "name": "denoise",
+          "value": 0.13
+        },
+        {
+          "name": "mode_type",
+          "value": "Linear"
+        },
+        {
+          "name": "tile_width",
+          "value": 1024
+        },
+        {
+          "name": "tile_height",
+          "value": 1024
+        },
+        {
+          "name": "mask_blur",
+          "value": 8
+        },
+        {
+          "name": "tile_padding",
+          "value": 64
+        },
+        {
+          "name": "seam_fix_mode",
+          "value": "None"
+        },
+        {
+          "name": "seam_fix_denoise",
+          "value": 1
+        },
+        {
+          "name": "seam_fix_width",
+          "value": 64
+        },
+        {
+          "name": "seam_fix_mask_blur",
+          "value": 8
+        },
+        {
+          "name": "seam_fix_padding",
+          "value": 16
+        },
+        {
+          "name": "force_uniform_tiles",
+          "value": true
+        },
+        {
+          "name": "tiled_decode",
+          "value": false
+        },
+        {
+          "name": "batch_size",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "nodeId": "47",
+      "type": "PreviewImage",
+      "values": []
+    },
+    {
+      "nodeId": "48",
+      "type": "CheckpointLoaderSimple",
+      "values": [
+        {
+          "name": "ckpt_name",
+          "value": "waiIllustriousSDXL_v170.safetensors"
+        }
+      ]
+    },
+    {
+      "nodeId": "49",
+      "type": "LoraLoader",
+      "values": [
+        {
+          "name": "lora_name",
+          "value": "CunnystyleV9.2.safetensors"
+        },
+        {
+          "name": "strength_model",
+          "value": 0.85
+        },
+        {
+          "name": "strength_clip",
+          "value": 0.85
+        }
+      ]
+    },
+    {
+      "nodeId": "50",
+      "type": "VAEEncode",
+      "values": []
+    },
+    {
+      "nodeId": "51",
+      "type": "KSampler",
+      "values": [
+        {
+          "name": "seed",
+          "value": 744652116883769
+        },
+        {
+          "name": "control_after_generate",
+          "value": "randomize"
+        },
+        {
+          "name": "steps",
+          "value": 20
+        },
+        {
+          "name": "cfg",
+          "value": 5.5
+        },
+        {
+          "name": "sampler_name",
+          "value": "euler"
+        },
+        {
+          "name": "scheduler",
+          "value": "normal"
+        },
+        {
+          "name": "denoise",
+          "value": 0.1
+        }
+      ]
+    },
+    {
+      "nodeId": "52",
+      "type": "VAEDecode",
+      "values": []
+    },
+    {
+      "nodeId": "53",
+      "type": "UltralyticsDetectorProvider",
+      "values": [
+        {
+          "name": "model_name",
+          "value": "bbox/anime_face_v1.4_s.pt"
+        }
+      ]
+    },
+    {
+      "nodeId": "54",
+      "type": "FaceDetailer",
+      "values": [
+        {
+          "name": "guide_size",
+          "value": 1024
+        },
+        {
+          "name": "guide_size_for",
+          "value": true
+        },
+        {
+          "name": "max_size",
+          "value": 1024
+        },
+        {
+          "name": "seed",
+          "value": 777
+        },
+        {
+          "name": "control_after_generate",
+          "value": 20
+        },
+        {
+          "name": "steps",
+          "value": 20
+        },
+        {
+          "name": "cfg",
+          "value": 8
+        },
+        {
+          "name": "sampler_name",
+          "value": "euler_ancestral"
+        },
+        {
+          "name": "scheduler",
+          "value": "normal"
+        },
+        {
+          "name": "denoise",
+          "value": 0.3
+        },
+        {
+          "name": "feather",
+          "value": 5
+        },
+        {
+          "name": "noise_mask",
+          "value": true
+        },
+        {
+          "name": "force_inpaint",
+          "value": ""
+        },
+        {
+          "name": "bbox_threshold",
+          "value": 0.3
+        },
+        {
+          "name": "bbox_dilation",
+          "value": 10
+        },
+        {
+          "name": "bbox_crop_factor",
+          "value": 3
+        },
+        {
+          "name": "sam_detection_hint",
+          "value": "center-1"
+        },
+        {
+          "name": "sam_dilation",
+          "value": 0
+        },
+        {
+          "name": "sam_threshold",
+          "value": 0.93
+        },
+        {
+          "name": "sam_bbox_expansion",
+          "value": 0
+        },
+        {
+          "name": "sam_mask_hint_threshold",
+          "value": 0.7
+        },
+        {
+          "name": "sam_mask_hint_use_negative",
+          "value": "False"
+        },
+        {
+          "name": "drop_size",
+          "value": 10
+        },
+        {
+          "name": "wildcard",
+          "value": ""
+        },
+        {
+          "name": "cycle",
+          "value": 1
+        },
+        {
+          "name": "inpaint_model",
+          "value": false
+        },
+        {
+          "name": "noise_mask_feather",
+          "value": 20
+        },
+        {
+          "name": "tiled_encode",
+          "value": false
+        },
+        {
+          "name": "tiled_decode",
+          "value": false
+        }
+      ]
+    },
+    {
+      "nodeId": "57",
+      "type": "Note",
+      "values": [
+        {
+          "name": "text",
+          "value": "【v3 使用说明】\n从左往右处理场景、姿态、骨骼、主生成和后期。对照各段检查点。\n\n· 通用数值在第 0 段控制台。\n· 画布宽高建议设成 8 的倍数。\n· 纯生成：把④主采样的 latent 改接①的「纯生成起点」，主采样降噪改 1.0。\n· 手画骨骼：把④应用 ControlNet 的 image 改接③的「手画骨骼」。\n· 骨骼位置：控制台「骨骼偏移X/Y」平移贴合后的骨骼，默认 0=居中；正数往右/往下，负数往左/往上。平移由 Fine Shift Image 节点执行：偏移任意大都不报错，超出画布的部分自动裁掉。\n· 去腿比例：从底部擦除的占比，0=不擦、1=全擦；旁路③的「盖住下半截」可整个关闭。\n· 骨骼擦除板：想擦骨骼的任意部位，在「③骨骼擦除板」里打开遮罩编辑器涂白，保存即生效；不涂=不擦。擦除结果看检查点 3。\n· IP-Adapter 用于配色（0.4／0.7），整节点旁路即可关闭。\n· 洗平：已接通温和参数（降噪 0.1、CFG 5.5、euler），在放大前运行；旁路洗平采样节点即关闭。\n· 姿态：原图直接提取骨骼，再等比缩放、黑边补齐到画布。不要在提取前把姿态图贴合画布，会改变姿势。\n· 提示词先换成你自己的再运行。"
+        }
+      ]
+    },
+    {
+      "nodeId": "58",
+      "type": "Note",
+      "values": [
+        {
+          "name": "text",
+          "value": "【头部/角 · 待加专段】\n角被画成猫耳先用提示词顶：正面 (black horns:1.2)，负面 cat ears, animal ears（已预填在负面里）。\n头部专段（裁头顶放大重绘）等有可靠的头部检测/遮罩方案再加，不硬凑。"
+        }
+      ]
+    },
+    {
+      "nodeId": "59",
+      "type": "Note",
+      "values": [
+        {
+          "name": "text",
+          "value": "【分块精修 · 】\n节点已接：UltimateSDUpscale（放大+分块重绘一步完成）。\n装包：ComfyUI-Impact-Pack 的作者之外，另装 ssitu 的 ComfyUI_UltimateSDUpscale（Manager 里搜 UltimateSDUpscale 或 git clone 到 custom_nodes 后重启）。\n当前参数：放大 2 倍、14 步、CFG 8、降噪 0.2、分块 1024、接缝修复关。\n没装包之前这个节点会飘红，整段先旁路它、把精修后预览的线临时接回主生成解码也能跑。"
+        }
+      ]
+    },
+    {
+      "nodeId": "75",
+      "type": "SaveImage",
+      "values": [
+        {
+          "name": "filename_prefix",
+          "value": "v3/04-main"
+        }
+      ]
+    },
+    {
+      "nodeId": "77",
+      "type": "SaveImage",
+      "values": [
+        {
+          "name": "filename_prefix",
+          "value": "v3-pro"
+        }
+      ]
+    },
+    {
+      "nodeId": "79",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "a/b"
+        }
+      ]
+    },
+    {
+      "nodeId": "80",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "a/b"
+        }
+      ]
+    },
+    {
+      "nodeId": "81",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "min(a, b)"
+        }
+      ]
+    },
+    {
+      "nodeId": "82",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "int(a*b)"
+        }
+      ]
+    },
+    {
+      "nodeId": "83",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "int(a*b)"
+        }
+      ]
+    },
+    {
+      "nodeId": "84",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "int((a-b)/2+c)"
+        }
+      ]
+    },
+    {
+      "nodeId": "85",
+      "type": "ComfyMathExpression",
+      "values": [
+        {
+          "name": "expression",
+          "value": "int((a-b)/2+c)"
+        }
+      ]
+    },
+    {
+      "nodeId": "86",
+      "type": "EmptyImage",
+      "values": [
+        {
+          "name": "width",
+          "value": 768
+        },
+        {
+          "name": "height",
+          "value": 1368
+        },
+        {
+          "name": "batch_size",
+          "value": 1
+        },
+        {
+          "name": "color",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "nodeId": "87",
+      "type": "FineShiftImage",
+      "values": [
+        {
+          "name": "x",
+          "value": 0
+        },
+        {
+          "name": "y",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "nodeId": "88",
+      "type": "PreviewImage",
+      "values": []
+    },
+    {
+      "nodeId": "90",
+      "type": "PrimitiveInt",
+      "values": [
+        {
+          "name": "value",
+          "value": 0
+        },
+        {
+          "name": "control_after_generate",
+          "value": "fixed"
+        }
+      ]
+    },
+    {
+      "nodeId": "91",
+      "type": "PrimitiveInt",
+      "values": [
+        {
+          "name": "value",
+          "value": 0
+        },
+        {
+          "name": "control_after_generate",
+          "value": "fixed"
+        }
+      ]
+    },
+    {
+      "nodeId": "92",
+      "type": "LoadImage",
+      "values": [
+        {
+          "name": "image",
+          "value": "skel_erase_board.png"
+        },
+        {
+          "name": "upload",
+          "value": "image"
+        }
+      ]
+    },
+    {
+      "nodeId": "93",
+      "type": "MaskToImage",
+      "values": []
+    },
+    {
+      "nodeId": "94",
+      "type": "ImageScale",
+      "values": [
+        {
+          "name": "upscale_method",
+          "value": "nearest-exact"
+        },
+        {
+          "name": "width",
+          "value": 1024
+        },
+        {
+          "name": "height",
+          "value": 1024
+        },
+        {
+          "name": "crop",
+          "value": "center"
+        }
+      ]
+    },
+    {
+      "nodeId": "95",
+      "type": "ImageToMask",
+      "values": [
+        {
+          "name": "channel",
+          "value": "red"
+        }
+      ]
+    },
+    {
+      "nodeId": "96",
+      "type": "ImageCompositeMasked",
+      "values": [
+        {
+          "name": "x",
+          "value": 0
+        },
+        {
+          "name": "y",
+          "value": 0
+        },
+        {
+          "name": "resize_source",
+          "value": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+dist/
+*.egg-info/
+frontend/node_modules/
+*.zip
+.DS_Store
+Thumbs.db

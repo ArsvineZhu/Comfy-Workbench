@@ -1,0 +1,387 @@
+{
+  "kind": "prompt-ide.document",
+  "id": "f2e7dc04-d2bc-5c5a-9f5c-a93a7d95f2de",
+  "title": "窗边角色练习",
+  "blockSeparator": {
+    "positive": "\n",
+    "negative": "\n"
+  },
+  "blocks": [
+    {
+      "kind": "asset",
+      "id": "81934690-daeb-50dc-b1ef-478af99ea82f",
+      "label": null,
+      "slot": "character",
+      "enabled": true,
+      "locked": false,
+      "before": {
+        "positive": null,
+        "negative": null
+      },
+      "pinned": {
+        "revision": "518c8e84-e267-5818-88ae-6b85b24f02c9",
+        "asset": {
+          "kind": "prompt-ide.asset",
+          "id": "3c5e0c27-ff86-536c-9d9f-abb82de8f789",
+          "title": "角色身份",
+          "description": "",
+          "tags": [],
+          "content": {
+            "groupSeparator": {
+              "positive": "\n",
+              "negative": "\n"
+            },
+            "groups": [
+              {
+                "id": "15b4668d-4943-5c49-a22d-96b996bdb765",
+                "title": "身份与外貌",
+                "scope": {
+                  "key": "character",
+                  "label": "character"
+                },
+                "categories": [],
+                "enabled": true,
+                "locked": true,
+                "before": {
+                  "positive": null,
+                  "negative": null
+                },
+                "lanes": {
+                  "positive": {
+                    "enabled": true,
+                    "separator": ", ",
+                    "runs": [
+                      {
+                        "kind": "tokens",
+                        "id": "8b5fda66-1558-536e-9346-54a983822ce0",
+                        "before": null,
+                        "enabled": true,
+                        "locked": false,
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "prefix": "",
+                        "suffix": "",
+                        "separator": ", ",
+                        "items": [
+                          {
+                            "id": "48328ef3-d2d6-56dd-9830-8dca9153c1dd",
+                            "before": null,
+                            "raw": "(si_endfield:1.2)",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "model-trigger",
+                              "provider": "lora-manager",
+                              "modelId": "character-lora"
+                            },
+                            "categories": []
+                          },
+                          {
+                            "id": "e704b47d-1206-558a-af10-3fd1109d86e7",
+                            "before": ", ",
+                            "raw": "light green hair",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "manual"
+                            },
+                            "categories": []
+                          },
+                          {
+                            "id": "e56618f2-127a-58c8-ba35-b9f58756508c",
+                            "before": ", ",
+                            "raw": "blue eyes",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "manual"
+                            },
+                            "categories": []
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "negative": {
+                    "enabled": true,
+                    "separator": ", ",
+                    "runs": [
+                      {
+                        "kind": "tokens",
+                        "id": "fb77f0e1-594f-5666-b916-b6897ba1061a",
+                        "before": null,
+                        "enabled": true,
+                        "locked": false,
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "prefix": "",
+                        "suffix": "",
+                        "separator": ", ",
+                        "items": [
+                          {
+                            "id": "ddb9ee5a-d6bc-5cda-a11a-77e9284ec3a9",
+                            "before": null,
+                            "raw": "cat ears",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "manual"
+                            },
+                            "categories": []
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "references": []
+        }
+      },
+      "working": null
+    },
+    {
+      "kind": "asset",
+      "id": "57fa2eae-e53f-5b06-82c8-e5b63b454cb3",
+      "label": null,
+      "slot": "camera",
+      "enabled": true,
+      "locked": false,
+      "before": {
+        "positive": null,
+        "negative": null
+      },
+      "pinned": {
+        "revision": "621d67d2-faf2-5586-b129-182d0b3516dc",
+        "asset": {
+          "kind": "prompt-ide.asset",
+          "id": "083a4b39-47d7-5984-a37f-186ef016dfd1",
+          "title": "全身镜头",
+          "description": "",
+          "tags": [],
+          "content": {
+            "groupSeparator": {
+              "positive": "\n",
+              "negative": "\n"
+            },
+            "groups": [
+              {
+                "id": "ac3181da-cfec-5d3c-b00b-b661e1698691",
+                "title": "镜头",
+                "scope": {
+                  "key": "work",
+                  "label": "work"
+                },
+                "categories": [],
+                "enabled": true,
+                "locked": false,
+                "before": {
+                  "positive": null,
+                  "negative": null
+                },
+                "lanes": {
+                  "positive": {
+                    "enabled": true,
+                    "separator": ", ",
+                    "runs": [
+                      {
+                        "kind": "tokens",
+                        "id": "fda7b1e5-0a93-538c-974a-918bcab6a15f",
+                        "before": null,
+                        "enabled": true,
+                        "locked": false,
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "prefix": "",
+                        "suffix": "",
+                        "separator": ", ",
+                        "items": [
+                          {
+                            "id": "05ce72c6-d800-5275-9f93-53822f30fc14",
+                            "before": null,
+                            "raw": "full body",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "manual"
+                            },
+                            "categories": []
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "negative": {
+                    "enabled": true,
+                    "separator": ", ",
+                    "runs": [
+                      {
+                        "kind": "tokens",
+                        "id": "9bd88ceb-247e-5c0b-8f20-d23ac711875a",
+                        "before": null,
+                        "enabled": true,
+                        "locked": false,
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "prefix": "",
+                        "suffix": "",
+                        "separator": ", ",
+                        "items": [
+                          {
+                            "id": "7cade0f3-afaf-5f0d-8bfe-38e432fa6688",
+                            "before": null,
+                            "raw": "cropped legs",
+                            "enabled": true,
+                            "locked": false,
+                            "interpretation": {
+                              "kind": "tag"
+                            },
+                            "origin": {
+                              "kind": "manual"
+                            },
+                            "categories": []
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "references": []
+        }
+      },
+      "working": null
+    },
+    {
+      "kind": "local",
+      "id": "79501dd1-77c9-58ae-891f-f039b13ec6cd",
+      "label": null,
+      "slot": null,
+      "enabled": true,
+      "locked": false,
+      "before": {
+        "positive": null,
+        "negative": null
+      },
+      "content": {
+        "groupSeparator": {
+          "positive": "\n",
+          "negative": "\n"
+        },
+        "groups": [
+          {
+            "id": "ead84ed8-c7ae-528d-b2c4-f1c60b194e94",
+            "title": "当前画面",
+            "scope": {
+              "key": "experiment",
+              "label": "experiment"
+            },
+            "categories": [],
+            "enabled": true,
+            "locked": false,
+            "before": {
+              "positive": null,
+              "negative": null
+            },
+            "lanes": {
+              "positive": {
+                "enabled": true,
+                "separator": ", ",
+                "runs": [
+                  {
+                    "kind": "tokens",
+                    "id": "07cd467f-49ea-5696-b390-c6e860d27ff4",
+                    "before": null,
+                    "enabled": true,
+                    "locked": false,
+                    "origin": {
+                      "kind": "manual"
+                    },
+                    "prefix": "",
+                    "suffix": "",
+                    "separator": ", ",
+                    "items": [
+                      {
+                        "id": "b756221f-13ae-5959-a7fa-02be73d70d01",
+                        "before": null,
+                        "raw": "rim light",
+                        "enabled": true,
+                        "locked": false,
+                        "interpretation": {
+                          "kind": "tag"
+                        },
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "categories": []
+                      }
+                    ]
+                  }
+                ]
+              },
+              "negative": {
+                "enabled": true,
+                "separator": ", ",
+                "runs": [
+                  {
+                    "kind": "tokens",
+                    "id": "158f5882-6313-523b-969f-d7933bb3e99c",
+                    "before": null,
+                    "enabled": true,
+                    "locked": false,
+                    "origin": {
+                      "kind": "manual"
+                    },
+                    "prefix": "",
+                    "suffix": "",
+                    "separator": ", ",
+                    "items": [
+                      {
+                        "id": "b904f656-5cc5-5a67-9860-09375db5c177",
+                        "before": null,
+                        "raw": "cropped legs",
+                        "enabled": true,
+                        "locked": false,
+                        "interpretation": {
+                          "kind": "tag"
+                        },
+                        "origin": {
+                          "kind": "manual"
+                        },
+                        "categories": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "references": []
+}
