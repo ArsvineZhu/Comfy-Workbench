@@ -84,6 +84,7 @@ def main() -> int:
         "models/background_removal",
         "models/vae",
         "models/vae_approx",
+        "models/parsing/clipseg_rd64_refined",
         "input",
         "output",
         "workflows",
@@ -170,9 +171,7 @@ def main() -> int:
         *[f"{_as_str(m['dest'])}/{_as_str(m['save_as'])}" for m in hf_models],
         "models/loras/si_illustrious_v1.safetensors",
         "models/loras/CunnystyleV9.2.safetensors",
-        "workflows/Cunnylite_PRO_v4.json",
-        "workflows/Cunnylite_PRO_v4.app.json",
-        "workflows/CunnyLite-Pro.json",
+        "workflows/CunnyLite-EX-V1.json",
         "local_custom_nodes/FineKnobs/__init__.py",
         "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py",
     ]

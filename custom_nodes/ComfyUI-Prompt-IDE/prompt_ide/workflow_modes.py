@@ -135,16 +135,20 @@ def normalize_production_prompt(
     if len(mode_ids) != 1:
         raise WorkflowModeError("WORKFLOW_MODES_AMBIGUOUS", "modes", "当前工作流包含多个生成模式节点")
 
-    import nodes
+    import nodes  # pyright: ignore[reportMissingTypeStubs]
 
     mode_id = mode_ids[0]
     mode_inputs: JsonObject = dict(_node_inputs(prompt[mode_id]))
     controlled: dict[str, int] = {}
+    literal_switches: dict[str, bool] = {}
     for node_id, node in prompt.items():
         if node.get("class_type") == "ComfySwitchNode":
-            edge = link(_node_inputs(node).get("switch"))
+            switch_value = _node_inputs(node).get("switch")
+            edge = link(switch_value)
             if edge and edge[0] == mode_id:
                 controlled[node_id] = edge[1]
+            elif type(switch_value) is bool:
+                literal_switches[node_id] = switch_value
 
     candidate_roots = {mode_id}
     for field in SHARED_NUMBERS:
@@ -158,11 +162,15 @@ def normalize_production_prompt(
             candidate_roots.add(source)
     outputs = compute_modes(mode_inputs).outputs()
 
+    resolved_switches: dict[str, bool] = dict(literal_switches)
     for node_id, slot in controlled.items():
         if not 0 <= slot < 9:
             raise invalid(f"{node_id}.switch", "开关需要生成模式的 BOOLEAN 输出")
+        resolved_switches[node_id] = bool(outputs[slot])
+
+    for node_id, active in resolved_switches.items():
         inputs = _node_inputs(prompt[node_id])
-        selected = "on_true" if outputs[slot] else "on_false"
+        selected = "on_true" if active else "on_false"
         selected_edge = link(inputs.get(selected))
         if not selected_edge or selected_edge[0] not in prompt:
             raise WorkflowModeError("WORKFLOW_MODE_INPUT_MISSING", f"{node_id}.{selected}", "选中的分支未连接")
@@ -182,8 +190,8 @@ def normalize_production_prompt(
                 if not 0 <= edge[1] < len(outputs):
                     raise invalid(f"{node_id}.{name}", "生成模式输出不存在")
                 node_in[name] = outputs[edge[1]]
-    for node_id, slot in controlled.items():
-        discard = "on_false" if outputs[slot] else "on_true"
+    for node_id, active in resolved_switches.items():
+        discard = "on_false" if active else "on_true"
         node_in = normalized[node_id].get("inputs")
         if is_json_dict(node_in):
             node_in.pop(discard, None)

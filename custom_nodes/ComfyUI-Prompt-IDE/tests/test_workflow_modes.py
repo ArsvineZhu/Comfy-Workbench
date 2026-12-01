@@ -195,3 +195,55 @@ class WorkflowModesTests(unittest.TestCase):
         self.assertEqual(_inputs(result, "ipa:switch"), {"switch": False, "on_false": ["model", 0]})
         self.assertEqual(_inputs(result, "121")["image"], ["scene", 0])
         self.assertEqual(_inputs(result, "sample")["denoise"], 1.0)
+
+    def test_literal_boolean_switches_prune_disabled_lighting_and_grade_dependencies(self) -> None:
+        graph = deepcopy(self.graph)
+        graph["35"] = node("LoadImage", image="char_ref.png")
+        graph["34"] = node("CLIPVisionLoader", clip_name="clip_vision.safetensors")
+        _inputs(graph, "ipa:apply")["image"] = ["35", 0]
+        _inputs(graph, "ipa:apply")["clip_vision"] = ["34", 0]
+        graph["121"] = node(
+            "IPAdapterAdvanced",
+            model=["ipa:switch", 0],
+            ipadapter=["ipa", 0],
+            clip_vision=["34", 0],
+            image=["scene", 0],
+            weight=0.65,
+            weight_type="style transfer",
+        )
+        graph["122"] = node(
+            "ComfySwitchNode",
+            switch=False,
+            on_false=["ipa:switch", 0],
+            on_true=["121", 0],
+        )
+        graph["post_ipa"] = node(
+            "IPAdapterAdvanced",
+            model=["model", 0],
+            ipadapter=["ipa", 0],
+            clip_vision=["34", 0],
+            image=["scene", 0],
+            weight=0.45,
+            weight_type="style transfer",
+        )
+        graph["post_switch"] = node(
+            "ComfySwitchNode",
+            switch=False,
+            on_false=["model", 0],
+            on_true=["post_ipa", 0],
+        )
+        _inputs(graph, "sample")["model"] = ["122", 0]
+        _inputs(graph, "upscale")["model"] = ["post_switch", 0]
+        _inputs(graph, "m").update(source="empty", ipadapter_enabled=False, wash_enabled=False, face_enabled=False)
+
+        registry = {
+            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
+            for value in graph.values()
+        }
+        with patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}):
+            result = normalize_production_prompt(graph)
+
+        for pruned in ("scene", "encode", "35", "ipa", "34", "ipa:apply", "121", "post_ipa"):
+            self.assertNotIn(pruned, result)
+        self.assertEqual(_inputs(result, "122"), {"switch": False, "on_false": ["ipa:switch", 0]})
+        self.assertEqual(_inputs(result, "post_switch"), {"switch": False, "on_false": ["model", 0]})

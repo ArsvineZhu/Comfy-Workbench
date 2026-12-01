@@ -2,7 +2,7 @@ import type { FrozenPromptDocument } from '../../../contracts/document'
 import { flushWorkflowBindings, frozenForBinding, waitForWorkflowHydration } from '../document/registry'
 import type { ComfyApi, ComfyHost, WorkflowJson } from './host'
 import type { ApiWorkflow, PreparedRun, PromptNodeSnapshot, SubmissionEvent } from './runTypes'
-import { readSerializedFreeze, scrubSerializedPromptNode, serializedPromptNodes } from './freezeWidgets'
+import { scrubSerializedPromptNode, serializedPromptNodes } from './freezeWidgets'
 import { prepareRun, recordSubmission } from './history'
 
 interface QueueData { workflow: WorkflowJson; output: ApiWorkflow }
@@ -23,7 +23,7 @@ export function captureSubmission(
   const documents: PromptNodeSnapshot[] = []
   for (const { executionId, nodeLocatorId, node } of serializedPromptNodes(data.workflow)) {
     const apiNode = data.output[executionId]
-    const freeze = resolveFreeze?.(executionId, nodeLocatorId, node) ?? readSerializedFreeze(node)
+    const freeze = resolveFreeze?.(executionId, nodeLocatorId, node) ?? null
     scrubSerializedPromptNode(node)
     if (apiNode?.class_type !== 'PromptIDE') continue
     if (!freeze) continue
@@ -66,8 +66,7 @@ export function installQueueAdapter({ api }: ComfyHost): () => void {
       { workflow: source.workflow, output },
       options as CaptureOptions ?? {},
       { submissionId, createdAt: new Date().toISOString() },
-      (_executionId, nodeLocatorId, node) =>
-        (workflowId ? frozenForBinding({ workflowId, nodeLocatorId }) : null) ?? readSerializedFreeze(node),
+      (_executionId, nodeLocatorId) => (workflowId ? frozenForBinding({ workflowId, nodeLocatorId }) : null),
     )
     const prepared = await prepareRun(submissionId, run)
     if (!prepared.ok) throw new Error(prepared.error.message)

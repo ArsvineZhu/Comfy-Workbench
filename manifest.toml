@@ -82,12 +82,7 @@ node_pip_deps = [
 [sync]
 prompt_ide_files = ["__init__.py", "pyproject.toml", "requirements.txt"]
 prompt_ide_dirs = ["contracts", "data", "prompt_ide", "services", "sources", "web", "workflows"]
-workflows = [
-    "Cunnylite_PRO_v4.json",
-    "Cunnylite_PRO_v4.app.json",
-    "CunnyLite-Pro.json",
-    "CunnyLite-Pro-用途分组.json",
-]
+workflows = ["CunnyLite-EX-V1.json"]
 
 [verify]
 required_nodes = [
@@ -104,8 +99,11 @@ required_nodes = [
     "PromptIDEWorkflowModes",
     "PromptIDEImagePlacement",
     "PromptIDEImageDesaturate",
+    "PromptIDELoraBlockWeight",
+    "PromptIDESkinLightingGrade",
+    "PromptIDEStyleRefSanitize",
 ]
-workflows = ["Cunnylite_PRO_v4.json", "Cunnylite_PRO_v4.app.json", "CunnyLite-Pro.json"]
+workflows = ["CunnyLite-EX-V1.json"]
 
 [verify.required_models]
 "CheckpointLoaderSimple.ckpt_name" = ["waiIllustriousSDXL_v170.safetensors"]
@@ -279,6 +277,76 @@ group = "extra"
 url = "https://huggingface.co/skytnt/anime-seg/resolve/main/model.safetensors"
 bytes = 203982056
 sha256 = "3351563ba8b61a01a66bacb79cf36aabce2da62d88b7606a719f573f23fe5d3e"
+
+[[models]]
+id = "clipseg_config"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "config.json"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/config.json"
+bytes = 4732
+sha256 = "c023375966d31b3b1392764f7bd91df47098ce19f62f11b0263d8eedcf708bcd"
+
+[[models]]
+id = "clipseg_preprocessor"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "preprocessor_config.json"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/preprocessor_config.json"
+bytes = 380
+sha256 = "4fb09ebcfd7651205ca8299b993c30088e5535ef350a72d46c5c4580eeac0440"
+
+[[models]]
+id = "clipseg_tokenizer"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "tokenizer_config.json"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/tokenizer_config.json"
+bytes = 974
+sha256 = "4c75d57fd9bd0be8478ad2d6f8b9cebdd4a45338eb108547329c2b6333476ca6"
+
+[[models]]
+id = "clipseg_vocab"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "vocab.json"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/vocab.json"
+bytes = 1059962
+sha256 = "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"
+
+[[models]]
+id = "clipseg_merges"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "merges.txt"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/merges.txt"
+bytes = 524619
+sha256 = "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+
+[[models]]
+id = "clipseg_special_tokens"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "special_tokens_map.json"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/special_tokens_map.json"
+bytes = 472
+sha256 = "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac"
+
+[[models]]
+id = "clipseg_model"
+dest = "models/parsing/clipseg_rd64_refined"
+save_as = "model.safetensors"
+source = "hf"
+group = "extra"
+url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/model.safetensors"
+bytes = 603049496
+sha256 = "d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55"
 
 # --- Private / Login-gated LoRAs (10 files, via GitHub Release or `models import`) ---
 

@@ -179,7 +179,7 @@ const sections: Section[] = [
     inputs: [['image', 50, 'pixels'], ['positive', 51, 'positive'], ['negative', 51, 'negative'], ['enabled', 'wash.image', 'switch']],
     outputs: [['image', 'wash.image', 0]],
     common: [[51, 'denoise'], [49, 'strength_model', undefined, '风格 LoRA 模型强度', 'washStrengthModel']],
-    advanced: [[48, 'ckpt_name', undefined, '洗平底模', 'washCheckpoint'], [49, 'lora_name', undefined, '洗平风格 LoRA', 'washLora'], [49, 'strength_clip', undefined, '风格 LoRA CLIP 强度', 'washStrengthClip'], ...fields(51, 'seed', 'steps', 'cfg', 'sampler_name', 'scheduler')],
+    advanced: [[48, 'ckpt_name', undefined, '洗平底模', 'washCheckpoint'], [49, 'lora_name', undefined, '洗平风格 LoRA', 'washLora'], ...fields(51, 'seed', 'steps', 'cfg', 'sampler_name', 'scheduler')],
   },
   {
     title: '分块精修', members: [41, 42, 'upscale.image'],

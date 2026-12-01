@@ -87,6 +87,24 @@ class PromptIDEImagePlacement:
         return (result,)
 
 
+def srgb_to_linear(channel: torch.Tensor) -> torch.Tensor:
+    clamped = channel.clamp(0.0, 1.0)
+    return torch.where(
+        clamped <= 0.04045,
+        clamped / 12.92,
+        torch.pow(((clamped + 0.055) / 1.055).clamp(min=0.0), 2.4),
+    )
+
+
+def linear_to_srgb(channel: torch.Tensor) -> torch.Tensor:
+    clamped = channel.clamp(0.0, 1.0)
+    return torch.where(
+        clamped <= 0.0031308,
+        clamped * 12.92,
+        1.055 * torch.pow(clamped.clamp(min=1e-12), 1.0 / 2.4) - 0.055,
+    )
+
+
 class PromptIDEImageDesaturate:
     @classmethod
     def INPUT_TYPES(cls) -> dict[str, dict[str, InputSpec]]:
@@ -100,7 +118,7 @@ class PromptIDEImageDesaturate:
                         "min": 0.0,
                         "max": 2.0,
                         "step": 0.01,
-                        "tooltip": "0.0 为纯灰度（只留明暗不借色），1.0 为原图饱和度",
+                        "tooltip": "0.0 为纯灰度（在线性 sRGB 计算相对亮度 Y，保持明暗不变），1.0 为原图饱和度",
                     },
                 ),
             }
@@ -115,11 +133,15 @@ class PromptIDEImageDesaturate:
         if image.ndim != 4 or image.shape[-1] < 3:
             raise ValueError("输入图像必须使用 B×H×W×C（至少 3 通道）的 IMAGE 格式")
         rgb = image[..., :3]
-        luma = rgb[..., 0:1] * 0.2126 + rgb[..., 1:2] * 0.7152 + rgb[..., 2:3] * 0.0722
-        gray = luma.expand_as(rgb)
         factor = float(saturation)
-        adjusted = gray if factor == 0.0 else torch.lerp(gray, rgb, factor)
-        adjusted = adjusted.clamp(0.0, 1.0)
+        if factor == 1.0:
+            adjusted = rgb.clamp(0.0, 1.0)
+        else:
+            linear = srgb_to_linear(rgb)
+            luma = linear[..., 0:1] * 0.2126 + linear[..., 1:2] * 0.7152 + linear[..., 2:3] * 0.0722
+            gray_linear = luma.expand_as(linear)
+            mixed_linear = gray_linear if factor == 0.0 else torch.lerp(gray_linear, linear, factor)
+            adjusted = linear_to_srgb(mixed_linear).clamp(0.0, 1.0)
         if image.shape[-1] > 3:
             return (torch.cat((adjusted, image[..., 3:]), dim=-1),)
         return (adjusted,)

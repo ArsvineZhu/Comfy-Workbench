@@ -1,6 +1,4 @@
 import type { ExternalGeneration, ImageCandidate, PromptPairCandidate } from '../../../../contracts/integrations'
-import { readSerializedFreeze, serializedPromptNodes } from '../../comfy/freezeWidgets'
-import type { WorkflowJson } from '../../comfy/host'
 import { object, text, textList } from '../upstream'
 
 function jsonObject(value: unknown) {
@@ -15,11 +13,7 @@ function jsonObject(value: unknown) {
 function frozenSnapshot(workflow: Record<string, unknown> | undefined, raw: Record<string, unknown>) {
   const run = jsonObject(raw.prompt_ide) ?? object(object(workflow?.extra)?.prompt_ide)?.run
   const documents = object(run)?.documents
-  if (Array.isArray(documents) && documents.length === 1) return object(documents[0])?.freeze
-  if (!workflow || !Array.isArray(workflow.nodes)) return undefined
-  const found = serializedPromptNodes(workflow as unknown as WorkflowJson)
-    .flatMap(({ node }) => readSerializedFreeze(node) ?? [])
-  return found.length === 1 ? found[0] : undefined
+  return Array.isArray(documents) && documents.length === 1 ? object(documents[0])?.freeze : undefined
 }
 
 function samplerPrompts(prompt: Record<string, unknown>): PromptPairCandidate[] {

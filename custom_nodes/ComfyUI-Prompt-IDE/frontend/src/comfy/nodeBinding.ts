@@ -5,12 +5,12 @@ import {
   activateDocument, currentStoreForBinding, frozenForBinding, hydrateBinding,
   isHydratedBindingStore, isStarterBindingStore, openFrozenDocument, scheduleBindingSync, subscribeBinding,
 } from '../document/registry'
-import { parseFrozenJson, scrubSerializedPromptNode } from './freezeWidgets'
+import { scrubSerializedPromptNode } from './freezeWidgets'
 import type { ComfyHost, ComfyNode, ComfyWidget } from './host'
 import { locateNode, locatorForNode, promptNodes, rootGraph } from './workflowIdentity'
 
 type NodeEditor = { binding: EditorBinding; dispose: () => void }
-type WidgetSet = { positive: ComfyWidget; negative: ComfyWidget; document: ComfyWidget; summary: HTMLElement }
+type WidgetSet = { positive: ComfyWidget; negative: ComfyWidget; summary: HTMLElement }
 const bindings = new WeakMap<ComfyNode, NodeEditor>()
 const summaries = new WeakMap<ComfyNode, HTMLElement>()
 const loadErrors = new WeakMap<ComfyNode, string>()
@@ -31,15 +31,6 @@ export function bindingError(node: ComfyNode) { return loadErrors.get(node) }
 
 export function installPromptWidgets(node: ComfyNode) {
   if (summaries.has(node) || (node.comfyClass ?? node.type) !== 'PromptIDE') return
-  const { app, widgets } = host
-  let documentWidget = node.widgets?.find(widget => widget.name === 'document_json')
-  documentWidget ??= widgets.STRING(node, 'document_json', ['STRING', {
-    default: '', multiline: true, dynamicPrompts: false,
-  }], app).widget
-  documentWidget.serialize = false
-  documentWidget.options = { ...documentWidget.options, serialize: false }
-  documentWidget.hidden = true
-
   const prevSerialize = node.onSerialize
   node.onSerialize = function (serialized) {
     prevSerialize?.call(this, serialized)
@@ -68,26 +59,16 @@ function widgetsFor(node: ComfyNode): WidgetSet {
   const widgets = node.widgets ?? []
   const positive = widgets.find(widget => widget.name === 'positive')
   const negative = widgets.find(widget => widget.name === 'negative')
-  const document = widgets.find(widget => widget.name === 'document_json')
   const summary = summaries.get(node)
-  if (!positive || !negative || !document || !summary)
+  if (!positive || !negative || !summary)
     throw new Error('Prompt IDE 节点缺少提示词控件。')
-  return { positive, negative, document, summary }
-}
-
-export function readFrozenDocument(node: ComfyNode): FrozenPromptDocument | null {
-  const widgets = widgetsFor(node)
-  const freeze = parseFrozenJson(widgets.document.value)
-  if (freeze && (widgets.positive.value !== freeze.positive || widgets.negative.value !== freeze.negative))
-    throw new Error('保存的提示词文档与节点中的正负原文不一致。')
-  return freeze
+  return { positive, negative, summary }
 }
 
 export function applyFrozenDocument(node: ComfyNode, freeze: FrozenPromptDocument) {
   const widgets = widgetsFor(node)
   widgets.positive.value = freeze.positive
   widgets.negative.value = freeze.negative
-  widgets.document.value = ''
   widgets.positive.hidden = true
   widgets.negative.hidden = true
   widgets.summary.textContent = ''
@@ -122,11 +103,8 @@ function duplicateFreeze(node: ComfyNode, freeze: FrozenPromptDocument) {
   const root = rootGraph(host.app)
   const nodes = promptNodes(root)
   return nodes.slice(0, nodes.indexOf(node)).some(other => {
-    try {
-      const otherDoc = frozenForBinding({ workflowId: String(root.id), nodeLocatorId: locatorForNode(root, other) })
-        ?? readFrozenDocument(other)
-      return otherDoc?.document.id === freeze.document.id
-    } catch { return false }
+    const otherDoc = frozenForBinding({ workflowId: String(root.id), nodeLocatorId: locatorForNode(root, other) })
+    return otherDoc?.document.id === freeze.document.id
   })
 }
 
@@ -137,7 +115,7 @@ export function bindPromptNode(node: ComfyNode, binding: EditorBinding, recover 
     return previous.dispose
   previous?.dispose()
 
-  const { positive, negative, document: docWidget } = widgetsFor(node)
+  const { positive, negative } = widgetsFor(node)
   const existing = recover ? undefined : currentStoreForBinding(binding)
   let store: DocumentStore
   let shouldHydrate = false
@@ -146,24 +124,14 @@ export function bindPromptNode(node: ComfyNode, binding: EditorBinding, recover 
   if (existing) {
     store = existing
   } else {
-    let legacyFreeze: FrozenPromptDocument | null = null
-    try {
-      legacyFreeze = recover ? null : readFrozenDocument(node)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      loadErrors.set(node, message)
-      widgetsFor(node).summary.textContent = message
-      return () => {}
-    }
     const rawPos = String(positive.value ?? '')
     const rawNeg = String(negative.value ?? '')
-    if (legacyFreeze || rawPos.length > 0 || rawNeg.length > 0) {
-      let freeze = legacyFreeze ?? importWidgetText(node, binding)
+    if (rawPos.length > 0 || rawNeg.length > 0) {
+      let freeze = importWidgetText(node, binding)
       if (duplicateFreeze(node, freeze)) {
         freeze = freezeDocument({ ...freeze.document, id: crypto.randomUUID() },
           { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
       }
-      docWidget.value = ''
       store = openFrozenDocument(freeze, 'workflow', binding)
       shouldSyncImmediate = true
     } else {

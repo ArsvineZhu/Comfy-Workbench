@@ -1,8 +1,8 @@
 {
   "id": "e4f05503-254d-440f-af31-13e24da53edb",
   "revision": 0,
-  "last_node_id": 122,
-  "last_link_id": 428,
+  "last_node_id": 126,
+  "last_link_id": 432,
   "nodes": [
     {
       "id": 1,
@@ -129,7 +129,8 @@
           "type": "IMAGE",
           "links": [
             245,
-            417
+            417,
+            430
           ]
         },
         {
@@ -138,7 +139,7 @@
           "links": []
         }
       ],
-      "title": "场景图",
+      "title": "场景 / 光影参考图",
       "properties": {
         "Node name for S&R": "LoadImage"
       },
@@ -385,7 +386,7 @@
           "links": []
         }
       ],
-      "title": "成型",
+      "title": "主图成品（放大前）",
       "properties": {
         "Node name for S&R": "SaveImage"
       },
@@ -1075,7 +1076,8 @@
           "widget": {
             "name": "width"
           },
-          "link": 246
+          "link": 246,
+          "label": "画布宽度"
         },
         {
           "name": "height",
@@ -1083,7 +1085,8 @@
           "widget": {
             "name": "height"
           },
-          "link": 247
+          "link": 247,
+          "label": "画布高度"
         },
         {
           "label": "vae",
@@ -1097,10 +1100,11 @@
           "widget": {
             "name": "switch"
           },
-          "link": 249
+          "link": 249,
+          "label": "使用场景底图"
         },
         {
-          "label": "批次大小",
+          "label": "生成数量",
           "name": "batch_size",
           "type": "INT",
           "widget": {
@@ -1114,7 +1118,8 @@
           "widget": {
             "name": "saturation"
           },
-          "link": null
+          "link": null,
+          "label": "场景饱和度"
         },
         {
           "name": "blur_radius",
@@ -1122,7 +1127,8 @@
           "widget": {
             "name": "blur_radius"
           },
-          "link": null
+          "link": null,
+          "label": "场景模糊半径"
         },
         {
           "name": "sigma",
@@ -1130,7 +1136,8 @@
           "widget": {
             "name": "sigma"
           },
-          "link": null
+          "link": null,
+          "label": "场景模糊力度（Sigma）"
         }
       ],
       "outputs": [
@@ -1197,7 +1204,8 @@
           "widget": {
             "name": "values.a"
           },
-          "link": 254
+          "link": 254,
+          "label": "底部擦除比例"
         },
         {
           "name": "values.b",
@@ -1211,7 +1219,8 @@
           "widget": {
             "name": "width"
           },
-          "link": 256
+          "link": 256,
+          "label": "画布宽度"
         },
         {
           "name": "mask",
@@ -1230,7 +1239,8 @@
           "widget": {
             "name": "switch"
           },
-          "link": 259
+          "link": 259,
+          "label": "自动提取姿态"
         },
         {
           "name": "switch_1",
@@ -1238,7 +1248,8 @@
           "widget": {
             "name": "switch_1"
           },
-          "link": 260
+          "link": 260,
+          "label": "启用底部擦除"
         },
         {
           "name": "switch_2",
@@ -1246,7 +1257,8 @@
           "widget": {
             "name": "switch_2"
           },
-          "link": 261
+          "link": 261,
+          "label": "启用擦除蒙版"
         },
         {
           "name": "switch_3",
@@ -1254,7 +1266,8 @@
           "widget": {
             "name": "switch_3"
           },
-          "link": 262
+          "link": 262,
+          "label": "启用姿态控制"
         },
         {
           "name": "offset_x",
@@ -1331,7 +1344,8 @@
           "widget": {
             "name": "strength_model"
           },
-          "link": 274
+          "link": 274,
+          "label": "角色 LoRA 强度"
         },
         {
           "name": "strength_model_1",
@@ -1339,10 +1353,11 @@
           "widget": {
             "name": "strength_model_1"
           },
-          "link": 275
+          "link": 275,
+          "label": "主风格 LoRA 强度"
         },
         {
-          "label": "底模",
+          "label": "基础模型（底模）",
           "name": "checkpoint",
           "type": "COMBO",
           "widget": {
@@ -1367,6 +1382,69 @@
             "name": "style_lora"
           },
           "link": null
+        },
+        {
+          "name": "char_strength_clip",
+          "type": "FLOAT",
+          "widget": {
+            "name": "char_strength_clip"
+          },
+          "link": null,
+          "label": "角色 LoRA 文本（CLIP）强度"
+        },
+        {
+          "name": "char_in_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "char_in_weight"
+          },
+          "link": null,
+          "label": "角色 LoRA 输入层（IN）权重"
+        },
+        {
+          "name": "char_mid_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "char_mid_weight"
+          },
+          "link": null,
+          "label": "角色 LoRA 中间层（MID）权重"
+        },
+        {
+          "name": "char_out_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "char_out_weight"
+          },
+          "link": null,
+          "label": "角色 LoRA 输出层（OUT）权重"
+        },
+        {
+          "name": "style_in_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_in_weight"
+          },
+          "link": null,
+          "label": "主风格 LoRA 输入层（IN）权重"
+        },
+        {
+          "name": "style_mid_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_mid_weight"
+          },
+          "link": null,
+          "label": "主风格 LoRA 中间层（MID）权重"
+        },
+        {
+          "name": "style_out_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "style_out_weight"
+          },
+          "link": null,
+          "label": "主风格 LoRA 输出层（OUT）权重"
         }
       ],
       "outputs": [
@@ -1386,9 +1464,7 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            288,
-            352,
-            382
+            288
           ]
         },
         {
@@ -1409,7 +1485,14 @@
         0.85,
         "waiIllustriousSDXL_v170.safetensors",
         "si_illustrious_v1.safetensors",
-        "CunnystyleV9.2.safetensors"
+        "CunnystyleV9.2.safetensors",
+        0.95,
+        1.0,
+        1.0,
+        0.55,
+        1.0,
+        1.0,
+        1.0
       ],
       "widgets_values_named": {
         "strength_model": 0.85,
@@ -1447,7 +1530,7 @@
           "link": 289
         },
         {
-          "label": "weight",
+          "label": "配色参考强度",
           "name": "weight",
           "type": "FLOAT",
           "widget": {
@@ -1461,7 +1544,8 @@
           "widget": {
             "name": "switch"
           },
-          "link": 291
+          "link": 291,
+          "label": "启用配色参考"
         },
         {
           "name": "ipadapter_file",
@@ -1469,7 +1553,8 @@
           "widget": {
             "name": "ipadapter_file"
           },
-          "link": null
+          "link": null,
+          "label": "IPA 模型"
         },
         {
           "name": "clip_name",
@@ -1477,7 +1562,8 @@
           "widget": {
             "name": "clip_name"
           },
-          "link": null
+          "link": null,
+          "label": "CLIP 视觉模型"
         },
         {
           "name": "start_at",
@@ -1485,7 +1571,8 @@
           "widget": {
             "name": "start_at"
           },
-          "link": null
+          "link": null,
+          "label": "配色起始步"
         },
         {
           "name": "end_at",
@@ -1493,7 +1580,8 @@
           "widget": {
             "name": "end_at"
           },
-          "link": null
+          "link": null,
+          "label": "配色结束步"
         },
         {
           "name": "weight_type",
@@ -1501,7 +1589,8 @@
           "widget": {
             "name": "weight_type"
           },
-          "link": null
+          "link": null,
+          "label": "配色注入模式"
         },
         {
           "name": "combine_embeds",
@@ -1509,7 +1598,8 @@
           "widget": {
             "name": "combine_embeds"
           },
-          "link": null
+          "link": null,
+          "label": "特征合并方式"
         },
         {
           "name": "embeds_scaling",
@@ -1517,7 +1607,8 @@
           "widget": {
             "name": "embeds_scaling"
           },
-          "link": null
+          "link": null,
+          "label": "特征缩放方式"
         },
         {
           "name": "style_image",
@@ -1530,7 +1621,8 @@
           "widget": {
             "name": "style_enabled"
           },
-          "link": null
+          "link": null,
+          "label": "启用光影风格参考"
         },
         {
           "name": "style_weight",
@@ -1538,7 +1630,8 @@
           "widget": {
             "name": "style_weight"
           },
-          "link": null
+          "link": null,
+          "label": "光影风格参考强度"
         },
         {
           "name": "style_weight_type",
@@ -1546,7 +1639,8 @@
           "widget": {
             "name": "style_weight_type"
           },
-          "link": null
+          "link": null,
+          "label": "光影风格注入模式"
         },
         {
           "name": "style_start_at",
@@ -1554,7 +1648,8 @@
           "widget": {
             "name": "style_start_at"
           },
-          "link": null
+          "link": null,
+          "label": "光影风格起始步"
         },
         {
           "name": "style_end_at",
@@ -1562,7 +1657,44 @@
           "widget": {
             "name": "style_end_at"
           },
-          "link": null
+          "link": null,
+          "label": "光影风格结束步"
+        },
+        {
+          "name": "style_ref_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "style_ref_mode"
+          },
+          "link": null,
+          "label": "参考图去串色模式"
+        },
+        {
+          "name": "post_style_enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "post_style_enabled"
+          },
+          "link": null,
+          "label": "精修阶段锁定光影"
+        },
+        {
+          "name": "post_style_weight",
+          "type": "FLOAT",
+          "widget": {
+            "name": "post_style_weight"
+          },
+          "link": null,
+          "label": "精修光影锁定强度"
+        },
+        {
+          "name": "post_style_end_at",
+          "type": "FLOAT",
+          "widget": {
+            "name": "post_style_end_at"
+          },
+          "link": null,
+          "label": "精修光影结束步"
         }
       ],
       "outputs": [
@@ -1572,6 +1704,14 @@
           "type": "MODEL",
           "links": [
             319
+          ]
+        },
+        {
+          "name": "refine_model",
+          "type": "MODEL",
+          "links": [
+            352,
+            382
           ]
         }
       ],
@@ -1592,7 +1732,11 @@
         0.65,
         "style transfer",
         0.0,
-        0.85
+        0.85,
+        "strip_accents",
+        true,
+        0.4,
+        1.0
       ],
       "widgets_values_named": {
         "weight": 0.22,
@@ -1638,7 +1782,8 @@
           "widget": {
             "name": "text"
           },
-          "link": 303
+          "link": 303,
+          "label": "正面提示词"
         },
         {
           "name": "text_1",
@@ -1646,7 +1791,8 @@
           "widget": {
             "name": "text_1"
           },
-          "link": 304
+          "link": 304,
+          "label": "负面提示词"
         },
         {
           "name": "image",
@@ -1659,7 +1805,8 @@
           "widget": {
             "name": "strength"
           },
-          "link": 306
+          "link": 306,
+          "label": "ControlNet 强度"
         },
         {
           "name": "switch",
@@ -1667,7 +1814,8 @@
           "widget": {
             "name": "switch"
           },
-          "link": 307
+          "link": 307,
+          "label": "启用姿态控制"
         }
       ],
       "outputs": [
@@ -1779,7 +1927,7 @@
           "link": null
         },
         {
-          "label": "降噪",
+          "label": "图生图降噪",
           "name": "denoise",
           "type": "FLOAT",
           "widget": {
@@ -1897,10 +2045,11 @@
           "widget": {
             "name": "switch"
           },
-          "link": 337
+          "link": 337,
+          "label": "启用洗平重绘"
         },
         {
-          "label": "随机种子",
+          "label": "洗平随机种子",
           "name": "seed",
           "type": "INT",
           "widget": {
@@ -1909,7 +2058,7 @@
           "link": null
         },
         {
-          "label": "降噪",
+          "label": "洗平降噪强度",
           "name": "denoise",
           "type": "FLOAT",
           "widget": {
@@ -1918,7 +2067,7 @@
           "link": null
         },
         {
-          "label": "风格 LoRA 模型强度",
+          "label": "洗平 LoRA 强度",
           "name": "strength_model",
           "type": "FLOAT",
           "widget": {
@@ -1945,16 +2094,7 @@
           "link": null
         },
         {
-          "label": "风格 LoRA CLIP 强度",
-          "name": "strength_clip",
-          "type": "FLOAT",
-          "widget": {
-            "name": "strength_clip"
-          },
-          "link": null
-        },
-        {
-          "label": "采样步数",
+          "label": "洗平采样步数",
           "name": "steps",
           "type": "INT",
           "widget": {
@@ -1963,7 +2103,7 @@
           "link": null
         },
         {
-          "label": "提示词引导（CFG）",
+          "label": "洗平引导（CFG）",
           "name": "cfg",
           "type": "FLOAT",
           "widget": {
@@ -1972,7 +2112,7 @@
           "link": null
         },
         {
-          "label": "采样器",
+          "label": "洗平采样器",
           "name": "sampler_name",
           "type": "COMBO",
           "widget": {
@@ -1981,7 +2121,7 @@
           "link": null
         },
         {
-          "label": "调度器",
+          "label": "洗平调度器",
           "name": "scheduler",
           "type": "COMBO",
           "widget": {
@@ -1997,7 +2137,7 @@
           "type": "IMAGE",
           "links": [
             340,
-            351
+            429
           ]
         }
       ],
@@ -2017,7 +2157,6 @@
         0.6,
         "waiIllustriousSDXL_v170.safetensors",
         "CunnystyleV9.2.safetensors",
-        0.6,
         20,
         5.5,
         "euler",
@@ -2088,10 +2227,11 @@
           "widget": {
             "name": "switch"
           },
-          "link": 356
+          "link": 356,
+          "label": "启用分块精修"
         },
         {
-          "label": "随机种子",
+          "label": "精修随机种子",
           "name": "seed",
           "type": "INT",
           "widget": {
@@ -2109,7 +2249,7 @@
           "link": null
         },
         {
-          "label": "降噪",
+          "label": "精修降噪强度",
           "name": "denoise",
           "type": "FLOAT",
           "widget": {
@@ -2118,7 +2258,7 @@
           "link": null
         },
         {
-          "label": "采样步数",
+          "label": "精修采样步数",
           "name": "steps",
           "type": "INT",
           "widget": {
@@ -2127,7 +2267,7 @@
           "link": null
         },
         {
-          "label": "提示词引导（CFG）",
+          "label": "精修引导（CFG）",
           "name": "cfg",
           "type": "FLOAT",
           "widget": {
@@ -2136,7 +2276,7 @@
           "link": null
         },
         {
-          "label": "采样器",
+          "label": "精修采样器",
           "name": "sampler_name",
           "type": "COMBO",
           "widget": {
@@ -2145,7 +2285,7 @@
           "link": null
         },
         {
-          "label": "调度器",
+          "label": "精修调度器",
           "name": "scheduler",
           "type": "COMBO",
           "widget": {
@@ -2154,7 +2294,7 @@
           "link": null
         },
         {
-          "label": "批次大小",
+          "label": "分块批大小",
           "name": "batch_size",
           "type": "INT",
           "widget": {
@@ -2279,10 +2419,11 @@
           "widget": {
             "name": "switch"
           },
-          "link": 387
+          "link": 387,
+          "label": "启用人脸修复"
         },
         {
-          "label": "随机种子",
+          "label": "修脸随机种子",
           "name": "seed",
           "type": "INT",
           "widget": {
@@ -2291,7 +2432,7 @@
           "link": null
         },
         {
-          "label": "降噪",
+          "label": "修脸降噪强度",
           "name": "denoise",
           "type": "FLOAT",
           "widget": {
@@ -2300,7 +2441,7 @@
           "link": null
         },
         {
-          "label": "采样步数",
+          "label": "修脸采样步数",
           "name": "steps",
           "type": "INT",
           "widget": {
@@ -2309,7 +2450,7 @@
           "link": null
         },
         {
-          "label": "提示词引导（CFG）",
+          "label": "修脸引导（CFG）",
           "name": "cfg",
           "type": "FLOAT",
           "widget": {
@@ -2318,7 +2459,7 @@
           "link": null
         },
         {
-          "label": "采样器",
+          "label": "修脸采样器",
           "name": "sampler_name",
           "type": "COMBO",
           "widget": {
@@ -2327,7 +2468,7 @@
           "link": null
         },
         {
-          "label": "调度器",
+          "label": "修脸调度器",
           "name": "scheduler",
           "type": "COMBO",
           "widget": {
@@ -2397,6 +2538,194 @@
         "tiled_encode": false,
         "tiled_decode": false
       }
+    },
+    {
+      "id": 125,
+      "type": "PromptIDESkinLightingGrade",
+      "pos": [
+        490,
+        1620
+      ],
+      "size": [
+        310,
+        320
+      ],
+      "flags": {},
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 429
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null,
+          "label": "启用肌肤光色对齐"
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null,
+          "label": "肌肤光色对齐强度"
+        },
+        {
+          "name": "shadow_lift",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shadow_lift"
+          },
+          "link": null,
+          "label": "阴影提亮（消暗沉）"
+        },
+        {
+          "name": "shadow_warmth",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shadow_warmth"
+          },
+          "link": null,
+          "label": "阴影暖红（去灰黄）"
+        },
+        {
+          "name": "shadow_chroma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shadow_chroma"
+          },
+          "link": null,
+          "label": "阴影红润通透度"
+        },
+        {
+          "name": "sss_edge",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sss_edge"
+          },
+          "link": null,
+          "label": "明暗交界散射红边"
+        },
+        {
+          "name": "protect_l",
+          "type": "FLOAT",
+          "widget": {
+            "name": "protect_l"
+          },
+          "link": null,
+          "label": "深色线稿保护阈值"
+        },
+        {
+          "name": "line_protect",
+          "type": "FLOAT",
+          "widget": {
+            "name": "line_protect"
+          },
+          "link": null,
+          "label": "细线稿锐度保护"
+        },
+        {
+          "name": "parser_backend",
+          "type": "COMBO",
+          "widget": {
+            "name": "parser_backend"
+          },
+          "link": null,
+          "label": "皮肤分割引擎"
+        },
+        {
+          "name": "reference_image",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 430
+        },
+        {
+          "name": "reference_match",
+          "type": "FLOAT",
+          "widget": {
+            "name": "reference_match"
+          },
+          "link": null,
+          "label": "参考图肤色分布匹配"
+        },
+        {
+          "name": "tone_preset",
+          "type": "COMBO",
+          "widget": {
+            "name": "tone_preset"
+          },
+          "link": null,
+          "label": "肤色光照预设"
+        },
+        {
+          "name": "sun_halation",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sun_halation"
+          },
+          "link": null,
+          "label": "高光漫射红光晕"
+        },
+        {
+          "name": "shadow_floor",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shadow_floor"
+          },
+          "link": null,
+          "label": "暗部黑位保护抬升"
+        },
+        {
+          "name": "highlight_rolloff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "highlight_rolloff"
+          },
+          "link": null,
+          "label": "高光奶油柔化"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            351
+          ]
+        },
+        {
+          "name": "SKIN_MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "title": "肌肤光色对齐",
+      "properties": {
+        "Node name for S&R": "PromptIDESkinLightingGrade"
+      },
+      "widgets_values": [
+        true,
+        0.75,
+        0.45,
+        0.45,
+        0.35,
+        0.3,
+        15.0,
+        0.85,
+        "auto",
+        0.25,
+        "corpus_sunlit",
+        0.35,
+        0.3,
+        0.2
+      ]
     }
   ],
   "links": [
@@ -2754,7 +3083,7 @@
     ],
     [
       351,
-      116,
+      125,
       0,
       117,
       0,
@@ -2762,7 +3091,7 @@
     ],
     [
       352,
-      112,
+      113,
       1,
       117,
       1,
@@ -2818,7 +3147,7 @@
     ],
     [
       382,
-      112,
+      113,
       1,
       118,
       1,
@@ -2887,6 +3216,22 @@
       113,
       11,
       "IMAGE"
+    ],
+    [
+      429,
+      116,
+      0,
+      125,
+      0,
+      "IMAGE"
+    ],
+    [
+      430,
+      8,
+      0,
+      125,
+      10,
+      "IMAGE"
     ]
   ],
   "groups": [],
@@ -2946,7 +3291,7 @@
               3
             ],
             "localized_name": "宽度",
-            "label": "width",
+            "label": "画布宽度",
             "pos": [
               51,
               44
@@ -2961,7 +3306,7 @@
               6
             ],
             "localized_name": "高度",
-            "label": "height",
+            "label": "画布高度",
             "pos": [
               51,
               64
@@ -2989,7 +3334,7 @@
               190
             ],
             "localized_name": "切换",
-            "label": "use_scene",
+            "label": "使用场景底图",
             "pos": [
               51,
               104
@@ -3005,7 +3350,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "生成数量"
           },
           {
             "id": "c640cffe-1d0b-538c-83b8-936b991184cc",
@@ -3017,7 +3363,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "场景饱和度"
           },
           {
             "id": "a5527222-84cd-598b-a902-22fc18f964c8",
@@ -3029,7 +3376,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "场景模糊半径"
           },
           {
             "id": "1114a86d-6976-5b10-8dda-a42b7c5acaaf",
@@ -3041,7 +3389,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "场景模糊力度（Sigma）"
           }
         ],
         "outputs": [
@@ -3368,7 +3717,8 @@
             ],
             "widgets_values_named": {
               "saturation": 0.0
-            }
+            },
+            "title": "①场景饱和度"
           },
           {
             "id": 120,
@@ -3430,7 +3780,8 @@
             "widgets_values_named": {
               "blur_radius": 6,
               "sigma": 2.0
-            }
+            },
+            "title": "①场景模糊"
           }
         ],
         "groups": [],
@@ -3640,7 +3991,7 @@
               164
             ],
             "localized_name": "a",
-            "label": "height",
+            "label": "底部擦除比例",
             "pos": [
               51,
               44
@@ -3674,7 +4025,7 @@
               163
             ],
             "localized_name": "宽度",
-            "label": "width",
+            "label": "画布宽度",
             "pos": [
               51,
               84
@@ -3717,7 +4068,7 @@
               193
             ],
             "localized_name": "切换",
-            "label": "use_estimated_pose",
+            "label": "自动提取姿态",
             "pos": [
               51,
               144
@@ -3731,7 +4082,7 @@
               196
             ],
             "localized_name": "切换_1",
-            "label": "use_lower_erase",
+            "label": "启用底部擦除",
             "pos": [
               51,
               164
@@ -3745,7 +4096,7 @@
               199
             ],
             "localized_name": "切换_2",
-            "label": "use_mask_erase",
+            "label": "启用擦除蒙版",
             "pos": [
               51,
               184
@@ -3759,7 +4110,7 @@
               202
             ],
             "localized_name": "切换_3",
-            "label": "use_controlnet",
+            "label": "启用姿态控制",
             "pos": [
               51,
               204
@@ -4356,7 +4707,7 @@
                 ]
               }
             ],
-            "title": "③盖住下半截（旁路此节点=关去腿）",
+            "title": "③底部擦除（去腿）",
             "properties": {
               "Node name for S&R": "ImageCompositeMasked"
             },
@@ -6015,11 +6366,10 @@
             "name": "strength_model",
             "type": "FLOAT",
             "linkIds": [
-              171,
-              172
+              171
             ],
             "localized_name": "模型强度",
-            "label": "character_strength",
+            "label": "角色 LoRA 强度",
             "pos": [
               51,
               24
@@ -6034,7 +6384,7 @@
               174
             ],
             "localized_name": "模型强度_1",
-            "label": "style_strength",
+            "label": "主风格 LoRA 强度",
             "pos": [
               51,
               44
@@ -6047,7 +6397,7 @@
             "linkIds": [
               285
             ],
-            "label": "底模",
+            "label": "基础模型（底模）",
             "pos": [
               0,
               0
@@ -6078,6 +6428,97 @@
               0,
               0
             ]
+          },
+          {
+            "id": "6a75fe50-3dec-4d01-871b-2b881f3b6c3c",
+            "name": "char_strength_clip",
+            "type": "FLOAT",
+            "linkIds": [
+              172
+            ],
+            "pos": [
+              1175,
+              350
+            ],
+            "label": "角色 LoRA 文本（CLIP）强度"
+          },
+          {
+            "id": "3d90daed-9ca7-49f3-a88f-aad31d5e55c4",
+            "name": "char_in_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              288
+            ],
+            "pos": [
+              1175,
+              370
+            ],
+            "label": "角色 LoRA 输入层（IN）权重"
+          },
+          {
+            "id": "6313efb7-5809-41a1-b4e5-3327f5ef811d",
+            "name": "char_mid_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              289
+            ],
+            "pos": [
+              1175,
+              390
+            ],
+            "label": "角色 LoRA 中间层（MID）权重"
+          },
+          {
+            "id": "6b9e3d30-6c6f-4c23-b693-005e8af83815",
+            "name": "char_out_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              290
+            ],
+            "pos": [
+              1175,
+              410
+            ],
+            "label": "角色 LoRA 输出层（OUT）权重"
+          },
+          {
+            "id": "d8029f61-5e40-4a8e-9b1f-31c90a1b1001",
+            "name": "style_in_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              298
+            ],
+            "pos": [
+              1175,
+              510
+            ],
+            "label": "主风格 LoRA 输入层（IN）权重"
+          },
+          {
+            "id": "d8029f61-5e40-4a8e-9b1f-31c90a1b1002",
+            "name": "style_mid_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              299
+            ],
+            "pos": [
+              1175,
+              530
+            ],
+            "label": "主风格 LoRA 中间层（MID）权重"
+          },
+          {
+            "id": "d8029f61-5e40-4a8e-9b1f-31c90a1b1003",
+            "name": "style_out_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              300
+            ],
+            "pos": [
+              1175,
+              550
+            ],
+            "label": "主风格 LoRA 输出层（OUT）权重"
           }
         ],
         "outputs": [
@@ -6192,7 +6633,7 @@
           },
           {
             "id": 27,
-            "type": "LoraLoader",
+            "type": "PromptIDELoraBlockWeight",
             "pos": [
               1347,
               163
@@ -6245,6 +6686,30 @@
                   "name": "strength_clip"
                 },
                 "link": 172
+              },
+              {
+                "name": "in_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "in_weight"
+                },
+                "link": 288
+              },
+              {
+                "name": "mid_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "mid_weight"
+                },
+                "link": 289
+              },
+              {
+                "name": "out_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "out_weight"
+                },
+                "link": 290
               }
             ],
             "outputs": [
@@ -6265,14 +6730,17 @@
                 ]
               }
             ],
-            "title": "④角色LoRA·Raiden版",
+            "title": "④角色 LoRA（分层权重）",
             "properties": {
-              "Node name for S&R": "LoraLoader"
+              "Node name for S&R": "PromptIDELoraBlockWeight"
             },
             "widgets_values": [
               "si_illustrious_v1.safetensors",
               0.85,
-              0.85
+              0.95,
+              1.0,
+              1.0,
+              0.55
             ],
             "widgets_values_named": {
               "lora_name": "si_illustrious_v1.safetensors",
@@ -6282,7 +6750,7 @@
           },
           {
             "id": 28,
-            "type": "LoraLoader",
+            "type": "PromptIDELoraBlockWeight",
             "pos": [
               1347,
               381
@@ -6335,6 +6803,30 @@
                   "name": "strength_clip"
                 },
                 "link": 174
+              },
+              {
+                "name": "in_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "in_weight"
+                },
+                "link": 298
+              },
+              {
+                "name": "mid_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "mid_weight"
+                },
+                "link": 299
+              },
+              {
+                "name": "out_weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "out_weight"
+                },
+                "link": 300
               }
             ],
             "outputs": [
@@ -6355,19 +6847,25 @@
                 ]
               }
             ],
-            "title": "④风格LoRA·Cunnystyle",
+            "title": "④主风格 LoRA（分层权重）",
             "properties": {
-              "Node name for S&R": "LoraLoader"
+              "Node name for S&R": "PromptIDELoraBlockWeight"
             },
             "widgets_values": [
               "CunnystyleV9.2.safetensors",
               0.85,
-              0.85
+              0.85,
+              1.0,
+              1.0,
+              1.0
             ],
             "widgets_values_named": {
               "lora_name": "CunnystyleV9.2.safetensors",
               "strength_model": 0.85,
-              "strength_clip": 0.85
+              "strength_clip": 0.85,
+              "in_weight": 1.0,
+              "mid_weight": 1.0,
+              "out_weight": 1.0
             }
           }
         ],
@@ -6416,7 +6914,7 @@
           {
             "id": 172,
             "origin_id": -10,
-            "origin_slot": 0,
+            "origin_slot": 5,
             "target_id": 27,
             "target_slot": 4,
             "type": "FLOAT"
@@ -6484,6 +6982,54 @@
             "target_id": 28,
             "target_slot": 2,
             "type": "COMBO"
+          },
+          {
+            "id": 288,
+            "origin_id": -10,
+            "origin_slot": 6,
+            "target_id": 27,
+            "target_slot": 5,
+            "type": "FLOAT"
+          },
+          {
+            "id": 289,
+            "origin_id": -10,
+            "origin_slot": 7,
+            "target_id": 27,
+            "target_slot": 6,
+            "type": "FLOAT"
+          },
+          {
+            "id": 290,
+            "origin_id": -10,
+            "origin_slot": 8,
+            "target_id": 27,
+            "target_slot": 7,
+            "type": "FLOAT"
+          },
+          {
+            "id": 298,
+            "origin_id": -10,
+            "origin_slot": 9,
+            "target_id": 28,
+            "target_slot": 5,
+            "type": "FLOAT"
+          },
+          {
+            "id": 299,
+            "origin_id": -10,
+            "origin_slot": 10,
+            "target_id": 28,
+            "target_slot": 6,
+            "type": "FLOAT"
+          },
+          {
+            "id": 300,
+            "origin_id": -10,
+            "origin_slot": 11,
+            "target_id": 28,
+            "target_slot": 7,
+            "type": "FLOAT"
           }
         ],
         "extra": {}
@@ -6499,7 +7045,7 @@
         },
         "revision": 0,
         "config": {},
-        "name": "配色参考",
+        "name": "光影与配色参考",
         "inputNode": {
           "id": -10,
           "bounding": [
@@ -6525,7 +7071,9 @@
             "type": "MODEL",
             "linkIds": [
               280,
-              281
+              281,
+              433,
+              440
             ],
             "localized_name": "model",
             "label": "model",
@@ -6556,7 +7104,7 @@
               176
             ],
             "localized_name": "weight",
-            "label": "weight",
+            "label": "配色参考强度",
             "pos": [
               51,
               64
@@ -6570,7 +7118,7 @@
               205
             ],
             "localized_name": "切换",
-            "label": "use_ipadapter",
+            "label": "启用配色参考",
             "pos": [
               51,
               84
@@ -6586,7 +7134,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "IPA 模型"
           },
           {
             "id": "3c25b2cb-e685-4d2e-9cd7-cf7d7d6e6404",
@@ -6598,7 +7147,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "CLIP 视觉模型"
           },
           {
             "id": "7d823884-8cd3-418d-8521-5c9f81707e61",
@@ -6610,7 +7160,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "配色起始步"
           },
           {
             "id": "9b440ef1-d974-4a99-b26f-f721ca4de36b",
@@ -6622,7 +7173,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "配色结束步"
           },
           {
             "id": "cf5e8f23-22c0-4b82-8a13-656f7f54f0e9",
@@ -6634,7 +7186,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "配色注入模式"
           },
           {
             "id": "305b6218-2066-4c70-bba1-d75f70c57785",
@@ -6646,7 +7199,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "特征合并方式"
           },
           {
             "id": "45ccde95-612e-4bd9-8180-a53036362e60",
@@ -6658,14 +7212,15 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "特征缩放方式"
           },
           {
             "id": "233df67a-12f4-5e5c-9211-4ab3b4e455a6",
             "name": "style_image",
             "type": "IMAGE",
             "linkIds": [
-              418
+              429
             ],
             "localized_name": "光影参考图",
             "label": "style_image",
@@ -6684,7 +7239,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "启用光影风格参考"
           },
           {
             "id": "c6407c99-8c93-516a-a7ce-910047307a1e",
@@ -6696,19 +7252,22 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "光影风格参考强度"
           },
           {
             "id": "7318f95d-967e-505a-9ab7-0431f80f9438",
             "name": "style_weight_type",
             "type": "COMBO",
             "linkIds": [
-              421
+              421,
+              438
             ],
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "光影风格注入模式"
           },
           {
             "id": "c0bd6c9a-5775-5f9e-883f-54fe5cb77aa8",
@@ -6720,7 +7279,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "光影风格起始步"
           },
           {
             "id": "84bfb75a-eef0-5e43-9e91-628d44261fef",
@@ -6732,7 +7292,60 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "光影风格结束步"
+          },
+          {
+            "id": "7b33ca83-acf2-43f4-bc41-7969ee76f5e2",
+            "name": "style_ref_mode",
+            "type": "COMBO",
+            "linkIds": [
+              432
+            ],
+            "pos": [
+              -60,
+              600
+            ],
+            "label": "参考图去串色模式"
+          },
+          {
+            "id": "5d6ee65d-f08c-4dc7-bf37-260b5de9c045",
+            "name": "post_style_enabled",
+            "type": "BOOLEAN",
+            "linkIds": [
+              442
+            ],
+            "pos": [
+              -60,
+              620
+            ],
+            "label": "精修阶段锁定光影"
+          },
+          {
+            "id": "84e5eebe-82bb-4d5c-b790-06c094b2c082",
+            "name": "post_style_weight",
+            "type": "FLOAT",
+            "linkIds": [
+              437
+            ],
+            "pos": [
+              -60,
+              640
+            ],
+            "label": "精修光影锁定强度"
+          },
+          {
+            "id": "5b8c39da-afac-45be-89fd-9f25dfc9fb8b",
+            "name": "post_style_end_at",
+            "type": "FLOAT",
+            "linkIds": [
+              439
+            ],
+            "pos": [
+              -60,
+              660
+            ],
+            "label": "精修光影结束步"
           }
         ],
         "outputs": [
@@ -6748,6 +7361,18 @@
             "pos": [
               24,
               24
+            ]
+          },
+          {
+            "id": "bc41202b-2700-4a61-99b1-1cb0a4434de7",
+            "name": "refine_model",
+            "type": "MODEL",
+            "linkIds": [
+              443
+            ],
+            "pos": [
+              3540,
+              320
             ]
           }
         ],
@@ -6787,7 +7412,8 @@
                 "type": "IPADAPTER",
                 "links": [
                   42,
-                  425
+                  425,
+                  434
                 ]
               }
             ],
@@ -6836,7 +7462,8 @@
                 "type": "CLIP_VISION",
                 "links": [
                   44,
-                  426
+                  426,
+                  436
                 ]
               }
             ],
@@ -6972,7 +7599,7 @@
                 ]
               }
             ],
-            "title": "④IP-Adapter（配色岗，可旁路）",
+            "title": "④配色参考注入",
             "properties": {
               "Node name for S&R": "IPAdapterAdvanced"
             },
@@ -7251,7 +7878,258 @@
             ],
             "widgets_values_named": {
               "switch": true
-            }
+            },
+            "title": "光影参考开关"
+          },
+          {
+            "id": 123,
+            "type": "PromptIDEStyleRefSanitize",
+            "pos": [
+              1680,
+              620
+            ],
+            "size": [
+              240,
+              82
+            ],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "image",
+                "type": "IMAGE",
+                "link": 429
+              },
+              {
+                "name": "mode",
+                "type": "COMBO",
+                "widget": {
+                  "name": "mode"
+                },
+                "link": 432
+              },
+              {
+                "name": "accent_suppress",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "accent_suppress"
+                },
+                "link": null
+              },
+              {
+                "name": "dark_chroma_cap",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "dark_chroma_cap"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  418,
+                  435
+                ]
+              }
+            ],
+            "title": "参考图去串色",
+            "properties": {
+              "Node name for S&R": "PromptIDEStyleRefSanitize"
+            },
+            "widgets_values": [
+              "strip_accents",
+              0.95,
+              0.35
+            ]
+          },
+          {
+            "id": 125,
+            "type": "IPAdapterAdvanced",
+            "pos": [
+              2380,
+              740
+            ],
+            "size": [
+              270,
+              270
+            ],
+            "flags": {},
+            "order": 6,
+            "mode": 0,
+            "inputs": [
+              {
+                "localized_name": "模型",
+                "name": "model",
+                "type": "MODEL",
+                "link": 433
+              },
+              {
+                "localized_name": "IPAdapter",
+                "name": "ipadapter",
+                "type": "IPADAPTER",
+                "link": 434
+              },
+              {
+                "localized_name": "图像",
+                "name": "image",
+                "type": "IMAGE",
+                "link": 435
+              },
+              {
+                "localized_name": "负面图像",
+                "name": "image_negative",
+                "shape": 7,
+                "type": "IMAGE",
+                "link": null
+              },
+              {
+                "localized_name": "遮罩",
+                "name": "attn_mask",
+                "shape": 7,
+                "type": "MASK",
+                "link": null
+              },
+              {
+                "localized_name": "CLIP视觉",
+                "name": "clip_vision",
+                "shape": 7,
+                "type": "CLIP_VISION",
+                "link": 436
+              },
+              {
+                "localized_name": "权重",
+                "name": "weight",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "weight"
+                },
+                "link": 437
+              },
+              {
+                "localized_name": "权重类型",
+                "name": "weight_type",
+                "type": "COMBO",
+                "widget": {
+                  "name": "weight_type"
+                },
+                "link": 438
+              },
+              {
+                "localized_name": "嵌入合并",
+                "name": "combine_embeds",
+                "type": "COMBO",
+                "widget": {
+                  "name": "combine_embeds"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "开始步数",
+                "name": "start_at",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "start_at"
+                },
+                "link": null
+              },
+              {
+                "localized_name": "结束步数",
+                "name": "end_at",
+                "type": "FLOAT",
+                "widget": {
+                  "name": "end_at"
+                },
+                "link": 439
+              },
+              {
+                "localized_name": "嵌入缩放",
+                "name": "embeds_scaling",
+                "type": "COMBO",
+                "widget": {
+                  "name": "embeds_scaling"
+                },
+                "link": null
+              }
+            ],
+            "outputs": [
+              {
+                "localized_name": "模型",
+                "name": "MODEL",
+                "type": "MODEL",
+                "links": [
+                  441
+                ]
+              }
+            ],
+            "title": "精修光影锁定",
+            "properties": {
+              "Node name for S&R": "IPAdapterAdvanced"
+            },
+            "widgets_values": [
+              0.4,
+              "style transfer",
+              "concat",
+              0.0,
+              1.0,
+              "V only"
+            ]
+          },
+          {
+            "id": 126,
+            "type": "ComfySwitchNode",
+            "pos": [
+              2900,
+              740
+            ],
+            "size": [
+              190,
+              90
+            ],
+            "flags": {},
+            "order": 7,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "on_false",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 440
+              },
+              {
+                "name": "on_true",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 441
+              },
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 442
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "MODEL",
+                "links": [
+                  443
+                ]
+              }
+            ],
+            "title": "精修光影开关",
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "widgets_values": [
+              true
+            ]
           }
         ],
         "groups": [],
@@ -7386,8 +8264,8 @@
           },
           {
             "id": 418,
-            "origin_id": -10,
-            "origin_slot": 11,
+            "origin_id": 123,
+            "origin_slot": 0,
             "target_id": 121,
             "target_slot": 2,
             "type": "IMAGE"
@@ -7471,6 +8349,110 @@
             "target_id": 122,
             "target_slot": 0,
             "type": "MODEL"
+          },
+          {
+            "id": 429,
+            "origin_id": -10,
+            "origin_slot": 11,
+            "target_id": 123,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 432,
+            "origin_id": -10,
+            "origin_slot": 17,
+            "target_id": 123,
+            "target_slot": 1,
+            "type": "COMBO"
+          },
+          {
+            "id": 433,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 125,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 434,
+            "origin_id": 33,
+            "origin_slot": 0,
+            "target_id": 125,
+            "target_slot": 1,
+            "type": "IPADAPTER"
+          },
+          {
+            "id": 435,
+            "origin_id": 123,
+            "origin_slot": 0,
+            "target_id": 125,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 436,
+            "origin_id": 34,
+            "origin_slot": 0,
+            "target_id": 125,
+            "target_slot": 5,
+            "type": "CLIP_VISION"
+          },
+          {
+            "id": 437,
+            "origin_id": -10,
+            "origin_slot": 19,
+            "target_id": 125,
+            "target_slot": 6,
+            "type": "FLOAT"
+          },
+          {
+            "id": 438,
+            "origin_id": -10,
+            "origin_slot": 14,
+            "target_id": 125,
+            "target_slot": 7,
+            "type": "COMBO"
+          },
+          {
+            "id": 439,
+            "origin_id": -10,
+            "origin_slot": 20,
+            "target_id": 125,
+            "target_slot": 10,
+            "type": "FLOAT"
+          },
+          {
+            "id": 440,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 126,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 441,
+            "origin_id": 125,
+            "origin_slot": 0,
+            "target_id": 126,
+            "target_slot": 1,
+            "type": "MODEL"
+          },
+          {
+            "id": 442,
+            "origin_id": -10,
+            "origin_slot": 18,
+            "target_id": 126,
+            "target_slot": 2,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 443,
+            "origin_id": 126,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 1,
+            "type": "MODEL"
           }
         ],
         "extra": {}
@@ -7529,7 +8511,7 @@
               184
             ],
             "localized_name": "文本",
-            "label": "positive_text",
+            "label": "正面提示词",
             "pos": [
               51,
               44
@@ -7543,7 +8525,7 @@
               185
             ],
             "localized_name": "文本_1",
-            "label": "negative_text",
+            "label": "负面提示词",
             "pos": [
               51,
               64
@@ -7571,7 +8553,7 @@
               175
             ],
             "localized_name": "强度",
-            "label": "strength",
+            "label": "ControlNet 强度",
             "pos": [
               51,
               104
@@ -7586,7 +8568,7 @@
               211
             ],
             "localized_name": "切换",
-            "label": "use_controlnet",
+            "label": "启用姿态控制",
             "pos": [
               51,
               124
@@ -7734,7 +8716,7 @@
                 ]
               }
             ],
-            "title": "④正面提示词（换成你的）",
+            "title": "④正面条件编码",
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
             },
@@ -7790,7 +8772,7 @@
                 ]
               }
             ],
-            "title": "④负面提示词（换成你的）",
+            "title": "④负面条件编码",
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
             },
@@ -8371,7 +9353,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "随机种子"
           },
           {
             "id": "09fe7070-51cc-4c58-9dc4-e83b2e68831e",
@@ -8383,7 +9366,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "图生图降噪"
           },
           {
             "id": "338d078c-d073-45cf-8ad8-7ddf6cf34dcd",
@@ -8395,7 +9379,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "采样步数"
           },
           {
             "id": "9346a856-a708-4504-affb-acf9c0a1f9d8",
@@ -8407,7 +9392,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "提示词引导（CFG）"
           },
           {
             "id": "11938b8f-b79c-4bd4-ac01-95b607cebce8",
@@ -8419,7 +9405,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "采样器"
           },
           {
             "id": "3f8297a7-34a7-4e70-ad02-e55d0c1a8e73",
@@ -8431,7 +9418,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "调度器"
           }
         ],
         "outputs": [
@@ -8819,7 +9807,7 @@
               214
             ],
             "localized_name": "切换",
-            "label": "enabled",
+            "label": "启用洗平重绘",
             "pos": [
               51,
               84
@@ -8835,7 +9823,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平随机种子"
           },
           {
             "id": "767a9b6e-3452-492d-a242-1091a35159e6",
@@ -8847,7 +9836,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平降噪强度"
           },
           {
             "id": "a0ed1af8-6ed2-4801-8d75-32aba706859a",
@@ -8856,7 +9846,7 @@
             "linkIds": [
               343
             ],
-            "label": "风格 LoRA 模型强度",
+            "label": "洗平 LoRA 强度",
             "pos": [
               0,
               0
@@ -8889,19 +9879,6 @@
             ]
           },
           {
-            "id": "6c6034eb-9362-4368-8535-28c0c3dd7b51",
-            "name": "strength_clip",
-            "type": "FLOAT",
-            "linkIds": [
-              346
-            ],
-            "label": "风格 LoRA CLIP 强度",
-            "pos": [
-              0,
-              0
-            ]
-          },
-          {
             "id": "bed368d7-1613-4ffa-935d-01259f7b24c0",
             "name": "steps",
             "type": "INT",
@@ -8911,7 +9888,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平采样步数"
           },
           {
             "id": "7cdefe5f-fbd5-4b7f-b230-f14ae0f7ac19",
@@ -8923,7 +9901,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平引导（CFG）"
           },
           {
             "id": "29710857-c1b9-4c27-9e25-5969feb757ec",
@@ -8935,7 +9914,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平采样器"
           },
           {
             "id": "78b5d8ee-5e80-4d61-a703-83511f2613d8",
@@ -8947,7 +9927,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "洗平调度器"
           }
         ],
         "outputs": [
@@ -9008,9 +9989,7 @@
                 "localized_name": "CLIP",
                 "name": "CLIP",
                 "type": "CLIP",
-                "links": [
-                  75
-                ]
+                "links": []
               },
               {
                 "localized_name": "VAE",
@@ -9035,7 +10014,7 @@
           },
           {
             "id": 49,
-            "type": "LoraLoader",
+            "type": "LoraLoaderModelOnly",
             "pos": [
               3465,
               0
@@ -9057,12 +10036,6 @@
                 "link": 74
               },
               {
-                "localized_name": "CLIP",
-                "name": "clip",
-                "type": "CLIP",
-                "link": 75
-              },
-              {
                 "localized_name": "LoRA名称",
                 "name": "lora_name",
                 "type": "COMBO",
@@ -9079,15 +10052,6 @@
                   "name": "strength_model"
                 },
                 "link": 343
-              },
-              {
-                "localized_name": "CLIP强度",
-                "name": "strength_clip",
-                "type": "FLOAT",
-                "widget": {
-                  "name": "strength_clip"
-                },
-                "link": 346
               }
             ],
             "outputs": [
@@ -9098,21 +10062,14 @@
                 "links": [
                   76
                 ]
-              },
-              {
-                "localized_name": "CLIP",
-                "name": "CLIP",
-                "type": "CLIP",
-                "links": []
               }
             ],
             "title": "⑤洗平·仅风格LoRA",
             "properties": {
-              "Node name for S&R": "LoraLoader"
+              "Node name for S&R": "LoraLoaderModelOnly"
             },
             "widgets_values": [
               "CunnystyleV9.2.safetensors",
-              0.6,
               0.6
             ],
             "widgets_values_named": {
@@ -9412,14 +10369,6 @@
             "type": "MODEL"
           },
           {
-            "id": 75,
-            "origin_id": 48,
-            "origin_slot": 1,
-            "target_id": 49,
-            "target_slot": 1,
-            "type": "CLIP"
-          },
-          {
             "id": 77,
             "origin_id": 48,
             "origin_slot": 2,
@@ -9536,7 +10485,7 @@
             "origin_id": -10,
             "origin_slot": 6,
             "target_id": 49,
-            "target_slot": 3,
+            "target_slot": 2,
             "type": "FLOAT"
           },
           {
@@ -9552,21 +10501,13 @@
             "origin_id": -10,
             "origin_slot": 8,
             "target_id": 49,
-            "target_slot": 2,
+            "target_slot": 1,
             "type": "COMBO"
-          },
-          {
-            "id": 346,
-            "origin_id": -10,
-            "origin_slot": 9,
-            "target_id": 49,
-            "target_slot": 4,
-            "type": "FLOAT"
           },
           {
             "id": 347,
             "origin_id": -10,
-            "origin_slot": 10,
+            "origin_slot": 9,
             "target_id": 51,
             "target_slot": 5,
             "type": "INT"
@@ -9574,7 +10515,7 @@
           {
             "id": 348,
             "origin_id": -10,
-            "origin_slot": 11,
+            "origin_slot": 10,
             "target_id": 51,
             "target_slot": 6,
             "type": "FLOAT"
@@ -9582,7 +10523,7 @@
           {
             "id": 349,
             "origin_id": -10,
-            "origin_slot": 12,
+            "origin_slot": 11,
             "target_id": 51,
             "target_slot": 7,
             "type": "COMBO"
@@ -9590,7 +10531,7 @@
           {
             "id": 350,
             "origin_id": -10,
-            "origin_slot": 13,
+            "origin_slot": 12,
             "target_id": 51,
             "target_slot": 8,
             "type": "COMBO"
@@ -9708,7 +10649,7 @@
               217
             ],
             "localized_name": "切换",
-            "label": "enabled",
+            "label": "启用分块精修",
             "pos": [
               51,
               124
@@ -9724,7 +10665,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修随机种子"
           },
           {
             "id": "8d3df397-ee2e-4a5a-be42-9f610cf1cc85",
@@ -9736,7 +10678,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "放大倍率"
           },
           {
             "id": "38d21a53-f023-4a95-9088-b6e3afe9ec59",
@@ -9748,7 +10691,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修降噪强度"
           },
           {
             "id": "8c70795c-809f-4e5c-9a51-52afb27c3a9b",
@@ -9796,7 +10740,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修采样步数"
           },
           {
             "id": "36626470-8bfc-4b55-a118-52031eb4f861",
@@ -9808,7 +10753,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修引导（CFG）"
           },
           {
             "id": "8cdfda64-c17f-4cf8-a52e-c8c15b256a01",
@@ -9820,7 +10766,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修采样器"
           },
           {
             "id": "44762bb1-3887-447f-ba17-0bd823d7ea52",
@@ -9832,7 +10779,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "精修调度器"
           },
           {
             "id": "6f3a1bd4-ed0e-48ef-90bc-338be6c7db94",
@@ -9964,7 +10912,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "分块批大小"
           }
         ],
         "outputs": [
@@ -10766,7 +11715,7 @@
               220
             ],
             "localized_name": "切换",
-            "label": "enabled",
+            "label": "启用人脸修复",
             "pos": [
               51,
               144
@@ -10782,7 +11731,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸随机种子"
           },
           {
             "id": "6824b439-ad99-4d1c-b866-ce9d1e3f9e9d",
@@ -10794,7 +11744,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸降噪强度"
           },
           {
             "id": "babf67e6-d19e-4079-a08e-e9b69732d98a",
@@ -10854,7 +11805,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸采样步数"
           },
           {
             "id": "9bb469c7-b76b-47eb-afbb-bc696a19fa49",
@@ -10866,7 +11818,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸引导（CFG）"
           },
           {
             "id": "8e8e4128-c545-45c9-a4b1-a74dfca56f55",
@@ -10878,7 +11831,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸采样器"
           },
           {
             "id": "d240895a-3207-4132-b556-8ae2280818ad",
@@ -10890,7 +11844,8 @@
             "pos": [
               0,
               0
-            ]
+            ],
+            "label": "修脸调度器"
           },
           {
             "id": "9abfa633-dd38-411a-a913-92d5751f1e42",
@@ -11943,12 +12898,6 @@
           "nodeLocatorId": "116",
           "expectedNodeType": "c1ccd257-ef14-4cdc-957a-adb25fd4c361",
           "inputName": "lora_name"
-        },
-        "washStrengthClip": {
-          "workflowId": "e4f05503-254d-440f-af31-13e24da53edb",
-          "nodeLocatorId": "116",
-          "expectedNodeType": "c1ccd257-ef14-4cdc-957a-adb25fd4c361",
-          "inputName": "strength_clip"
         }
       }
     },
@@ -11972,6 +12921,10 @@
           "value"
         ],
         [
+          "e4f05503-254d-440f-af31-13e24da53edb:98:img2img_denoise",
+          "img2img_denoise"
+        ],
+        [
           "e4f05503-254d-440f-af31-13e24da53edb:115:seed",
           "seed"
         ],
@@ -11988,60 +12941,20 @@
           "controlnet_enabled"
         ],
         [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:ipadapter_enabled",
-          "ipadapter_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:mask_erase_enabled",
-          "mask_erase_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:wash_enabled",
-          "wash_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:upscale_enabled",
-          "upscale_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:face_enabled",
-          "face_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:98:img2img_denoise",
-          "img2img_denoise"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:3:value",
-          "value"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:4:value",
-          "value"
-        ],
-        [
           "e4f05503-254d-440f-af31-13e24da53edb:5:value",
           "value"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:98:ipadapter_enabled",
+          "ipadapter_enabled"
         ],
         [
           "e4f05503-254d-440f-af31-13e24da53edb:6:value",
           "value"
         ],
         [
-          "e4f05503-254d-440f-af31-13e24da53edb:113:style_enabled",
-          "style_enabled"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight",
-          "style_weight"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight_type",
-          "style_weight_type"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:113:style_end_at",
-          "style_end_at"
+          "e4f05503-254d-440f-af31-13e24da53edb:98:mask_erase_enabled",
+          "mask_erase_enabled"
         ],
         [
           "e4f05503-254d-440f-af31-13e24da53edb:7:value",
@@ -12056,32 +12969,16 @@
           "value"
         ],
         [
-          "e4f05503-254d-440f-af31-13e24da53edb:112:checkpoint",
-          "checkpoint"
+          "e4f05503-254d-440f-af31-13e24da53edb:98:wash_enabled",
+          "wash_enabled"
         ],
         [
-          "e4f05503-254d-440f-af31-13e24da53edb:112:character_lora",
-          "character_lora"
+          "e4f05503-254d-440f-af31-13e24da53edb:98:upscale_enabled",
+          "upscale_enabled"
         ],
         [
-          "e4f05503-254d-440f-af31-13e24da53edb:112:style_lora",
-          "style_lora"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:116:denoise",
-          "denoise"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:117:upscale_by",
-          "upscale_by"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:117:denoise",
-          "denoise"
-        ],
-        [
-          "e4f05503-254d-440f-af31-13e24da53edb:118:denoise",
-          "denoise"
+          "e4f05503-254d-440f-af31-13e24da53edb:98:face_enabled",
+          "face_enabled"
         ],
         [
           "e4f05503-254d-440f-af31-13e24da53edb:8:image",
@@ -12102,6 +12999,110 @@
         [
           "e4f05503-254d-440f-af31-13e24da53edb:92:image",
           "image"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:112:checkpoint",
+          "checkpoint"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:112:character_lora",
+          "character_lora"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:3:value",
+          "value"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:112:char_out_weight",
+          "char_out_weight"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:112:style_lora",
+          "style_lora"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:4:value",
+          "value"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_enabled",
+          "style_enabled"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_ref_mode",
+          "style_ref_mode"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight",
+          "style_weight"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_weight_type",
+          "style_weight_type"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:style_end_at",
+          "style_end_at"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:post_style_enabled",
+          "post_style_enabled"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:113:post_style_weight",
+          "post_style_weight"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:enabled",
+          "enabled"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:tone_preset",
+          "tone_preset"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:strength",
+          "strength"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:shadow_lift",
+          "shadow_lift"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:shadow_warmth",
+          "shadow_warmth"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:reference_match",
+          "reference_match"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:sun_halation",
+          "sun_halation"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:shadow_floor",
+          "shadow_floor"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:125:highlight_rolloff",
+          "highlight_rolloff"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:116:denoise",
+          "denoise"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:117:upscale_by",
+          "upscale_by"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:117:denoise",
+          "denoise"
+        ],
+        [
+          "e4f05503-254d-440f-af31-13e24da53edb:118:denoise",
+          "denoise"
         ]
       ],
       "outputs": [

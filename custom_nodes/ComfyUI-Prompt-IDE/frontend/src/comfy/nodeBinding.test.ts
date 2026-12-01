@@ -22,14 +22,11 @@ function makeFreeze(positive: string, negative = 'bad anatomy') {
   )
 }
 
-function makeMockNode(id: number, positive: string, negative: string, documentJson?: string): ComfyNode {
+function makeMockNode(id: number, positive: string, negative: string): ComfyNode {
   const widgets: ComfyWidget[] = [
     { name: 'positive', type: 'STRING', value: positive },
     { name: 'negative', type: 'STRING', value: negative },
   ]
-  if (documentJson !== undefined) {
-    widgets.push({ name: 'document_json', type: 'STRING', value: documentJson })
-  }
   return {
     id,
     type: 'PromptIDE',
@@ -104,10 +101,10 @@ describe('PromptIDE external binding and serialize scrubbing', () => {
     vi.unstubAllGlobals()
   })
 
-  it('scrubs inline prompt widgets and document_json during serialization', () => {
+  it('scrubs inline prompt widgets during serialization', () => {
     const workflowId = crypto.randomUUID()
     const freeze = makeFreeze('live positive')
-    const node = makeMockNode(97, freeze.positive, freeze.negative, JSON.stringify(freeze))
+    const node = makeMockNode(97, freeze.positive, freeze.negative)
     const host = makeMockHost(workflowId, [node])
     configureNodeBinding(host, () => {})
     configureHttp(async () => Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'missing', retryable: false } }, { status: 404 }))
@@ -116,16 +113,14 @@ describe('PromptIDE external binding and serialize scrubbing', () => {
     const serialized: Record<string, unknown> = {
       id: 97,
       type: 'PromptIDE',
-      widgets_values: [freeze.positive, freeze.negative, JSON.stringify(freeze)],
-      widgets_values_named: { positive: freeze.positive, negative: freeze.negative, document_json: JSON.stringify(freeze) },
+      widgets_values: [freeze.positive, freeze.negative],
+      widgets_values_named: { positive: freeze.positive, negative: freeze.negative },
     }
     node.onSerialize?.(serialized)
 
     expect(serialized.widgets_values).toEqual(['', ''])
     expect(serialized.widgets_values_named).toEqual({ positive: '', negative: '' })
-    const docWidget = node.widgets?.find(widget => widget.name === 'document_json')
-    expect(docWidget?.serialize).toBe(false)
-    expect(docWidget?.value).toBe('')
+    expect(node.widgets?.find(widget => widget.name === 'document_json')).toBeUndefined()
     dispose()
   })
 
@@ -165,27 +160,26 @@ describe('PromptIDE external binding and serialize scrubbing', () => {
 
     expect(node.widgets?.find(widget => widget.name === 'positive')?.value).toBe(storedFreeze.positive)
     expect(node.widgets?.find(widget => widget.name === 'negative')?.value).toBe(storedFreeze.negative)
-    expect(node.widgets?.find(widget => widget.name === 'document_json')?.value).toBe('')
     expect(putCalls).toHaveLength(0)
     dispose()
   })
 
-  it('migrates a legacy inline PromptIDE node to external binding and clears document_json', async () => {
+  it('imports raw inline text into an external binding on first bind', async () => {
     const workflowId = crypto.randomUUID()
-    const legacyFreeze = makeFreeze('legacy inline positive')
     const putCalls: Array<Record<string, unknown>> = []
     configureHttp(async (requestPath, init) => {
       if (init?.method === 'PUT' && requestPath === '/prompt-ide/bindings') {
-        putCalls.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        putCalls.push(body)
         return Response.json({
           ok: true,
           data: {
             workflowId,
             nodeLocatorId: '97',
-            freeze: legacyFreeze,
+            freeze: body.freeze,
             savedWorkId: null,
             savedRevision: null,
-            revision: 'rev-migrated',
+            revision: 'rev-imported',
             updatedAt: timestamp,
           },
         })
@@ -193,18 +187,19 @@ describe('PromptIDE external binding and serialize scrubbing', () => {
       return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'missing', retryable: false } }, { status: 404 })
     })
 
-    const node = makeMockNode(97, legacyFreeze.positive, legacyFreeze.negative, JSON.stringify(legacyFreeze))
+    const node = makeMockNode(97, 'imported positive', 'imported negative')
     const host = makeMockHost(workflowId, [node])
     configureNodeBinding(host, () => {})
 
     const dispose = bindPromptNode(node, { workflowId, nodeLocatorId: '97' })
     await flushWorkflowBindings(workflowId)
 
-    expect(node.widgets?.find(widget => widget.name === 'document_json')?.value).toBe('')
     expect(putCalls).toHaveLength(1)
     expect(putCalls[0]?.workflowId).toBe(workflowId)
     expect(putCalls[0]?.nodeLocatorId).toBe('97')
-    expect(putCalls[0]?.freeze).toEqual(legacyFreeze)
+    const freeze = putCalls[0]?.freeze as { positive?: string; negative?: string } | undefined
+    expect(freeze?.positive).toBe('imported positive')
+    expect(freeze?.negative).toBe('imported negative')
     dispose()
   })
 })

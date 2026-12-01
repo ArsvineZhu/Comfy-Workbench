@@ -18,7 +18,6 @@ const slots: Record<string, [Role, string]> = {
   characterStrength: ['weight', '角色 LoRA 强度'],
   styleStrength: ['weight', '风格 LoRA 强度'],
   washStrengthModel: ['weight', '洗平模型强度'],
-  washStrengthClip: ['weight', '洗平 CLIP 强度'],
 }
 
 const labeledModeSources = new WeakSet<ComfyWidget>()
@@ -27,14 +26,49 @@ const utilityLabels: Record<string, string> = {
   controlnetStrength: 'ControlNet 强度', ipadapterStrength: 'IPAdapter 强度', lowerEraseRatio: '底部擦除比例',
 }
 const controlLabels: Record<string, string> = {
-  source: '生成方式', pose_source: '姿态来源', controlnet_enabled: '使用姿态控制',
-  ipadapter_enabled: '使用配色参考', mask_erase_enabled: '使用擦除蒙版',
-  wash_enabled: '洗平', upscale_enabled: '分块精修', face_enabled: '修脸',
+  source: '生成方式', pose_source: '姿态来源', controlnet_enabled: '启用姿态控制',
+  ipadapter_enabled: '启用配色参考', mask_erase_enabled: '启用擦除蒙版',
+  wash_enabled: '启用洗平重绘', upscale_enabled: '启用分块精修', face_enabled: '启用人脸修复',
   seed: '随机种子', steps: '采样步数', cfg: '提示词引导（CFG）', sampler_name: '采样器',
-  scheduler: '调度器', denoise: '降噪', upscale_by: '放大倍率', batch_size: '批次大小',
-  saturation: '场景饱和度', blur_radius: '场景模糊半径', sigma: '场景模糊 Sigma',
-  style_enabled: '使用光影风格参考', style_weight: '光影风格参考强度',
+  scheduler: '调度器', denoise: '降噪强度', upscale_by: '放大倍率', batch_size: '生成数量',
+  saturation: '场景饱和度', blur_radius: '场景模糊半径', sigma: '场景模糊力度（Sigma）',
+  weight: '配色参考强度',
+  ipadapter_file: 'IPA 模型',
+  clip_name: 'CLIP 视觉模型',
+  start_at: '配色起始步',
+  end_at: '配色结束步',
+  weight_type: '配色注入模式',
+  combine_embeds: '特征合并方式',
+  embeds_scaling: '特征缩放方式',
+  style_enabled: '启用光影风格参考', style_weight: '光影风格参考强度',
   style_weight_type: '光影风格注入模式', style_start_at: '光影风格起始步', style_end_at: '光影风格结束步',
+  style_ref_mode: '参考图去串色模式',
+  accent_suppress: '非肤色强调色抑制',
+  dark_chroma_cap: '暗部暖色保底上限',
+  post_style_enabled: '精修阶段锁定光影',
+  post_style_weight: '精修光影锁定强度',
+  post_style_end_at: '精修光影结束步',
+  char_strength_clip: '角色 LoRA 文本（CLIP）强度',
+  char_in_weight: '角色 LoRA 输入层（IN）权重',
+  char_mid_weight: '角色 LoRA 中间层（MID）权重',
+  char_out_weight: '角色 LoRA 输出层（OUT）权重',
+  style_in_weight: '主风格 LoRA 输入层（IN）权重',
+  style_mid_weight: '主风格 LoRA 中间层（MID）权重',
+  style_out_weight: '主风格 LoRA 输出层（OUT）权重',
+  enabled: '启用肌肤光色对齐',
+  strength: '肌肤光色对齐强度',
+  shadow_lift: '阴影提亮（消暗沉）',
+  shadow_warmth: '阴影暖红（去灰黄）',
+  shadow_chroma: '阴影红润通透度',
+  sss_edge: '明暗交界散射红边',
+  protect_l: '深色线稿保护阈值',
+  line_protect: '细线稿锐度保护',
+  parser_backend: '皮肤分割引擎',
+  reference_match: '参考图肤色分布匹配',
+  tone_preset: '肤色光照预设',
+  sun_halation: '高光漫射红光晕',
+  shadow_floor: '暗部黑位保护抬升',
+  highlight_rolloff: '高光奶油柔化',
 }
 
 function labelControl(widget: ComfyWidget | undefined, label: string | undefined) {
@@ -53,7 +87,13 @@ export function configureWorkflowControls(app: ComfyApp) {
     }
   }
   for (const node of graph.nodes) {
-    if (node.type !== 'PromptIDEWorkflowModes' && !graph.subgraphs?.has(node.type)) continue
+    if (
+      node.type !== 'PromptIDEWorkflowModes' &&
+      node.type !== 'PromptIDESkinLightingGrade' &&
+      !graph.subgraphs?.has(node.type)
+    ) {
+      continue
+    }
     for (const widget of node.widgets ?? []) labelControl(widget, controlLabels[widget.name])
   }
   const controlRoles = ['characterStrength', 'styleStrength', 'controlnetStrength', 'ipadapterStrength', 'lowerEraseRatio']

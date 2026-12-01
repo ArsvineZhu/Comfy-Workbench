@@ -34,7 +34,7 @@ const modelTargets = computed(() => targets.value.filter((target) => target.role
 const weightBindings: Record<string, string[]> = {
   characterLora: ["characterStrength"],
   styleLora: ["styleStrength"],
-  washLora: ["washStrengthModel", "washStrengthClip"],
+  washLora: ["washStrengthModel"],
 };
 const weightTargets = computed(() => {
   const keys = weightBindings[destination.value] ?? [];
