@@ -49,10 +49,16 @@ function estimateTokens(text: string): number {
   return trimmed.split(/[\s,;:()[\]{}]+/).filter(Boolean).length;
 }
 
+function normalizeProjectionMatcher(
+  accessMode: AxAccessMode,
+  matcher: CompiledRedactionMatcher,
+): CompiledRedactionMatcher {
+  return accessMode === "full-access" ? matcher.toFullAccess() : matcher;
+}
+
 function summarizeGroupItems(
   group: PromptGroup,
   blockRedacted: boolean,
-  accessMode: AxAccessMode,
   matcher: CompiledRedactionMatcher,
 ): {
   redacted: boolean;
@@ -60,17 +66,18 @@ function summarizeGroupItems(
   items: { positive: AgentItemSummary[]; negative: AgentItemSummary[] };
 } {
   const triggerGroup = isModelTriggerGroup(group);
-  const fullAccess = accessMode === "full-access";
+  const effectiveBlockRedacted = Boolean(matcher.respectExplicitFlags && blockRedacted);
   let redactedItemCount = 0;
-  let anyRedacted = isContainerRedacted(blockRedacted, group.redacted, triggerGroup, matcher);
+  let anyRedacted = isContainerRedacted(effectiveBlockRedacted, group.redacted, triggerGroup, matcher);
 
   const mapSide = (side: Polarity): AgentItemSummary[] => {
     const list: AgentItemSummary[] = [];
     for (const run of group.lanes[side].runs) {
-      const runRedacted = isContainerRedacted(Boolean(blockRedacted || group.redacted), run.redacted, triggerGroup, matcher, run.origin);
+      const parentGroupRedacted = Boolean(effectiveBlockRedacted || (matcher.respectExplicitFlags && group.redacted));
+      const runRedacted = isContainerRedacted(parentGroupRedacted, run.redacted, triggerGroup, matcher, run.origin);
       if (run.kind === "opaque") {
-        const masked = fullAccess ? run.raw : (runRedacted ? (run.raw.trim() ? REDACTED_TOKEN : "") : matcher.redactOpaque(run.raw));
-        const itemIsRedacted = !fullAccess && (runRedacted || masked !== run.raw);
+        const masked = runRedacted ? (run.raw.trim() ? REDACTED_TOKEN : "") : matcher.redactOpaque(run.raw);
+        const itemIsRedacted = runRedacted || masked !== run.raw;
         if (itemIsRedacted || runRedacted) anyRedacted = true;
         if (itemIsRedacted && run.raw.trim()) redactedItemCount += 1;
         if (run.raw.length || runRedacted) {
@@ -80,24 +87,25 @@ function summarizeGroupItems(
             raw: masked,
             enabled: run.enabled,
             locked: run.locked,
-            redacted: Boolean(run.redacted || itemIsRedacted),
+            redacted: Boolean((matcher.respectExplicitFlags && run.redacted) || itemIsRedacted),
             approxTokens: estimateTokens(run.raw),
           });
         }
         continue;
       }
       for (const item of run.items) {
-        const redactedByFlag = isItemRedacted(item, runRedacted, triggerGroup, matcher);
-        if (redactedByFlag) anyRedacted = true;
-        const hide = !fullAccess && redactedByFlag;
-        if (hide) redactedItemCount += 1;
+        const itemRedacted = isItemRedacted(item, runRedacted, triggerGroup, matcher);
+        if (itemRedacted) {
+          anyRedacted = true;
+          redactedItemCount += 1;
+        }
         list.push({
           id: item.id,
           runId: run.id,
-          raw: hide ? REDACTED_TOKEN : item.raw,
+          raw: itemRedacted ? REDACTED_TOKEN : item.raw,
           enabled: item.enabled,
           locked: item.locked,
-          redacted: Boolean(item.redacted || redactedByFlag),
+          redacted: itemRedacted,
           approxTokens: estimateTokens(item.raw),
         });
       }
@@ -121,7 +129,7 @@ export function projectGroupsForAgent(
   accessMode: AxAccessMode,
   matcher: CompiledRedactionMatcher,
 ): AgentGroupSummary[] {
-  const fullAccess = accessMode === "full-access";
+  const activeMatcher = normalizeProjectionMatcher(accessMode, matcher);
   const groups: AgentGroupSummary[] = [];
 
   for (const [blockIndex, block] of document.blocks.entries()) {
@@ -133,8 +141,8 @@ export function projectGroupsForAgent(
     for (const [groupIndex, group] of origGroups.entries()) {
       const redGroup = redGroups[groupIndex] ?? group;
       const trueCompiled = compileGroup(group, block.id);
-      const visibleCompiled = fullAccess ? trueCompiled : compileGroup(redGroup, block.id);
-      const summary = summarizeGroupItems(group, Boolean(block.redacted), accessMode, matcher);
+      const visibleCompiled = compileGroup(redGroup, block.id);
+      const summary = summarizeGroupItems(group, Boolean(activeMatcher.respectExplicitFlags && block.redacted), activeMatcher);
       const tokenCount = polarities.reduce((count, side) =>
         count + group.lanes[side].runs.reduce((acc, run) => acc + (run.kind === "tokens" ? run.items.length : 0), 0), 0);
 
@@ -165,6 +173,7 @@ export function dumpAgentYaml(
   accessMode: AxAccessMode,
   matcher: CompiledRedactionMatcher,
 ): string {
-  const source = accessMode === "full-access" ? document : redactDocumentClone(document, matcher);
+  const activeMatcher = normalizeProjectionMatcher(accessMode, matcher);
+  const source = redactDocumentClone(document, activeMatcher);
   return stringify(source, { lineWidth: 0, aliasDuplicateObjects: false });
 }

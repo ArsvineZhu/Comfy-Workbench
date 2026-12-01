@@ -115,6 +115,23 @@ def _scrub_workflow_prompt_node(
                     named[key] = matcher.redact_opaque(item)
 
 
+def _scrub_properties_in_place(obj: object, *, is_load_image: bool) -> None:
+    if is_json_dict(obj):
+        for key, val in list(obj.items()):
+            if isinstance(val, str):
+                if (is_load_image and key == "image") or _looks_like_image_ref(val):
+                    obj[key] = REDACTED_IMAGE_TOKEN
+            else:
+                _scrub_properties_in_place(val, is_load_image=False)
+    elif is_object_list(obj):
+        for idx, val in enumerate(obj):
+            if isinstance(val, str):
+                if _looks_like_image_ref(val):
+                    obj[idx] = REDACTED_IMAGE_TOKEN
+            else:
+                _scrub_properties_in_place(val, is_load_image=False)
+
+
 def _scrub_workflow_image_node(wf_node: JsonObject, node_type: str) -> None:
     is_load_image = node_type.startswith("LoadImage")
     widgets = wf_node.get("widgets_values")
@@ -127,6 +144,9 @@ def _scrub_workflow_image_node(wf_node: JsonObject, node_type: str) -> None:
         for key, item in list(named.items()):
             if (is_load_image and key == "image" and isinstance(item, str)) or _looks_like_image_ref(item):
                 named[key] = REDACTED_IMAGE_TOKEN
+    properties = wf_node.get("properties")
+    if is_json_dict(properties):
+        _scrub_properties_in_place(properties, is_load_image=is_load_image)
 
 
 def redact_run_detail(run: Mapping[str, object], matcher: RedactionMatcher, *, allow_images: bool) -> JsonObject:

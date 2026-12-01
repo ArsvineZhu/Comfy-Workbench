@@ -15,7 +15,7 @@ from ..library import repository as library_repo
 from ..storage import StorageError
 from .hub import AxBridgeHub, AxRpcError
 from .policy import AxPolicyStore
-from .redaction import IMAGE_SUFFIXES, RedactionMatcher, redact_work_record
+from .redaction import IMAGE_SUFFIXES, RedactionMatcher, redact_rpc_payload, redact_work_record
 from .run_redaction import redact_run_detail, redact_run_summary
 from .ws import make_ax_ws_handler
 
@@ -104,7 +104,17 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
     server.app.on_cleanup.append(hub.close)
 
     def matcher() -> RedactionMatcher:
-        return RedactionMatcher(policy.patterns(), redact_model_triggers=policy.redact_model_triggers())
+        catalog = policy.nsfw_catalog()
+        if policy.access_mode == "full-access":
+            return RedactionMatcher.nsfw_only(catalog)
+        return RedactionMatcher(
+            policy.patterns(),
+            redact_model_triggers=policy.redact_model_triggers(),
+            nsfw_catalog=catalog,
+        )
+
+    def redact_reply(data: object) -> object:
+        return redact_rpc_payload(data, matcher())
 
     def require_ax_enabled() -> None:
         if policy.access_mode == "off":
@@ -180,7 +190,9 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
         if cmd.get("type") == "set-redacted":
             raise AxRpcError("REDACTED_TARGET", "外部 Agent 不能修改保密标记。", 403)
         sid = request.query.get("sessionId")
-        return _extract_command_response(_unwrap_rpc_reply(await hub.rpc("dispatch", {"command": cmd}, session_id=sid)))
+        return _extract_command_response(
+            redact_reply(_unwrap_rpc_reply(await hub.rpc("dispatch", {"command": cmd}, session_id=sid)))
+        )
 
     @guarded
     async def undo(request: web.Request) -> web.Response:
@@ -198,7 +210,7 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
     async def save(request: web.Request) -> web.Response:
         require_ax_enabled()
         sid = request.query.get("sessionId")
-        return _extract_command_response(_unwrap_rpc_reply(await hub.rpc("save", {}, session_id=sid)))
+        return _extract_command_response(redact_reply(_unwrap_rpc_reply(await hub.rpc("save", {}, session_id=sid))))
 
     @guarded
     async def select_group(request: web.Request) -> web.Response:
@@ -229,7 +241,7 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
         mode = "new" if payload.get("mode") == "new" else "replace"
         sid = request.query.get("sessionId")
         data = _unwrap_rpc_reply(await hub.rpc("importYaml", {"yaml": yaml_text, "mode": mode}, session_id=sid))
-        return _extract_command_response(data)
+        return _extract_command_response(redact_reply(data))
 
     @guarded
     async def list_works(request: web.Request) -> web.Response:
@@ -240,9 +252,7 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
     async def get_work(request: web.Request) -> web.Response:
         require_ax_enabled()
         record = await library_repo.read("work", request.match_info["id"])
-        if policy.access_mode != "full-access":
-            record = redact_work_record(record, matcher())
-        return ok_response(record)
+        return ok_response(redact_work_record(record, matcher()))
 
     @guarded
     async def list_runs(request: web.Request) -> web.Response:
@@ -260,9 +270,8 @@ def register_ax_routes(server: AppRouteServerProtocol, data_root: Callable[[], P
     async def get_run(request: web.Request) -> web.Response:
         require_ax_enabled()
         record = await read_run(request.match_info["id"])
-        if policy.access_mode != "full-access":
-            record = redact_run_detail(record, matcher(), allow_images=False)
-        return ok_response(record)
+        allow_images = policy.access_mode == "full-access"
+        return ok_response(redact_run_detail(record, matcher(), allow_images=allow_images))
 
     @guarded
     async def get_image(request: web.Request) -> web.StreamResponse:

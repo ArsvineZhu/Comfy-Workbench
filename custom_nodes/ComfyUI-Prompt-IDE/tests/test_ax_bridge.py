@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from prompt_ide._types import JsonObject
 from prompt_ide.ax.hub import AxBridgeHub, AxRpcError
+from prompt_ide.ax.redaction import REDACTED_IMAGE_TOKEN, REDACTED_TOKEN
 from prompt_ide.ax.routes import register_ax_routes
 from prompt_ide.library import repository as library_repo
 from prompt_ide.storage import AtomicJsonStore
@@ -133,7 +134,7 @@ class AxBridgeTest(unittest.IsolatedAsyncioTestCase):
                 "id": "wf-1",
                 "nodes": [
                     {"id": 97, "type": "PromptIDE", "widgets_values": [freeze["positive"], freeze["negative"]]},
-                    {"id": 8, "type": "LoadImage", "widgets_values": ["private_pose.png"]},
+                    {"id": 8, "type": "LoadImage", "widgets_values": ["private_pose.png"], "properties": {"image": "prop_private.png"}},
                     {"id": 9, "type": "LoadImageOutput", "widgets_values": ["ref_secret.webp", 1.0]},
                 ],
                 "extra": {"prompt_ide": {"run": {"submissionId": run_id}}},
@@ -179,6 +180,7 @@ class AxBridgeTest(unittest.IsolatedAsyncioTestCase):
             detail_dump = json.dumps(detail, ensure_ascii=False)
             self.assertNotIn("si_endfield", detail_dump)
             self.assertNotIn("secret_neg", detail_dump)
+            self.assertNotIn("prop_private.png", detail_dump)
 
     async def test_rpc_relay_endpoints_and_select_group_error_status(self) -> None:
         async with self.client.ws_connect("/prompt-ide/ax/ws") as ws:
@@ -243,3 +245,135 @@ class AxBridgeTest(unittest.IsolatedAsyncioTestCase):
         after = await self._wait_status(lambda d: d.get("accessMode") == "restricted")
         self.assertFalse(after["imageAccess"])
         self.assertEqual((await self.client.get("/prompt-ide/ax/image?filename=sample.png")).status, 403)
+
+    async def test_restricted_redacts_command_save_and_import_yaml_replies_and_full_access_preserves(self) -> None:
+        freeze = sample_freeze(str(uuid4()), redacted_item=True, trigger_raw="si_endfield")
+        async with self.client.ws_connect("/prompt-ide/ax/ws") as ws:
+            _ = await ws.receive_json()
+            await ws.send_json({"type": "hello", "sessionId": "tab-redact-rpc", "accessMode": "restricted"})
+            await ws.send_json({
+                "type": "set-policy",
+                "sessionId": "tab-redact-rpc",
+                "accessMode": "restricted",
+                "patterns": ["secret_neg"],
+                "redactModelTriggers": False,
+            })
+            _ = await self._wait_status(lambda d: as_dict(d["redaction"]).get("patternCount") == 1)
+
+            cmd_task = asyncio.create_task(self.client.post(
+                "/prompt-ide/ax/command",
+                json={"command": {"type": "move-group", "target": {"instanceId": "b1", "groupId": "g1"}, "afterGroupId": None}},
+            ))
+            _ = await self._answer_next_rpc(ws, "dispatch", {"ok": True, "change": {"changed": True, "document": freeze["document"]}})
+            cmd_body = await (await cmd_task).text()
+            self.assertNotIn("si_endfield", cmd_body)
+            self.assertNotIn("secret_neg", cmd_body)
+            self.assertNotIn("private_ref.png", cmd_body)
+            self.assertIn(REDACTED_TOKEN, cmd_body)
+            self.assertIn(REDACTED_IMAGE_TOKEN, cmd_body)
+
+            save_task = asyncio.create_task(self.client.post("/prompt-ide/ax/save"))
+            _ = await self._answer_next_rpc(ws, "save", {"ok": True, "data": {"revision": "rev-1", "updatedAt": "2026-12-01T12:00:00Z", "freeze": freeze}})
+            save_body = await (await save_task).text()
+            self.assertNotIn("si_endfield", save_body)
+            self.assertNotIn("secret_neg", save_body)
+            self.assertNotIn("private_ref.png", save_body)
+
+            mismatch_task = asyncio.create_task(self.client.post("/prompt-ide/ax/save"))
+            _ = await self._answer_next_rpc(
+                ws,
+                "save",
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "REVISION_MISMATCH",
+                        "message": "conflict",
+                        "retryable": False,
+                        "details": {"current": {"revision": "rev-2", "freeze": freeze}},
+                    },
+                },
+            )
+            mismatch_resp = await mismatch_task
+            self.assertEqual(mismatch_resp.status, 409)
+            mismatch_body = await mismatch_resp.text()
+            self.assertNotIn("si_endfield", mismatch_body)
+            self.assertNotIn("secret_neg", mismatch_body)
+            self.assertNotIn("private_ref.png", mismatch_body)
+
+            import_task = asyncio.create_task(self.client.post("/prompt-ide/ax/import-yaml", json={"yaml": "title: x\n", "mode": "replace"}))
+            _ = await self._answer_next_rpc(ws, "importYaml", {"ok": True, "change": {"changed": True, "document": freeze["document"]}})
+            import_body = await (await import_task).text()
+            self.assertNotIn("si_endfield", import_body)
+            self.assertNotIn("secret_neg", import_body)
+            self.assertNotIn("private_ref.png", import_body)
+
+            await ws.send_json({"type": "set-policy", "sessionId": "tab-redact-rpc", "accessMode": "full-access"})
+            _ = await self._wait_status(lambda d: d.get("accessMode") == "full-access")
+            full_task = asyncio.create_task(
+                self.client.post(
+                    "/prompt-ide/ax/command",
+                    json={"command": {"type": "move-group", "target": {"instanceId": "b1", "groupId": "g1"}, "afterGroupId": None}},
+                )
+            )
+            _ = await self._answer_next_rpc(ws, "dispatch", {"ok": True, "change": {"changed": True, "document": freeze["document"]}})
+            full_body = await (await full_task).text()
+            self.assertIn("si_endfield", full_body)
+            self.assertIn("private_ref.png", full_body)
+
+    async def test_tag_library_nsfw_always_redacted_even_in_full_access(self) -> None:
+        origin = self.root / "integrations" / "semantic" / "data" / "origin_database"
+        origin.mkdir(parents=True, exist_ok=True)
+        _ = (origin / "tags_enhanced.csv").write_text(
+            "name,cn_name,wiki,post_count,category,nsfw\n"
+            "nude,裸体,wiki,700000,0,1\n"
+            "pussy,阴部,wiki,500000,0,1\n"
+            "glasses,眼镜,wiki,500000,0,0\n",
+            encoding="gb18030",
+        )
+
+        work_id = str(uuid4())
+        freeze = sample_freeze(work_id, redacted_item=True, trigger_raw="si_endfield")
+        doc = as_dict(freeze["document"])
+        first_group = as_dict(as_list(as_dict(as_dict(as_list(doc["blocks"])[0])["content"])["groups"])[0])
+        pos_items = as_list(as_dict(as_list(as_dict(as_dict(first_group["lanes"])["positive"])["runs"])[0])["items"])
+        pos_items.extend([
+            {"id": str(uuid4()), "before": None, "raw": "pussylips", "enabled": True, "locked": False, "interpretation": {"kind": "opaque"}, "origin": {"kind": "manual"}, "categories": []},
+            {"id": str(uuid4()), "before": None, "raw": "glasses", "enabled": True, "locked": False, "interpretation": {"kind": "tag", "canonical": "glasses"}, "origin": {"kind": "manual"}, "categories": []},
+        ])
+        as_dict(as_list(as_dict(as_dict(first_group["lanes"])["negative"])["runs"])[0])["raw"] = "nude, worst quality"
+        _ = await library_repo.save("work", work_id, {"freeze": freeze}, None, True)
+
+        async with self.client.ws_connect("/prompt-ide/ax/ws") as ws:
+            welcome = as_dict(await ws.receive_json())
+            catalog = as_dict(welcome["nsfwCatalog"])
+            self.assertTrue(catalog["loaded"])
+            self.assertGreaterEqual(int(str(catalog["tagCount"])), 2)
+            self.assertIn("substring", catalog)
+            self.assertIn("boundary", catalog)
+
+            await ws.send_json({"type": "hello", "sessionId": "tab-nsfw-fa", "accessMode": "full-access"})
+            status_data = await self._wait_status(lambda d: d.get("accessMode") == "full-access")
+            redaction = as_dict(status_data["redaction"])
+            self.assertTrue(redaction["alwaysRedactNsfw"])
+            self.assertTrue(as_dict(redaction["nsfwCatalog"])["loaded"])
+            self.assertNotIn("substring", redaction)
+            self.assertNotIn("boundary", redaction)
+
+            work_body = await (await self.client.get(f"/prompt-ide/ax/works/{work_id}")).text()
+            self.assertIn("si_endfield", work_body)
+            self.assertIn("private_ref.png", work_body)
+            self.assertIn("glasses", work_body)
+            self.assertNotIn("pussylips", work_body)
+            self.assertNotIn("nude", work_body)
+            self.assertIn(REDACTED_TOKEN, work_body)
+
+            cmd_task = asyncio.create_task(self.client.post(
+                "/prompt-ide/ax/command",
+                json={"command": {"type": "move-group", "target": {"instanceId": "b1", "groupId": "g1"}, "afterGroupId": None}},
+            ))
+            _ = await self._answer_next_rpc(ws, "dispatch", {"ok": True, "change": {"changed": True, "document": freeze["document"]}})
+            cmd_body = await (await cmd_task).text()
+            self.assertIn("si_endfield", cmd_body)
+            self.assertIn("glasses", cmd_body)
+            self.assertNotIn("pussylips", cmd_body)
+            self.assertNotIn("nude", cmd_body)

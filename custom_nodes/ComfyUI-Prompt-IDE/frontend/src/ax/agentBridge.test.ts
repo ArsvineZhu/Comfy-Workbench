@@ -3,7 +3,7 @@ import { applyCommand } from "../document/commands";
 import { freezeDocument, importRawPrompt } from "../document/compile";
 import { effectiveContent, newId, pair } from "../document/model";
 import { createDocumentStore } from "../document/store";
-import type { PromptDocument, TokenRun } from "../document/types";
+import type { AssetSnapshot, PromptDocument, StoredWork, TokenRun } from "../document/types";
 import {
   axAccessMode,
   createAgentApi,
@@ -417,5 +417,183 @@ groups:
     expect(clonedBlock.pinned.asset.references[0]).toMatchObject({ id: REDACTED_IMAGE_TOKEN, name: REDACTED_IMAGE_TOKEN });
     expect((clonedBlock.pinned.asset.content.groups[0]!.lanes.positive.runs[0] as TokenRun).items[0]!.raw).toBe(REDACTED_TOKEN);
     expect(clonedBlock.working?.groups[0]!.lanes.positive.runs[0]).toMatchObject({ kind: "opaque", raw: `open_tag, ${REDACTED_TOKEN}` });
+  });
+
+  test("redacts dispatch, save success, REVISION_MISMATCH, and clean importYaml responses in restricted mode", async () => {
+    setAgentMode(true);
+    setAxPolicy({ patterns: ["bad_secret", "style_secret_v1", "incoming_secret"], redactModelTriggers: false });
+
+    const { store, host, block, g1, g3 } = twoGroupHost();
+    const posRun = g1.lanes.positive.runs[0] as TokenRun;
+    expect(store.dispatch({
+      type: "set-redacted",
+      target: { kind: "item", instanceId: block.id, groupId: g1.id, polarity: "positive", runId: posRun.id, itemId: posRun.items[0]!.id },
+      redacted: true,
+    }).ok).toBe(true);
+    expect(store.dispatch({ type: "set-locked", target: { kind: "group", instanceId: block.id, groupId: g3.id }, locked: true }).ok).toBe(true);
+
+    let saveMode: "ok" | "conflict" = "ok";
+    const api = createAgentApi(() => ({
+      ...host,
+      async save() {
+        const stored: StoredWork = { revision: "rev-live", updatedAt: "2026-12-01T12:00:00Z", freeze: store.session.frozen };
+        if (saveMode === "ok") return { ok: true, data: stored };
+        return {
+          ok: false,
+          error: { code: "REVISION_MISMATCH", message: "conflict", retryable: true, details: { current: stored } },
+        };
+      },
+    }));
+
+    const unlockRes = api.dispatch({ type: "set-locked", target: { kind: "group", instanceId: block.id, groupId: g3.id }, locked: false });
+    expect(unlockRes.ok).toBe(true);
+    expect(JSON.stringify(unlockRes)).not.toContain("si_endfield");
+    expect(JSON.stringify(unlockRes)).not.toContain("style_secret_v1");
+    expect(JSON.stringify(unlockRes)).toContain(REDACTED_TOKEN);
+
+    const openEdit = api.dispatch({
+      type: "edit-raw",
+      target: { kind: "item", instanceId: block.id, groupId: g1.id, polarity: "positive", runId: posRun.id, itemId: posRun.items[1]!.id },
+      raw: "2girls",
+    });
+    expect(openEdit.ok).toBe(true);
+    expect(JSON.stringify(openEdit)).not.toContain("si_endfield");
+    expect(JSON.stringify(openEdit)).not.toContain("bad_secret");
+    expect(store.session.frozen.positive).toContain("si_endfield");
+
+    const saveOk = await api.save();
+    expect(saveOk.ok).toBe(true);
+    expect(JSON.stringify(saveOk)).not.toContain("si_endfield");
+    expect(JSON.stringify(saveOk)).not.toContain("style_secret_v1");
+    expect(JSON.stringify(saveOk)).toContain(REDACTED_TOKEN);
+
+    saveMode = "conflict";
+    const saveConflict = await api.save();
+    expect(saveConflict.ok).toBe(false);
+    expect(JSON.stringify(saveConflict)).not.toContain("si_endfield");
+    expect(JSON.stringify(saveConflict)).not.toContain("bad_secret");
+    expect(JSON.stringify(saveConflict)).toContain(REDACTED_TOKEN);
+
+    setAxAccessMode("full-access");
+    expect(JSON.stringify(await api.save())).toContain("si_endfield");
+
+    setAxAccessMode("restricted");
+    const cleanHost = createTestHost("1girl", "");
+    const cleanApi = createAgentApi(() => cleanHost.host);
+    const replaced = cleanApi.importYaml("title: clean\ngroups:\n  - name: g\n    positive: open_ok, incoming_secret\n", "replace");
+    expect(replaced).toMatchObject({ ok: true });
+    expect(JSON.stringify(replaced)).not.toContain("incoming_secret");
+    expect(cleanHost.store.session.frozen.positive).toContain("incoming_secret");
+  });
+
+  test("covers split-raw-run, insert-block, move-block, replace-preset, reset-override, importYaml new, and full-access", () => {
+    setAgentMode(true);
+    const { store, host, block, g1 } = twoGroupHost();
+    const posRun = g1.lanes.positive.runs[0] as TokenRun;
+    expect(store.dispatch({
+      type: "set-redacted",
+      target: { kind: "item", instanceId: block.id, groupId: g1.id, polarity: "positive", runId: posRun.id, itemId: posRun.items[0]!.id },
+      redacted: true,
+    }).ok).toBe(true);
+
+    const makeSnapshot = (title: string, raw: string, redacted = false): { snapshot: AssetSnapshot; groupId: string; runId: string } => {
+      const groupId = newId();
+      const runId = newId();
+      return {
+        groupId,
+        runId,
+        snapshot: {
+          revision: newId(),
+          asset: {
+            kind: "prompt-ide.asset",
+            id: newId(),
+            title,
+            description: "",
+            tags: [],
+            references: [],
+            content: {
+              groupSeparator: pair(() => "\n"),
+              groups: [{
+                id: groupId,
+                title: `${title}-组`,
+                scope: { key: "work", label: "作品" },
+                categories: [],
+                enabled: true,
+                locked: false,
+                ...(redacted ? { redacted: true } : {}),
+                before: pair(() => null),
+                lanes: {
+                  positive: {
+                    enabled: true,
+                    separator: ", ",
+                    runs: [{ kind: "opaque", id: runId, before: null, enabled: true, locked: false, origin: { kind: "manual" }, raw }],
+                  },
+                  negative: { enabled: true, separator: ", ", runs: [] },
+                },
+              }],
+            },
+          },
+        },
+      };
+    };
+
+    const api = createAgentApi(() => host);
+    const localInserted = api.dispatch({
+      type: "insert-block",
+      afterInstanceId: block.id,
+      payload: { kind: "local", label: "新本地块", groups: [{ title: "本地组", scope: { key: "work", label: "作品" }, categories: [], items: { positive: [{ raw: "tag_a" }], negative: [] } }] },
+    });
+    expect(localInserted.ok).toBe(true);
+    if (!localInserted.ok) throw new Error("insert-block local failed");
+    const localBlockId = localInserted.change.document.blocks[1]!.id;
+
+    expect(api.dispatch({ type: "move-block", instanceId: localBlockId, afterInstanceId: null }).ok).toBe(true);
+    expect(api.dispatch({ type: "move-block", instanceId: block.id, afterInstanceId: localBlockId })).toMatchObject({ ok: false, reason: { code: "REDACTED_TARGET" } });
+
+    const assetA = makeSnapshot("资产A", "alpha, beta");
+    const assetB = makeSnapshot("资产B", "preset_b_tag");
+    const assetSecret = makeSnapshot("保密资产", "secret_opaque", true);
+
+    expect(api.dispatch({ type: "insert-block", afterInstanceId: block.id, payload: { kind: "asset", snapshot: assetA.snapshot } }).ok).toBe(true);
+    const assetBlock = store.session.document.blocks[2]!;
+    expect(api.dispatch({
+      type: "split-raw-run",
+      target: { instanceId: assetBlock.id, groupId: assetA.groupId, polarity: "positive", runId: assetA.runId },
+      partition: {
+        sourceRaw: "alpha, beta",
+        prefix: { start: 0, end: 0 },
+        items: [
+          { before: { start: 0, end: 0 }, raw: { start: 0, end: 5 }, interpretation: { kind: "opaque" } },
+          { before: { start: 5, end: 7 }, raw: { start: 7, end: 11 }, interpretation: { kind: "opaque" } },
+        ],
+        suffix: { start: 11, end: 11 },
+      },
+    }).ok).toBe(true);
+    expect(api.dispatch({ type: "reset-override", target: { kind: "block", instanceId: assetBlock.id } }).ok).toBe(true);
+    expect(api.dispatch({ type: "replace-preset", instanceId: assetBlock.id, snapshot: assetB.snapshot }).ok).toBe(true);
+    expect(store.session.frozen.positive).toContain("preset_b_tag");
+
+    expect(store.dispatch({ type: "insert-block", afterInstanceId: assetBlock.id, payload: { kind: "asset", snapshot: assetSecret.snapshot } }).ok).toBe(true);
+    const secretAssetId = store.session.document.blocks[3]!.id;
+    expect(api.dispatch({
+      type: "split-raw-run",
+      target: { instanceId: secretAssetId, groupId: assetSecret.groupId, polarity: "positive", runId: assetSecret.runId },
+      partition: { sourceRaw: "secret_opaque", prefix: { start: 0, end: 0 }, items: [{ before: { start: 0, end: 0 }, raw: { start: 0, end: 13 }, interpretation: { kind: "opaque" } }], suffix: { start: 13, end: 13 } },
+    })).toMatchObject({ ok: false, reason: { code: "REDACTED_TARGET" } });
+    expect(api.dispatch({ type: "replace-preset", instanceId: secretAssetId, snapshot: assetB.snapshot })).toMatchObject({ ok: false, reason: { code: "REDACTED_TARGET" } });
+    expect(api.dispatch({ type: "reset-override", target: { kind: "block", instanceId: secretAssetId } })).toMatchObject({ ok: false, reason: { code: "REDACTED_TARGET" } });
+
+    setAxAccessMode("full-access");
+    const fullEdit = api.dispatch({
+      type: "edit-raw",
+      target: { kind: "item", instanceId: block.id, groupId: g1.id, polarity: "positive", runId: posRun.id, itemId: posRun.items[0]!.id },
+      raw: "si_endfield_edited",
+    });
+    expect(fullEdit.ok).toBe(true);
+    expect(JSON.stringify(fullEdit)).toContain("si_endfield_edited");
+    expect(api.dispatch({ type: "replace-preset", instanceId: secretAssetId, snapshot: assetB.snapshot }).ok).toBe(true);
+
+    const newWork = api.importYaml("title: 新作品\ngroups:\n  - name: 新分组\n    positive: clean_tag\n", "new");
+    expect(newWork).toMatchObject({ ok: true, workId: expect.any(String) });
   });
 });

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import {
-  axAccessMode, axConnectionState, axPolicy, getCurrentAgentApi, setAgentMode, setAxAccessMode,
+  axAccessMode, axConnectionState, axNsfwCatalog, axPolicy, getCurrentAgentApi, setAgentMode, setAxAccessMode,
 } from "../ax/agentBridge";
 import { sendAxPolicy } from "../ax/axRelay";
 import { validateRedactionPattern } from "../ax/redactionPolicy";
@@ -58,10 +58,13 @@ function toggleAxFullAccess() {
   const next = axAccessMode.value === "full-access" ? "restricted" : "full-access";
   setAxAccessMode(next);
   sendAxPolicy(next, axPolicy.value);
+  const nsfwSummary = axNsfwCatalog.value.loaded
+    ? `Tag 库 ${axNsfwCatalog.value.tagCount} 条 NSFW 词条仍会始终遮盖`
+    : "当前未检测到带 nsfw 标记的 Tag 库";
   emit(
     "report",
     next === "full-access"
-      ? "已开启 AX 完全访问模式（允许读取保密词条与图片）。"
+      ? `已开启 AX 完全访问模式（允许读取非 NSFW 保密词条与图片，${nsfwSummary}）。`
       : "已切回 AX 受限协作模式。",
     "info",
   );
@@ -115,7 +118,20 @@ function applyAgentYaml() {
       </span>
       <code class="pie-mono pie-agent-id">work:{{ document.id.slice(0, 8) }}</code>
       <span class="pie-agent-hint">
-        {{ axAccessMode === "full-access" ? "已开放保密词条与图片读取" : "保密词条显示为 [REDACTED] · 默认禁止读图" }}
+        <template v-if="axAccessMode === 'full-access'">
+          {{
+            axNsfwCatalog.loaded
+              ? `已开放非 NSFW 保密词条与图片 · NSFW 词条始终遮盖（Tag 库 ${axNsfwCatalog.tagCount} 条）`
+              : "已开放非 NSFW 保密词条与图片 · 未检测到带 nsfw 标记的 Tag 库（可在 user/prompt-ide/tags/ 添加含 nsfw 列的 CSV）"
+          }}
+        </template>
+        <template v-else>
+          {{
+            axNsfwCatalog.loaded
+              ? `保密与 NSFW 词条显示为 [REDACTED]（Tag 库 ${axNsfwCatalog.tagCount} 条）· 默认禁止读图`
+              : "保密词条显示为 [REDACTED] · 未检测到带 nsfw 标记的 Tag 库 · 默认禁止读图"
+          }}
+        </template>
       </span>
     </div>
     <div class="pie-agent-actions">

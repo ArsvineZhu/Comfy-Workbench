@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 from .._types import JsonObject, is_json_dict, is_object_list
 from ..storage import atomic_write_json
+from .nsfw_catalog import NsfwCatalog, load_nsfw_catalog
 
 type AxAccessMode = Literal["off", "restricted", "full-access"]
 VALID_ACCESS_MODES: frozenset[str] = frozenset({"off", "restricted", "full-access"})
@@ -100,28 +101,39 @@ class AxPolicyStore:
             self._redact_model_triggers = bool(redact_model_triggers)
             self._save_locked()
 
+    def nsfw_catalog(self) -> NsfwCatalog:
+        return load_nsfw_catalog(self._data_root())
+
     def public_status(self) -> JsonObject:
         with self._lock:
             self._ensure_loaded()
             mode = self._access_mode
-            full_access = mode == "full-access"
-            return {
-                "enabled": mode != "off",
-                "accessMode": mode,
-                "imageAccess": full_access,
-                "redaction": {
-                    "enabled": not full_access,
-                    "patternCount": len(self._patterns),
-                    "redactModelTriggers": self._redact_model_triggers,
-                },
-            }
+            pattern_count = len(self._patterns)
+            redact_triggers = self._redact_model_triggers
+        full_access = mode == "full-access"
+        return {
+            "enabled": mode != "off",
+            "accessMode": mode,
+            "imageAccess": full_access,
+            "redaction": {
+                "enabled": not full_access,
+                "alwaysRedactNsfw": True,
+                "patternCount": pattern_count,
+                "redactModelTriggers": redact_triggers,
+                "nsfwCatalog": self.nsfw_catalog().public_summary(),
+            },
+        }
 
     def browser_welcome(self) -> JsonObject:
         with self._lock:
             self._ensure_loaded()
-            return {
-                "type": "welcome",
-                "accessMode": self._access_mode,
-                "autoRedactPatterns": list(self._patterns),
-                "redactModelTriggers": self._redact_model_triggers,
-            }
+            mode = self._access_mode
+            patterns = list(self._patterns)
+            redact_triggers = self._redact_model_triggers
+        return {
+            "type": "welcome",
+            "accessMode": mode,
+            "autoRedactPatterns": patterns,
+            "redactModelTriggers": redact_triggers,
+            "nsfwCatalog": self.nsfw_catalog().to_wire_payload(),
+        }

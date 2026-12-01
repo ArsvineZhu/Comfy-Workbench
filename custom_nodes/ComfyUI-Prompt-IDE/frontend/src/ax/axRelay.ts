@@ -11,8 +11,10 @@ import {
   axConnectionState,
   axPolicy,
   getCurrentAgentApi,
+  setAxNsfwCatalog,
   setAxPolicy,
 } from "./agentBridge";
+import { parseNsfwCatalog } from "./nsfwCatalog";
 
 export interface AxRelayOptions {
   getApi: () => PromptIDEAgentAPI | undefined;
@@ -37,6 +39,7 @@ interface IncomingWelcomeMessage {
   type: "welcome";
   autoRedactPatterns?: unknown;
   redactModelTriggers?: unknown;
+  nsfwCatalog?: unknown;
 }
 
 const WORKSPACE_TABS = new Set<WorkspaceTab>(["editor", "search", "assets", "history"]);
@@ -210,6 +213,7 @@ export function createAxRelay(options: AxRelayOptions): AxRelayController {
       const msg = parsed as Partial<IncomingWelcomeMessage> | Partial<IncomingRpcMessage>;
 
       if (msg.type === "welcome") {
+        setAxNsfwCatalog(parseNsfwCatalog(msg.nsfwCatalog));
         const welcomeSeq = localPolicySeq;
         if (welcomeSeq === 0) {
           const patterns = Array.isArray(msg.autoRedactPatterns)

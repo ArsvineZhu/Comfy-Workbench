@@ -1,3 +1,9 @@
+import {
+  EMPTY_NSFW_CATALOG,
+  type AxNsfwCatalog,
+  type CompiledNsfwCatalog,
+  compileNsfwCatalog,
+} from "./nsfwCatalog";
 import { isModelTriggerGroup } from "../document/groupCatalog";
 import { effectiveContent, polarities, redactedPath, resolveNode } from "../document/model";
 import type {
@@ -17,9 +23,12 @@ export interface AxRedactionRules {
 
 export interface CompiledRedactionMatcher {
   redactModelTriggers: boolean;
+  respectExplicitFlags: boolean;
+  scrubImages: boolean;
   patternCount: number;
   matchesText(text: string): boolean;
   redactOpaque(raw: string): string;
+  toFullAccess(): CompiledRedactionMatcher;
 }
 
 export interface PatternValidationResult {
@@ -67,24 +76,37 @@ function parsePattern(rawPattern: string): PatternTest | null {
   return (text, normalizedText) => text.includes(needle) || normalizedText.includes(normalizedNeedle);
 }
 
-export function compileRedactionMatcher(rules: AxRedactionRules): CompiledRedactionMatcher {
-  const tests: PatternTest[] = [];
+export function compileRedactionMatcher(
+  rules: AxRedactionRules,
+  mode: AxAccessMode = "restricted",
+  nsfwCatalog: AxNsfwCatalog | CompiledNsfwCatalog = EMPTY_NSFW_CATALOG,
+): CompiledRedactionMatcher {
+  const fullAccess = mode === "full-access";
+  const compiledNsfw = "matchesText" in nsfwCatalog ? nsfwCatalog : compileNsfwCatalog(nsfwCatalog);
+  const userTests: PatternTest[] = [];
   for (const entry of rules.patterns) {
     const compiled = parsePattern(entry);
-    if (compiled) tests.push(compiled);
+    if (compiled) userTests.push(compiled);
   }
+  const activeUserTests = fullAccess ? [] : userTests;
+  const hasRules = activeUserTests.length > 0 || compiledNsfw.loaded;
   const matchesText = (raw: string): boolean => {
-    if (!tests.length || !raw) return false;
-    const lower = raw.toLowerCase();
-    const normalized = lower.replace(/_/g, " ");
-    return tests.some((fn) => fn(lower, normalized));
+    if (!hasRules || !raw) return false;
+    if (activeUserTests.length) {
+      const lower = raw.toLowerCase();
+      const normalized = lower.replace(/_/g, " ");
+      if (activeUserTests.some((fn) => fn(lower, normalized))) return true;
+    }
+    return compiledNsfw.matchesText(raw);
   };
-  return {
-    redactModelTriggers: rules.redactModelTriggers,
-    patternCount: tests.length,
+  const matcher: CompiledRedactionMatcher = {
+    redactModelTriggers: fullAccess ? false : rules.redactModelTriggers,
+    respectExplicitFlags: !fullAccess,
+    scrubImages: !fullAccess,
+    patternCount: userTests.length,
     matchesText,
     redactOpaque(raw: string): string {
-      if (!raw.trim() || !tests.length) return raw;
+      if (!raw.trim() || !hasRules) return raw;
       const parts = raw.split(/([,\n;]+)/);
       let changed = false;
       const mapped = parts.map((part, index) => {
@@ -98,7 +120,21 @@ export function compileRedactionMatcher(rules: AxRedactionRules): CompiledRedact
       if (changed) return mapped.join("");
       return matchesText(raw) ? REDACTED_TOKEN : raw;
     },
+    toFullAccess(): CompiledRedactionMatcher {
+      if (!matcher.respectExplicitFlags && !matcher.scrubImages && !matcher.redactModelTriggers && activeUserTests.length === 0) {
+        return matcher;
+      }
+      return compileRedactionMatcher({ patterns: [], redactModelTriggers: false }, "full-access", compiledNsfw);
+    },
   };
+  return matcher;
+}
+
+function effectiveMatcherForMode(
+  accessMode: AxAccessMode,
+  matcher: CompiledRedactionMatcher,
+): CompiledRedactionMatcher {
+  return accessMode === "full-access" ? matcher.toFullAccess() : matcher;
 }
 
 function isOpaqueRunMatching(run: Extract<PromptRun, { kind: "opaque" }>, matcher: CompiledRedactionMatcher): boolean {
@@ -111,7 +147,7 @@ export function isItemRedacted(
   inTriggerGroup: boolean,
   matcher: CompiledRedactionMatcher,
 ): boolean {
-  if (inheritedRedacted || item.redacted) return true;
+  if (inheritedRedacted || (matcher.respectExplicitFlags && item.redacted)) return true;
   if (matcher.redactModelTriggers && (inTriggerGroup || item.origin.kind === "model-trigger")) return true;
   if (matcher.matchesText(item.raw)) return true;
   return item.interpretation.kind === "tag" && Boolean(item.interpretation.canonical && matcher.matchesText(item.interpretation.canonical));
@@ -124,7 +160,7 @@ export function isContainerRedacted(
   matcher: CompiledRedactionMatcher,
   origin?: ItemOrigin,
 ): boolean {
-  if (inheritedRedacted || ownRedacted) return true;
+  if (inheritedRedacted || (matcher.respectExplicitFlags && ownRedacted)) return true;
   if (matcher.redactModelTriggers && (inTriggerGroup || origin?.kind === "model-trigger")) return true;
   return false;
 }
@@ -190,16 +226,16 @@ function redactContentInPlace(content: PromptContent, blockRedacted: boolean, ma
 
 export function redactDocumentClone(document: PromptDocument, matcher: CompiledRedactionMatcher): PromptDocument {
   const clone = structuredClone(document);
-  clone.references = scrubReferences(clone.references);
+  if (matcher.scrubImages) clone.references = scrubReferences(clone.references);
   for (const block of clone.blocks) {
-    const blockRedacted = Boolean(block.redacted);
+    const blockRedacted = Boolean(matcher.respectExplicitFlags && block.redacted);
     if (block.kind === "local") {
       redactContentInPlace(block.content, blockRedacted, matcher);
       continue;
     }
     if (block.working) redactContentInPlace(block.working, blockRedacted, matcher);
     redactContentInPlace(block.pinned.asset.content, blockRedacted, matcher);
-    block.pinned.asset.references = scrubReferences(block.pinned.asset.references);
+    if (matcher.scrubImages) block.pinned.asset.references = scrubReferences(block.pinned.asset.references);
   }
   return clone;
 }
@@ -210,18 +246,20 @@ function nodeOrDescendantRedacted(
   matcher: CompiledRedactionMatcher,
   includeDescendants: boolean,
 ): boolean {
-  if (redactedPath(document, target).length > 0) return true;
+  if (matcher.respectExplicitFlags && redactedPath(document, target).length > 0) return true;
   const resolved = resolveNode(document, target);
   if (!resolved) return false;
   const { block, group, run, item } = resolved;
-  const blockRedacted = Boolean(block.redacted);
+  const blockRedacted = Boolean(matcher.respectExplicitFlags && block.redacted);
 
   if (item && group) {
-    return isItemRedacted(item, Boolean(blockRedacted || group.redacted || run?.redacted), isModelTriggerGroup(group), matcher);
+    const inherited = Boolean(blockRedacted || (matcher.respectExplicitFlags && (group.redacted || run?.redacted)));
+    return isItemRedacted(item, inherited, isModelTriggerGroup(group), matcher);
   }
   if (run && group) {
     const triggerGroup = isModelTriggerGroup(group);
-    if (isContainerRedacted(Boolean(blockRedacted || group.redacted), run.redacted, triggerGroup, matcher, run.origin)) return true;
+    const parentRedacted = Boolean(blockRedacted || (matcher.respectExplicitFlags && group.redacted));
+    if (isContainerRedacted(parentRedacted, run.redacted, triggerGroup, matcher, run.origin)) return true;
     if (run.kind === "opaque") return isOpaqueRunMatching(run, matcher);
     return includeDescendants && run.items.some((entry) => isItemRedacted(entry, false, triggerGroup, matcher));
   }
@@ -264,7 +302,7 @@ function isInsertionContainerRedacted(
   const resolved = resolveNode(document, container);
   if (!resolved?.group) return false;
   return isContainerRedacted(
-    Boolean(resolved.block.redacted || resolved.group.redacted),
+    Boolean(matcher.respectExplicitFlags && (resolved.block.redacted || resolved.group.redacted)),
     resolved.run?.redacted,
     isModelTriggerGroup(resolved.group),
     matcher,
@@ -279,75 +317,75 @@ export function isCommandBlockedByRedaction(
   matcher: CompiledRedactionMatcher,
 ): string | null {
   if (command.type === "set-redacted") return "外部 Agent 不能修改保密标记。";
-  if (accessMode === "full-access") return null;
+  const activeMatcher = effectiveMatcherForMode(accessMode, matcher);
 
   switch (command.type) {
     case "edit-raw": {
       const target: NodeLocator = command.target.kind === "item"
         ? command.target
         : { kind: "run", instanceId: command.target.instanceId, groupId: command.target.groupId, polarity: command.target.polarity, runId: command.target.runId };
-      return nodeOrDescendantRedacted(document, target, matcher, true) ? "目标内容已设保密，受限模式下不可修改。" : null;
+      return nodeOrDescendantRedacted(document, target, activeMatcher, true) ? "目标内容包含保密或 NSFW 规则，不可修改。" : null;
     }
     case "set-weight":
-      return nodeOrDescendantRedacted(document, { ...command.target, kind: "item" }, matcher, false)
-        ? "目标词条已设保密，受限模式下不可修改权重。" : null;
+      return nodeOrDescendantRedacted(document, { ...command.target, kind: "item" }, activeMatcher, false)
+        ? "目标词条包含保密或 NSFW 规则，不可修改权重。" : null;
     case "set-enabled":
     case "set-locked":
     case "remove":
     case "reset-override":
-      return nodeOrDescendantRedacted(document, command.target, matcher, true) ? "目标包含保密内容，受限模式下不可修改。" : null;
+      return nodeOrDescendantRedacted(document, command.target, activeMatcher, true) ? "目标包含保密或 NSFW 内容，不可修改。" : null;
     case "split-raw-run":
-      return nodeOrDescendantRedacted(document, { ...command.target, kind: "run" }, matcher, true)
-        ? "目标片段包含保密内容，受限模式下不可拆分。" : null;
+      return nodeOrDescendantRedacted(document, { ...command.target, kind: "run" }, activeMatcher, true)
+        ? "目标片段包含保密或 NSFW 内容，不可拆分。" : null;
     case "replace-preset":
-      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, matcher, true)
-        ? "目标组合包含保密内容，受限模式下不可替换。" : null;
+      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, activeMatcher, true)
+        ? "目标组合包含保密或 NSFW 内容，不可替换。" : null;
     case "set-metadata": {
       if (command.target.kind === "document") return null;
       if (command.target.kind === "group") {
         const note = resolveNode(document, command.target)?.group?.note;
-        if (note && matcher.matchesText(note)) return "目标包含保密内容，受限模式下不可修改。";
+        if (note && activeMatcher.matchesText(note)) return "目标包含保密或 NSFW 内容，不可修改。";
       }
-      return nodeOrDescendantRedacted(document, command.target, matcher, command.target.kind !== "group")
-        ? "目标包含保密内容，受限模式下不可修改。" : null;
+      return nodeOrDescendantRedacted(document, command.target, activeMatcher, command.target.kind !== "group")
+        ? "目标包含保密或 NSFW 内容，不可修改。" : null;
     }
     case "insert-items":
-      return isInsertionContainerRedacted(document, containerTargetOf(command.target), matcher)
+      return isInsertionContainerRedacted(document, containerTargetOf(command.target), activeMatcher)
         ? "目标区域已设保密，受限模式下不可插入词条。" : null;
     case "insert-group":
-      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, matcher, false)
+      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, activeMatcher, false)
         ? "目标组合已设保密，受限模式下不可添加分组。" : null;
     case "move-item":
-      if (nodeOrDescendantRedacted(document, { ...command.source, kind: "item" }, matcher, false)) {
-        return "来源词条已设保密，受限模式下不可移动。";
+      if (nodeOrDescendantRedacted(document, { ...command.source, kind: "item" }, activeMatcher, false)) {
+        return "来源词条包含保密或 NSFW 内容，不可移动。";
       }
-      return isInsertionContainerRedacted(document, containerTargetOf(command.target), matcher)
+      return isInsertionContainerRedacted(document, containerTargetOf(command.target), activeMatcher)
         ? "目标区域已设保密，受限模式下不可移入词条。" : null;
     case "move-group": {
-      if (nodeOrDescendantRedacted(document, { ...command.target, kind: "group" }, matcher, true)) {
-        return "目标分组包含保密内容，受限模式下不可移动。";
+      if (nodeOrDescendantRedacted(document, { ...command.target, kind: "group" }, activeMatcher, true)) {
+        return "目标分组包含保密或 NSFW 内容，不可移动。";
       }
       const destInstanceId = command.destinationInstanceId ?? command.target.instanceId;
       if (destInstanceId !== command.target.instanceId
-          && nodeOrDescendantRedacted(document, { kind: "block", instanceId: destInstanceId }, matcher, false)) {
+          && nodeOrDescendantRedacted(document, { kind: "block", instanceId: destInstanceId }, activeMatcher, false)) {
         return "目标组合已设保密，受限模式下不可移入分组。";
       }
       return null;
     }
     case "move-block":
-      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, matcher, true)
-        ? "目标组合包含保密内容，受限模式下不可移动。" : null;
+      return nodeOrDescendantRedacted(document, { kind: "block", instanceId: command.instanceId }, activeMatcher, true)
+        ? "目标组合包含保密或 NSFW 内容，不可移动。" : null;
     case "insert-block":
       return null;
     case "replace-entire-prompt":
-      return hasAnyRedactedContent(document, matcher) ? "当前作品包含保密内容，受限模式下禁止整段替换。" : null;
+      return hasAnyRedactedContent(document, activeMatcher) ? "当前作品包含保密或 NSFW 内容，禁止整段替换。" : null;
   }
 }
 
 function collectRedactedNodeStates(document: PromptDocument, matcher: CompiledRedactionMatcher): Map<string, string> {
   const states = new Map<string, string>();
   for (const block of document.blocks) {
-    const blockRedacted = Boolean(block.redacted);
+    const blockRedacted = Boolean(matcher.respectExplicitFlags && block.redacted);
     if (blockRedacted) {
       states.set(`block:${block.id}`, JSON.stringify({ redacted: true, enabled: block.enabled, locked: block.locked }));
     }
@@ -356,7 +394,7 @@ function collectRedactedNodeStates(document: PromptDocument, matcher: CompiledRe
       const groupRedacted = isContainerRedacted(blockRedacted, group.redacted, triggerGroup, matcher);
       if (groupRedacted || Boolean(group.note && matcher.matchesText(group.note))) {
         states.set(`group:${block.id}/${group.id}`, JSON.stringify({
-          redacted: Boolean(group.redacted), enabled: group.enabled, locked: group.locked,
+          redacted: Boolean(matcher.respectExplicitFlags && group.redacted), enabled: group.enabled, locked: group.locked,
           title: group.title, note: group.note ?? "",
         }));
       }
@@ -367,7 +405,7 @@ function collectRedactedNodeStates(document: PromptDocument, matcher: CompiledRe
             && Boolean(run.raw.trim() && (matcher.matchesText(run.raw) || matcher.redactOpaque(run.raw) !== run.raw));
           if (runRedacted || opaqueMatches) {
             states.set(`run:${block.id}/${group.id}/${side}/${run.id}`, JSON.stringify({
-              kind: run.kind, redacted: Boolean(run.redacted), enabled: run.enabled, locked: run.locked,
+              kind: run.kind, redacted: Boolean(matcher.respectExplicitFlags && run.redacted), enabled: run.enabled, locked: run.locked,
               raw: run.kind === "opaque" ? run.raw : "",
             }));
           }
@@ -375,7 +413,7 @@ function collectRedactedNodeStates(document: PromptDocument, matcher: CompiledRe
             for (const item of run.items) {
               if (isItemRedacted(item, runRedacted, triggerGroup, matcher)) {
                 states.set(`item:${block.id}/${group.id}/${side}/${run.id}/${item.id}`, JSON.stringify({
-                  redacted: Boolean(item.redacted), enabled: item.enabled, locked: item.locked, raw: item.raw,
+                  redacted: Boolean(matcher.respectExplicitFlags && item.redacted), enabled: item.enabled, locked: item.locked, raw: item.raw,
                 }));
               }
             }
@@ -393,12 +431,12 @@ export function isHistoryStepBlockedByRedaction(
   accessMode: AxAccessMode,
   matcher: CompiledRedactionMatcher,
 ): string | null {
-  if (accessMode === "full-access") return null;
-  const beforeMap = collectRedactedNodeStates(currentDoc, matcher);
-  const afterMap = collectRedactedNodeStates(targetDoc, matcher);
+  const activeMatcher = effectiveMatcherForMode(accessMode, matcher);
+  const beforeMap = collectRedactedNodeStates(currentDoc, activeMatcher);
+  const afterMap = collectRedactedNodeStates(targetDoc, activeMatcher);
   for (const key of new Set([...beforeMap.keys(), ...afterMap.keys()])) {
     if (beforeMap.get(key) !== afterMap.get(key)) {
-      return "该历史步骤涉及保密内容，受限模式下不可撤销或重做。";
+      return "该历史步骤涉及保密或 NSFW 内容，不可撤销或重做。";
     }
   }
   return null;
@@ -410,23 +448,21 @@ export function scrubDiagnosticsForAgent(
   accessMode: AxAccessMode,
   matcher: CompiledRedactionMatcher,
 ): Array<{ code: DocumentDiagnostic["code"]; severity: DocumentDiagnostic["severity"]; message: string }> {
-  if (accessMode === "full-access") {
-    return diagnostics.map(({ code, severity, message }) => ({ code, severity, message }));
-  }
+  const activeMatcher = effectiveMatcherForMode(accessMode, matcher);
   const hiddenStrings: string[] = [];
   for (const block of document.blocks) {
-    const blockRedacted = Boolean(block.redacted);
+    const blockRedacted = Boolean(activeMatcher.respectExplicitFlags && block.redacted);
     for (const group of effectiveContent(block).groups) {
-      const groupRedacted = Boolean(blockRedacted || group.redacted);
+      const groupRedacted = Boolean(blockRedacted || (activeMatcher.respectExplicitFlags && group.redacted));
       const triggerGroup = isModelTriggerGroup(group);
       for (const side of polarities) {
         for (const run of group.lanes[side].runs) {
-          const runRedacted = isContainerRedacted(groupRedacted, run.redacted, triggerGroup, matcher, run.origin);
+          const runRedacted = isContainerRedacted(groupRedacted, run.redacted, triggerGroup, activeMatcher, run.origin);
           if (run.kind === "opaque") {
-            if ((runRedacted || isOpaqueRunMatching(run, matcher)) && run.raw.trim()) hiddenStrings.push(run.raw.trim());
+            if ((runRedacted || isOpaqueRunMatching(run, activeMatcher)) && run.raw.trim()) hiddenStrings.push(run.raw.trim());
           } else {
             for (const item of run.items) {
-              if (isItemRedacted(item, runRedacted, triggerGroup, matcher) && item.raw.trim()) hiddenStrings.push(item.raw.trim());
+              if (isItemRedacted(item, runRedacted, triggerGroup, activeMatcher) && item.raw.trim()) hiddenStrings.push(item.raw.trim());
             }
           }
         }
@@ -434,14 +470,14 @@ export function scrubDiagnosticsForAgent(
     }
   }
   return diagnostics.map(({ code, severity, message, targets }) => {
-    const hitsTarget = targets.some((target) => nodeOrDescendantRedacted(document, target, matcher, true));
-    const hitsText = matcher.matchesText(message) || hiddenStrings.some((secret) => secret.length >= 2 && message.includes(secret));
+    const hitsTarget = targets.some((target) => nodeOrDescendantRedacted(document, target, activeMatcher, true));
+    const hitsText = activeMatcher.matchesText(message) || hiddenStrings.some((secret) => secret.length >= 2 && message.includes(secret));
     if (!hitsTarget && !hitsText) return { code, severity, message };
     const safeMessage = code === "DUPLICATE_TEXT"
       ? `重复描述：${REDACTED_TOKEN}`
       : code === "POSITIVE_NEGATIVE_TEXT"
         ? `正负两侧都有：${REDACTED_TOKEN}`
-        : "提示词存在语法或结构提醒（含保密内容已隐藏）。";
+        : "提示词存在语法或结构提醒（含保密或 NSFW 内容已隐藏）。";
     return { code, severity, message: safeMessage };
   });
 }

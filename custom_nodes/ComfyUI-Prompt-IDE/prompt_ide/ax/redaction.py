@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from .._types import JsonObject, is_json_dict, is_object_list
 from .compiler import compile_document_sides
+from .nsfw_catalog import NsfwCatalog
 
 REDACTED_TOKEN = "[REDACTED]"
 REDACTED_IMAGE_TOKEN = "[REDACTED IMAGE]"
@@ -43,27 +44,48 @@ def _compile_pattern(raw_pattern: str) -> _PatternFn | None:
 
 
 class RedactionMatcher:
-    def __init__(self, patterns: Sequence[str], *, redact_model_triggers: bool = False) -> None:
+    def __init__(
+        self,
+        patterns: Sequence[str],
+        *,
+        redact_model_triggers: bool = False,
+        respect_explicit_flags: bool = True,
+        scrub_images: bool = True,
+        nsfw_catalog: NsfwCatalog | None = None,
+    ) -> None:
         self.redact_model_triggers: bool = bool(redact_model_triggers)
+        self.respect_explicit_flags: bool = bool(respect_explicit_flags)
+        self.scrub_images: bool = bool(scrub_images)
+        self._nsfw_catalog: NsfwCatalog = nsfw_catalog if nsfw_catalog is not None else NsfwCatalog.empty()
         self._tests: list[_PatternFn] = []
         for entry in patterns:
             compiled = _compile_pattern(entry)
             if compiled is not None:
                 self._tests.append(compiled)
 
+    @classmethod
+    def nsfw_only(cls, nsfw_catalog: NsfwCatalog | None = None) -> RedactionMatcher:
+        return cls(
+            (),
+            redact_model_triggers=False,
+            respect_explicit_flags=False,
+            scrub_images=False,
+            nsfw_catalog=nsfw_catalog,
+        )
+
     @property
     def pattern_count(self) -> int:
         return len(self._tests)
 
     def matches_text(self, text: str) -> bool:
-        if not self._tests or not text:
+        if not text:
             return False
         lower = text.casefold()
         normalized = lower.replace("_", " ")
-        return any(fn(lower, normalized) for fn in self._tests)
+        return any(fn(lower, normalized) for fn in self._tests) or self._nsfw_catalog.matches_text(text)
 
     def redact_opaque(self, raw: str) -> str:
-        if not raw.strip() or not self._tests:
+        if not raw.strip():
             return raw
         parts = _OPAQUE_SPLIT_RE.split(raw)
         changed = False
@@ -124,7 +146,7 @@ def _scrub_image_references(refs: object) -> None:
 
 
 def _redact_group_in_place(group: JsonObject, block_redacted: bool, matcher: RedactionMatcher) -> None:
-    group_redacted = bool(block_redacted or group.get("redacted"))
+    group_redacted = bool(matcher.respect_explicit_flags and (block_redacted or group.get("redacted")))
     in_trigger_group = _is_model_trigger_group(group)
 
     note = group.get("note")
@@ -148,7 +170,7 @@ def _redact_group_in_place(group: JsonObject, block_redacted: bool, matcher: Red
             origin_is_trigger = is_json_dict(origin) and origin.get("kind") == "model-trigger"
             run_redacted = bool(
                 group_redacted
-                or run.get("redacted")
+                or (matcher.respect_explicit_flags and run.get("redacted"))
                 or (matcher.redact_model_triggers and (in_trigger_group or origin_is_trigger))
             )
             if run.get("kind") == "opaque":
@@ -182,7 +204,7 @@ def _redact_group_in_place(group: JsonObject, block_redacted: bool, matcher: Red
                     canonical = raw_canonical if isinstance(raw_canonical, str) else ""
                     is_redacted = bool(
                         run_redacted
-                        or item.get("redacted")
+                        or (matcher.respect_explicit_flags and item.get("redacted"))
                         or (matcher.redact_model_triggers and item_trigger)
                         or matcher.matches_text(raw_str)
                         or (canonical and matcher.matches_text(canonical))
@@ -193,7 +215,7 @@ def _redact_group_in_place(group: JsonObject, block_redacted: bool, matcher: Red
                         item["origin"] = _scrub_origin(item_origin)
 
 
-def _block_contents_for_redaction(block: JsonObject) -> list[JsonObject]:
+def _block_contents_for_redaction(block: JsonObject, *, scrub_images: bool) -> list[JsonObject]:
     contents: list[JsonObject] = []
     if block.get("kind") == "asset":
         working = block.get("working")
@@ -202,7 +224,8 @@ def _block_contents_for_redaction(block: JsonObject) -> list[JsonObject]:
         pinned = block.get("pinned")
         asset = pinned.get("asset") if is_json_dict(pinned) else None
         if is_json_dict(asset):
-            _scrub_image_references(asset.get("references"))
+            if scrub_images:
+                _scrub_image_references(asset.get("references"))
             pinned_content = asset.get("content")
             if is_json_dict(pinned_content):
                 contents.append(pinned_content)
@@ -214,14 +237,15 @@ def _block_contents_for_redaction(block: JsonObject) -> list[JsonObject]:
 
 
 def redact_document_in_place(doc: JsonObject, matcher: RedactionMatcher) -> tuple[str, str]:
-    _scrub_image_references(doc.get("references"))
+    if matcher.scrub_images:
+        _scrub_image_references(doc.get("references"))
     blocks = doc.get("blocks")
     if is_object_list(blocks):
         for block in blocks:
             if not is_json_dict(block):
                 continue
-            block_redacted = bool(block.get("redacted"))
-            for content in _block_contents_for_redaction(block):
+            block_redacted = bool(matcher.respect_explicit_flags and block.get("redacted"))
+            for content in _block_contents_for_redaction(block, scrub_images=matcher.scrub_images):
                 groups = content.get("groups")
                 if not is_object_list(groups):
                     continue
@@ -241,4 +265,28 @@ def redact_work_record(record: JsonObject, matcher: RedactionMatcher) -> JsonObj
             freeze["positive"] = pos
             freeze["negative"] = neg
             freeze["sourceMap"] = {"positive": [], "negative": []}
+    return cloned
+
+
+def redact_rpc_payload(payload: object, matcher: RedactionMatcher) -> object:
+    if not is_json_dict(payload):
+        return payload
+    if is_json_dict(payload.get("freeze")):
+        return redact_work_record(payload, matcher)
+    cloned: JsonObject = copy.deepcopy(dict(payload))
+    change = cloned.get("change")
+    if is_json_dict(change):
+        document = change.get("document")
+        if is_json_dict(document):
+            _ = redact_document_in_place(document, matcher)
+    inner_data = cloned.get("data")
+    if is_json_dict(inner_data) and is_json_dict(inner_data.get("freeze")):
+        cloned["data"] = redact_work_record(inner_data, matcher)
+    error = cloned.get("error")
+    if is_json_dict(error):
+        details = error.get("details")
+        if is_json_dict(details):
+            current = details.get("current")
+            if is_json_dict(current) and is_json_dict(current.get("freeze")):
+                details["current"] = redact_work_record(current, matcher)
     return cloned

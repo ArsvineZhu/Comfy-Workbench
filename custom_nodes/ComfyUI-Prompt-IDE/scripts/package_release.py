@@ -23,6 +23,7 @@ REQUIRED = [
     "docs/usage.md",
     "docs/dependencies.md",
     "docs/workflow.md",
+    "docs/ax-agent-manual.md",
 ]
 DIRECTORIES = ("prompt_ide", "web", "services/semantic")
 EXCLUDED = {"__pycache__", ".pytest_cache", ".git", ".venv", "node_modules"}

@@ -23,7 +23,7 @@
 ## 内置节点包
 
 - [custom_nodes/FineKnobs/](custom_nodes/FineKnobs/) — Precision 滑块与偏移辅助节点（`FineFloat`、`FineShiftImage`）。
-- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 提示词 IDE，详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 提示词 IDE，详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md) 与 [AX 模式操作手册](custom_nodes/ComfyUI-Prompt-IDE/docs/ax-agent-manual.md)。
 
 ## 测试与仓库治理
 
