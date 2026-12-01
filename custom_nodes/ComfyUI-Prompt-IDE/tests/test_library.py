@@ -12,32 +12,13 @@ from uuid import uuid4
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from prompt_ide._types import JsonObject, is_json_dict, is_object_list
+from prompt_ide._types import JsonObject
 from prompt_ide.library.routes import register_library_routes
 from prompt_ide.storage import AtomicJsonStore, StorageError
-
-
-class _LibraryServer:
-    def __init__(self, routes: web.RouteTableDef) -> None:
-        self.routes = routes
-
-
-def _as_dict(value: object) -> JsonObject:
-    if not is_json_dict(value):
-        raise AssertionError(f"Expected JSON object, got {value!r}")
-    return value
-
-
-def _as_list(value: object) -> list[object]:
-    if not is_object_list(value):
-        raise AssertionError(f"Expected JSON array, got {value!r}")
-    return value
-
-
-def _as_str(value: object) -> str:
-    if not isinstance(value, str):
-        raise AssertionError(f"Expected str, got {value!r}")
-    return value
+from tests.helpers import FakeLibraryServer
+from tests.helpers import as_dict as _as_dict
+from tests.helpers import as_list as _as_list
+from tests.helpers import as_str as _as_str
 
 
 class LibraryTest(IsolatedAsyncioTestCase):
@@ -54,7 +35,7 @@ class LibraryTest(IsolatedAsyncioTestCase):
         _ = override_patch.start()
         self.addCleanup(override_patch.stop)
         routes = web.RouteTableDef()
-        register_library_routes(_LibraryServer(routes))
+        register_library_routes(FakeLibraryServer(routes))
         app = web.Application()
         app.add_routes(routes)
         self.client = TestClient(TestServer(app))

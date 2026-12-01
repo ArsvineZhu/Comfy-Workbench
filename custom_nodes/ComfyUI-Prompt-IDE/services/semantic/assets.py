@@ -1,27 +1,74 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import struct
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TypedDict
 
-MANIFEST = json.loads(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8"))
+
+class BucketFileSpec(TypedDict):
+    path: str
+    size: int
+    uploadedAt: str
+    xetHash: str
+
+
+class TensorHeaderSpec(TypedDict):
+    dtype: str
+    shape: list[int]
+
+
+class BucketManifestSpec(TypedDict):
+    id: str
+    bytes: int
+    versionData: dict[str, object]
+    tensorHeader: dict[str, TensorHeaderSpec]
+    files: list[BucketFileSpec]
+
+
+class ModelFileSpec(TypedDict):
+    path: str
+    size: int
+    sha256: str
+    gitBlob: str
+
+
+class ModelManifestSpec(TypedDict):
+    id: str
+    revision: str
+    files: list[ModelFileSpec]
+
+
+class SemanticManifestSpec(TypedDict):
+    bucket: BucketManifestSpec
+    model: ModelManifestSpec
+
+
+MANIFEST: SemanticManifestSpec = json.loads(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8"))
 
 
 class AssetError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
 
 
-def sha256(path):
+def emit_event(**fields: object) -> None:
+    print("PROMPT_IDE " + json.dumps(fields, ensure_ascii=False), flush=True)
+
+
+def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def data_hashes(directory):
+def data_hashes(directory: Path) -> dict[str, str]:
     return {entry["path"]: sha256(directory / entry["path"]) for entry in MANIFEST["bucket"]["files"]}
 
 
-def validate_dataset(directory, *, verify_hashes=True):
+def validate_dataset(directory: Path, *, verify_hashes: bool = True) -> None:
     import pyarrow.parquet as parquet
 
     files = MANIFEST["bucket"]["files"]
@@ -55,20 +102,22 @@ def validate_dataset(directory, *, verify_hashes=True):
         raise AssetError("DATASET_MISMATCH", f"词库与锁定清单不符：{error}") from error
 
 
-def model_file_matches(path, entry, *, verify_hash=True):
-    if not path.is_file() or path.stat().st_size != entry["size"]:
+def model_file_matches(path: Path, entry: Mapping[str, object], *, verify_hash: bool = True) -> bool:
+    size = entry.get("size")
+    if not path.is_file() or type(size) is not int or path.stat().st_size != size:
         return False
     if not verify_hash:
         return True
-    if "sha256" in entry:
-        return sha256(path) == entry["sha256"]
+    expected_sha256 = entry.get("sha256")
+    if isinstance(expected_sha256, str):
+        return sha256(path) == expected_sha256
     sha = hashlib.sha1(usedforsecurity=False)
-    sha.update(f"blob {entry['size']}\0".encode("ascii"))
+    sha.update(f"blob {size}\0".encode("ascii"))
     sha.update(path.read_bytes())
-    return sha.hexdigest() == entry["gitBlob"]
+    return sha.hexdigest() == entry.get("gitBlob")
 
 
-def validate_model(directory, *, verify_hashes=False):
+def validate_model(directory: Path, *, verify_hashes: bool = False) -> None:
     for entry in MANIFEST["model"]["files"]:
         path = directory / entry["path"]
         if not model_file_matches(path, entry, verify_hash=verify_hashes):

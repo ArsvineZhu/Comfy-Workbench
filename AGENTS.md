@@ -1,30 +1,36 @@
 # comfy-kit 维护指南
 
-comfy-kit 交付 ComfyUI 工作台。仓库根目录管理本地安装、模型、工作流和 Colab 部署。Prompt IDE 的应用代码与独立分发位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)，修改该目录时阅读它的 [AGENTS.md](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+comfy-kit 交付 ComfyUI 工作台。仓库结构导航见 [INDEX.md](INDEX.md)，核心概念见 [GLOSSARY.md](GLOSSARY.md)。Prompt IDE 应用与节点代码位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)，修改该目录时同步遵循 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
 ## 配置与入口
 
-- [manifest.toml](manifest.toml) 维护共享版本、默认配置、工作流清单、模型来源和校验信息。[src/comfy_kit/manifest.py](src/comfy_kit/manifest.py) 与 [src/comfy_kit/types.py](src/comfy_kit/types.py) 负责读取并解释它。开发机目录、访问令牌和 SSH 密钥留在本机；新增可配置项时同时更新 [local.toml.example](local.toml.example)。
-- [src/comfy_kit/cli.py](src/comfy_kit/cli.py) 和 [src/comfy_kit/commands.py](src/comfy_kit/commands.py) 定义用户入口与本地命令。Windows PowerShell 和 POSIX shell 包装器从所在检出启动同一个 Python CLI。后端选择、路径解析和端口默认值由 Python 配置负责。
-- [src/comfy_kit/local_env.py](src/comfy_kit/local_env.py) 管理本地 ComfyUI。修改该路径时考虑新建 `managed` 环境和接入 `existing` 环境。已有安装使用自己的解释器与依赖，`--apply-existing` 将 Kit 的内置节点和工作流安装到指定宿主。
-- [src/comfy_kit/cloud/](src/comfy_kit/cloud/) 负责 Colab 会话、Drive 同步和 SSH 转发，`remote/` 中的脚本运行在 Colab 的 Linux 环境。将本机文件路径交给宿主处理，将 Drive 和虚拟机路径原样传给远端。变更配置时沿 CLI、配置加载和远端脚本检查实际消费位置。
-- [src/comfy_kit/model_manager.py](src/comfy_kit/model_manager.py) 管理本机权重下载、导入和校验。替换模型时同步更新目标文件名、字节数和完整 SHA-256，并检查工作流使用的模型名称。权重、输入素材、生成结果和运行目录留在仓库外或忽略目录中。
+- [manifest.toml](manifest.toml) 维护共享版本、默认配置、工作流清单、模型来源和校验信息。[src/comfy_kit/manifest.py](src/comfy_kit/manifest.py) 与 [src/comfy_kit/types.py](src/comfy_kit/types.py) 负责读取并解释它。开发机目录、访问令牌和 SSH 密钥留在 `local.toml`；新增可配置项时同步更新 [local.toml.example](local.toml.example)。
+- [src/comfy_kit/cli.py](src/comfy_kit/cli.py)、[src/comfy_kit/cli_args.py](src/comfy_kit/cli_args.py) 与 [src/comfy_kit/commands.py](src/comfy_kit/commands.py) 定义用户入口、参数构建与本地命令。Windows PowerShell 和 POSIX shell 包装器启动同一个 Python CLI。
+- [src/comfy_kit/local_env.py](src/comfy_kit/local_env.py) 管理 `managed` 与 `existing` 本地环境。`--apply-existing` 与 `sync-to-local` 将内置节点和工作流安装到宿主目录。
+- [src/comfy_kit/cloud/](src/comfy_kit/cloud/) 负责 Colab 会话与 SDK 适配（`colab_runner.py`、`colab_sdk_adapter.py`）、Drive 同步与转发（`deploy.py`、`syncer.py`、`ssh_tunnel.py`）及远端脚本模板构建（`remote_scripts.py`）。运行在 Colab VM 的独立脚本位于 [src/comfy_kit/cloud/remote/](src/comfy_kit/cloud/remote/)（`setup.py`、`fetch_hf_models.py`、`nvme_stager.py`、`link_and_start.py`）。
+- [src/comfy_kit/model_manager.py](src/comfy_kit/model_manager.py) 管理本机权重下载、导入和校验。增删或替换模型时同步更新目标文件名、字节数和完整 SHA-256，并核对工作流实际引用的模型与 `README.md` 中的体积说明。
 
 ## 节点与工作流
 
-- [src/comfy_kit/bundled_nodes.py](src/comfy_kit/bundled_nodes.py) 为本地安装和云端同步选择内置节点运行文件。新增 Prompt IDE 运行文件时更新清单中的分发范围。改动前端源码时重新构建并提交 `web/`，让本地安装和 Colab 获得同一份构建。
-- `workflows/` 是随 Kit 分发的工作流。修改文件名、节点或默认模型时，一并核对清单的 `[sync]` 和 `[verify]`，以及工作流在 ComfyUI 中实际引用的模型、载入图像和插件节点。将本机编辑导入仓库可用 `sync-from-local`，部署前阅读 JSON 差异。
+- [src/comfy_kit/bundled_nodes.py](src/comfy_kit/bundled_nodes.py) 按 [manifest.toml](manifest.toml) 的 `[sync]` 为本机与云端同步内置节点运行文件。改动 Prompt IDE 运行代码后重新构建并提交 `web/`，并用 `sync-to-local` 或 `--apply-existing` 验证同步。
+- `workflows/` 存放随 Kit 分发的工作流（当前生产流为 [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json)）。将本机编辑导入仓库可用 `sync-from-local`，提交前核对 JSON diff 与 `[verify]` 清单。
 
-## 开发命令
+## 开发与校验命令
 
-从仓库根目录运行。按改动选用相关检查，平台和 Python 版本见 [CI 配置](.github/workflows/ci.yml)。
+从仓库根目录运行：
 
 ```sh
 uv sync --dev
-uv run ruff check src tests
-uv run ruff format --check src tests
+uv run ruff check src tests scripts custom_nodes/FineKnobs
+uv run ruff format --check src tests scripts custom_nodes/FineKnobs
 uv run basedpyright --project pyproject.toml
+uv run basedpyright scripts/verify_repo.py
+uv run basedpyright custom_nodes/FineKnobs
 uv run python -m unittest discover -s tests -v
+uv run python scripts/verify_repo.py --comfy-root <path-to-ComfyUI>
 ```
 
-安装与启动改动应通过对应平台的实际入口核对。连接或部署故障按出错位置查看本机 OpenSSH、Colab 虚拟机或 Drive 数据。
+注意事项：
+- 本地文件长度上限定义在 [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml)，架构隔离检查位于 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)。
+- `.codegraph/` 为本地代码图谱索引缓存，已在 [.gitignore](.gitignore) 忽略；需要更新图谱时运行 `codegraph index`。
+- 安装与启动改动应通过对应平台的实际入口核对；严禁在无用户明确要求时执行真实 Colab 会话或线上传输命令。

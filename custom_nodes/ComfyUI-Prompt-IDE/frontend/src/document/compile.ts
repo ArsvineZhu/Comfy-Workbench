@@ -2,11 +2,13 @@ import { effectiveContent, newBlock, pair, polarities } from "./model";
 import { inspectPromptSyntax } from "./raw";
 import type {
   CompiledPrompt, DocumentDiagnostic, FreezeContext, FrozenPromptDocument, ImportContext,
-  ItemOrigin, NodeLocator, Polarity, PromptDocument, RawPromptInput, SourceMapSegment,
+  ItemOrigin, NodeLocator, Pair, Polarity, PromptContent, PromptDocument, PromptGroup,
+  RawPromptInput, SourceMapSegment,
 } from "./types";
 
 type Chunk = { text: string; owner: NodeLocator; part: SourceMapSegment["part"]; origin?: ItemOrigin };
 type Child = { enabled: boolean };
+type LabelTracker = (key: string, owner: NodeLocator) => void;
 const observations = new WeakMap<FrozenPromptDocument, DocumentDiagnostic[]>();
 
 function chunk(text: string, owner: NodeLocator, part: Chunk["part"], origin?: ItemOrigin): Chunk[] {
@@ -27,6 +29,66 @@ function sequence<T extends Child>(
     result.push(...segments);
   }
   return result;
+}
+
+function compileGroupChunks(
+  group: PromptGroup,
+  instanceId: string,
+  polarity: Polarity,
+  track?: LabelTracker,
+): Chunk[] {
+  const lane = group.lanes[polarity];
+  if (!lane.enabled) return [];
+  const location = { instanceId, groupId: group.id, polarity };
+  return sequence(lane.runs, lane.separator, (run) => run.before, (run) => ({ kind: "run", ...location, runId: run.id }), (run) => {
+    const runLocation = { ...location, runId: run.id };
+    const owner: NodeLocator = { kind: "run", ...runLocation };
+    if (run.kind === "opaque") {
+      if (run.raw) track?.(run.raw, owner);
+      return chunk(run.raw, owner, "raw", run.origin);
+    }
+    const entries = sequence(run.items, run.separator, (item) => item.before,
+      (item) => ({ kind: "item", ...runLocation, itemId: item.id }), (item) => {
+        const itemOwner: NodeLocator = { kind: "item", ...runLocation, itemId: item.id };
+        if (item.raw.length) {
+          const key = item.interpretation.kind === "tag" ? item.interpretation.canonical ?? item.raw : item.raw;
+          track?.(key, itemOwner);
+        }
+        return chunk(item.raw, itemOwner, "raw", item.origin);
+      });
+    return entries.length ? [...chunk(run.prefix, owner, "prefix"), ...entries, ...chunk(run.suffix, owner, "suffix")] : [];
+  });
+}
+
+function compileContentChunks(
+  content: PromptContent,
+  instanceId: string,
+  polarity: Polarity,
+  track?: LabelTracker,
+): Chunk[] {
+  return sequence(
+    content.groups,
+    content.groupSeparator[polarity],
+    (group) => group.before[polarity],
+    (group) => ({ kind: "group", instanceId, groupId: group.id }),
+    (group) => compileGroupChunks(group, instanceId, polarity, track),
+  );
+}
+
+export function compileContent(content: PromptContent, instanceId = ""): Pair<string> {
+  return pair((polarity) => compileContentChunks(content, instanceId, polarity).map(({ text }) => text).join(""));
+}
+
+export function compileGroup(
+  group: PromptGroup,
+  instanceId = "",
+  groupSeparator: Pair<string> = { positive: ", ", negative: ", " },
+): Pair<string> {
+  return pair((polarity) =>
+    compileContentChunks({ groupSeparator, groups: [{ ...group, enabled: true }] }, instanceId, polarity)
+      .map(({ text }) => text)
+      .join(""),
+  );
 }
 
 export function importRawPrompt(input: RawPromptInput, context: ImportContext): PromptDocument {
@@ -77,34 +139,8 @@ export function compileDocument(document: PromptDocument): CompiledPrompt {
       labels[polarity].set(key, occurrences);
     };
     const blockOwner = (block: { id: string }): NodeLocator => ({ kind: "block", instanceId: block.id });
-    const fragments = sequence(document.blocks, document.blockSeparator[polarity], (block) => block.before[polarity], blockOwner, (block) => {
-        const instanceId = block.id;
-        const content = effectiveContent(block);
-        return sequence(content.groups, content.groupSeparator[polarity], (group) => group.before[polarity],
-          (group) => ({ kind: "group", instanceId, groupId: group.id }), (group) => {
-            const lane = group.lanes[polarity];
-            if (!lane.enabled) return [];
-            const location = { instanceId, groupId: group.id, polarity };
-            return sequence(lane.runs, lane.separator, (run) => run.before, (run) => ({ kind: "run", ...location, runId: run.id }), (run) => {
-              const runLocation = { ...location, runId: run.id };
-              const owner: NodeLocator = { kind: "run", ...runLocation };
-              if (run.kind === "opaque") {
-                if (run.raw) track(run.raw, owner);
-                return chunk(run.raw, owner, "raw", run.origin);
-              }
-              const entries = sequence(run.items, run.separator, (item) => item.before,
-                (item) => ({ kind: "item", ...runLocation, itemId: item.id }), (item) => {
-                  const itemOwner: NodeLocator = { kind: "item", ...runLocation, itemId: item.id };
-                  if (item.raw.length) {
-                    const key = item.interpretation.kind === "tag" ? item.interpretation.canonical ?? item.raw : item.raw;
-                    track(key, itemOwner);
-                  }
-                  return chunk(item.raw, itemOwner, "raw", item.origin);
-                });
-              return entries.length ? [...chunk(run.prefix, owner, "prefix"), ...entries, ...chunk(run.suffix, owner, "suffix")] : [];
-            });
-          });
-      });
+    const fragments = sequence(document.blocks, document.blockSeparator[polarity], (block) => block.before[polarity], blockOwner, (block) =>
+      compileContentChunks(effectiveContent(block), block.id, polarity, track));
     let end = 0;
     const sourceMap = fragments.map<SourceMapSegment>(({ text, owner, part, origin }) => {
       const start = end;

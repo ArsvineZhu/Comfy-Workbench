@@ -7,46 +7,26 @@ import json
 import pathlib
 from dataclasses import asdict
 
+from comfy_kit.cli_args import arg_bool, arg_str, arg_str_list, opt_int, opt_str
 from comfy_kit.gpu import installed_torch_backend, select_backend
 from comfy_kit.host_tools import find_tool, is_port_open
 from comfy_kit.local_env import setup_local, start_local, sync_from_local, sync_to_local
 from comfy_kit.model_manager import import_models_from_dir, sync_models, verify_models
 from comfy_kit.release_manager import publish_release, release_status
-from comfy_kit.types import KitConfig, as_opt_list, as_port
+from comfy_kit.types import HF_MIRROR_URL, KitConfig, as_port
 from comfy_kit.verifier import endpoint_url, format_verify_summary, probe_endpoint, probe_host, verify_endpoint
-
-HF_MIRROR_URL = "https://hf-mirror.com"
-
-
-def _ns_str(args: argparse.Namespace, name: str, default: str = "") -> str:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, str) else default
-
-
-def _ns_opt_str(args: argparse.Namespace, name: str) -> str | None:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, str) and val else None
 
 
 def _local_port(cfg: KitConfig, args: argparse.Namespace) -> int:
-    val: object = getattr(args, "port", None)
+    val = opt_int(args, "port")
     return cfg.local.port if val is None else as_port(val, "--port")
 
 
-def _ns_bool(args: argparse.Namespace, name: str) -> bool:
-    return bool(getattr(args, name, False))
-
-
-def _ns_str_list(args: argparse.Namespace, name: str) -> list[str]:
-    val = as_opt_list(getattr(args, name, None))
-    return [str(x) for x in val] if val is not None else []
-
-
 def _resolve_hf_endpoint(args: argparse.Namespace) -> str | None:
-    explicit = _ns_opt_str(args, "hf_endpoint")
+    explicit = opt_str(args, "hf_endpoint")
     if explicit:
         return explicit
-    if _ns_bool(args, "hf_mirror"):
+    if arg_bool(args, "hf_mirror"):
         return HF_MIRROR_URL
     return None
 
@@ -54,46 +34,46 @@ def _resolve_hf_endpoint(args: argparse.Namespace) -> str | None:
 def cmd_setup(cfg: KitConfig, args: argparse.Namespace) -> int:
     setup_local(
         cfg,
-        backend=_ns_opt_str(args, "backend"),
-        skip_deps=_ns_bool(args, "skip_deps"),
-        force_workflows=_ns_bool(args, "force_workflows"),
-        apply_existing=_ns_bool(args, "apply_existing"),
+        backend=opt_str(args, "backend"),
+        skip_deps=arg_bool(args, "skip_deps"),
+        force_workflows=arg_bool(args, "force_workflows"),
+        apply_existing=arg_bool(args, "apply_existing"),
     )
-    if source_dir := _ns_opt_str(args, "import_dir"):
+    if source_dir := opt_str(args, "import_dir"):
         result = import_models_from_dir(cfg, pathlib.Path(source_dir).expanduser().resolve())
         print(f"[comfy-kit] Imported {len(result['imported'])} matching models")
-    if _ns_bool(args, "skip_models"):
+    if arg_bool(args, "skip_models"):
         return 0
     res = sync_models(
         cfg,
-        group=_ns_str(args, "group", "all"),
+        group=arg_str(args, "group", "all"),
         hf_endpoint=_resolve_hf_endpoint(args),
-        github_token=_ns_opt_str(args, "github_token"),
-        skip_release=_ns_bool(args, "skip_release"),
+        github_token=opt_str(args, "github_token"),
+        skip_release=arg_bool(args, "skip_release"),
     )
     return 2 if res["missing"] else 0
 
 
 def cmd_start(cfg: KitConfig, args: argparse.Namespace) -> int:
-    extra = _ns_str_list(args, "extra")
+    extra = arg_str_list(args, "extra")
     if extra and extra[0] == "--":
         extra = extra[1:]
     return start_local(
         cfg,
         port=_local_port(cfg, args),
-        listen=_ns_str(args, "listen", cfg.local.listen),
-        backend=_ns_opt_str(args, "backend"),
-        open_browser=_ns_bool(args, "open"),
-        verify=not _ns_bool(args, "no_verify"),
+        listen=arg_str(args, "listen", cfg.local.listen),
+        backend=opt_str(args, "backend"),
+        open_browser=arg_bool(args, "open"),
+        verify=not arg_bool(args, "no_verify"),
         extra_args=extra,
     )
 
 
 def cmd_verify(cfg: KitConfig, args: argparse.Namespace) -> int:
     port = _local_port(cfg, args)
-    host = probe_host(_ns_str(args, "listen", cfg.local.listen))
+    host = probe_host(arg_str(args, "listen", cfg.local.listen))
     res = verify_endpoint(cfg, port=port, retries=3, delay=1.0, host=host)
-    if _ns_bool(args, "json"):
+    if arg_bool(args, "json"):
         print(json.dumps(asdict(res), indent=2, ensure_ascii=False))
     else:
         print(format_verify_summary(res, port, host=host))
@@ -119,7 +99,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
     missing_models = [s.spec.rel_posix for s in statuses if s.state != "OK"]
 
     port = _local_port(cfg, args)
-    host = probe_host(_ns_str(args, "listen", cfg.local.listen))
+    host = probe_host(arg_str(args, "listen", cfg.local.listen))
     port_open = is_port_open(port, host=host)
     comfy_alive, _ = probe_endpoint(port, host=host) if port_open else (False, None)
     installed_backend = installed_torch_backend(cfg.local.python_exe) if py_ok else None
@@ -170,7 +150,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         "issues": issues,
     }
 
-    if _ns_bool(args, "json"):
+    if arg_bool(args, "json"):
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 1 if issues else 0
 
@@ -202,8 +182,8 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_models_list(cfg: KitConfig, args: argparse.Namespace) -> int:
-    statuses = verify_models(cfg, group=_ns_str(args, "group", "all"), full_sha256=False)
-    if _ns_bool(args, "json"):
+    statuses = verify_models(cfg, group=arg_str(args, "group", "all"), full_sha256=False)
+    if arg_bool(args, "json"):
         items = [
             {
                 "id": st.spec.id,
@@ -231,11 +211,11 @@ def cmd_models_list(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_models_verify(cfg: KitConfig, args: argparse.Namespace) -> int:
-    statuses = verify_models(cfg, group=_ns_str(args, "group", "all"), full_sha256=_ns_bool(args, "sha256"))
+    statuses = verify_models(cfg, group=arg_str(args, "group", "all"), full_sha256=arg_bool(args, "sha256"))
     ok_count = sum(1 for st in statuses if st.state == "OK")
     missing = [st for st in statuses if st.state != "OK"]
 
-    if _ns_bool(args, "json"):
+    if arg_bool(args, "json"):
         payload: dict[str, object] = {
             "models_root": str(cfg.local.models_root),
             "checked": len(statuses),
@@ -269,11 +249,11 @@ def cmd_models_verify(cfg: KitConfig, args: argparse.Namespace) -> int:
 def cmd_models_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
     res = sync_models(
         cfg,
-        group=_ns_str(args, "group", "all"),
+        group=arg_str(args, "group", "all"),
         hf_endpoint=_resolve_hf_endpoint(args),
-        github_token=_ns_opt_str(args, "github_token"),
-        verify_existing=_ns_bool(args, "verify"),
-        skip_release=_ns_bool(args, "skip_release"),
+        github_token=opt_str(args, "github_token"),
+        verify_existing=arg_bool(args, "verify"),
+        skip_release=arg_bool(args, "skip_release"),
     )
     print(
         f"[comfy-kit] Model sync summary: skipped={len(res['skipped'])}, "
@@ -283,7 +263,7 @@ def cmd_models_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_models_import(cfg: KitConfig, args: argparse.Namespace) -> int:
-    res = import_models_from_dir(cfg, pathlib.Path(_ns_str(args, "dir")).resolve(), move=_ns_bool(args, "move"))
+    res = import_models_from_dir(cfg, pathlib.Path(arg_str(args, "dir")).resolve(), move=arg_bool(args, "move"))
     print(
         f"[comfy-kit] Import complete: imported={len(res['imported'])}, "
         f"already_ok={len(res['already_ok'])}, unmatched_same_size={len(res['unmatched_same_size'])}"
@@ -292,13 +272,13 @@ def cmd_models_import(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_release_publish(cfg: KitConfig, args: argparse.Namespace) -> int:
-    src_raw = _ns_opt_str(args, "source_dir")
+    src_raw = opt_str(args, "source_dir")
     src_dir = pathlib.Path(src_raw).resolve() if src_raw else None
     res = publish_release(
         cfg,
         source_models_dir=src_dir,
-        dry_run=_ns_bool(args, "dry_run"),
-        clobber=_ns_bool(args, "clobber"),
+        dry_run=arg_bool(args, "dry_run"),
+        clobber=arg_bool(args, "clobber"),
     )
     print(
         f"[comfy-kit] Release `{res['release_tag']}` ({res['repo']}): "
@@ -309,7 +289,7 @@ def cmd_release_publish(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 def cmd_release_status(cfg: KitConfig, args: argparse.Namespace) -> int:
     res = release_status(cfg)
-    if _ns_bool(args, "json"):
+    if arg_bool(args, "json"):
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if (res["release_exists"] and not res["missing"]) else 1
 

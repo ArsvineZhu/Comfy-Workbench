@@ -8,10 +8,43 @@ import pathlib
 import shutil
 import sys
 import urllib.request
-from typing import cast
+from http.client import HTTPMessage
+from typing import IO, cast
+from urllib.parse import urlparse
 
 _CFG_B64 = ""
 # __INJECT_CFG__
+
+_DEFAULT_DRIVE_SUBDIRS = (
+    "input",
+    "output",
+    "workflows",
+    "local_custom_nodes",
+    "prompt-ide",
+)
+
+
+class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization when redirected across hosts (e.g. HF Hub -> CDN)."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        if urlparse(req.full_url).netloc.lower() != urlparse(newurl).netloc.lower():
+            for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_dict.keys()):
+                    if key.lower() == "authorization":
+                        hdr_dict.pop(key, None)
+        return new_req
 
 
 def _load_cfg() -> dict[str, object]:
@@ -36,6 +69,12 @@ def _as_int(val: object, ctx: str = "value") -> int:
     return val
 
 
+def _as_str_list(val: object) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x) for x in cast(list[object], val)]
+
+
 def _as_models(val: object) -> list[dict[str, object]]:
     if not isinstance(val, list):
         return []
@@ -48,11 +87,8 @@ def _as_models(val: object) -> list[dict[str, object]]:
 
 
 def sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        while chunk := f.read(8 * 1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest().lower()
 
 
 def main() -> int:
@@ -72,31 +108,17 @@ def main() -> int:
         )
         return 1
 
-    for sub in [
-        "models/checkpoints",
-        "models/loras",
-        "models/controlnet",
-        "models/ipadapter",
-        "models/clip_vision",
-        "models/upscale_models",
-        "models/ultralytics/bbox",
-        "models/anime_pose",
-        "models/background_removal",
-        "models/vae",
-        "models/vae_approx",
-        "models/parsing/clipseg_rd64_refined",
-        "input",
-        "output",
-        "workflows",
-        "local_custom_nodes",
-        "prompt-ide",
-    ]:
+    drive_subdirs = _as_str_list(cfg.get("drive_subdirs")) or list(
+        dict.fromkeys([*(_as_str(m["dest"], "dest") for m in hf_models), *_DEFAULT_DRIVE_SUBDIRS])
+    )
+    for sub in drive_subdirs:
         (drive_root / sub).mkdir(parents=True, exist_ok=True)
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     headers: dict[str, str] = {"User-Agent": "comfy-cloud"}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
+    opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
 
     for item in hf_models:
         item_id = _as_str(item["id"], "id")
@@ -130,7 +152,7 @@ def main() -> int:
         next_pct = 10
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with opener.open(req, timeout=60) as resp:
                 raw_cl = resp.headers.get("Content-Length")
                 total = int(raw_cl) if raw_cl else expected_bytes
                 with open(part_path, "wb") as f:
@@ -167,13 +189,8 @@ def main() -> int:
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
     print("\n=== Drive Asset Readiness ===", flush=True)
-    required_paths = [
-        *[f"{_as_str(m['dest'])}/{_as_str(m['save_as'])}" for m in hf_models],
-        "models/loras/si_illustrious_v1.safetensors",
-        "models/loras/CunnystyleV9.2.safetensors",
-        "workflows/CunnyLite-EX-V1.json",
-        "local_custom_nodes/FineKnobs/__init__.py",
-        "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py",
+    required_paths = _as_str_list(cfg.get("required_check_paths")) or [
+        f"{_as_str(m['dest'])}/{_as_str(m['save_as'])}" for m in hf_models
     ]
     missing_count = 0
     for rel in required_paths:

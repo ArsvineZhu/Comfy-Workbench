@@ -2,24 +2,20 @@
 
 from __future__ import annotations
 
-import base64
-import json
 import os
 import pathlib
 import sys
 import tomllib
-from importlib import resources
 
 from comfy_kit.types import (
     LOCAL_BACKENDS,
+    STAGE_SOURCES,
     ColabConfig,
-    CustomNodePayload,
     CustomNodeSpec,
-    HfModelPayload,
     KitConfig,
     LocalConfig,
+    ModelProfileSpec,
     ModelSpec,
-    RemotePayload,
     RepoConfig,
     RuntimeConfig,
     SyncConfig,
@@ -131,7 +127,32 @@ def _build_local_config(
         port=as_port(loc_sec["port"], "local.port"),
         hf_endpoint=as_str(models_sec.get("hf_endpoint", ""), "models.hf_endpoint").strip(),
         github_token=as_str(gh_sec.get("token", ""), "github.token").strip(),
+        hf_token=as_str(models_sec.get("hf_token", ""), "models.hf_token").strip(),
     )
+
+
+def _parse_profiles(
+    base_raw: object,
+    override_raw: object,
+    models: list[ModelSpec],
+) -> dict[str, ModelProfileSpec]:
+    known_ids = {m.id for m in models}
+    known_groups = {m.group for m in models}
+    merged: dict[str, ModelProfileSpec] = {}
+    for src_name, block in (("manifest.profiles", base_raw), ("local.profiles", override_raw)):
+        for name, item in as_table(block, src_name).items():
+            sec = as_table(item, f"{src_name}.{name}")
+            groups = tuple(as_str_list(sec.get("groups", []), f"{src_name}.{name}.groups"))
+            include = tuple(as_str_list(sec.get("include", []), f"{src_name}.{name}.include"))
+            exclude = tuple(as_str_list(sec.get("exclude", []), f"{src_name}.{name}.exclude"))
+            for grp in groups:
+                if grp not in known_groups:
+                    raise ValueError(f"Profile '{name}' references unknown group '{grp}'.")
+            for mid in (*include, *exclude):
+                if mid not in known_ids:
+                    raise ValueError(f"Profile '{name}' references unknown model id '{mid}'.")
+            merged[name] = ModelProfileSpec(name=name, groups=groups, include=include, exclude=exclude)
+    return merged
 
 
 def _build_colab_config(
@@ -139,6 +160,7 @@ def _build_colab_config(
     runtime_dir: pathlib.Path,
     c_def: dict[str, object],
     c_ov: dict[str, object],
+    profiles: dict[str, ModelProfileSpec],
 ) -> ColabConfig:
     def _pick(key: str, default: object = None) -> object:
         return c_ov[key] if key in c_ov else c_def.get(key, default)
@@ -148,6 +170,13 @@ def _build_colab_config(
     startup_timeout = as_int(_pick("ssh_startup_timeout"), "colab.ssh_startup_timeout")
     if not 0 < connect_timeout < startup_timeout:
         raise ValueError("Colab SSH timeouts must satisfy 0 < ssh_connect_timeout < ssh_startup_timeout.")
+    stage_profile = as_str(_pick("stage_profile", "none"), "colab.stage_profile").strip()
+    if stage_profile not in profiles:
+        avail = ", ".join(sorted(profiles))
+        raise ValueError(f"Unknown colab.stage_profile '{stage_profile}'; available: {avail}")
+    stage_source = as_str(_pick("stage_source", "auto"), "colab.stage_source").strip().lower()
+    if stage_source not in STAGE_SOURCES:
+        raise ValueError(f"colab.stage_source must be one of {', '.join(STAGE_SOURCES)}.")
     return ColabConfig(
         gpu=as_str(_pick("gpu"), "colab.gpu"),
         session=as_str(_pick("session"), "colab.session"),
@@ -160,7 +189,8 @@ def _build_colab_config(
         ssh_connect_timeout=connect_timeout,
         ssh_startup_timeout=startup_timeout,
         staging_root=_resolve_path(staging_raw, repo_root),
-        stage_models_to_nvme=as_bool(_pick("stage_models_to_nvme"), "colab.stage_models_to_nvme"),
+        stage_profile=stage_profile,
+        stage_source=stage_source,
         ephemeral_output=as_bool(_pick("ephemeral_output"), "colab.ephemeral_output"),
         persist_prompt_ide=as_bool(_pick("persist_prompt_ide"), "colab.persist_prompt_ide"),
         pin_commits=as_bool(_pick("pin_commits"), "colab.pin_commits"),
@@ -244,12 +274,14 @@ def load_kit_config(
         for m in as_table_list(raw["models"], "models")
     ]
 
+    profiles = _parse_profiles(raw.get("profiles", {}), local_raw.get("profiles", {}), models)
     local_cfg = _build_local_config(repo_root, local_raw, as_table(raw["local_defaults"], "local_defaults"))
     colab_cfg = _build_colab_config(
         repo_root,
         local_cfg.runtime_dir,
         as_table(raw["colab_defaults"], "colab_defaults"),
         as_table(local_raw.get("colab", {}), "colab"),
+        profiles,
     )
 
     return KitConfig(
@@ -267,73 +299,7 @@ def load_kit_config(
         sync=sync_cfg,
         verify=verify_cfg,
         models=models,
+        profiles=profiles,
         local=local_cfg,
         colab=colab_cfg,
     )
-
-
-def _read_fineknobs_fallback(cfg: KitConfig) -> str:
-    source = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-    return source.read_text(encoding="utf-8") if source.is_file() else ""
-
-
-def build_remote_payload(
-    cfg: KitConfig,
-    *,
-    include_fineknobs: bool = True,
-    pin_commits: bool | None = None,
-    stage_models_to_nvme: bool | None = None,
-    ephemeral_output: bool | None = None,
-    persist_prompt_ide: bool | None = None,
-    remote_port: int | None = None,
-    verify_existing_sha256: bool = False,
-    restart_comfyui: bool = False,
-) -> RemotePayload:
-    custom_nodes: list[CustomNodePayload] = [
-        {"name": n.name, "repo": n.repo, "commit": n.commit, "recursive": n.recursive} for n in cfg.custom_nodes
-    ]
-    hf_models: list[HfModelPayload] = [
-        {
-            "id": m.id,
-            "dest": m.dest,
-            "save_as": m.save_as,
-            "url": m.url,
-            "bytes": m.bytes,
-            "sha256": m.sha256,
-        }
-        for m in cfg.hf_models
-    ]
-    return {
-        "drive_root": cfg.colab.drive_root,
-        "remote_comfy_root": cfg.colab.remote_comfy_root,
-        "remote_nvme_models": cfg.colab.remote_nvme_models,
-        "pin_commits": cfg.colab.pin_commits if pin_commits is None else pin_commits,
-        "stage_models_to_nvme": (
-            cfg.colab.stage_models_to_nvme if stage_models_to_nvme is None else stage_models_to_nvme
-        ),
-        "ephemeral_output": cfg.colab.ephemeral_output if ephemeral_output is None else ephemeral_output,
-        "persist_prompt_ide": cfg.colab.persist_prompt_ide if persist_prompt_ide is None else persist_prompt_ide,
-        "remote_port": cfg.colab.remote_port if remote_port is None else remote_port,
-        "verify_existing_sha256": verify_existing_sha256,
-        "restart_comfyui": restart_comfyui,
-        "comfyui_repo": cfg.comfyui_repo,
-        "comfyui_commit": cfg.comfyui_commit,
-        "custom_nodes": custom_nodes,
-        "node_pip_deps": list(cfg.node_pip_deps),
-        "fineknobs_fallback": _read_fineknobs_fallback(cfg) if include_fineknobs else "",
-        "hf_models": hf_models,
-    }
-
-
-def render_remote_script(script_name: str, payload: RemotePayload) -> str:
-    try:
-        tmpl = resources.files("comfy_kit.cloud.remote").joinpath(script_name).read_text(encoding="utf-8")
-    except (FileNotFoundError, ModuleNotFoundError):
-        tmpl = (pathlib.Path(__file__).resolve().parent / "cloud" / "remote" / script_name).read_text(encoding="utf-8")
-
-    marker = "# __INJECT_CFG__"
-    if marker not in tmpl:
-        raise ValueError(f"Remote template {script_name} is missing {marker}")
-
-    encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
-    return tmpl.replace(marker, f'_CFG_B64 = "{encoded}"', 1)

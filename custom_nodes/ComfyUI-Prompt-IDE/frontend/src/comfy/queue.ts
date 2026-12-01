@@ -1,4 +1,5 @@
 import type { FrozenPromptDocument } from '../../../contracts/document'
+import { newId } from '../document/model'
 import { flushWorkflowBindings, frozenForBinding, waitForWorkflowHydration } from '../document/registry'
 import type { ComfyApi, ComfyHost, WorkflowJson } from './host'
 import type { ApiWorkflow, PreparedRun, PromptNodeSnapshot, SubmissionEvent } from './runTypes'
@@ -61,7 +62,7 @@ export function installQueueAdapter({ api }: ComfyHost): () => void {
     const workflowId = String(source.workflow.id ?? '')
     await waitForWorkflowHydration(workflowId)
     void flushWorkflowBindings(workflowId)
-    const submissionId = crypto.randomUUID()
+    const submissionId = newId()
     const { data, run } = captureSubmission(
       { workflow: source.workflow, output },
       options as CaptureOptions ?? {},

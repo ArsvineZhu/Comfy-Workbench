@@ -4,10 +4,9 @@ from dataclasses import fields
 
 import torch
 
-from ._types import JsonObject
+from ._types import InputSpec
+from .color import REC709_LUMA_WEIGHTS, attach_alpha, linear_to_srgb, srgb_to_linear, validate_image_batch
 from .workflow_modes import ModeValues, compute_modes
-
-type InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
 
 
 class PromptIDEWorkflowModes:
@@ -87,24 +86,6 @@ class PromptIDEImagePlacement:
         return (result,)
 
 
-def srgb_to_linear(channel: torch.Tensor) -> torch.Tensor:
-    clamped = channel.clamp(0.0, 1.0)
-    return torch.where(
-        clamped <= 0.04045,
-        clamped / 12.92,
-        torch.pow(((clamped + 0.055) / 1.055).clamp(min=0.0), 2.4),
-    )
-
-
-def linear_to_srgb(channel: torch.Tensor) -> torch.Tensor:
-    clamped = channel.clamp(0.0, 1.0)
-    return torch.where(
-        clamped <= 0.0031308,
-        clamped * 12.92,
-        1.055 * torch.pow(clamped.clamp(min=1e-12), 1.0 / 2.4) - 0.055,
-    )
-
-
 class PromptIDEImageDesaturate:
     @classmethod
     def INPUT_TYPES(cls) -> dict[str, dict[str, InputSpec]]:
@@ -130,18 +111,16 @@ class PromptIDEImageDesaturate:
     CATEGORY = "Prompt IDE"
 
     def desaturate(self, image: torch.Tensor, saturation: float) -> tuple[torch.Tensor]:
-        if image.ndim != 4 or image.shape[-1] < 3:
-            raise ValueError("输入图像必须使用 B×H×W×C（至少 3 通道）的 IMAGE 格式")
+        validate_image_batch(image)
         rgb = image[..., :3]
         factor = float(saturation)
         if factor == 1.0:
             adjusted = rgb.clamp(0.0, 1.0)
         else:
             linear = srgb_to_linear(rgb)
-            luma = linear[..., 0:1] * 0.2126 + linear[..., 1:2] * 0.7152 + linear[..., 2:3] * 0.0722
+            wr, wg, wb = REC709_LUMA_WEIGHTS
+            luma = linear[..., 0:1] * wr + linear[..., 1:2] * wg + linear[..., 2:3] * wb
             gray_linear = luma.expand_as(linear)
             mixed_linear = gray_linear if factor == 0.0 else torch.lerp(gray_linear, linear, factor)
             adjusted = linear_to_srgb(mixed_linear).clamp(0.0, 1.0)
-        if image.shape[-1] > 3:
-            return (torch.cat((adjusted, image[..., 3:]), dim=-1),)
-        return (adjusted,)
+        return (attach_alpha(adjusted, image),)

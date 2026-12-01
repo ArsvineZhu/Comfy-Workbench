@@ -31,13 +31,8 @@ let detailRequest: AbortController | undefined;
 
 const targets = computed(() => props.actions.targets());
 const modelTargets = computed(() => targets.value.filter((target) => target.role === kind.value));
-const weightBindings: Record<string, string[]> = {
-  characterLora: ["characterStrength"],
-  styleLora: ["styleStrength"],
-  washLora: ["washStrengthModel"],
-};
 const weightTargets = computed(() => {
-  const keys = weightBindings[destination.value] ?? [];
+  const keys = modelTargets.value.find((target) => target.key === destination.value)?.weightTargetKeys ?? [];
   return targets.value.filter((target) => target.role === "weight" && keys.includes(target.key));
 });
 const triggerWordList = computed(() => Array.from(new Set(details.value?.triggerWords ?? selected.value?.triggerWords ?? [])));

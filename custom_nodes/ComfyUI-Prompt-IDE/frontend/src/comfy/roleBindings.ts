@@ -20,6 +20,12 @@ const slots: Record<string, [Role, string]> = {
   washStrengthModel: ['weight', '洗平模型强度'],
 }
 
+const slotWeights: Record<string, readonly string[]> = {
+  characterLora: ['characterStrength'],
+  styleLora: ['styleStrength'],
+  washLora: ['washStrengthModel'],
+}
+
 const labeledModeSources = new WeakSet<ComfyWidget>()
 const utilityLabels: Record<string, string> = {
   width: '画布宽度', height: '画布高度', offsetX: '骨骼水平偏移', offsetY: '骨骼垂直偏移',
@@ -134,7 +140,14 @@ export function roleTargets(app: ComfyApp, store: DocumentStore) {
   const bindings = (graph.extra?.prompt_ide as { bindings?: Record<string, HostTarget> })?.bindings
   return Object.entries(bindings ?? {}).flatMap(([key, target]) => {
     const slot = slots[key]
-    return slot && target.workflowId === graph.id
-      ? [{ key, role: slot[0], label: slot[1], target }] : []
+    if (!slot || target.workflowId !== graph.id) return []
+    const weightTargetKeys = slotWeights[key]
+    return [{
+      key,
+      role: slot[0],
+      label: slot[1],
+      ...(weightTargetKeys ? { weightTargetKeys } : {}),
+      target,
+    }]
   })
 }

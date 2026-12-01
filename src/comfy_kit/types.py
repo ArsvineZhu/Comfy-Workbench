@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from typing import TypedDict, cast
 
 LOCAL_BACKENDS = ("auto", "cpu", "mps", "cu130", "cu128")
+STAGE_SOURCES = ("auto", "drive", "hf")
+MODEL_GROUPS = ("all", "core", "extra_loras", "extra")
+HF_MIRROR_URL = "https://hf-mirror.com"
 
 
 def as_table(value: object, ctx: str = "value") -> dict[str, object]:
@@ -68,12 +71,6 @@ def as_port(value: object, ctx: str) -> int:
     return port
 
 
-def as_float(value: object, ctx: str = "value") -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"Expected number for {ctx}, got {type(value).__name__}")
-    return float(value)
-
-
 def as_bool(value: object, ctx: str = "value") -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"Expected boolean for {ctx}, got {type(value).__name__}")
@@ -131,6 +128,14 @@ class ModelSpec:
 
 
 @dataclass(frozen=True)
+class ModelProfileSpec:
+    name: str
+    groups: tuple[str, ...] = ()
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class SyncConfig:
     prompt_ide_files: list[str]
     prompt_ide_dirs: list[str]
@@ -157,6 +162,7 @@ class LocalConfig:
     port: int
     hf_endpoint: str
     github_token: str
+    hf_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -172,7 +178,8 @@ class ColabConfig:
     ssh_connect_timeout: int
     ssh_startup_timeout: int
     staging_root: pathlib.Path
-    stage_models_to_nvme: bool
+    stage_profile: str
+    stage_source: str
     ephemeral_output: bool
     persist_prompt_ide: bool
     pin_commits: bool
@@ -194,6 +201,7 @@ class KitConfig:
     sync: SyncConfig
     verify: VerifyConfig
     models: list[ModelSpec]
+    profiles: dict[str, ModelProfileSpec]
     local: LocalConfig
     colab: ColabConfig
 
@@ -204,41 +212,6 @@ class KitConfig:
     @property
     def release_models(self) -> list[ModelSpec]:
         return [m for m in self.models if m.source == "github_release"]
-
-
-class CustomNodePayload(TypedDict):
-    name: str
-    repo: str
-    commit: str
-    recursive: bool
-
-
-class HfModelPayload(TypedDict):
-    id: str
-    dest: str
-    save_as: str
-    url: str
-    bytes: int
-    sha256: str
-
-
-class RemotePayload(TypedDict):
-    drive_root: str
-    remote_comfy_root: str
-    remote_nvme_models: str
-    pin_commits: bool
-    stage_models_to_nvme: bool
-    ephemeral_output: bool
-    persist_prompt_ide: bool
-    remote_port: int
-    verify_existing_sha256: bool
-    restart_comfyui: bool
-    comfyui_repo: str
-    comfyui_commit: str
-    custom_nodes: list[CustomNodePayload]
-    node_pip_deps: list[str]
-    fineknobs_fallback: str
-    hf_models: list[HfModelPayload]
 
 
 class SetupResult(TypedDict, total=False):
@@ -287,23 +260,6 @@ class ReleaseStatusResult(TypedDict):
     release_exists: bool
     assets: list[ReleaseAssetItem]
     missing: list[str]
-
-
-class StagingSyncResult(TypedDict):
-    staging_root: str
-    workflows: list[str]
-    prompt_ide_files: int
-    prompt_ide_mb: float
-    fineknobs: bool
-
-
-class LiveSyncResult(TypedDict):
-    archive_mb: float
-    workflows: list[str]
-    prompt_ide_files: int
-    fineknobs: bool
-    transport: str
-    restarted: bool
 
 
 @dataclass

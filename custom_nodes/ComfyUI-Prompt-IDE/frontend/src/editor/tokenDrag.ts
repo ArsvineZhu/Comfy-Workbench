@@ -1,5 +1,5 @@
-import { shallowRef } from "vue";
 import type { InsertTarget, ItemLocator, Polarity, PromptRun, TokenRun } from "../document/types";
+import { createDragChannel } from "./dragState";
 
 export const TOKEN_DRAG_MIME = "application/x-prompt-ide-token";
 
@@ -25,42 +25,30 @@ export type TokenDropTarget =
     groupId: string;
   };
 
-export const activeTokenDrag = shallowRef<ItemLocator | null>(null);
-export const activeTokenDrop = shallowRef<TokenDropTarget | null>(null);
+const channel = createDragChannel<ItemLocator, TokenDropTarget>((source) => ({ ...source }));
 
-let lastDragEndAt = -Infinity;
+export const activeTokenDrag = channel.drag;
+export const activeTokenDrop = channel.drop;
 
 export function startTokenDrag(source: ItemLocator): void {
-  activeTokenDrag.value = { ...source };
-  activeTokenDrop.value = null;
+  channel.start(source);
 }
 
 export function setTokenDrop(target: TokenDropTarget | null): void {
-  const current = activeTokenDrop.value;
-  if (current === target) return;
-  if (
-    current && target && current.kind === target.kind && current.instanceId === target.instanceId
-    && current.groupId === target.groupId
-    && (current.kind !== "item" || (target.kind === "item" && current.runId === target.runId && current.itemId === target.itemId && current.placement === target.placement))
-    && (current.kind !== "lane" || (target.kind === "lane" && current.polarity === target.polarity))
-  ) {
-    return;
-  }
-  activeTokenDrop.value = target;
+  channel.setDrop(target, (current, next) =>
+    current.kind === next.kind
+    && current.instanceId === next.instanceId
+    && current.groupId === next.groupId
+    && (current.kind !== "item" || (next.kind === "item" && current.runId === next.runId && current.itemId === next.itemId && current.placement === next.placement))
+    && (current.kind !== "lane" || (next.kind === "lane" && current.polarity === next.polarity)));
 }
 
 export function endTokenDrag(): void {
-  if (activeTokenDrag.value !== null || activeTokenDrop.value !== null) {
-    lastDragEndAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-  }
-  activeTokenDrag.value = null;
-  activeTokenDrop.value = null;
+  channel.end();
 }
 
 export function wasRecentlyDragged(): boolean {
-  if (activeTokenDrag.value !== null) return true;
-  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-  return now - lastDragEndAt < 140;
+  return channel.wasRecentlyDragged();
 }
 
 export function computeRunDropTarget(

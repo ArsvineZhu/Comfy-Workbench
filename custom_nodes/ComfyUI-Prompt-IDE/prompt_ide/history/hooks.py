@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from .._types import HookServerProtocol, JsonObject, PromptNodeMap, is_json_dict, is_object_list
+from ..workflow_graph import iter_workflow_nodes
 from ..workflow_modes import WorkflowModeError, normalize_production_prompt
 
 
@@ -10,25 +11,13 @@ def register_prompt_hooks(server: HookServerProtocol) -> None:
     server.add_on_prompt_handler(on_prompt)
 
 
-def _scrub_prompt_nodes(nodes: object) -> None:
-    if not is_object_list(nodes):
-        return
-    for node in nodes:
-        if not is_json_dict(node) or node.get("type") != "PromptIDE":
+def _sanitize_png_workflow(workflow: JsonObject) -> None:
+    for node in iter_workflow_nodes(workflow):
+        if node.get("type") != "PromptIDE":
             continue
         node["widgets_values"] = ["", ""]
         if is_json_dict(node.get("widgets_values_named")):
             node["widgets_values_named"] = {"positive": "", "negative": ""}
-
-
-def _sanitize_png_workflow(workflow: JsonObject) -> None:
-    _scrub_prompt_nodes(workflow.get("nodes"))
-    definitions = workflow.get("definitions")
-    subgraphs = definitions.get("subgraphs") if is_json_dict(definitions) else None
-    if is_object_list(subgraphs):
-        for subgraph in subgraphs:
-            if is_json_dict(subgraph):
-                _scrub_prompt_nodes(subgraph.get("nodes"))
 
 
 def on_prompt(request: JsonObject) -> JsonObject:

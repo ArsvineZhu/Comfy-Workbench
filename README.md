@@ -4,7 +4,7 @@ comfy-kit 是一套可在本地和 Google Colab 运行的 ComfyUI 工作台，�
 
 ## 本地运行
 
-安装 [Git](https://git-scm.com/) 后检出仓库。初始化脚本会在缺少 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时安装它。完整模型清单约 15.73 GiB，请为 ComfyUI、Python 环境和生成结果另留空间。
+安装 [Git](https://git-scm.com/) 后检出仓库。初始化脚本会在缺少 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时安装它。完整模型清单共 37 个文件，总计约 32.05 GiB（核心组约 15.00 GiB），请为 ComfyUI、Python 环境和生成结果另留空间。
 
 ```sh
 git clone https://github.com/ArsvineZhu/comfy-kit.git
@@ -93,7 +93,7 @@ uv run --no-dev --extra cloud comfy-cloud fetch-models
 uv run --no-dev --extra cloud comfy-cloud up -s comfy-l4 --gpu L4 --fallback A100 --port 8189 --open
 ```
 
-`fetch-models` 用 CPU 会话将公开 Hugging Face 模型下载到 Drive。`up` 在 Colab 创建或复用 GPU 会话、启动 ComfyUI 并转发到本机。首次挂载 Drive 时按终端提示授权。默认将模型复制到运行时本地磁盘，并将输出和 Prompt IDE 作品保存在 Drive。
+`fetch-models` 用 CPU 会话将公开 Hugging Face 模型下载到 Drive。`up` 在 Colab 创建或复用 GPU 会话、通过按文件软链零阻塞启动 ComfyUI 并转发到本机，同时在后台并发将当前 Profile 所需的模型预热至本地 NVMe。首次挂载 Drive 时按终端提示授权。可用 `--profile` 指定预热范围（默认 `cunnylite`，另内置 `cunnylite-min`、`noobai`、`all`、`none`），用 `--source` 选择模型线路（默认 `auto` 为公开大模型走 HF 多流直拉、中小文件与私有权重走 Drive，也可设为 `drive` 或 `hf`）。输出和 Prompt IDE 作品默认保存在 Drive。
 
 ```sh
 uv run --no-dev --extra cloud comfy-cloud status --port 8189
@@ -107,4 +107,4 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 ## 维护
 
-有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。修改 Kit 或 Prompt IDE 请参阅 [仓库维护指南](AGENTS.md)。
+有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。全仓库静态检查与前后端测试可执行 `uv run python scripts/verify_repo.py`。仓库架构索引、术语与修改规范请参阅 [INDEX.md](INDEX.md)、[GLOSSARY.md](GLOSSARY.md) 和 [仓库维护指南](AGENTS.md)。

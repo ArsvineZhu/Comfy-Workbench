@@ -115,7 +115,7 @@ def main() -> int:
     pnpm_bin = shutil.which("pnpm") or shutil.which("pnpm.cmd") or "pnpm"
 
     steps: list[StepResult] = [
-        run_step("python_lint", [ruff_bin, "check", "__init__.py", "prompt_ide", "scripts", "tests"], ROOT),
+        run_step("python_lint", [ruff_bin, "check", "__init__.py", "prompt_ide", "services/semantic", "scripts", "tests"], ROOT),
         check_python_types(pyright_bin, py, comfy_root),
         run_step(
             "python_tests",

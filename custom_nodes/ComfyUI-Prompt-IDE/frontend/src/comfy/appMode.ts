@@ -1,3 +1,4 @@
+import { viewFileUrl } from '../http'
 import { applyTheme } from '../ui/theme'
 import { listRuns, watchRuns } from './history'
 import type { ComfyHost } from './host'
@@ -12,6 +13,23 @@ const mobilePanel = '[data-testid="linear-mobile"] #mobile-app-control-panel'
 interface ApplicationEditor {
   update(): void
   focus(): boolean
+  dispose(): void
+}
+
+export function appLayoutRoot(container: HTMLElement): Element | null {
+  return container.closest('[data-testid="linear-workspace-column"], [data-testid="linear-mobile"]')
+}
+
+export function findAppRunControl(container: HTMLElement): HTMLElement | undefined {
+  return appLayoutRoot(container)?.querySelector<HTMLElement>('[data-testid="linear-run-button"]') ?? undefined
+}
+
+export function triggerAppRunControl(container: HTMLElement): boolean {
+  const controls = findAppRunControl(container)
+  const button = controls?.querySelector('[data-testid="linear-run-button-icon"]')?.closest('button')
+  if (!button) return false
+  button.click()
+  return true
 }
 
 export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
@@ -48,9 +66,7 @@ export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
     result.replaceChildren()
     result.hidden = !output
     if (!output) return
-    const url = host.api.apiURL(`/view?${new URLSearchParams({
-      filename: output.filename, subfolder: output.subfolder, type: output.type,
-    })}`)
+    const url = viewFileUrl(output)
     const image = document.createElement('img')
     image.alt = output.filename
     image.decoding = 'async'
@@ -86,7 +102,9 @@ export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
 
   function refreshResult() {
     if (recentWorkflowId && previewParent?.querySelector('[data-testid="linear-welcome"]')) {
-      void fetchRecentOutput(recentWorkflowId).catch(() => {})
+      void fetchRecentOutput(recentWorkflowId).catch((error) => {
+        console.warn('[PromptIDE] Failed to fetch recent app output:', error)
+      })
     }
   }
 
@@ -135,7 +153,11 @@ export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
     recentWorkflowId = workflowId
     latestRequest++
     showResult()
-    if (workflowId) void fetchRecentOutput(workflowId).catch(() => {})
+    if (workflowId) {
+      void fetchRecentOutput(workflowId).catch((error) => {
+        console.warn('[PromptIDE] Failed to load workflow preview output:', error)
+      })
+    }
     if (!desktop && slot.closest('[inert]') && preview.querySelector('[data-testid="linear-welcome"]')) {
       target.closest('[data-testid="linear-mobile"]')?.querySelector<HTMLElement>('#mobile-app-control-tab')?.click()
     }
@@ -151,7 +173,7 @@ export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
     if (mutations.some(({ target }) => !slot?.contains(target) && !result?.contains(target))) update()
   })
   observer.observe(document.getElementById('vue-app') ?? document.body, { childList: true, subtree: true })
-  watchRuns(refreshResult)
+  const unwatchRuns = watchRuns(refreshResult)
   update()
 
   function focus() {
@@ -164,5 +186,12 @@ export function installApplicationEditor(host: ComfyHost): ApplicationEditor {
     return true
   }
 
-  return { update, focus }
+  function dispose() {
+    observer.disconnect()
+    unwatchRuns()
+    clear()
+    style.remove()
+  }
+
+  return { update, focus, dispose }
 }

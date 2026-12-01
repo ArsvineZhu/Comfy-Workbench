@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
@@ -135,7 +136,7 @@ def normalize_production_prompt(
     if len(mode_ids) != 1:
         raise WorkflowModeError("WORKFLOW_MODES_AMBIGUOUS", "modes", "当前工作流包含多个生成模式节点")
 
-    import nodes  # pyright: ignore[reportMissingTypeStubs]
+    nodes_mod = importlib.import_module("nodes")
 
     mode_id = mode_ids[0]
     mode_inputs: JsonObject = dict(_node_inputs(prompt[mode_id]))
@@ -197,7 +198,7 @@ def normalize_production_prompt(
             node_in.pop(discard, None)
 
     del normalized[mode_id]
-    mappings_obj: object = getattr(nodes, "NODE_CLASS_MAPPINGS", None)
+    mappings_obj: object = getattr(nodes_mod, "NODE_CLASS_MAPPINGS", None)
     node_mappings: JsonObject = mappings_obj if is_json_dict(mappings_obj) else {}
     preserve = set(normalized) - candidates
     if partial_execution_targets is None:

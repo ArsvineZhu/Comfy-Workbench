@@ -1,46 +1,72 @@
-"""Colab CLI command handlers (`comfy-kit cloud ...` and standalone `comfy-cloud ...`)."""
+"""Colab CLI parser and handlers (`comfy-kit cloud ...` and standalone `comfy-cloud ...`)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-import time
 from collections.abc import Callable
 from dataclasses import asdict
 
 from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files
-from comfy_kit.cloud.colab_runner import (
-    ColabCliError,
-    GpuUnavailableError,
-    create_session,
-    exec_script,
-    find_colab_exe,
-    get_usage,
-    list_sessions,
-    mount_drive,
-    stop_session,
-    stop_session_info,
-    track_session,
-)
-from comfy_kit.cloud.deploy import arg_bool, arg_int, arg_opt_int, arg_opt_str, deploy_and_tunnel
-from comfy_kit.cloud.share import start_share_tunnel
+from comfy_kit.cli_args import arg_bool, arg_int, opt_int, opt_str
+from comfy_kit.cloud import colab_runner, remote_scripts
+from comfy_kit.cloud.deploy import deploy_and_tunnel, reserve_gpu_session
+from comfy_kit.cloud.share import print_share_banner, start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live, sync_to_staging
 from comfy_kit.host_tools import find_tool, is_port_open
-from comfy_kit.manifest import build_remote_payload, render_remote_script
 from comfy_kit.types import KitConfig, as_opt_table, as_table_list
 from comfy_kit.verifier import probe_endpoint
 
 
+def _find_session(sessions: list[colab_runner.SessionInfo], selector: str) -> colab_runner.SessionInfo | None:
+    tracked = next((s for s in sessions if s.is_tracked and s.name == selector), None)
+    if tracked is not None:
+        return tracked
+    return next((s for s in sessions if s.endpoint == selector), None)
+
+
+def resolve_target_session(
+    sessions: list[colab_runner.SessionInfo],
+    selector: str | None,
+    *,
+    default_name: str | None = None,
+    allow_untracked: bool = True,
+) -> tuple[colab_runner.SessionInfo | None, str, int]:
+    if not sessions:
+        return None, "No active Colab sessions.", 1
+    choices = ", ".join(s.name if s.is_tracked else s.endpoint for s in sessions)
+    if selector:
+        hit = _find_session(sessions, selector)
+        if hit is None:
+            return None, f"No active Colab runtime named '{selector}'. Active: {choices}.", 2
+    elif len(sessions) == 1:
+        hit = sessions[0]
+    elif default_name and (default_hit := _find_session(sessions, default_name)) is not None:
+        hit = default_hit
+    else:
+        return None, f"Multiple active Colab sessions ({choices}); pass -s <name>.", 2
+
+    if not allow_untracked and not hit.is_tracked:
+        msg = (
+            "That session was not started by this CLI (`?`), so it cannot be reached with `colab exec`. "
+            "Start it with `comfy-cloud up`, or run cloudflared inside the notebook instead."
+        )
+        return None, msg, 1
+    return hit, "", 0
+
+
 def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
-    gpu = (arg_opt_str(args, "gpu") or cfg.colab.gpu).upper()
-    session = arg_opt_str(args, "session") or (
+    gpu = (opt_str(args, "gpu") or cfg.colab.gpu).upper()
+    session = opt_str(args, "session") or (
         f"comfy-{gpu.lower()}" if gpu != cfg.colab.gpu.upper() else cfg.colab.session
     )
     local_port = arg_int(args, "port", cfg.colab.local_port)
-    remote_port = cfg.colab.remote_port
     no_tunnel = arg_bool(args, "no_tunnel")
+    stage_profile, stage_source = remote_scripts.resolve_stage_options(
+        cfg, opt_str(args, "profile"), opt_str(args, "source")
+    )
 
     if not no_tunnel and is_port_open(local_port):
         print(
@@ -50,34 +76,32 @@ def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
         )
         return 1
 
-    active = {s.name: s for s in list_sessions()}
+    active = {s.name: s for s in colab_runner.list_sessions()}
     if session in active:
         print(f"[comfy-cloud] Reusing existing session '{session}' ({active[session].hardware}).", flush=True)
     else:
         print(f"[comfy-cloud] Provisioning {gpu} session '{session}'...", flush=True)
         try:
-            create_session(session, gpu=gpu)
-        except GpuUnavailableError as exc:
-            fb_raw = arg_opt_str(args, "fallback")
-            if fb_raw:
+            colab_runner.create_session(session, gpu=gpu)
+        except colab_runner.GpuUnavailableError as exc:
+            if fb_raw := opt_str(args, "fallback"):
                 fb = fb_raw.upper()
                 print(f"[comfy-cloud] {exc} Falling back to {fb}...", flush=True)
-                create_session(session, gpu=fb)
+                colab_runner.create_session(session, gpu=fb)
             else:
-                print(f"[comfy-cloud] {exc}", file=sys.stderr)
-                print(
-                    f"Hint: run `comfy-cloud watch --gpu {gpu} --up` or `comfy-cloud up --gpu A100`.", file=sys.stderr
-                )
+                hint = f"comfy-cloud watch --gpu {gpu} --up"
+                print(f"[comfy-cloud] {exc}\nHint: run `{hint}` or `comfy-cloud up --gpu A100`.", file=sys.stderr)
                 return 3
 
     return deploy_and_tunnel(
         cfg,
         session,
         ephemeral=arg_bool(args, "ephemeral"),
-        no_nvme=arg_bool(args, "no_nvme"),
+        stage_profile=stage_profile,
+        stage_source=stage_source,
         no_persist_ide=arg_bool(args, "no_persist_ide"),
         local_port=local_port,
-        remote_port=remote_port,
+        remote_port=cfg.colab.remote_port,
         no_tunnel=no_tunnel,
         open_browser=arg_bool(args, "open"),
         share=arg_bool(args, "share"),
@@ -85,130 +109,67 @@ def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_share(cfg: KitConfig, args: argparse.Namespace) -> int:
-    sessions = list_sessions()
-    session = arg_opt_str(args, "session")
-    if not session:
-        if len(sessions) == 1:
-            session = sessions[0].name
-        elif not sessions:
-            print("[comfy-cloud] ERROR: No active Colab sessions.", file=sys.stderr)
-            return 1
-        else:
-            session = cfg.colab.session
-
-    if session == "?":
-        print(
-            "[comfy-cloud] ERROR: That session was not started by this CLI, so it cannot be "
-            "reached with `colab exec`. Start it with `comfy-cloud up`, or run cloudflared "
-            "inside the notebook instead.",
-            file=sys.stderr,
-        )
-        return 1
-
-    remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
-    try:
-        url = start_share_tunnel(session, remote_port)
-    except ColabCliError as exc:
-        print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)
-        return 1
-
-    print(
-        "[comfy-cloud] Phone share URL (public: anyone with this link can use the "
-        "ComfyUI; it dies when the session stops):"
+    selected, err, rc = resolve_target_session(
+        colab_runner.list_sessions(), opt_str(args, "session"), default_name=cfg.colab.session, allow_untracked=False
     )
-    print(url)
+    if selected is None:
+        print(f"[comfy-cloud] ERROR: {err}", file=sys.stderr)
+        return rc
+    url = start_share_tunnel(selected.name, arg_int(args, "remote_port", cfg.colab.remote_port))
+    print_share_banner(url)
     return 0
 
 
 def cmd_watch(cfg: KitConfig, args: argparse.Namespace) -> int:
-    gpu = (arg_opt_str(args, "gpu") or cfg.colab.gpu).upper()
-    session = arg_opt_str(args, "session") or f"comfy-{gpu.lower()}"
-    max_probes = arg_int(args, "max", 30)
-    interval = arg_int(args, "interval", 120)
+    gpu = (opt_str(args, "gpu") or cfg.colab.gpu).upper()
+    session = opt_str(args, "session") or f"comfy-{gpu.lower()}"
     should_up = arg_bool(args, "up")
-    local_port = arg_int(args, "port", cfg.colab.local_port)
+    stage_profile, stage_source = remote_scripts.resolve_stage_options(
+        cfg, opt_str(args, "profile"), opt_str(args, "source")
+    )
 
-    existing = {s.name: s for s in list_sessions()}
+    existing = {s.name: s for s in colab_runner.list_sessions()}
     if session in existing:
         print(f"[comfy-cloud] Session '{session}' is already active ({existing[session].hardware}).", flush=True)
-        if not should_up:
-            return 0
-        return deploy_and_tunnel(
-            cfg,
-            session,
-            ephemeral=False,
-            no_nvme=False,
-            no_persist_ide=False,
-            local_port=local_port,
-            remote_port=cfg.colab.remote_port,
-            no_tunnel=False,
-            open_browser=False,
+    else:
+        rc = reserve_gpu_session(
+            session, gpu=gpu, max_probes=arg_int(args, "max", 30), interval=arg_int(args, "interval", 120)
         )
+        if rc != 0:
+            return rc
+        if not should_up:
+            print(f"Next: run `comfy-cloud up -s {session}` to mount Drive and start ComfyUI.")
+            return 0
 
-    for attempt in range(1, max_probes + 1):
-        ts = time.strftime("%H:%M:%S")
-        try:
-            print(f"[{ts}] Probe {attempt}/{max_probes}: requesting {gpu} as '{session}'...", flush=True)
-            create_session(session, gpu=gpu, retries=0)
-            sys.stdout.write("\a")
-            sys.stdout.flush()
-            print(f"[comfy-cloud] SUCCESS: Reserved {gpu} session '{session}'!", flush=True)
-            if not should_up:
-                print(f"Next: run `comfy-cloud up -s {session}` to mount Drive and start ComfyUI.")
-                return 0
-            return deploy_and_tunnel(
-                cfg,
-                session,
-                ephemeral=False,
-                no_nvme=False,
-                no_persist_ide=False,
-                local_port=local_port,
-                remote_port=cfg.colab.remote_port,
-                no_tunnel=False,
-                open_browser=False,
-            )
-        except GpuUnavailableError:
-            if attempt < max_probes:
-                time.sleep(interval)
-        except KeyboardInterrupt:
-            print("\n[comfy-cloud] Watch cancelled by user.")
-            return 130
-
-    print(f"[comfy-cloud] Timed out after {max_probes} probes without {gpu} availability.", file=sys.stderr)
-    return 3
+    if not should_up:
+        return 0
+    return deploy_and_tunnel(
+        cfg,
+        session,
+        stage_profile=stage_profile,
+        stage_source=stage_source,
+        local_port=arg_int(args, "port", cfg.colab.local_port),
+    )
 
 
 def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
-    sessions = list_sessions()
-    if not sessions:
-        raise ColabCliError("No active Colab sessions.")
-    selector = arg_opt_str(args, "session")
-    if selector is None and len(sessions) == 1:
-        selected = sessions[0]
-    else:
-        selector = selector or cfg.colab.session
-        selected = next((entry for entry in sessions if entry.is_tracked and entry.name == selector), None)
-        if selected is None:
-            selected = next((entry for entry in sessions if entry.endpoint == selector), None)
-        if selected is None:
-            choices = ", ".join(entry.name if entry.is_tracked else entry.endpoint for entry in sessions)
-            raise ColabCliError(f"No active Colab runtime named '{selector}'. Choose one with -s: {choices}.")
+    selected, err, _ = resolve_target_session(
+        colab_runner.list_sessions(), opt_str(args, "session"), default_name=cfg.colab.session, allow_untracked=True
+    )
+    if selected is None:
+        raise colab_runner.ColabCliError(err)
 
     local_port = arg_int(args, "port", cfg.colab.local_port)
     remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
-    session = track_session(selected)
+    session = colab_runner.track_session(selected)
 
     def _on_ready(port: int) -> None:
         alive, stats = probe_endpoint(port)
         if alive and stats:
-            devs_list = as_table_list(stats.get("devices", []), "devices")
-            devs = [str(d.get("name", "")) for d in devs_list]
+            devs = [str(d.get("name", "")) for d in as_table_list(stats.get("devices", []), "devices")]
             print(f"[comfy-cloud] ComfyUI reachable at http://127.0.0.1:{port} ({', '.join(devs)})", flush=True)
         else:
-            print(
-                f"[comfy-cloud] Tunnel open at http://127.0.0.1:{port} (remote ComfyUI not responding yet).",
-                flush=True,
-            )
+            print(f"[comfy-cloud] Tunnel open at http://127.0.0.1:{port} (ComfyUI not responding yet).", flush=True)
 
     return run_tunnel(
         session=session,
@@ -222,9 +183,12 @@ def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
     )
 
 
+def _fmt_vram_gib(raw: object) -> float:
+    return (float(raw) if isinstance(raw, (int, float)) else 0.0) / (1024**3)
+
+
 def cmd_status(cfg: KitConfig, args: argparse.Namespace) -> int:
-    sessions = list_sessions()
-    usage = get_usage()
+    sessions, usage = colab_runner.list_sessions(), colab_runner.get_usage()
     port = arg_int(args, "port", cfg.colab.local_port)
     alive, stats = probe_endpoint(port)
 
@@ -244,20 +208,16 @@ def cmd_status(cfg: KitConfig, args: argparse.Namespace) -> int:
         f"Balance: {usage.balance:.2f} CU | Rate: {usage.rate_hourly:.2f} CU/hr | "
         f"Active: {usage.active_assignments} | Est. remaining: {est_hours}"
     )
-    if not sessions:
-        print("Sessions: none")
-    else:
-        for s in sessions:
-            print(f"  - [{s.name}] {s.hardware} ({s.shape}, {s.variant}) endpoint={s.endpoint}")
+    print(
+        "\n".join(f"  - [{s.name}] {s.hardware} ({s.shape}, {s.variant}) endpoint={s.endpoint}" for s in sessions)
+        if sessions
+        else "Sessions: none"
+    )
 
     if alive and stats:
         sys_info = as_opt_table(stats.get("system")) or {}
         devs_list = as_table_list(stats.get("devices", []), "devices")
-        dev_parts: list[str] = []
-        for d in devs_list:
-            vram = d.get("vram_total", 0)
-            vram_num = float(vram) if isinstance(vram, (int, float)) else 0.0
-            dev_parts.append(f"{d.get('name')} ({vram_num / (1024**3):.2f} GiB)")
+        dev_parts = [f"{d.get('name')} ({_fmt_vram_gib(d.get('vram_total', 0)):.2f} GiB)" for d in devs_list]
         print(
             f"Local UI: http://127.0.0.1:{port} UP (ComfyUI {sys_info.get('comfyui_version')} | {', '.join(dev_parts)})"
         )
@@ -267,30 +227,18 @@ def cmd_status(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
-    sessions = list_sessions()
-    arg_session = arg_opt_str(args, "session")
-    if arg_bool(args, "all"):
-        targets = list(sessions)
-    elif arg_session:
-        # Accept a session name or a raw endpoint; both identify a session.
-        hit = next((s for s in sessions if s.name == arg_session or s.endpoint == arg_session), None)
-        if hit is None:
-            names = [s.name for s in sessions]
-            print(f"[comfy-cloud] No active session '{arg_session}'. Active: {names}", file=sys.stderr)
-            return 2
-        targets = [hit]
-    elif len(sessions) == 1:
-        targets = list(sessions)
-    elif not sessions:
-        targets = []
-    else:
-        names = [s.name for s in sessions]
-        print(f"[comfy-cloud] Multiple active sessions ({names}); pass a session name or --all.", file=sys.stderr)
-        return 2
+    sessions = colab_runner.list_sessions()
+    targets = list(sessions)
+    if not arg_bool(args, "all") and sessions:
+        selected, err, rc = resolve_target_session(sessions, opt_str(args, "session"), allow_untracked=True)
+        if selected is None:
+            print(f"[comfy-cloud] {err}", file=sys.stderr)
+            return rc
+        targets = [selected]
 
     if not targets:
-        killed = stop_local_tunnels(port=arg_opt_int(args, "port"))
-        usage = get_usage()
+        killed = stop_local_tunnels(port=opt_int(args, "port"))
+        usage = colab_runner.get_usage()
         print(
             f"No active sessions on server (closed {killed} local tunnel(s)). "
             f"Rate: {usage.rate_hourly:.2f}/hr, Active: {usage.active_assignments}, Balance: {usage.balance:.2f} CU."
@@ -304,14 +252,13 @@ def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
         label = s.name if s.is_tracked else f"{s.endpoint} (not tracked locally)"
         print(f"[comfy-cloud] Stopping session '{label}' (closed {killed} local tunnel(s))...", flush=True)
         try:
-            stop_session_info(s)
+            colab_runner.stop_session_info(s)
             stopped.append(s.name)
-        except ColabCliError as exc:
+        except colab_runner.ColabCliError as exc:
             print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)
             failed.append(s.name)
 
-    usage = get_usage()
-    remaining = list_sessions()
+    usage, remaining = colab_runner.get_usage(), colab_runner.list_sessions()
     print(
         f"Stopped {stopped}. Active: {usage.active_assignments} | "
         f"Rate: {usage.rate_hourly:.2f} CU/hr | Balance: {usage.balance:.2f} CU"
@@ -326,29 +273,23 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
     wf_only = arg_bool(args, "workflows_only")
     plugins_only = arg_bool(args, "plugins_only")
     if arg_bool(args, "live"):
-        sessions = list_sessions()
-        session = arg_opt_str(args, "session")
-        if not session:
-            if len(sessions) == 1:
-                session = sessions[0].name
-            elif not sessions:
-                print("[comfy-cloud] ERROR: No active Colab session for --live sync.", file=sys.stderr)
-                return 1
-            else:
-                names = [s.name for s in sessions]
-                print(f"[comfy-cloud] Multiple active sessions ({names}); pass -s <name>.", file=sys.stderr)
-                return 2
+        selected, err, rc = resolve_target_session(
+            colab_runner.list_sessions(), opt_str(args, "session"), allow_untracked=False
+        )
+        if selected is None:
+            print(f"[comfy-cloud] ERROR: {err}", file=sys.stderr)
+            return rc
 
         info = sync_live(
             cfg,
-            session,
+            selected.name,
             workflows_only=wf_only,
             plugins_only=plugins_only,
             restart=arg_bool(args, "restart"),
             port=arg_int(args, "port", cfg.colab.remote_port),
         )
         print(
-            f"[comfy-cloud] Live sync -> '{session}' via {info['transport']} "
+            f"[comfy-cloud] Live sync -> '{selected.name}' via {info['transport']} "
             f"(archive={info['archive_mb']} MB, prompt_ide_files={info['prompt_ide_files']}, "
             f"workflows={info['workflows']}, restarted={info['restarted']})"
         )
@@ -364,62 +305,55 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_fetch_models(cfg: KitConfig, args: argparse.Namespace) -> int:
-    session = arg_opt_str(args, "session") or "fetch"
+    session = opt_str(args, "session") or "fetch"
     created = False
-    active = {s.name for s in list_sessions()}
+    active = {s.name for s in colab_runner.list_sessions()}
     if session not in active:
         print(f"[comfy-cloud] Provisioning free CPU session '{session}'...", flush=True)
-        create_session(session, gpu=None)
+        colab_runner.create_session(session, gpu=None)
         created = True
 
     try:
-        mount_drive(session, cfg.colab.drive_root)
-        payload = build_remote_payload(
-            cfg,
-            include_fineknobs=False,
-            verify_existing_sha256=arg_bool(args, "verify"),
+        colab_runner.mount_drive(session, cfg.colab.drive_root)
+        payload = remote_scripts.build_fetch_models_payload(cfg, verify_existing_sha256=arg_bool(args, "verify"))
+        script = remote_scripts.render_remote_script("fetch_hf_models.py", payload)
+        rc, _ = colab_runner.exec_script(
+            session, script, timeout=0, env=remote_scripts.resolve_hf_env(cfg), stream=True
         )
-        script = render_remote_script("fetch_hf_models.py", payload)
-        rc, _ = exec_script(session, script, timeout=0, stream=True)
         return rc
     finally:
         if created:
             print(f"[comfy-cloud] Releasing CPU session '{session}'...", flush=True)
-            stop_session(session)
+            colab_runner.stop_session(session)
 
 
 def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
     issues = 0
     print(f"Manifest      : {cfg.manifest_path}")
-
-    try:
-        colab_exe = find_colab_exe()
-        print(f"[OK] colab    : {colab_exe}")
-    except ColabCliError as exc:
-        print(f"[FAIL] colab  : {exc}")
-        issues += 1
-
-    ssh_exe = find_tool("ssh")
-    if ssh_exe:
-        print(f"[OK] ssh      : {ssh_exe}")
-    else:
-        print("[FAIL] ssh    : OpenSSH client not found in PATH")
-        issues += 1
+    for tool_name, hint in (("colab", None), ("ssh", "OpenSSH client not found in PATH")):
+        try:
+            exe = colab_runner.find_colab_exe() if tool_name == "colab" else find_tool(tool_name)
+        except colab_runner.ColabCliError as exc:
+            print(f"[FAIL] {tool_name:7s}: {exc}")
+            issues += 1
+            continue
+        print(f"[{'OK' if exe else 'FAIL'}] {tool_name:7s}: {exe or hint}")
+        issues += 0 if exe else 1
 
     key_path = cfg.colab.ssh_key_path
-    if check_ssh_key_unencrypted(key_path):
-        print(f"[OK] ssh_key  : {key_path} (unencrypted ed25519)")
-    else:
-        print(f"[WARN] ssh_key: {key_path} missing or encrypted; will auto-generate on `up`/`tunnel`")
+    key_ok = check_ssh_key_unencrypted(key_path)
+    print(
+        f"[{'OK' if key_ok else 'WARN'}] ssh_key  : {key_path} "
+        + ("(unencrypted ed25519)" if key_ok else "missing or encrypted; will auto-generate on `up`/`tunnel`")
+    )
 
     try:
-        usage = get_usage()
-        sessions = list_sessions()
+        usage, sessions = colab_runner.get_usage(), colab_runner.list_sessions()
         print(
             f"[OK] auth     : balance={usage.balance:.2f} CU, rate={usage.rate_hourly:.2f}/hr, "
             f"sessions={[s.name for s in sessions]}"
         )
-    except (ColabCliError, OSError, ValueError) as exc:
+    except (colab_runner.ColabCliError, OSError, ValueError) as exc:
         print(f"[FAIL] auth   : {exc}")
         issues += 1
 
@@ -433,16 +367,14 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
 
     fk_file = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
     print(f"[{'OK' if fk_file.is_file() else 'FAIL'}] FineKnobs: {fk_file}")
-    if not fk_file.is_file():
-        issues += 1
+    issues += 0 if fk_file.is_file() else 1
 
     port = arg_int(args, "port", cfg.colab.local_port)
-    if is_port_open(port):
-        alive, _ = probe_endpoint(port)
-        print(f"[INFO] port {port}: listening (ComfyUI responding={alive})")
-    else:
-        print(f"[OK] port {port}: free")
-
+    print(
+        f"[INFO] port {port}: listening (ComfyUI responding={probe_endpoint(port)[0]})"
+        if is_port_open(port)
+        else f"[OK] port {port}: free"
+    )
     return 1 if issues else 0
 
 

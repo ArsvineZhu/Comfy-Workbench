@@ -3,6 +3,7 @@ import type { DocumentStore } from '../../../contracts/document'
 import { activateDocument, subscribeBinding } from '../document/registry'
 import PromptIDEPanel from '../editor/PromptIDEPanel.vue'
 import { applyTheme } from '../ui/theme'
+import { appLayoutRoot, findAppRunControl, triggerAppRunControl } from './appMode'
 import type { ComfyHost, ComfyNode } from './host'
 import { bindPromptNode, bindingError, editorBinding } from './nodeBinding'
 import { locateNode, promptNodes, rootGraph } from './workflowIdentity'
@@ -40,14 +41,8 @@ export function mountEditor(
 
   applyTheme(container)
 
-  function appRunControls() {
-    if (options.surface !== 'app') return undefined
-    const layout = container.closest('[data-testid="linear-workspace-column"], [data-testid="linear-mobile"]')
-    return layout?.querySelector<HTMLElement>('[data-testid="linear-run-button"]') ?? undefined
-  }
-
   function refresh(node = selectedNode(host), force = false) {
-    nativeRun.value = appRunControls()
+    nativeRun.value = options.surface === 'app' ? findAppRunControl(container) : undefined
     const nodes = promptNodes(rootGraph(host.app))
     if (nodes.length !== available.value.length || nodes.some((item, index) => item !== available.value[index]))
       available.value = nodes
@@ -87,7 +82,31 @@ export function mountEditor(
   }
 
   refresh(options.node)
-  const interval = window.setInterval(() => refresh(), 250)
+  let scheduledRefresh = false
+  const scheduleRefresh = () => {
+    if (scheduledRefresh) return
+    scheduledRefresh = true
+    requestAnimationFrame(() => {
+      scheduledRefresh = false
+      refresh()
+    })
+  }
+  const canvasRoot = typeof document !== 'undefined' ? (appLayoutRoot(container) ?? document.body) : null
+  const observer = typeof MutationObserver !== 'undefined' && canvasRoot
+    ? new MutationObserver((mutations) => {
+      if (mutations.some(({ target }) => !container.contains(target))) scheduleRefresh()
+    })
+    : null
+  observer?.observe(canvasRoot!, { childList: true, subtree: true })
+  const onCanvasPointerOrFocus = () => scheduleRefresh()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerup', onCanvasPointerOrFocus, true)
+    window.addEventListener('focus', onCanvasPointerOrFocus, true)
+  }
+  const graphChangedEvents = ['executed', 'execution_start', 'graphChanged']
+  for (const eventName of graphChangedEvents) {
+    host.api.addEventListener?.(eventName, onCanvasPointerOrFocus)
+  }
   const ui = createApp({
     render() {
       return h('div', { class: 'prompt-ide' }, [
@@ -130,9 +149,9 @@ export function mountEditor(
           showGenerate: !nativeRun.value || Boolean(container.closest('[data-prompt-ide-app-layout="mobile"]')),
           openEditor: () => openEditor(active.value),
           onRequestGenerate: () => {
-            const controls = appRunControls()
-            if (controls) controls.querySelector('[data-testid="linear-run-button-icon"]')?.closest('button')?.click()
-            else void host.app.queuePrompt(0, 1)
+            if (!(options.surface === 'app' && triggerAppRunControl(container))) {
+              void host.app.queuePrompt(0, 1)
+            }
           },
         }) : problem.value ? null : h('section', { class: 'prompt-ide-app-empty' }, [
           h('h2', '提示词'),
@@ -145,7 +164,14 @@ export function mountEditor(
   })
   ui.mount(container)
   return () => {
-    window.clearInterval(interval)
+    observer?.disconnect()
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerup', onCanvasPointerOrFocus, true)
+      window.removeEventListener('focus', onCanvasPointerOrFocus, true)
+    }
+    for (const eventName of graphChangedEvents) {
+      host.api.removeEventListener?.(eventName, onCanvasPointerOrFocus)
+    }
     unsubscribe()
     ui.unmount()
   }

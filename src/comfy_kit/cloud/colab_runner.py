@@ -10,19 +10,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
-from importlib import import_module
-from operator import attrgetter
-from typing import Protocol, cast
-from urllib.parse import urljoin
 
+from comfy_kit.cloud import colab_sdk_adapter
 from comfy_kit.host_tools import child_session, find_tool, stop_child
 
-
-class ColabCliError(RuntimeError):
-    """Raised when a `colab` CLI operation fails unexpectedly."""
+ColabCliError = colab_sdk_adapter.ColabCliError
+unassign_endpoint = colab_sdk_adapter.unassign_endpoint
 
 
 class GpuUnavailableError(ColabCliError):
@@ -46,7 +40,6 @@ class SessionInfo:
 
     @property
     def is_tracked(self) -> bool:
-        """Whether this assignment has a name in the local Colab CLI store."""
         return self.name != UNTRACKED_SESSION_NAME
 
 
@@ -64,6 +57,11 @@ _SESSION_RE = re.compile(
 _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units")
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)/hr")
 _ASSIGN_RE = re.compile(r"Active assignments:\s*(\d+)")
+_HTTP_503_RE = re.compile(r"Service Unavailable|\bHTTP(?:\s+status)?\s+503\b|\b503\b\s+Server Error", re.IGNORECASE)
+_HTTP_412_RE = re.compile(
+    r"TooManyAssignments|\bHTTP(?:\s+status)?\s+412\b|\b412\b\s+Client Error|Precondition Failed",
+    re.IGNORECASE,
+)
 
 _TRANSIENT_MARKERS: tuple[str, ...] = (
     "RuntimeError: Connection was lost.",
@@ -137,11 +135,18 @@ def _run_capture(
     return subprocess.CompletedProcess([exe, *args], 1, "", "")
 
 
+def _run_colab_checked(args: list[str], *, label: str, retries: int = 2, timeout: float | None = None) -> str:
+    res = _run_capture(args, retries=retries, timeout=timeout)
+    combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    if res.returncode != 0:
+        raise ColabCliError(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
+    return combined
+
+
 def parse_sessions(output: str) -> list[SessionInfo]:
     sessions: list[SessionInfo] = []
     for raw_line in output.splitlines():
-        line = raw_line.strip()
-        m = _SESSION_RE.match(line)
+        m = _SESSION_RE.match(raw_line.strip())
         if m:
             sessions.append(
                 SessionInfo(
@@ -169,19 +174,11 @@ def parse_usage(output: str) -> UsageInfo:
 
 
 def list_sessions() -> list[SessionInfo]:
-    res = _run_capture(["sessions"], retries=2)
-    combined = (res.stdout or "") + "\n" + (res.stderr or "")
-    if res.returncode != 0:
-        raise ColabCliError(f"`colab sessions` failed (exit {res.returncode}): {combined.strip()}")
-    return parse_sessions(combined)
+    return parse_sessions(_run_colab_checked(["sessions"], label="sessions"))
 
 
 def get_usage() -> UsageInfo:
-    res = _run_capture(["usage"], retries=2)
-    combined = (res.stdout or "") + "\n" + (res.stderr or "")
-    if res.returncode != 0:
-        raise ColabCliError(f"`colab usage` failed (exit {res.returncode}): {combined.strip()}")
-    return parse_usage(combined)
+    return parse_usage(_run_colab_checked(["usage"], label="usage"))
 
 
 def get_session_status(name: str) -> str:
@@ -198,190 +195,27 @@ def create_session(name: str, gpu: str | None = None, retries: int | None = None
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
     if res.returncode == 0:
         return
-    if "Service Unavailable" in combined or "503" in combined:
+    if _HTTP_503_RE.search(combined):
         raise GpuUnavailableError(f"GPU {gpu or 'CPU'} currently unavailable (503 Service Unavailable).")
-    if "TooManyAssignments" in combined or "412" in combined:
+    if _HTTP_412_RE.search(combined):
         raise TooManySessionsError("Colab active assignment limit reached (HTTP 412).")
     raise ColabCliError(f"`colab {' '.join(args)}` failed (exit {res.returncode}):\n{combined}")
 
 
 def stop_session(name: str) -> None:
-    res = _run_capture(["stop", "-s", name], retries=2)
-    if res.returncode != 0:
-        combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        raise ColabCliError(f"`colab stop -s {name}` failed (exit {res.returncode}):\n{combined}")
-
-
-class _ColabClient(Protocol):
-    colab_domain: str
-
-    def unassign(self, endpoint: str) -> object: ...
-
-
-class _ColabSessionRecord(Protocol):
-    name: str
-    endpoint: str
-
-
-class _ColabProxyInfo(Protocol):
-    token: str
-    url: str
-
-    def expires_at(self) -> datetime: ...
-
-
-class _ColabAssignment(Protocol):
-    endpoint: str
-    runtime_proxy_info: _ColabProxyInfo
-
-
-class _ColabSessionStore(Protocol):
-    def get(self, name: str) -> _ColabSessionRecord | None: ...
-
-    def add(self, state: _ColabSessionRecord) -> None: ...
-
-
-class _ColabRuntimeState(Protocol):
-    @property
-    def store(self) -> _ColabSessionStore: ...
-
-    def sync_sessions(self) -> tuple[dict[str, _ColabSessionRecord], list[_ColabAssignment]]: ...
-
-
-class _ColabStateModule(Protocol):
-    def SessionState(
-        self,
-        *,
-        name: str,
-        endpoint: str,
-        token: str,
-        url: str,
-        token_expires_at: datetime,
-        variant: str,
-        accelerator: str,
-        machine_shape: str,
-    ) -> _ColabSessionRecord: ...
+    _ = _run_colab_checked(["stop", "-s", name], label=f"stop -s {name}")
 
 
 def track_session(session: SessionInfo) -> str:
     """Make a running Colab assignment available to the local SSH proxy."""
     if session.is_tracked:
         return session.name
-    try:
-        state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
-        records = cast(_ColabStateModule, import_module("colab_cli.state"))
-    except ImportError as exc:
-        raise ColabCliError(
-            "Connecting to a browser-created Colab runtime requires the cloud extra. "
-            "Run `uv run --extra cloud comfy-cloud tunnel` from the Kit checkout."
-        ) from exc
-
-    tracked, assignments = state.sync_sessions()
-    for record in tracked.values():
-        if record.endpoint == session.endpoint:
-            return record.name
-    assignment = next((entry for entry in assignments if entry.endpoint == session.endpoint), None)
-    if assignment is None:
-        raise ColabCliError(f"Colab runtime '{session.endpoint}' is no longer active.")
-
-    # The endpoint is unique across active assignments and does not reserve a Kit session name.
-    name = session.endpoint
-    existing = state.store.get(name)
-    if existing is not None:
-        if existing.endpoint == session.endpoint:
-            return existing.name
-        raise ColabCliError(f"Colab session name '{name}' is already in use.")
-    proxy = assignment.runtime_proxy_info
-    state.store.add(
-        records.SessionState(
-            name=name,
-            endpoint=assignment.endpoint,
-            token=proxy.token,
-            url=proxy.url,
-            token_expires_at=proxy.expires_at(),
-            variant=session.variant,
-            accelerator=session.hardware,
-            machine_shape=session.shape.upper(),
-        )
+    return colab_sdk_adapter.track_endpoint(
+        session.endpoint, variant=session.variant, hardware=session.hardware, shape=session.shape
     )
-    print(f"[comfy-cloud] Registered existing Colab runtime as '{name}'.", flush=True)
-    return name
-
-
-class _ColabIssueRequest(Protocol):
-    def __call__(
-        self,
-        endpoint: str,
-        *,
-        method: str = "GET",
-        headers: dict[str, str] | None = None,
-        schema: object = None,
-        data: bytes | None = None,
-    ) -> object: ...
-
-
-class _ColabClientModule(Protocol):
-    Client: Callable[[object, object], _ColabClient]
-    Prod: Callable[[], object]
-    TUN_ENDPOINT: str
-    GetUnassignRequest: type
-    COLAB_XSRF_TOKEN_HEADER: dict[str, str]
-
-
-class _ColabAuthModule(Protocol):
-    def get_credentials(self, config_path: str) -> object: ...
-
-
-def _build_colab_client() -> tuple[_ColabClient, _ColabClientModule]:
-    """Build a google-colab-cli API client reusing the CLI's own stored OAuth credentials.
-
-    The import is lazy and local: comfy-kit treats `colab` as an external tool, so a
-    missing/incompatible Python package must degrade to a clear error, not an import crash.
-    """
-    try:
-        auth = cast(_ColabAuthModule, import_module("colab_cli.auth"))
-        module = cast(_ColabClientModule, import_module("colab_cli.client"))
-    except ImportError as exc:
-        raise ColabCliError(
-            "Stopping a session by endpoint requires the cloud extra. "
-            "Run `uv run --extra cloud comfy-cloud down` or stop the session in the Colab web UI."
-        ) from exc
-    config_path = pathlib.Path.home() / ".colab-cli-oauth-config.json"
-    return module.Client(module.Prod(), auth.get_credentials(str(config_path))), module
-
-
-def unassign_endpoint(endpoint: str) -> None:
-    """Terminate a Colab assignment server-side by endpoint.
-
-    This is the backend operation `colab stop` performs for sessions it tracks
-    locally; calling it directly also works for sessions created elsewhere
-    (web UI, another machine) that the local CLI cannot resolve by name.
-    """
-    client, module = _build_colab_client()
-    try:
-        client.unassign(endpoint)
-        return
-    except Exception as exc:
-        if "Length Required" not in str(exc):
-            raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
-
-    # Some proxies mangle empty-body POSTs and the backend answers HTTP 411
-    # "Length Required". Repeat the same two-step unassign with an explicit body.
-    try:
-        url = urljoin(client.colab_domain, f"{module.TUN_ENDPOINT}/unassign/{endpoint}")
-        issue_request = cast(_ColabIssueRequest, attrgetter("_issue_request")(client))
-        response = issue_request(url, schema=module.GetUnassignRequest)
-        token = getattr(response, "token", None)
-        if not isinstance(token, str):
-            raise ColabCliError("Colab did not return an unassign token.")
-        headers = {module.COLAB_XSRF_TOKEN_HEADER["key"]: token}
-        issue_request(url, method="POST", headers=headers, data=b"{}")
-    except Exception as exc:
-        raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
 
 
 def wait_until_gone(endpoint: str, *, timeout_s: float = 45.0, poll_s: float = 3.0) -> bool:
-    """Poll the assignment list until `endpoint` disappears (or the deadline passes)."""
     deadline = time.monotonic() + timeout_s
     while True:
         if all(s.endpoint != endpoint for s in list_sessions()):
@@ -392,16 +226,9 @@ def wait_until_gone(endpoint: str, *, timeout_s: float = 45.0, poll_s: float = 3
 
 
 def stop_session_info(session: SessionInfo, *, verify_timeout_s: float = 45.0) -> None:
-    """Stop a session and verify it is actually gone before returning.
-
-    `colab stop` exits 0 even when it cannot find the session locally, so its exit
-    code is never trusted here: tracked sessions are stopped by name first and the
-    result is verified against the server-side assignment list; anything still
-    present afterwards (and every untracked session) is unassigned by endpoint.
-    Raises ColabCliError if the session is still active at the end.
-    """
+    """Stop a session and verify it is actually gone before returning."""
     if session.is_tracked:
-        # Verify the server-side state even if the local stop command fails.
+        # `colab stop` exits 0 even when local state is stale; verify server-side deletion.
         with contextlib.suppress(ColabCliError):
             stop_session(session.name)
         if wait_until_gone(session.endpoint, timeout_s=10.0):
@@ -412,19 +239,15 @@ def stop_session_info(session: SessionInfo, *, verify_timeout_s: float = 45.0) -
 
 
 def restart_kernel(name: str) -> None:
-    """Restart a Colab session's Jupyter kernel cleanly with a bounded timeout."""
-    res = _run_capture(["restart-kernel", "-s", name], retries=1, timeout=30.0)
-    if res.returncode != 0:
-        combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        raise ColabCliError(f"`colab restart-kernel -s {name}` failed (exit {res.returncode}):\n{combined}")
+    _ = _run_colab_checked(["restart-kernel", "-s", name], label=f"restart-kernel -s {name}", retries=1, timeout=30.0)
 
 
 def upload_file(name: str, local_path: pathlib.Path, remote_path: str, *, max_retries: int = 2) -> None:
-    """Upload a local file to a Colab session via `colab upload` with transient transport retries."""
-    res = _run_capture(["upload", "-s", name, str(local_path), remote_path], retries=max_retries)
-    if res.returncode != 0:
-        combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        raise ColabCliError(f"`colab upload -s {name} -> {remote_path}` failed (exit {res.returncode}):\n{combined}")
+    _ = _run_colab_checked(
+        ["upload", "-s", name, str(local_path), remote_path],
+        label=f"upload -s {name} -> {remote_path}",
+        retries=max_retries,
+    )
 
 
 def check_drive_mounted(name: str, drive_root: str) -> bool:

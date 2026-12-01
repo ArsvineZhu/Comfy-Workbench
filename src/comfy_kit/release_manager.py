@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
+from comfy_kit.host_tools import find_tool
 from comfy_kit.model_manager import sha256_file
 from comfy_kit.types import (
     KitConfig,
@@ -28,7 +29,7 @@ class ReleaseError(RuntimeError):
 
 
 def _find_gh() -> str:
-    gh_exe = shutil.which("gh")
+    gh_exe = find_tool("gh")
     if not gh_exe:
         raise ReleaseError("`gh` CLI not found in PATH. Install GitHub CLI first.")
     return gh_exe
@@ -113,9 +114,8 @@ def _locate_local_model(spec: ModelSpec, search_roots: list[pathlib.Path]) -> pa
             candidate = root / rel
             if candidate.is_file():
                 return candidate
-        dest_no_prefix = spec.dest.removeprefix("models/")
         for fname in {spec.save_as, spec.release_asset or spec.save_as}:
-            candidate = root / dest_no_prefix / fname
+            candidate = root / spec.sub_dest / fname
             if candidate.is_file():
                 return candidate
     raise ReleaseError(f"Local file not found for release asset `{spec.id}` ({spec.rel_posix}).")
@@ -134,8 +134,6 @@ def publish_release(
     if source_models_dir is not None:
         roots.append(source_models_dir.resolve())
     roots.append(cfg.local.models_root)
-    roots.append(cfg.colab.staging_root / "models")
-    roots.append(cfg.colab.staging_root)
 
     release_specs = cfg.release_models
     staged_sources: list[tuple[ModelSpec, pathlib.Path]] = []

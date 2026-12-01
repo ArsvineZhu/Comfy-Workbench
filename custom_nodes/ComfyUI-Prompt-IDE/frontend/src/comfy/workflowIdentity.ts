@@ -4,13 +4,16 @@ export function rootGraph(app: ComfyApp): ComfyGraph {
   return app.rootGraph ?? app.graph.rootGraph ?? app.graph
 }
 
+export function encodeNodeLocator(nodeId: string, subgraphId?: string): string {
+  if (nodeId.includes(':')) {
+    return subgraphId ? `~subgraph:${subgraphId}:${encodeURIComponent(nodeId)}` : `~root:${encodeURIComponent(nodeId)}`
+  }
+  return subgraphId ? `${subgraphId}:${nodeId}` : nodeId
+}
+
 export function locatorForNode(root: ComfyGraph, node: ComfyNode): string {
-  const id = String(node.id)
   const subgraphId = node.graph && node.graph !== root ? node.graph.id : undefined
-  if (id.includes(':')) return subgraphId
-    ? `~subgraph:${subgraphId}:${encodeURIComponent(id)}`
-    : `~root:${encodeURIComponent(id)}`
-  return subgraphId ? `${subgraphId}:${id}` : id
+  return encodeNodeLocator(String(node.id), subgraphId)
 }
 
 export function locateNode(root: ComfyGraph, locator: string): ComfyNode | null {

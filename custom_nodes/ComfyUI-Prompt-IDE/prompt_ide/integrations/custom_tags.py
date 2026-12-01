@@ -10,34 +10,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
-from typing import Literal
 
 from .._types import JsonObject
-
-type TagCategory = Literal["General", "Artist", "Copyright", "Character", "Meta", "Unknown"]
+from .tag_taxonomy import TagCategory, parse_tag_category
 
 MAX_CSV_BYTES = 50 * 1024 * 1024
 MAX_CACHED_DIRS = 16
-
-_CATEGORY_MAP: dict[str, TagCategory] = {
-    "0": "General",
-    "general": "General",
-    "通用": "General",
-    "1": "Artist",
-    "artist": "Artist",
-    "画师": "Artist",
-    "3": "Copyright",
-    "copyright": "Copyright",
-    "作品": "Copyright",
-    "版权": "Copyright",
-    "4": "Character",
-    "character": "Character",
-    "角色": "Character",
-    "5": "Meta",
-    "meta": "Meta",
-    "元标签": "Meta",
-    "unknown": "Unknown",
-}
 
 _HEADER_ALIASES: dict[str, str] = {
     "tag": "canonical",
@@ -126,8 +104,7 @@ def _decode_text(raw: bytes) -> str:
 
 
 def _parse_category(value: str) -> TagCategory | None:
-    cleaned = value.strip().casefold()
-    return _CATEGORY_MAP.get(cleaned)
+    return parse_tag_category(value)
 
 
 def _parse_count(value: str) -> int | None:

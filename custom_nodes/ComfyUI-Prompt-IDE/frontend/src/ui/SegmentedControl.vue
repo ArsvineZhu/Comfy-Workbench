@@ -154,18 +154,6 @@ button.pie-segment.pie-segment-active {
   border-radius: 1px;
 }
 
-@container prompt-editor (max-width: 26rem) {
-  .pie-segmented-fill > .pie-segment {
-    padding-inline: 0.375rem;
-    gap: 0.25rem;
-    font-size: var(--pie-text-xs);
-  }
-
-  .pie-segmented-md.pie-segmented-fill > .pie-segment.pie-segment-active::after {
-    inset-inline: 0.375rem;
-  }
-}
-
 .pie-segment-badge {
   display: inline-flex;
   align-items: center;

@@ -10,7 +10,8 @@
     "dev": "vite",
     "typecheck": "node -e \"require('vue-tsc').run(require.resolve('typescript-for-vue/lib/tsc'))\" vue-tsc --noEmit",
     "build": "vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "deadcode": "knip"
   },
   "dependencies": {
     "ajv": "8.20.0",
@@ -21,6 +22,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "6.0.11",
+    "knip": "^6.49.0",
     "typescript": "7.0.2",
     "typescript-for-vue": "npm:typescript@6.0.3",
     "vite": "8.4.0",

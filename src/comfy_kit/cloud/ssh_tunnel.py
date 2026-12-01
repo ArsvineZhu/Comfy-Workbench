@@ -134,6 +134,7 @@ def run_tunnel(
     connect_timeout: int,
     startup_timeout: int,
     reconnect: bool = False,
+    max_startup_retries: int = 5,
     on_ready: Callable[[int], None] | None = None,
 ) -> int:
     colab_exe = find_colab_exe()
@@ -145,6 +146,7 @@ def run_tunnel(
         )
         return 1
 
+    consecutive_failures = 0
     while True:
         if is_port_open(local_port):
             print(f"[comfy-cloud] ERROR: Local port {local_port} is already in use.", file=sys.stderr)
@@ -178,9 +180,11 @@ def run_tunnel(
                         f"[comfy-cloud] SSH exited with code {rc} before forwarding local port {local_port}.",
                         file=sys.stderr,
                     )
-                if not reconnect:
+                consecutive_failures += 1
+                if not reconnect or consecutive_failures >= max_startup_retries:
                     return 1
             else:
+                consecutive_failures = 0
                 if on_ready is not None:
                     on_ready(local_port)
                 print("[comfy-cloud] Tunnel active. Press Ctrl+C to close.", flush=True)

@@ -79,8 +79,10 @@ async function poll() {
       await waitForStatusInterval(lifecycle.signal);
       await refresh();
     }
-  } catch {
-    // Leaving this panel cancels status polling.
+  } catch (error) {
+    if (!lifecycle.signal.aborted) {
+      message.value = error instanceof Error ? error.message : "读取语义服务状态失败。";
+    }
   } finally {
     polling = false;
   }
@@ -191,7 +193,7 @@ onBeforeUnmount(() => lifecycle.abort());
         </span>
       </div>
 
-      <p v-if="provider?.error" class="pi-inline-error" role="alert">{{ provider.error.message }}</p>
+      <p v-if="provider?.error" class="pie-inline-error pi-inline-error" role="alert">{{ provider.error.message }}</p>
       <p v-if="message" class="pi-muted-note" role="status">{{ message }}</p>
 
       <details class="pi-advanced" @toggle="loadPort">

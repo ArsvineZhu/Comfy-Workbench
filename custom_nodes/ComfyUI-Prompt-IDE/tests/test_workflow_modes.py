@@ -79,19 +79,23 @@ def fixture() -> PromptNodeMap:
     return graph
 
 
+def _nodes_modules(graph: PromptNodeMap) -> dict[str, object]:
+    registry = {
+        value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
+        for value in graph.values()
+    }
+    return {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}
+
+
 class WorkflowModesTests(unittest.TestCase):
     graph: PromptNodeMap
 
     @override
     def setUp(self) -> None:
         self.graph = fixture()
-        registry = {
-            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
-            for value in self.graph.values()
-        }
-        mock = patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)})
-        _ = mock.start()
-        self.addCleanup(mock.stop)
+        active_patch = patch.dict(sys.modules, _nodes_modules(self.graph))
+        _ = active_patch.start()
+        self.addCleanup(active_patch.stop)
 
     def test_empty_and_disabled_features(self) -> None:
         inputs = _inputs(self.graph, "m")
@@ -181,11 +185,7 @@ class WorkflowModesTests(unittest.TestCase):
         _inputs(graph, "sample")["model"] = ["122", 0]
         _inputs(graph, "m").update(source="empty", ipadapter_enabled=False)
 
-        registry = {
-            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
-            for value in graph.values()
-        }
-        with patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}):
+        with patch.dict(sys.modules, _nodes_modules(graph)):
             result = normalize_production_prompt(graph)
 
         for required in ("scene", "ipa", "34", "121", "122", "ipa:switch", "sample"):
@@ -236,11 +236,7 @@ class WorkflowModesTests(unittest.TestCase):
         _inputs(graph, "upscale")["model"] = ["post_switch", 0]
         _inputs(graph, "m").update(source="empty", ipadapter_enabled=False, wash_enabled=False, face_enabled=False)
 
-        registry = {
-            value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] == "PreviewImage")
-            for value in graph.values()
-        }
-        with patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}):
+        with patch.dict(sys.modules, _nodes_modules(graph)):
             result = normalize_production_prompt(graph)
 
         for pruned in ("scene", "encode", "35", "ipa", "34", "ipa:apply", "121", "post_ipa"):

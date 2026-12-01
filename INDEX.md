@@ -1,0 +1,34 @@
+# comfy-kit 仓库索引
+
+本仓库采用三层结构，根目录负责安装与云端部署，内置节点位于 `custom_nodes/`。
+
+## 顶层目录与入口
+
+- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、5 个依赖节点提交与 2 个内置节点目录（FineKnobs、ComfyUI-Prompt-IDE）、37 个模型（合计 32.05 GiB，核心组 15.00 GiB）、同步清单与云端预热 Profile。
+- [local.toml.example](local.toml.example) — 本机配置模板（被 Git 忽略的 `local.toml` 从此复制）。
+- [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 初始化本地运行环境。
+- [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 服务。
+- [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) — Canonical 生产工作流（含 9 个子图）。
+
+## Kit 核心与云端模块（`src/comfy_kit/`）
+
+- `cli.py` / `cli_args.py` / `commands.py` — `comfy-kit` 与 `comfy-cloud` 命令解析与分发。
+- `manifest.py` / `types.py` — `manifest.toml` 读取与强类型定义。
+- `local_env.py` / `bundled_nodes.py` / `workflow_sanitizer.py` — 本地环境配置、内置节点同步、工作流剥离与导出。
+- `model_manager.py` / `release_manager.py` / `verifier.py` / `gpu.py` / `host_tools.py` — 模型下载、SHA-256 校验、GitHub Release 发布与宿主验证。
+- `cloud/cli_cloud.py` / `cloud/colab_runner.py` / `cloud/colab_sdk_adapter.py` — Colab 会话调度与 SDK 适配。
+- `cloud/deploy.py` / `cloud/syncer.py` / `cloud/ssh_tunnel.py` / `cloud/share.py` — Drive 同步、SSH 端口转发与临时链接。
+- `cloud/remote_scripts.py` + `cloud/remote/{setup,fetch_hf_models,nvme_stager,link_and_start}.py` — 远端 Colab VM 部署脚本、HF 多流拉取与 NVMe 分级预热。
+
+## 内置节点包
+
+- [custom_nodes/FineKnobs/](custom_nodes/FineKnobs/) — Precision 滑块与偏移辅助节点（`FineFloat`、`FineShiftImage`）。
+- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 提示词 IDE，详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+
+## 测试与仓库治理
+
+- [tests/](tests/) — Kit 核心测试、Colab 远端脚本单测与 [架构边界测试](tests/test_architecture_boundaries.py)。
+- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库统一验收脚本（Ruff、BasedPyright strict、Kit 单测、Prompt IDE 前后端校验、Knip 死代码检查、行长检查）。
+- [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml) — 代码文件长度上限治理配置。
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) — GitHub Actions CI 工作流。
+- [GLOSSARY.md](GLOSSARY.md) — 核心领域术语表。

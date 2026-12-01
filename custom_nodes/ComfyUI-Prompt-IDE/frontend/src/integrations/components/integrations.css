@@ -114,12 +114,6 @@
     justify-content: space-between;
   }
 
-  button.pi-compact-btn {
-    min-block-size: var(--pie-control-h-sm);
-    padding-inline: 0.5625rem;
-    font-size: var(--pie-text-xs);
-  }
-
   .pi-empty-hint {
     display: flex;
     flex-direction: column;
@@ -572,11 +566,6 @@
     padding: 0.3125rem 0.5rem;
     border-radius: var(--pie-radius-xs);
     background: var(--pie-well);
-    font-size: var(--pie-text-xs);
-  }
-
-  .pi-inline-error {
-    color: var(--pie-danger);
     font-size: var(--pie-text-xs);
   }
 }

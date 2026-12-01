@@ -149,9 +149,9 @@ describe("document fixtures", () => {
     });
   }
 
-  for (const { raw, options, expected } of cases.partitionPreviews) {
-    test(`partition ${expected.kind}`, () => {
+  cases.partitionPreviews.forEach(({ raw, options, expected }, index) => {
+    test(`partition ${index} ${expected.kind}`, () => {
       expect(previewPartition(raw, options as Parameters<typeof previewPartition>[1])).toMatchObject(expected);
     });
-  }
+  });
 });

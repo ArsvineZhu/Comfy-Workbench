@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import v4 from "../../../fixtures/v4-workflow.json";
 import { freezeDocument, importRawPrompt } from "./compile";
 import { effectiveContent, newId, pair, polarities } from "./model";
-import { applyPromptOrganization, preparePromptOrganization, promptGroupPresets } from "./organize";
+import { promptGroupCatalog, resolveGroupGuide } from "./groupCatalog";
+import { applyPromptOrganization, preparePromptOrganization } from "./organize";
 import { previewPartition } from "./raw";
 import { createDocumentStore } from "./store";
 import type { DocumentStore, Polarity, PromptItem, RunLocator } from "./types";
@@ -61,7 +62,9 @@ test("organizes authored raw lanes in one reversible edit with the same text and
   const before = store.session.frozen;
   const plan = await preparePromptOrganization(store, "portrait");
   if (!plan.ok) throw new Error(plan.message);
-  expect(plan.plan.groupTitles).toEqual(promptGroupPresets);
+  expect(plan.plan.groupTitles).toEqual([
+    "模型触发", "画质与色调", "人物锚定", "服装与配饰", "构图与背景", "光影设定", "媒介限制", "姿态与角色限制", "线条与材质",
+  ]);
   expect(plan.plan.snapshot).toMatchObject(seed);
   expect(applyPromptOrganization(store, plan.plan)).toMatchObject({ ok: true, change: { changed: true } });
   const arranged = store.session.frozen;
@@ -122,6 +125,7 @@ test("uses surviving imported section boundaries after a local edit, and decline
 });
 
 test("appends empty groups while leaving protected sources intact", async () => {
+  const presetTitles = promptGroupCatalog.map((preset) => preset.title);
   const store = open();
   const [block] = store.session.document.blocks;
   if (!block) throw new Error("Expected initial block");
@@ -130,8 +134,28 @@ test("appends empty groups while leaving protected sources intact", async () => 
   const before = store.session.frozen;
   const plan = await preparePromptOrganization(store, "empty");
   if (!plan.ok) throw new Error(plan.message);
+  expect(plan.plan.groupTitles).toEqual(presetTitles);
   expect(applyPromptOrganization(store, plan.plan).ok).toBe(true);
   expect(store.session.document.blocks[0]).toEqual(before.document.blocks[0]);
   expect(store.session.frozen).toMatchObject(seed);
   expect(await preparePromptOrganization(store, "empty")).toMatchObject({ ok: false });
+});
+
+test("appends empty preset groups into an unlocked local block and resolves placement guides", async () => {
+  const presetTitles = promptGroupCatalog.map((preset) => preset.title);
+  const unlockedStore = open("", "");
+  const plan = await preparePromptOrganization(unlockedStore, "empty");
+  if (!plan.ok) throw new Error(plan.message);
+  expect(plan.plan.groupTitles).toEqual(presetTitles);
+  expect(applyPromptOrganization(unlockedStore, plan.plan).ok).toBe(true);
+  expect(unlockedStore.session.document.blocks).toHaveLength(1);
+  const blockGroups = effectiveContent(unlockedStore.session.document.blocks[0]!).groups;
+  expect(blockGroups.map(group => group.title)).toEqual(["导入文本", ...presetTitles]);
+
+  for (const preset of promptGroupCatalog) {
+    expect(resolveGroupGuide({ title: preset.title, categories: [] })).toEqual(preset);
+  }
+  expect(resolveGroupGuide({ title: "构图与背景", categories: [{ key: "composition", label: "构图与背景" }] })?.summary).toContain("景别");
+  expect(resolveGroupGuide({ title: "光影设定", categories: [] })?.positiveHint).toContain("sunlight");
+  expect(resolveGroupGuide({ title: "自定义分组", categories: [{ key: "appearance", label: "外貌" }] })?.key).toBe("appearance");
 });

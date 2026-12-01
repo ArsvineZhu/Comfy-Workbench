@@ -1,6 +1,7 @@
 import type { ApiResult } from '../../../../contracts/document'
 import type { ExternalGeneration, ImageCandidate, ImagePage, ImageQuery, MajoorFileLocator, ProviderStatus, StagedInput } from '../../../../contracts/integrations'
-import { assetUrl, failure, finite, jsonRequest, object, pathWithQuery, success, text, textList, upstreamJson } from '../upstream'
+import { assetUrl, pathWithQuery, viewFileUrl } from '../../http'
+import { failure, finite, jsonRequest, object, success, text, textList, upstreamJson } from '../upstream'
 import { decodeGeneration } from './generationMetadata'
 
 const prefix = '/mjr/am'
@@ -60,7 +61,7 @@ function locatorQuery(file: MajoorFileLocator) {
 function previewFor(file: MajoorFileLocator, id?: number) {
   if (id !== undefined) return assetUrl(`${prefix}/viewer/asset/${id}`)
   if (file.type === 'custom') return assetUrl(pathWithQuery(`${prefix}/custom-view`, locatorQuery(file)))
-  return assetUrl(pathWithQuery('/view', locatorQuery(file)))
+  return viewFileUrl(file)
 }
 
 function decodeImage(value: unknown, query: ImageQuery): ImageCandidate | undefined {

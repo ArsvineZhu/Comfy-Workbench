@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import type { ImageCandidate, ModelCandidate } from '../../../../contracts/integrations'
 import type { HostInputValue, HostTarget } from '../../../../contracts/host'
 import { freezeDocument } from '../../document/compile'
@@ -47,6 +47,10 @@ describe('keyword and candidates', () => {
 })
 
 describe('same-origin adapters', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    configureHttp((input, init) => fetch(input, init))
+  })
   test('checks Majoor business errors and preserves full prompts across sampling stages', () => {
     expect(decodeMajoorResult({ ok: true, status: 200 }, {
       ok: false, code: 'RATE_LIMITED', meta: { retry_after: 8 },

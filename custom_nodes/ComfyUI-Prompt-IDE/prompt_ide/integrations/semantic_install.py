@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 from .._types import JsonObject, is_json_dict, is_object_list
+from ..storage import atomic_write_json
 
 type ChildArg = str | Path
 type ProgressPhaseCallback = Callable[[str | None], None]
@@ -293,7 +294,4 @@ async def run_install(
     await run_child([uv, "pip", "sync", "--python", venv_python, "--torch-backend", "cpu", requirements], env)
     phase("data")
     await run_child([venv_python, SERVICE / "download_assets.py", "--root", root], env)
-    marker = root / "installed.json"
-    pending = marker.with_suffix(".tmp")
-    pending.write_text(json.dumps({"revision": REVISION, "model": MODEL_REVISION}), encoding="utf-8")
-    pending.replace(marker)
+    atomic_write_json(root / "installed.json", {"revision": REVISION, "model": MODEL_REVISION})

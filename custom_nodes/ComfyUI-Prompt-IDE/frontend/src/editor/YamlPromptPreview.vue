@@ -34,7 +34,7 @@ onBeforeUnmount(() => cleanupLightDismiss?.());
 </script>
 
 <template>
-  <dialog ref="dialog" class="yaml-review" :aria-labelledby="titleId" @cancel.prevent="emit('cancel')">
+  <dialog ref="dialog" class="pie-subdialog pie-yaml-review" :aria-labelledby="titleId" @cancel.prevent="emit('cancel')">
     <header class="yaml-header">
       <div>
         <h1 :id="titleId" ref="heading" tabindex="-1">YAML 导入预览</h1>
@@ -83,12 +83,12 @@ onBeforeUnmount(() => cleanupLightDismiss?.());
 </template>
 
 <style scoped>
-.yaml-review {
+.pie-yaml-review {
   inline-size: min(56rem, calc(100vw - 1.5rem));
   max-block-size: min(48rem, calc(100dvh - 1.5rem));
 }
 
-.yaml-review[open] {
+.pie-yaml-review[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
@@ -146,21 +146,6 @@ onBeforeUnmount(() => cleanupLightDismiss?.());
   font-weight: 600;
   color: var(--pie-text-secondary);
 }
-
-.yaml-dot {
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 50%;
-}
-
-.pie-dot {
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 50%;
-}
-
-.pie-dot-pos { background: var(--pie-positive-dot); }
-.pie-dot-neg { background: var(--pie-negative-dot); }
 
 .yaml-groups {
   display: grid;

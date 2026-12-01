@@ -2,10 +2,10 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { getRun, listRuns, reconcileHistory, runSnapshot, watchRuns } from "../comfy/history";
 import type { GenerationRun, RunOutput, RunState, RunSummary } from "../comfy/runTypes";
-import { resolveNode } from "../document/model";
-import type { DocumentSession, FrozenPromptDocument, NodeLocator, Polarity } from "../document/types";
-import { assetUrl, pathWithQuery } from "../integrations/upstream";
+import { viewFileUrl } from "../http";
+import type { DocumentSession, FrozenPromptDocument, NodeLocator } from "../document/types";
 import Icon from "../ui/Icon.vue";
+import { diffFrozenPrompts } from "./historyDiff";
 
 const props = defineProps<{ session: DocumentSession; active: boolean }>();
 const emit = defineEmits<{ restore: [snapshot: FrozenPromptDocument, mode: "current" | "new"]; locate: [address: NodeLocator] }>();
@@ -40,35 +40,7 @@ let request = 0;
 let selection = 0;
 
 const detail = computed(() => selected.value ? runSnapshot(selected.value, node.value || undefined) : null);
-const sides: { side: Polarity; label: string }[] = [
-  { side: "positive", label: "正面" },
-  { side: "negative", label: "负面" },
-];
-
-const changes = computed(() => sides.map(({ side, label }) => {
-  const before = detail.value;
-  if (!before) return { side, label, added: [], removed: [] };
-  const rows = (freeze: FrozenPromptDocument) => freeze.sourceMap[side]
-    .filter(({ part }) => part === "raw")
-    .map(({ owner, start, end }) => ({
-      owner,
-      text: freeze[side].slice(start, end),
-      title: resolveNode(freeze.document, owner)?.group?.title,
-    }));
-  const previous = rows(before);
-  const current = rows(props.session.frozen);
-  function unmatched(first: ReturnType<typeof rows>, second: ReturnType<typeof rows>) {
-    const available = new Set(second.keys());
-    return first.filter((row) => {
-      const index = second.findIndex((entry, candidate) => available.has(candidate)
-        && row.text === entry.text && JSON.stringify(row.owner) === JSON.stringify(entry.owner));
-      if (index < 0) return true;
-      available.delete(index);
-      return false;
-    });
-  }
-  return { side, label, added: unmatched(current, previous), removed: unmatched(previous, current) };
-}));
+const changes = computed(() => diffFrozenPrompts(detail.value, props.session.frozen));
 
 async function refresh(append = false) {
   const epoch = ++request;
@@ -104,7 +76,7 @@ async function reconcile() {
 }
 
 function outputUrl(output: RunOutput): string {
-  return assetUrl(pathWithQuery("/view", { filename: output.filename, subfolder: output.subfolder, type: output.type }));
+  return viewFileUrl(output);
 }
 
 const unwatch = watchRuns(() => {
@@ -209,9 +181,9 @@ onBeforeUnmount(unwatch);
         <details class="pie-history-disclosure">
           <summary>当时的完整提示词</summary>
           <div class="pie-full-pair">
-            <div v-for="{ side, label } in sides" :key="side" class="pie-full-pane">
-              <strong>{{ label }}</strong>
-              <pre class="pie-mono">{{ detail[side] || "（空）" }}</pre>
+            <div v-for="diff in changes" :key="diff.side" class="pie-full-pane">
+              <strong>{{ diff.label }}</strong>
+              <pre class="pie-mono">{{ detail[diff.side] || "（空）" }}</pre>
             </div>
           </div>
         </details>
@@ -265,8 +237,7 @@ onBeforeUnmount(unwatch);
   font-weight: 600;
 }
 
-.pie-history-subtitle,
-.pie-muted-note {
+.pie-history-subtitle {
   font-size: var(--pie-text-xs);
   color: var(--pie-text-secondary);
 }
@@ -376,15 +347,6 @@ button.pie-run-card.is-selected {
   font-size: var(--pie-text-sm);
   font-weight: 600;
 }
-
-.pie-dot {
-  inline-size: 0.4375rem;
-  block-size: 0.4375rem;
-  border-radius: 50%;
-}
-
-.pie-dot-pos { background: var(--pie-positive-dot); }
-.pie-dot-neg { background: var(--pie-negative-dot); }
 
 .pie-diff-list {
   display: grid;
@@ -526,28 +488,5 @@ button.pie-diff-locate {
 
 .pie-output-missing-icon {
   opacity: 0.65;
-}
-
-.pie-empty-state {
-  display: grid;
-  justify-items: center;
-  gap: var(--pie-space-2);
-  padding: var(--pie-space-6);
-  text-align: center;
-  color: var(--pie-text-secondary);
-  border: 1px dashed var(--pie-border-strong);
-  border-radius: var(--pie-radius-md);
-}
-
-.pie-inline-error {
-  color: var(--pie-danger);
-  font-size: var(--pie-text-sm);
-}
-
-.pie-field {
-  display: grid;
-  gap: 0.25rem;
-  font-size: var(--pie-text-xs);
-  color: var(--pie-text-secondary);
 }
 </style>

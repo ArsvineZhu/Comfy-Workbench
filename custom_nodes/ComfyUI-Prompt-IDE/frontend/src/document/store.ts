@@ -1,8 +1,8 @@
-import { libraryClient } from "../library/client";
 import { applyCommand } from "./commands";
 import { freezeDocument } from "./compile";
 import { scheduleDraft } from "./drafts";
 import { descendants, lockPath, newId, same } from "./model";
+import { getLibraryPersistence } from "./persistence";
 import { validateFreeze } from "./validate";
 import type {
   ApiError, ApiResult, DocumentSession, DocumentStore, EditCommand, EditRejection, EditResult, EditorBinding,
@@ -160,11 +160,12 @@ export function createDocumentStore(
   }
 
   async function saveRevision(revision?: string): Promise<ApiResult<StoredWork>> {
+    const persistence = getLibraryPersistence();
     const submitted = session.frozen;
     const precondition = revision ?? session.saved?.revision ?? null;
-    let result = await libraryClient.saveWork({ freeze: submitted }, precondition);
+    let result = await persistence.saveWork({ freeze: submitted }, precondition);
     if (!result.ok && result.error.code === "REVISION_MISMATCH") {
-      const latest = await libraryClient.getWork(submitted.document.id);
+      const latest = await persistence.getWork(submitted.document.id);
       if (latest.ok) {
         if (same(latest.data.freeze.document, submitted.document)) result = latest;
         else return { ok: false, error: {

@@ -1,16 +1,17 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { configureHttp } from "../http";
-import { freezeDocument, importRawPrompt } from "./compile";
-import { newId, pair } from "./model";
+import { makeTestFreeze, wireTestPersistence } from "../testHelpers";
+import { newId } from "./model";
 import { createDocumentStore } from "./store";
 import type { HostInputs, HostTarget, FrozenPromptDocument } from "./types";
 
-function initial(): FrozenPromptDocument {
-  const document = importRawPrompt({ positive: "old", negative: "no", origin: pair(() => ({ kind: "manual" })) },
-    { documentId: newId(), title: "作品", newId });
-  return freezeDocument(document, { freezeId: newId(), createdAt: new Date().toISOString() });
-}
+const initial = () => makeTestFreeze("old", "no", "作品");
 const binding = { workflowId: "workflow", nodeLocatorId: "42" };
+wireTestPersistence();
+
+afterEach(() => {
+  configureHttp((input, init) => fetch(input, init));
+});
 
 test("combines host and document edits and refuses stale undo without moving the cursor", () => {
   let model = "old-model";

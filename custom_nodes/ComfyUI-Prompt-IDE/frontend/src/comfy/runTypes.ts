@@ -1,7 +1,7 @@
 import type { FrozenPromptDocument } from '../../../contracts/document'
 import type { WorkflowJson } from './host'
 
-export interface ApiNode {
+interface ApiNode {
   class_type: string
   inputs: Record<string, unknown>
   _meta?: Record<string, unknown>

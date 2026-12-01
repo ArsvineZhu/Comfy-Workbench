@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 
 from .._types import JsonObject
 from ..storage import AtomicJsonStore, StorageError, object_uuid
-from .validation import validate
+from ..validation import validate
 
 BINDING_NAMESPACE = UUID("8b2d4d2c-7e4a-5b3f-9c1d-4e5f6a7b8c9d")
 

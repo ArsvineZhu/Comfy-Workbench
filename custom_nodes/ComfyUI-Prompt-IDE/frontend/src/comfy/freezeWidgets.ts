@@ -1,4 +1,5 @@
 import type { WorkflowJson } from './host'
+import { encodeNodeLocator } from './workflowIdentity'
 
 export function scrubSerializedPromptNode(node: Record<string, unknown>): void {
   node.widgets_values = ['', '']
@@ -13,12 +14,6 @@ export function serializedPromptNodes(
 ): Array<{ executionId: string; nodeLocatorId: string; node: Record<string, unknown> }> {
   const definitions = new Map(workflow.definitions?.subgraphs.map(graph => [graph.id, graph]) ?? [])
   const results: Array<{ executionId: string; nodeLocatorId: string; node: Record<string, unknown> }> = []
-  function bindingLocatorId(nodeId: string, subgraphId?: string): string {
-    if (nodeId.includes(':')) {
-      return subgraphId ? `~subgraph:${subgraphId}:${encodeURIComponent(nodeId)}` : `~root:${encodeURIComponent(nodeId)}`
-    }
-    return subgraphId ? `${subgraphId}:${nodeId}` : nodeId
-  }
   function visit(
     nodes: Array<Record<string, unknown>>,
     path: string[],
@@ -29,7 +24,7 @@ export function serializedPromptNodes(
       const id = String(node.id)
       const executionId = [...path, id].join(':')
       if (node.type === 'PromptIDE') {
-        results.push({ executionId, nodeLocatorId: bindingLocatorId(id, subgraphId), node })
+        results.push({ executionId, nodeLocatorId: encodeNodeLocator(id, subgraphId), node })
       }
       const child = definitions.get(node.type)
       if (child && !ancestors.has(child.id) && Array.isArray(child.nodes)) {

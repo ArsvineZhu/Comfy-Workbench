@@ -63,6 +63,15 @@ def data_root() -> Path:
     return Path(folder_paths.get_user_directory()) / "prompt-ide"
 
 
+def is_canonical_uuid(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def object_uuid(value: object) -> str:
     if not isinstance(value, str):
         raise StorageError("INVALID_ID", "对象 ID 必须是 UUID。", {"id": value})
@@ -77,6 +86,39 @@ def object_uuid(value: object) -> str:
 
 def revision_error(current: str | None) -> StorageError:
     return StorageError("REVISION_MISMATCH", "此记录已在其他会话更改。", {"currentRevision": current})
+
+
+def atomic_write_json(path: Path, payload: JsonObject, *, indent: int | None = None) -> None:
+    """Atomically write JSON to `path` via temp file in parent directory + fsync + replace."""
+    temporary: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(
+                payload,
+                stream,
+                ensure_ascii=False,
+                allow_nan=False,
+                indent=indent,
+                separators=None if indent is not None else (",", ":"),
+            )
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
 
 def _reject_constant(name: str) -> NoReturn:
@@ -144,30 +186,10 @@ class AtomicJsonStore:
 
     @staticmethod
     def _write(path: Path, fields: JsonObject) -> None:
-        temporary: Path | None = None
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                newline="\n",
-                dir=path.parent,
-                prefix=f".{path.stem}.",
-                suffix=".tmp",
-                delete=False,
-            ) as stream:
-                temporary = Path(stream.name)
-                json.dump(fields, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            atomic_write_json(path, fields)
         except (OSError, ValueError, TypeError, RecursionError) as error:
             raise StorageError("STORAGE_FAILED", "无法保存记录。", {"id": path.stem, "reason": str(error)}, True) from error
-        finally:
-            if temporary:
-                with suppress(OSError):
-                    temporary.unlink(missing_ok=True)
 
     def _put(
         self,

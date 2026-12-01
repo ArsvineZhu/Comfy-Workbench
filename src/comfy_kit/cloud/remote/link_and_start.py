@@ -1,4 +1,6 @@
-"""Remote script: stage models to local NVMe, symlink Drive assets, and start ComfyUI detached."""
+"""Remote script: ensure per-file model skeleton, launch background stager, and start ComfyUI."""
+
+from __future__ import annotations
 
 import base64
 import json
@@ -8,15 +10,16 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import cast
+
+if sys.platform != "win32":
+    import fcntl as _fcntl
+else:
+    _fcntl = None
 
 _CFG_B64 = ""
 # __INJECT_CFG__
-
-MIN_FREE_BYTES_FOR_NVME = 25 * (1024**3)
 
 
 def _load_cfg() -> dict[str, object]:
@@ -57,70 +60,89 @@ def ensure_local_dir(dst_local: pathlib.Path) -> None:
     dst_local.mkdir(parents=True, exist_ok=True)
 
 
-def _copy_one_model(src: pathlib.Path, dst: pathlib.Path, rel: pathlib.Path) -> tuple[str, int, bool]:
-    src_size = src.stat().st_size
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() and dst.stat().st_size == src_size:
-        return (rel.as_posix(), src_size, False)
-    part = dst.with_name(dst.name + ".part")
-    if part.exists():
-        part.unlink()
+def _format_stager_status(work_dir: pathlib.Path) -> str | None:
+    status_path = work_dir / ".nvme_stage_status.json"
+    if not status_path.is_file():
+        return None
     try:
-        shutil.copyfile(src, part)
-        os.replace(part, dst)
-    except BaseException:
-        if part.exists():
-            part.unlink()
-        raise
-    return (rel.as_posix(), src_size, True)
-
-
-def stage_models_to_nvme(drive_models: pathlib.Path, nvme_models: pathlib.Path) -> pathlib.Path:
-    nvme_models.parent.mkdir(parents=True, exist_ok=True)
-    free_bytes = shutil.disk_usage(nvme_models.parent).free
-    if free_bytes < MIN_FREE_BYTES_FOR_NVME:
-        free_gib = free_bytes / (1024**3)
-        print(
-            f"[WARN] {nvme_models.parent} free space {free_gib:.2f} GiB < 25 GiB; using Drive FUSE symlink.", flush=True
+        raw: object = json.loads(status_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        st = cast(dict[object, object], raw)
+        ready = int(cast(int, st.get("bytes_ready", 0)))
+        total = int(cast(int, st.get("bytes_total", 0)))
+        pct = int(ready * 100 / total) if total > 0 else 100
+        return (
+            f"[stager] state={st.get('state')} profile={st.get('profile')} "
+            f"{ready / (1024**3):.2f}/{total / (1024**3):.2f} GiB ({pct}%) "
+            f"| hf={st.get('promoted_hf', 0)} drive={st.get('promoted_drive', 0)} "
+            f"cached={st.get('cached_files', 0)}"
         )
-        return drive_models
+    except (OSError, ValueError, TypeError):
+        return None
 
-    t0 = time.time()
-    nvme_models.mkdir(parents=True, exist_ok=True)
-    tasks: list[tuple[pathlib.Path, pathlib.Path, pathlib.Path]] = []
-    for cur, _dirs, files in os.walk(drive_models):
-        cur_p = pathlib.Path(cur)
-        rel_dir = cur_p.relative_to(drive_models)
-        (nvme_models / rel_dir).mkdir(parents=True, exist_ok=True)
-        for fn in files:
-            if fn.startswith("put_") or fn.endswith(".part"):
-                continue
-            src = cur_p / fn
-            rel = rel_dir / fn
-            tasks.append((src, nvme_models / rel, rel))
 
-    print(f"Staging {len(tasks)} model files from Drive to local NVMe ({nvme_models})...", flush=True)
-    copied_bytes = 0
-    skipped_count = 0
-    copied_count = 0
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(_copy_one_model, s, d, r) for s, d, r in tasks]
-        for fut in as_completed(futures):
-            rel_str, sz, did_copy = fut.result()
-            if did_copy:
-                copied_bytes += sz
-                copied_count += 1
-                print(f"  [NVME] {rel_str} ({sz / (1024**2):.2f} MB)", flush=True)
-            else:
-                skipped_count += 1
+def _is_stager_active(lock_path: pathlib.Path) -> bool:
+    if _fcntl is None or not lock_path.exists():
+        return False
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
-    elapsed = time.time() - t0
-    print(
-        f"NVMe model sync done: copied={copied_count} ({copied_bytes / (1024**3):.2f} GiB), "
-        f"cached={skipped_count}, elapsed={elapsed:.1f}s",
-        flush=True,
-    )
-    return nvme_models
+
+def _ensure_models_and_stager(
+    cfg: dict[str, object],
+    drive_root: pathlib.Path,
+    nvme_models_dir: pathlib.Path,
+) -> pathlib.Path:
+    stager_script = str(cfg.get("stager_script", ""))
+    if not stager_script:
+        return drive_root / "models"
+
+    work_dir = nvme_models_dir.parent
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if _is_stager_active(work_dir / ".nvme_stager.lock"):
+        summary = _format_stager_status(work_dir)
+        print(summary or "[stager] Background NVMe promotion already active.", flush=True)
+        return nvme_models_dir
+
+    stager_py = work_dir / "_nvme_stager.py"
+    cfg_json = work_dir / "_nvme_stager_cfg.json"
+    stager_py.write_text(stager_script, encoding="utf-8")
+    stager_payload: dict[str, object] = {
+        "drive_models": str(drive_root / "models"),
+        "nvme_models": str(nvme_models_dir),
+        "stage_profile": str(cfg.get("stage_profile", "none")),
+        "stage_source": str(cfg.get("stage_source", "auto")),
+        "stage_models": cfg.get("stage_models", []),
+    }
+    cfg_json.write_text(json.dumps(stager_payload, ensure_ascii=False), encoding="utf-8")
+
+    subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
+    if stager_payload["stage_profile"] != "none" and stager_payload["stage_models"]:
+        log_path = work_dir / "nvme_stager.log"
+        with open(log_path, "a", encoding="utf-8") as log_fh:
+            subprocess.Popen(
+                [sys.executable, str(stager_py), str(cfg_json)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=os.environ.copy(),
+            )
+
+    summary = _format_stager_status(work_dir)
+    if summary:
+        print(summary, flush=True)
+    return nvme_models_dir
 
 
 def check_stats(port: int) -> dict[str, object] | None:
@@ -142,7 +164,7 @@ def stop_existing_comfy(port: int) -> None:
         try:
             check_stats(port)
             time.sleep(0.5)
-        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except (OSError, ValueError):
             break
 
 
@@ -155,9 +177,8 @@ def main() -> int:
 
     ephemeral_output = bool(cfg.get("ephemeral_output", False))
     persist_prompt_ide = bool(cfg.get("persist_prompt_ide", True))
-    stage_to_nvme = bool(cfg.get("stage_models_to_nvme", True))
     remote_port = _port(cfg["remote_port"])
-    restart_comfy = bool(cfg.get("restart_comfyui", False)) or os.environ.get("RESTART_COMFYUI", "0") == "1"
+    restart_comfy = bool(cfg.get("restart_comfyui", False))
 
     if not drive_root.exists():
         print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
@@ -171,9 +192,7 @@ def main() -> int:
     if local_configs.is_dir() and not (comfy_root / "models").is_symlink() and not drive_configs.exists():
         shutil.copytree(local_configs, drive_configs)
 
-    models_target = (
-        stage_models_to_nvme(drive_root / "models", nvme_models_dir) if stage_to_nvme else drive_root / "models"
-    )
+    models_target = _ensure_models_and_stager(cfg, drive_root, nvme_models_dir)
 
     link_dir(models_target, comfy_root / "models")
     print(f"Models path : {comfy_root / 'models'} -> {(comfy_root / 'models').resolve()}", flush=True)
@@ -208,7 +227,7 @@ def main() -> int:
                 )
                 print(f"COMFYUI_READY on 127.0.0.1:{remote_port} (already running)", flush=True)
                 return 0
-        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except (OSError, ValueError):
             pass
 
     print(f"Starting ComfyUI in background on 127.0.0.1:{remote_port}...", flush=True)
@@ -255,8 +274,9 @@ def main() -> int:
                     if summary:
                         print("Startup log highlights:\n" + "\n".join(summary[-25:]), flush=True)
                 return 0
-        except (urllib.error.URLError, OSError, TimeoutError):
-            time.sleep(1.5)
+        except (OSError, ValueError):
+            pass
+        time.sleep(1.5)
 
     print(f"ERROR: Timed out waiting for ComfyUI on port {remote_port}. Last 60 lines of {log_path}:", file=sys.stderr)
     if log_path.exists():

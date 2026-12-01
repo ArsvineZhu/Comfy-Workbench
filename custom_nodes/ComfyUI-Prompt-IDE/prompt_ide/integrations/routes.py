@@ -1,3 +1,5 @@
+"""Same-origin endpoints for keyword overlays, semantic search, and custom tags."""
+
 from __future__ import annotations
 
 import json
@@ -8,13 +10,16 @@ from pathlib import Path
 from aiohttp import web
 
 from .._types import AppRouteServerProtocol, JsonObject, is_json_dict, is_object_list
+from ..http import error_response, ok_response, read_json_object
+from ..storage import StorageError
 from .custom_tags import load_custom_tags
-from .semantic_install import REVISION, SERVICE
+from .semantic_install import REVISION
 from .semantic_manager import IntegrationError, SemanticManager
+from .tag_taxonomy import QUERY_CATEGORIES
 
 PREFIX = "/prompt-ide/integrations"
 LOGGER = logging.getLogger(__name__)
-CATEGORIES = ("General", "Character", "Copyright", "Artist", "Meta")
+MAX_INTEGRATION_BODY = 2 * 1024 * 1024
 
 
 def invalid(message: str) -> IntegrationError:
@@ -22,15 +27,12 @@ def invalid(message: str) -> IntegrationError:
 
 
 async def json_request(request: web.Request) -> JsonObject:
-    if request.content_type != "application/json":
-        raise invalid("请求需要 JSON 对象。")
     try:
-        body: object = await request.json()
-    except (ValueError, UnicodeError) as error:
-        raise invalid("无法读取请求。") from error
-    if not is_json_dict(body):
-        raise invalid("请求需要 JSON 对象。")
-    return body
+        return await read_json_object(request, limit=MAX_INTEGRATION_BODY, require_json_content_type=True)
+    except StorageError as error:
+        if error.code == "PAYLOAD_TOO_LARGE":
+            raise IntegrationError("PAYLOAD_TOO_LARGE", error.message, 413, retryable=False) from error
+        raise invalid(error.message) from error
 
 
 def adapt_query(body: Mapping[str, object], *, related: bool) -> JsonObject:
@@ -40,11 +42,11 @@ def adapt_query(body: Mapping[str, object], *, related: bool) -> JsonObject:
     sensitive = body.get("includeSensitive", True)
     if type(sensitive) is not bool:
         raise invalid("敏感标签设置无效。")
-    categories_raw = body.get("categories", list(CATEGORIES[:3]))
+    categories_raw = body.get("categories", list(QUERY_CATEGORIES[:3]))
     if (
         not is_object_list(categories_raw)
         or not categories_raw
-        or any(not isinstance(category, str) or category not in CATEGORIES for category in categories_raw)
+        or any(not isinstance(category, str) or category not in QUERY_CATEGORIES for category in categories_raw)
     ):
         raise invalid("至少选择一个可用类别。")
     categories = [category for category in categories_raw if isinstance(category, str)]
@@ -114,7 +116,7 @@ def adapt_candidates(
             "id": f"{provider}:{canonical}",
             "canonical": canonical,
             "displayText": canonical,
-            "category": category if isinstance(category, str) and category in CATEGORIES else "Unknown",
+            "category": category if isinstance(category, str) and category in QUERY_CATEGORIES else "Unknown",
             "source": source_meta,
         }
         for source_key, dest_key in (("cn_name", "translation"), ("alias_from", "aliasFrom"), ("wiki", "wiki")):
@@ -145,7 +147,7 @@ type IntegrationEndpoint = Callable[[web.Request], Awaitable[tuple[JsonObject, i
 
 def register_integration_routes(server: AppRouteServerProtocol, data_root: Callable[[], Path]) -> None:
     manager: SemanticManager | None = None
-    web_dir = SERVICE.parents[1] / "web" / "assets"
+    web_dir = Path(__file__).resolve().parents[2] / "web" / "assets"
 
     def semantic() -> SemanticManager:
         nonlocal manager
@@ -167,16 +169,16 @@ def register_integration_routes(server: AppRouteServerProtocol, data_root: Calla
         }, 200
 
     async def install(request: web.Request) -> tuple[JsonObject, int]:
-        await json_request(request)
+        _ = await json_request(request)
         return await semantic().install(), 202
 
     async def start(request: web.Request) -> tuple[JsonObject, int]:
-        await json_request(request)
+        _ = await json_request(request)
         data = await semantic().start()
         return data, 202 if data["state"] == "loading" else 200
 
     async def stop(request: web.Request) -> tuple[JsonObject, int]:
-        await json_request(request)
+        _ = await json_request(request)
         return await semantic().stop(), 200
 
     async def settings(_request: web.Request) -> tuple[JsonObject, int]:
@@ -210,18 +212,17 @@ def register_integration_routes(server: AppRouteServerProtocol, data_root: Calla
         async def respond(request: web.Request) -> web.Response:
             try:
                 data, http_status = await handler(request)
-                return web.json_response({"ok": True, "data": data}, status=http_status)
+                return ok_response(data, status=http_status)
             except IntegrationError as error:
                 LOGGER.info("Prompt IDE integration %s failed with %s", handler.__name__, error.error["code"])
                 return web.json_response({"ok": False, "error": error.error}, status=error.status)
             except (OSError, json.JSONDecodeError):
                 LOGGER.warning("Prompt IDE integration %s could not read local data", handler.__name__)
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": {"code": "PROVIDER_UNAVAILABLE", "message": "暂时无法访问集成数据。", "retryable": True},
-                    },
+                return error_response(
+                    "PROVIDER_UNAVAILABLE",
+                    "暂时无法访问集成数据。",
                     status=503,
+                    retryable=True,
                 )
 
         return respond

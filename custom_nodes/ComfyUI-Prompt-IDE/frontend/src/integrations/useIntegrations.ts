@@ -2,16 +2,19 @@ import type { ApiResult, DocumentStore, InsertTarget } from '../../../contracts/
 import type { HostTarget } from '../../../contracts/host'
 import type { CandidateSelection, ImageCandidate, PromptPairCandidate } from '../../../contracts/integrations'
 import { freezeDocument, importRawPrompt } from '../document/compile'
+import { newId } from '../document/model'
 import { openFrozenDocument } from '../document/registry'
 import { validateFreeze } from '../document/validate'
+import { configureAssetUrl } from '../http'
 import { applyModelSelection, applyReference, applyTriggerWords, editResult, type IntegrationHostInputs } from './applySelection'
 import { createInsertCommand } from './candidates'
-import { configureAssetUrl, failure, success } from './upstream'
+import { failure, success } from './upstream'
 
-export interface IntegrationTarget {
+interface IntegrationTarget {
   key: string;
   label: string;
   role: 'reference' | 'lora' | 'checkpoint' | 'weight';
+  weightTargetKeys?: readonly string[];
   target: HostTarget;
 }
 
@@ -71,10 +74,10 @@ export function useIntegrations(store: DocumentStore) {
       const imported = importRawPrompt({
         positive: pair.positive, negative: pair.negative,
         origin: { positive: { ...origin, field: 'positive' }, negative: { ...origin, field: 'negative' } },
-      }, { documentId: document.id, title: document.title, newId: () => crypto.randomUUID() })
+      }, { documentId: document.id, title: document.title, newId })
       const snapshot = freezeDocument({
         ...document, blocks: [...document.blocks, ...imported.blocks],
-      }, { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
+      }, { freezeId: newId(), createdAt: new Date().toISOString() })
       return editResult(store.restoreSnapshot(snapshot))
     },
     async loadWorkflow(workflow: Record<string, unknown>) {

@@ -1,9 +1,39 @@
 import type { ApiResult, FetchApi } from "../../contracts/document";
 
 let hostFetch: FetchApi | undefined;
+let resolveAssetUrl = (path: string) => path;
 
 export function configureHttp(fetchApi: FetchApi): void {
   hostFetch = fetchApi;
+}
+
+export function configureAssetUrl(resolve: (path: string) => string): void {
+  resolveAssetUrl = resolve;
+}
+
+export function assetUrl(path: string): string {
+  return resolveAssetUrl(path);
+}
+
+export function pathWithQuery(
+  path: string,
+  parameters: Record<string, string | number | boolean | undefined>,
+): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(parameters)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
+  return query.size ? `${path}?${query}` : path;
+}
+
+export function viewFileUrl(
+  file: { filename: string; subfolder: string; type: string },
+): string {
+  return assetUrl(pathWithQuery("/view", {
+    filename: file.filename,
+    subfolder: file.subfolder,
+    type: file.type,
+  }));
 }
 
 export async function fetchApi(path: string, init?: RequestInit): Promise<Response> {

@@ -68,13 +68,20 @@ async function ensureCustomOverlaySynced(signal?: AbortSignal): Promise<void> {
   customSyncPromise ??= (async () => {
     try {
       const result = await fetchCustomTagDictionary()
-      customSyncAttempted = true
-      if (!result.ok || !result.data.entries.length) return
-      if (customSyncedRevision === result.data.revision) return
+      if (!result.ok) return
+      if (!result.data.entries.length) {
+        customSyncAttempted = true
+        return
+      }
+      if (customSyncedRevision === result.data.revision) {
+        customSyncAttempted = true
+        return
+      }
       await requestKeywordWorker({ kind: 'set-custom', overlay: result.data })
       customSyncedRevision = result.data.revision
-    } catch {
       customSyncAttempted = true
+    } catch {
+      // Allow subsequent lookups to retry custom tag overlay sync after transient worker/network errors.
     } finally {
       customSyncPromise = undefined
     }

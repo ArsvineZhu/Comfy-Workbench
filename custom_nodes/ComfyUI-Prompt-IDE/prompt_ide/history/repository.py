@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from uuid import UUID
 
 from .._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
-from ..library.validation import validate
-from ..storage import AtomicJsonStore, StorageError, StoredJsonScan
+from ..http import decode_cursor, encode_cursor
+from ..storage import AtomicJsonStore, StorageError, StoredJsonScan, is_canonical_uuid
+from ..validation import validate
 from ..workflow_modes import normalize_production_prompt
 
 _runs = AtomicJsonStore("runs")
@@ -27,13 +27,38 @@ def summary(run: Mapping[str, object]) -> JsonObject:
     return {key: run[key] for key in SUMMARY_FIELDS if key in run and run[key] is not None}
 
 
-def canonical_id(value: object) -> bool:
-    if not isinstance(value, str):
-        return False
+def run_key(run: Mapping[str, object]) -> tuple[str, str]:
+    created_at = run.get("createdAt")
+    submission_id = run.get("submissionId")
+    if not isinstance(created_at, str) or not isinstance(submission_id, str):
+        raise StorageError("INVALID_RUN", "运行记录缺少排序字段。")
+    return created_at, submission_id
+
+
+def paginate_runs(
+    scan: StoredJsonScan,
+    query: Mapping[str, str],
+    *,
+    transform: Callable[[JsonObject], JsonObject] = summary,
+) -> JsonObject:
     try:
-        return str(UUID(value)) == value
-    except (TypeError, AttributeError, ValueError):
-        return False
+        requested = int(query.get("limit", "50"))
+        if requested < 1:
+            raise ValueError("Invalid page size")
+        limit = min(100, requested)
+    except (ValueError, TypeError) as error:
+        raise StorageError("INVALID_QUERY", "每页数量必须是正整数。") from error
+    runs = sorted(scan["objects"], key=run_key, reverse=True)
+    cursor = query.get("cursor")
+    if cursor:
+        key = decode_cursor(cursor)
+        runs = [run for run in runs if run_key(run) < key]
+    page = runs[:limit]
+    return {
+        "items": [transform(run) for run in page],
+        "nextCursor": encode_cursor(run_key(page[-1])) if len(runs) > limit and page else None,
+        "unreadable": scan["unreadable"],
+    }
 
 
 def invalid(message: str) -> StorageError:
@@ -172,7 +197,7 @@ async def record_submission(submission_id: str, event: object) -> JsonObject:
     kind = event.get("kind")
     if kind == "accepted":
         prompt_id = event.get("promptId")
-        if not canonical_id(prompt_id) or not isinstance(prompt_id, str):
+        if not is_canonical_uuid(prompt_id) or not isinstance(prompt_id, str):
             raise invalid("ComfyUI 返回的任务标识格式无效。")
 
         def accepted(run: JsonObject) -> JsonObject | None:

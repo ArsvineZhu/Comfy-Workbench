@@ -9,13 +9,13 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from http.client import HTTPMessage
-from typing import IO
+from typing import IO, Literal
 from urllib.parse import urlparse
 
+from comfy_kit.host_tools import find_tool
 from comfy_kit.types import KitConfig, ModelImportResult, ModelSpec, ModelSyncResult, as_table, as_table_list
 
 
@@ -23,7 +23,7 @@ from comfy_kit.types import KitConfig, ModelImportResult, ModelSpec, ModelSyncRe
 class ModelStatus:
     spec: ModelSpec
     path: pathlib.Path
-    state: str  # "OK" | "MISSING" | "SIZE_MISMATCH" | "SHA256_MISMATCH"
+    state: Literal["OK", "MISSING", "SIZE_MISMATCH", "SHA256_MISMATCH"]
     actual_bytes: int | None
     actual_sha256: str | None = None
 
@@ -61,11 +61,8 @@ def build_http_opener() -> urllib.request.OpenerDirector:
 
 
 def sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as fh:
-        while chunk := fh.read(8 * 1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(fh, "sha256").hexdigest().lower()
 
 
 def filter_models(cfg: KitConfig, group: str | None = None) -> list[ModelSpec]:
@@ -75,7 +72,7 @@ def filter_models(cfg: KitConfig, group: str | None = None) -> list[ModelSpec]:
 
 
 def _token_from_git_origin(repo_root: pathlib.Path) -> str | None:
-    git_exe = shutil.which("git")
+    git_exe = find_tool("git")
     if not git_exe:
         return None
     res = subprocess.run(
@@ -101,7 +98,7 @@ def resolve_github_token(explicit: str | None, cfg: KitConfig) -> str | None:
             return val
     if cfg.local.github_token:
         return cfg.local.github_token
-    gh_exe = shutil.which("gh")
+    gh_exe = find_tool("gh")
     if gh_exe:
         res = subprocess.run([gh_exe, "auth", "token"], capture_output=True, text=True, check=False)
         if res.returncode == 0 and res.stdout.strip():
@@ -272,7 +269,7 @@ def sync_models(
         if token:
             try:
                 release_assets = fetch_github_release_assets(cfg.repo.github, cfg.repo.release_tag, token)
-            except (OSError, urllib.error.URLError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 print(
                     f"[comfy-kit] WARN: Could not read GitHub Release `{cfg.repo.release_tag}` ({exc}). "
                     "Will still download public models.",

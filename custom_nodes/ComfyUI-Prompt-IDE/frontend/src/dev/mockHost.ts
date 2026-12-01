@@ -2,14 +2,15 @@ import v4 from "../../../fixtures/v4-workflow.json";
 import promptDocFixture from "../../../fixtures/prompt-document.json";
 import { freezeDocument, importRawPrompt } from "../document/compile";
 import { effectiveContent, newId, pair, polarities } from "../document/model";
+import { configureLibraryPersistence } from "../document/persistence";
 import { applyPromptOrganization, preparePromptOrganization } from "../document/organize";
 import { previewPartition } from "../document/raw";
 import { configureEditorHost, openFrozenDocument } from "../document/registry";
 import { validateDocument } from "../document/validate";
 import type { DocumentStore, FrozenPromptDocument, PromptAsset, StoredAsset, StoredWork } from "../document/types";
-import { configureHttp } from "../http";
-import { configureAssetUrl } from "../integrations/upstream";
+import { configureAssetUrl, configureHttp } from "../http";
 import { configureIntegrations } from "../integrations/useIntegrations";
+import { libraryClient } from "../library/client";
 
 export type FixtureKind = "portrait-9" | "asset-tokens" | "raw-v4" | "empty";
 
@@ -114,6 +115,7 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
     },
   };
   configureEditorHost(hostInputs);
+  configureLibraryPersistence(libraryClient);
 
   configureIntegrations({
     hostInputs,
@@ -121,8 +123,8 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
       { key: "scene", role: "reference", label: "场景图", target: { workflowId: BINDING.workflowId, nodeLocatorId: "8", expectedNodeType: "LoadImage", inputName: "scene" } },
       { key: "pose", role: "reference", label: "估姿源图", target: { workflowId: BINDING.workflowId, nodeLocatorId: "14", expectedNodeType: "LoadImage", inputName: "pose" } },
       { key: "checkpoint", role: "checkpoint", label: "基础模型", target: { workflowId: BINDING.workflowId, nodeLocatorId: "4", expectedNodeType: "CheckpointLoaderSimple", inputName: "checkpoint" } },
-      { key: "characterLora", role: "lora", label: "角色 LoRA", target: { workflowId: BINDING.workflowId, nodeLocatorId: "20", expectedNodeType: "LoraLoader", inputName: "characterLora" } },
-      { key: "styleLora", role: "lora", label: "风格 LoRA", target: { workflowId: BINDING.workflowId, nodeLocatorId: "21", expectedNodeType: "LoraLoader", inputName: "styleLora" } },
+      { key: "characterLora", role: "lora", label: "角色 LoRA", weightTargetKeys: ["characterStrength"], target: { workflowId: BINDING.workflowId, nodeLocatorId: "20", expectedNodeType: "LoraLoader", inputName: "characterLora" } },
+      { key: "styleLora", role: "lora", label: "风格 LoRA", weightTargetKeys: ["styleStrength"], target: { workflowId: BINDING.workflowId, nodeLocatorId: "21", expectedNodeType: "LoraLoader", inputName: "styleLora" } },
       { key: "characterStrength", role: "weight", label: "角色 LoRA 强度", target: { workflowId: BINDING.workflowId, nodeLocatorId: "31", expectedNodeType: "PrimitiveFloat", inputName: "characterStrength" } },
       { key: "styleStrength", role: "weight", label: "风格 LoRA 强度", target: { workflowId: BINDING.workflowId, nodeLocatorId: "32", expectedNodeType: "PrimitiveFloat", inputName: "styleStrength" } },
     ],

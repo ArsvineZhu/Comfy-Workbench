@@ -21,13 +21,18 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --locked --dev
       - name: Ruff lint
-        run: uv run --no-sync ruff check src tests
+        run: uv run --no-sync ruff check src tests scripts custom_nodes/FineKnobs
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check src tests
+        run: uv run --no-sync ruff format --check src tests scripts custom_nodes/FineKnobs
       - name: BasedPyright strict type check
-        run: uv run --no-sync basedpyright --project pyproject.toml
-      - name: Unit tests
+        run: |
+          uv run --no-sync basedpyright --project pyproject.toml
+          uv run --no-sync basedpyright scripts/verify_repo.py
+          uv run --no-sync basedpyright custom_nodes/FineKnobs
+      - name: Unit and architecture boundary tests
         run: uv run --no-sync python -m unittest discover -s tests -v
+      - name: Repository file-length governance check
+        run: uv run --no-sync python scripts/verify_repo.py --length-only
       - name: Exercise POSIX launchers
         if: runner.os != 'Windows'
         run: |
@@ -35,6 +40,44 @@ jobs:
           ./start.sh --help
       - name: Check cloud command on native host
         run: uv run --locked --extra cloud comfy-cloud tunnel --help
-      - name: Prompt IDE integration tests
+
+  prompt-ide:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: custom_nodes/ComfyUI-Prompt-IDE/frontend/pnpm-lock.yaml
+      - name: Install root tooling
+        run: uv sync --locked --dev
+      - name: Prompt IDE Python lint and tests
         working-directory: custom_nodes/ComfyUI-Prompt-IDE
-        run: uv run --no-project --with-requirements requirements.txt --with aiohttp python -m unittest discover -s tests/integrations -v
+        run: |
+          uv run --no-sync --project ../.. ruff check __init__.py prompt_ide services/semantic scripts tests
+          PYTHONPATH=. uv run --no-project --with-requirements requirements.txt --with aiohttp python -m unittest discover -s tests -v
+          PYTHONPATH=. uv run --no-project --with-requirements requirements.txt --with aiohttp python -m unittest discover -s tests/integrations -v
+          python3 scripts/build_tag_dictionary.py --check
+      - name: Prompt IDE frontend checks, deadcode, and bundle invariants
+        working-directory: custom_nodes/ComfyUI-Prompt-IDE
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend run typecheck
+          pnpm --dir frontend run test
+          pnpm --dir frontend run deadcode
+          pnpm --dir frontend run build
+          python3 -c '
+          from pathlib import Path
+          web = Path("web")
+          assert [p.relative_to(web).as_posix() for p in web.rglob("*.js")] == ["prompt-ide.js"]
+          assert not (web / "index.html").exists()
+          assert list((web / "assets").glob("*.mjs"))
+          assert list((web / "assets").glob("*.css"))
+          '

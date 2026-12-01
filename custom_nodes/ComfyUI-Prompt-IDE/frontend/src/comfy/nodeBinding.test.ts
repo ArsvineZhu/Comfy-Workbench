@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { freezeDocument, importRawPrompt } from '../document/compile'
 import { flushWorkflowBindings, waitForWorkflowHydration } from '../document/registry'
 import { configureHttp } from '../http'
+import { wireTestPersistence } from '../testHelpers'
 import type { ComfyApp, ComfyGraph, ComfyHost, ComfyNode, ComfyWidget } from './host'
 import { bindPromptNode, configureNodeBinding } from './nodeBinding'
 
@@ -88,6 +89,7 @@ function makeMockHost(workflowId: string, nodes: ComfyNode[]): ComfyHost {
 
 describe('PromptIDE external binding and serialize scrubbing', () => {
   beforeEach(() => {
+    wireTestPersistence()
     vi.stubGlobal('document', {
       createElement: () => ({
         className: '',
@@ -99,6 +101,8 @@ describe('PromptIDE external binding and serialize scrubbing', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    configureHttp((input, init) => fetch(input, init))
   })
 
   it('scrubs inline prompt widgets during serialization', () => {

@@ -1,6 +1,7 @@
 import type { EditorBinding, FrozenPromptDocument } from '../../../contracts/document'
 import type { DocumentStore } from '../document/types'
 import { importRawPrompt, freezeDocument } from '../document/compile'
+import { newId } from '../document/model'
 import {
   activateDocument, currentStoreForBinding, frozenForBinding, hydrateBinding,
   isHydratedBindingStore, isStarterBindingStore, openFrozenDocument, scheduleBindingSync, subscribeBinding,
@@ -65,7 +66,7 @@ function widgetsFor(node: ComfyNode): WidgetSet {
   return { positive, negative, summary }
 }
 
-export function applyFrozenDocument(node: ComfyNode, freeze: FrozenPromptDocument) {
+function applyFrozenDocument(node: ComfyNode, freeze: FrozenPromptDocument) {
   const widgets = widgetsFor(node)
   widgets.positive.value = freeze.positive
   widgets.negative.value = freeze.negative
@@ -85,7 +86,6 @@ export function applyFrozenDocument(node: ComfyNode, freeze: FrozenPromptDocumen
 
 function importWidgetText(node: ComfyNode, binding: EditorBinding) {
   const { positive, negative } = widgetsFor(node)
-  const newId = () => crypto.randomUUID()
   const origin = { kind: 'import' as const, source: 'workflow', workflowId: binding.workflowId, nodeId: binding.nodeLocatorId }
   return freezeDocument(importRawPrompt({
     positive: String(positive.value ?? ''), negative: String(negative.value ?? ''),
@@ -129,8 +129,8 @@ export function bindPromptNode(node: ComfyNode, binding: EditorBinding, recover 
     if (rawPos.length > 0 || rawNeg.length > 0) {
       let freeze = importWidgetText(node, binding)
       if (duplicateFreeze(node, freeze)) {
-        freeze = freezeDocument({ ...freeze.document, id: crypto.randomUUID() },
-          { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
+        freeze = freezeDocument({ ...freeze.document, id: newId() },
+          { freezeId: newId(), createdAt: new Date().toISOString() })
       }
       store = openFrozenDocument(freeze, 'workflow', binding)
       shouldSyncImmediate = true

@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import sys
 
+from comfy_kit.cli_args import opt_str
 from comfy_kit.cloud.cli_cloud import CLOUD_HANDLERS
 from comfy_kit.cloud.colab_runner import ColabCliError
-from comfy_kit.cloud.parser import add_cloud_subparsers
 from comfy_kit.commands import (
     cmd_doctor,
     cmd_models_import,
@@ -25,14 +25,79 @@ from comfy_kit.commands import (
 from comfy_kit.local_env import LocalEnvError
 from comfy_kit.manifest import load_kit_config
 from comfy_kit.release_manager import ReleaseError
-from comfy_kit.types import LOCAL_BACKENDS
+from comfy_kit.types import HF_MIRROR_URL, LOCAL_BACKENDS, MODEL_GROUPS, STAGE_SOURCES
+
+
+def _add_stage_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--profile", help="Model staging profile (e.g. cunnylite, cunnylite-min, noobai, all, none)")
+    parser.add_argument("--source", choices=STAGE_SOURCES, help="Model staging source: auto, drive, or hf")
+
+
+def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
+    sub = parent.add_subparsers(dest="cloud_command", required=True)
+
+    p_up = sub.add_parser("up", help="Provision/reuse GPU session, mount Drive, deploy, and start local tunnel")
+    p_up.add_argument("--gpu", help="GPU type: L4, A100, T4, G4, H100 (default from manifest.toml)")
+    p_up.add_argument("--fallback", help="Fallback GPU if primary returns 503 (e.g. A100)")
+    p_up.add_argument("-s", "--session", help="Colab session name")
+    p_up.add_argument("--port", type=int, help="Local forwarded port (from Colab configuration)")
+    p_up.add_argument("--ephemeral", action="store_true", help="Keep outputs on remote temporary disk instead of Drive")
+    _add_stage_arguments(p_up)
+    p_up.add_argument("--no-persist-ide", action="store_true", help="Do not persist Prompt-IDE runs/works to Drive")
+    p_up.add_argument("--no-tunnel", action="store_true", help="Stop after starting remote ComfyUI without tunneling")
+    p_up.add_argument("--open", action="store_true", help="Open http://127.0.0.1:<port> in default browser once ready")
+    p_up.add_argument("--share", action="store_true", help="Also open a public cloudflared tunnel until session ends")
+
+    p_watch = sub.add_parser("watch", help="Poll until target GPU becomes available and reserve it")
+    p_watch.add_argument("--gpu", help="Target GPU (from Colab configuration)")
+    p_watch.add_argument("-s", "--session", help="Session name to reserve (default: comfy-<gpu>)")
+    p_watch.add_argument("--interval", type=int, default=120, help="Seconds between probes (default: 120)")
+    p_watch.add_argument("--max", type=int, default=30, help="Max probe attempts (default: 30)")
+    p_watch.add_argument("--up", action="store_true", help="Immediately mount, deploy, and start tunnel once reserved")
+    p_watch.add_argument("--port", type=int, help="Local port when --up is passed")
+    _add_stage_arguments(p_watch)
+
+    p_tun = sub.add_parser("tunnel", help="Open or reconnect local OpenSSH port-forward tunnel")
+    p_tun.add_argument("-s", "--session", help="Active Colab session name or runtime endpoint")
+    p_tun.add_argument("--port", type=int, help="Local port (from Colab configuration)")
+    p_tun.add_argument("--remote-port", type=int, help="Remote ComfyUI port (from Colab configuration)")
+    p_tun.add_argument("--reconnect", action="store_true", help="Auto-reconnect if SSH drops while session is alive")
+
+    p_sh = sub.add_parser("share", help="Open a public cloudflared quick tunnel to a running session (phone access)")
+    p_sh.add_argument("-s", "--session", help="Colab session name")
+    p_sh.add_argument("--remote-port", type=int, help="Remote ComfyUI port (from Colab configuration)")
+
+    p_st = sub.add_parser("status", help="Show active Colab sessions, CU rate/balance, and local ComfyUI status")
+    p_st.add_argument("--port", type=int, help="Local port to probe (from Colab configuration)")
+    p_st.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_dn = sub.add_parser("down", help="Close local tunnel(s), stop Colab session(s), and confirm 0 CU burn")
+    p_dn.add_argument("session", nargs="?", help="Session name to stop (optional when only 1 active)")
+    p_dn.add_argument("--all", action="store_true", help="Stop all active Colab sessions")
+    p_dn.add_argument("--port", type=int, help="Only close local tunnels on this port when no session given")
+
+    p_sy = sub.add_parser("sync", help="Update ComfyUI-Prompt-IDE / workflows in local staging or live VM")
+    p_sy.add_argument("--live", action="store_true", help="Push directly to running Colab session + Drive")
+    p_sy.add_argument("-s", "--session", help="Target session for --live")
+    p_sy.add_argument("--restart", action="store_true", help="Restart remote ComfyUI after --live sync")
+    sync_scope = p_sy.add_mutually_exclusive_group()
+    sync_scope.add_argument("--workflows-only", action="store_true", help="Sync only workflow JSONs")
+    sync_scope.add_argument("--plugins-only", action="store_true", help="Sync only Kit's bundled plugins")
+    p_sy.add_argument("--port", type=int, help="Remote ComfyUI port for --restart (from Colab configuration)")
+
+    p_fm = sub.add_parser("fetch-models", help="Download/verify public HF models on a free CPU session")
+    p_fm.add_argument("-s", "--session", help="CPU session name (default: fetch)")
+    p_fm.add_argument("--verify", action="store_true", help="Re-hash existing Drive models against SHA256")
+
+    p_doc = sub.add_parser("doctor", help="Check colab CLI, OpenSSH key, OAuth, local files, and port status")
+    p_doc.add_argument("--port", type=int, help="Local port to inspect (from Colab configuration)")
 
 
 def _add_setup_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--backend", "--cuda", choices=LOCAL_BACKENDS, help="PyTorch backend for managed setup")
-    parser.add_argument("--hf-mirror", action="store_true", help="Use https://hf-mirror.com for HuggingFace downloads")
+    parser.add_argument("--hf-mirror", action="store_true", help=f"Use {HF_MIRROR_URL} for HuggingFace downloads")
     parser.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
-    parser.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"], help="Model group")
+    parser.add_argument("--group", default="all", choices=MODEL_GROUPS, help="Model group")
     parser.add_argument("--skip-deps", action="store_true", help="Skip setting up the Python environment")
     parser.add_argument("--skip-models", action="store_true", help="Skip downloading models")
     parser.add_argument("--skip-release", action="store_true", help="Skip private model downloads")
@@ -81,17 +146,17 @@ def build_kit_parser() -> argparse.ArgumentParser:
     mod_sub = p_mod.add_subparsers(dest="models_command", required=True)
 
     pm_list = mod_sub.add_parser("list", help="List manifest models and local presence")
-    pm_list.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"])
+    pm_list.add_argument("--group", default="all", choices=MODEL_GROUPS)
     pm_list.add_argument("--json", action="store_true")
 
     pm_ver = mod_sub.add_parser("verify", help="Verify local model file presence, byte sizes, and optional SHA256")
-    pm_ver.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"])
+    pm_ver.add_argument("--group", default="all", choices=MODEL_GROUPS)
     pm_ver.add_argument("--sha256", action="store_true", help="Compute full SHA256 digests")
     pm_ver.add_argument("--json", action="store_true")
 
     pm_sync = mod_sub.add_parser("sync", help="Download missing models (HF + GitHub Release) and verify SHA256")
-    pm_sync.add_argument("--group", default="all", choices=["all", "core", "extra_loras", "extra"])
-    pm_sync.add_argument("--hf-mirror", action="store_true", help="Use https://hf-mirror.com")
+    pm_sync.add_argument("--group", default="all", choices=MODEL_GROUPS)
+    pm_sync.add_argument("--hf-mirror", action="store_true", help=f"Use {HF_MIRROR_URL}")
     pm_sync.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
     pm_sync.add_argument("--github-token", help="GitHub PAT for private release download")
     pm_sync.add_argument("--skip-release", action="store_true", help="Only download public HF/URL models")
@@ -132,18 +197,13 @@ def build_cloud_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _opt_arg(args: argparse.Namespace, name: str) -> str | None:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, str) else None
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = build_kit_parser()
     args = parser.parse_args(argv)
-    command = _opt_arg(args, "command") or ""
+    command = opt_str(args, "command") or ""
 
     try:
-        cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
+        cfg = load_kit_config(manifest_path=opt_str(args, "manifest"), local_path=opt_str(args, "local_cfg"))
         if command in {"setup", "update"}:
             return cmd_setup(cfg, args)
         if command == "start":
@@ -153,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "doctor":
             return cmd_doctor(cfg, args)
         if command == "models":
-            m_cmd = _opt_arg(args, "models_command") or ""
+            m_cmd = opt_str(args, "models_command") or ""
             handlers = {
                 "list": cmd_models_list,
                 "verify": cmd_models_verify,
@@ -162,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             return handlers[m_cmd](cfg, args)
         if command == "release":
-            r_cmd = _opt_arg(args, "release_command") or ""
+            r_cmd = opt_str(args, "release_command") or ""
             handlers = {"publish": cmd_release_publish, "status": cmd_release_status}
             return handlers[r_cmd](cfg, args)
         if command == "sync-from-local":
@@ -170,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "sync-to-local":
             return cmd_sync_to_local(cfg)
         if command == "cloud":
-            c_cmd = _opt_arg(args, "cloud_command") or ""
+            c_cmd = opt_str(args, "cloud_command") or ""
             return CLOUD_HANDLERS[c_cmd](cfg, args)
     except (LocalEnvError, ColabCliError, ReleaseError, OSError, ValueError, RuntimeError) as exc:
         print(f"[comfy-kit] ERROR: {exc}", file=sys.stderr)
@@ -181,9 +241,9 @@ def main(argv: list[str] | None = None) -> int:
 def main_cloud(argv: list[str] | None = None) -> int:
     parser = build_cloud_parser()
     args = parser.parse_args(argv)
-    c_cmd = _opt_arg(args, "cloud_command") or ""
+    c_cmd = opt_str(args, "cloud_command") or ""
     try:
-        cfg = load_kit_config(manifest_path=_opt_arg(args, "manifest"), local_path=_opt_arg(args, "local_cfg"))
+        cfg = load_kit_config(manifest_path=opt_str(args, "manifest"), local_path=opt_str(args, "local_cfg"))
         return CLOUD_HANDLERS[c_cmd](cfg, args)
     except (ColabCliError, LocalEnvError, OSError, ValueError, RuntimeError) as exc:
         print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { FrozenPromptDocument, NodeLocator, Polarity } from "../document/types";
 import Icon from "../ui/Icon.vue";
 import SegmentedControl from "../ui/SegmentedControl.vue";
@@ -24,6 +24,9 @@ const expanded = ref(false);
 const side = ref<Polarity>(props.initialSide);
 const copiedSide = ref<Polarity | null>(null);
 const preview = ref<HTMLTextAreaElement>();
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+onBeforeUnmount(() => clearTimeout(copyTimer));
 
 watch(() => props.initialSide, (polarity) => { side.value = polarity; });
 
@@ -45,11 +48,13 @@ async function copy(targetSide: Polarity = side.value) {
   try {
     await navigator.clipboard.writeText(props.freeze[targetSide]);
     copiedSide.value = targetSide;
-    setTimeout(() => { if (copiedSide.value === targetSide) copiedSide.value = null; }, 1600);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { if (copiedSide.value === targetSide) copiedSide.value = null; }, 1600);
     emit("message", `已复制${targetSide === "positive" ? "正面" : "负面"}输出。`);
   } catch {
     expanded.value = true;
     side.value = targetSide;
+    await nextTick();
     preview.value?.focus();
     preview.value?.select();
     emit("message", "已选中文字，可以使用系统复制。");

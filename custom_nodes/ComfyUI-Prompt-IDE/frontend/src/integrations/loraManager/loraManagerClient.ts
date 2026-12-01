@@ -1,6 +1,7 @@
 import type { ApiResult } from '../../../../contracts/document'
 import type { ModelCandidate, ModelDetails, ModelKind, ModelPage, ModelQuery, ProviderStatus } from '../../../../contracts/integrations'
-import { failure, finite, object, pathWithQuery, sameOriginUrl, success, text, textList, upstreamJson } from '../upstream'
+import { pathWithQuery } from '../../http'
+import { failure, finite, object, sameOriginUrl, success, text, textList, upstreamJson } from '../upstream'
 
 function prefix(kind: ModelKind) {
   return kind === 'lora' ? '/api/lm/loras' : '/api/lm/checkpoints'

@@ -26,10 +26,9 @@ export type IconName =
   | 'alert'
   | 'info'
   | 'settings'
-  | 'arrow-up'
-  | 'arrow-down'
   | 'arrow-left'
   | 'arrow-right'
+  | 'chevron-left'
   | 'chevron-down'
   | 'chevron-right'
   | 'split'
@@ -41,6 +40,8 @@ export type IconName =
   | 'locate'
   | 'tag'
   | 'external'
+  | 'shield'
+  | 'shield-alert'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 15 })
 </script>
@@ -133,17 +134,14 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 15 })
       <circle cx="12" cy="12" r="3" />
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
     </template>
-    <template v-else-if="name === 'arrow-up'">
-      <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
-    </template>
-    <template v-else-if="name === 'arrow-down'">
-      <path d="M12 5v14" /><path d="m19 12-7 7-7-7" />
-    </template>
     <template v-else-if="name === 'arrow-left'">
       <path d="M19 12H5" /><path d="m12 19-7-7 7-7" />
     </template>
     <template v-else-if="name === 'arrow-right'">
       <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
+    </template>
+    <template v-else-if="name === 'chevron-left'">
+      <path d="m15 18-6-6 6-6" />
     </template>
     <template v-else-if="name === 'chevron-down'">
       <path d="m6 9 6 6 6-6" />
@@ -180,6 +178,13 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 15 })
     </template>
     <template v-else-if="name === 'external'">
       <path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </template>
+    <template v-else-if="name === 'shield'">
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+    </template>
+    <template v-else-if="name === 'shield-alert'">
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+      <path d="M12 8v4" /><path d="M12 16h.01" />
     </template>
   </svg>
 </template>

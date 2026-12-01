@@ -39,19 +39,8 @@
     --pie-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
     --pie-duration-fast: 150ms;
     --pie-duration-base: 220ms;
-    --pie-motion: 150ms;
 
-    --pie-muted-text: var(--pie-text-secondary);
     --pie-on-accent: #ffffff;
-    --pie-background: var(--pie-bg);
-    --pie-stroke: var(--pie-border);
-    --pie-accent: var(--pie-accent-fill);
-    --pie-control-radius: var(--pie-radius-sm);
-    --pie-panel-radius: var(--pie-radius-md);
-    --pie-control-height: var(--pie-control-h);
-    --pie-text-small: var(--pie-text-sm);
-    --pie-prompt-font: var(--pie-font-mono);
-    --pie-attention: var(--pie-warning);
   }
 
   :root,

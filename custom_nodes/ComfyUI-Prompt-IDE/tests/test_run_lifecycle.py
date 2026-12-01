@@ -9,12 +9,15 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from prompt_ide._types import JsonObject, PromptNodeMap, QueueTuple, is_json_dict, is_object_list
 from prompt_ide.history.hooks import on_prompt
 from prompt_ide.history.reconcile import RunReconciler
 from prompt_ide.history.repository import prepare_run, read_run, record_submission
+from prompt_ide.history.routes import register_history_routes
 from prompt_ide.storage import StorageError
+from tests.helpers import as_dict, as_list, as_str
 
 
 class _FakeQueue:
@@ -205,3 +208,61 @@ class HistoryLifecycleTest(unittest.IsolatedAsyncioTestCase):
         if not is_json_dict(exec_prompt) or not is_json_dict(exec_prompt["10"]):
             self.fail("Expected PromptIDE execution node")
         self.assertEqual(exec_prompt["10"]["inputs"], {"positive": "secret pos", "negative": "secret neg"})
+
+    async def test_history_routes_prepare_submit_paginate_and_detail(self) -> None:
+        server = _FakeHistoryServer(_FakeQueue({}))
+        register_history_routes(server)
+        server.app.add_routes(server.routes)
+        client = TestClient(TestServer(server.app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+
+        put_resp = await client.put(f"/prompt-ide/runs/{self.submission_id}", json=self.prepared)
+        self.assertEqual(put_resp.status, 201)
+        repeat_resp = await client.put(f"/prompt-ide/runs/{self.submission_id}", json=self.prepared)
+        self.assertEqual(repeat_resp.status, 200)
+        conflict_resp = await client.put(
+            f"/prompt-ide/runs/{self.submission_id}",
+            json={**self.prepared, "submittedPrompt": {}},
+        )
+        self.assertEqual(conflict_resp.status, 409)
+
+        job_id = str(uuid4())
+        sub_resp = await client.post(
+            f"/prompt-ide/runs/{self.submission_id}/submission",
+            json={"kind": "accepted", "promptId": job_id},
+        )
+        self.assertEqual(sub_resp.status, 200)
+
+        second_id = str(uuid4())
+        second_created = "2026-11-28T14:36:00+00:00"
+        second_wf: JsonObject = {
+            "id": str(uuid4()),
+            "nodes": [],
+            "extra": {"prompt_ide": {"run": {"submissionId": second_id, "createdAt": second_created}}},
+        }
+        _ = await client.put(
+            f"/prompt-ide/runs/{second_id}",
+            json={**self.prepared, "createdAt": second_created, "workflowId": second_wf["id"], "workflow": second_wf},
+        )
+
+        page1 = as_dict(as_dict(await (await client.get("/prompt-ide/runs?limit=1")).json())["data"])
+        page1_items = as_list(page1["items"])
+        self.assertEqual(len(page1_items), 1)
+        self.assertEqual(as_str(as_dict(page1_items[0])["submissionId"]), second_id)
+        cursor = as_str(page1["nextCursor"])
+
+        page2 = as_dict(as_dict(await (await client.get(f"/prompt-ide/runs?limit=1&cursor={cursor}")).json())["data"])
+        page2_items = as_list(page2["items"])
+        self.assertEqual(len(page2_items), 1)
+        self.assertEqual(as_str(as_dict(page2_items[0])["submissionId"]), self.submission_id)
+        self.assertIsNone(page2["nextCursor"])
+
+        bad_cursor = await client.get("/prompt-ide/runs?cursor=not-valid-base64!")
+        self.assertEqual(bad_cursor.status, 400)
+        bad_limit = await client.get("/prompt-ide/runs?limit=0")
+        self.assertEqual(bad_limit.status, 400)
+
+        detail = await client.get(f"/prompt-ide/runs/{self.submission_id}")
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(as_str(as_dict(as_dict(await detail.json())["data"])["submissionId"]), self.submission_id)

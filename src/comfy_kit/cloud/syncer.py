@@ -5,51 +5,81 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import pathlib
 import shutil
 import tarfile
 import tempfile
+from typing import TypedDict
 
 from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files, install_bundled_nodes
 from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, ssh_run, upload_file
+from comfy_kit.cloud.remote_scripts import build_link_start_payload, render_remote_script
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
-from comfy_kit.manifest import build_remote_payload, render_remote_script
-from comfy_kit.types import KitConfig, LiveSyncResult, StagingSyncResult
+from comfy_kit.types import KitConfig, as_table
+from comfy_kit.workflow_sanitizer import sanitize_workflow_data, sanitize_workflow_file
+
+
+class StagingSyncResult(TypedDict):
+    staging_root: str
+    workflows: list[str]
+    prompt_ide_files: int
+    prompt_ide_mb: float
+    fineknobs: bool
+
+
+class LiveSyncResult(TypedDict):
+    archive_mb: float
+    workflows: list[str]
+    prompt_ide_files: int
+    fineknobs: bool
+    transport: str
+    restarted: bool
+
 
 _UPLOAD_PART_BYTES = 4 * 1024 * 1024
 _REMOTE_TMP_TAR = "/tmp/_comfy_sync.tar.gz"  # noqa: S108 — remote Linux Colab path, never evaluated on host
 
 
-def collect_workflow_files(cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
-    """Collect workflow JSON paths from repo `workflows/` (fallback to local ComfyUI if absent in repo)."""
-    items: list[tuple[pathlib.Path, str]] = []
+def _collect_workflow_sources(cfg: KitConfig) -> list[tuple[pathlib.Path, str, bool]]:
+    """Collect workflow JSON paths from repo `workflows/` or sanitize-on-read local ComfyUI fallbacks."""
+    items: list[tuple[pathlib.Path, str, bool]] = []
     repo_wf_dir = cfg.repo_root / "workflows"
     local_wf_dir = cfg.local.comfy_root / "user/default/workflows"
     for name in cfg.sync.workflows:
         repo_fp = repo_wf_dir / name
         if repo_fp.is_file():
-            items.append((repo_fp, name))
+            items.append((repo_fp, name, False))
             continue
         local_fp = local_wf_dir / name
         if local_fp.is_file():
-            items.append((local_fp, name))
+            items.append((local_fp, name, True))
     return items
+
+
+def collect_workflow_files(cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
+    """Collect workflow JSON paths from repo `workflows/` (fallback to local ComfyUI if absent in repo)."""
+    return [(source, name) for source, name, _ in _collect_workflow_sources(cfg)]
 
 
 def sync_to_staging(cfg: KitConfig, *, workflows_only: bool = False, plugins_only: bool = False) -> StagingSyncResult:
     staging = cfg.colab.staging_root
     nodes = {} if workflows_only else install_bundled_nodes(cfg, staging / "local_custom_nodes")
-    wf_files = [] if plugins_only else collect_workflow_files(cfg)
+    wf_files = [] if plugins_only else _collect_workflow_sources(cfg)
     if wf_files:
         wf_dst = staging / "workflows"
         wf_dst.mkdir(parents=True, exist_ok=True)
-        for source, name in wf_files:
-            shutil.copy2(source, wf_dst / name)
+        for source, name, needs_sanitize in wf_files:
+            dst = wf_dst / name
+            if needs_sanitize:
+                sanitize_workflow_file(source, dst, scrub_private_images=True)
+            else:
+                shutil.copy2(source, dst)
 
     prompt_ide = nodes.get(PROMPT_IDE, [])
     return {
         "staging_root": str(staging),
-        "workflows": [name for _, name in wf_files],
+        "workflows": [name for _, name, _ in wf_files],
         "prompt_ide_files": len(prompt_ide),
         "prompt_ide_mb": round(sum(file.stat().st_size for file, _ in prompt_ide) / (1024 * 1024), 2),
         "fineknobs": "FineKnobs" in nodes,
@@ -60,12 +90,24 @@ def build_sync_tar_gz(
     cfg: KitConfig, *, workflows_only: bool = False, plugins_only: bool = False
 ) -> tuple[bytes, LiveSyncResult]:
     buf = io.BytesIO()
-    wf_files = [] if plugins_only else collect_workflow_files(cfg)
+    wf_files = [] if plugins_only else _collect_workflow_sources(cfg)
     nodes = {} if workflows_only else bundled_node_files(cfg)
 
     with tarfile.open(fileobj=buf, mode="w:gz") as archive:
-        for source, name in wf_files:
-            archive.add(source, arcname=f"workflows/{name}")
+        for source, name, needs_sanitize in wf_files:
+            arcname = f"workflows/{name}"
+            if needs_sanitize:
+                raw_obj: object = json.loads(source.read_text(encoding="utf-8-sig"))
+                workflow = as_table(raw_obj, str(source))
+                cleaned = sanitize_workflow_data(workflow, scrub_private_images=True)
+                data = (json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                info = tarfile.TarInfo(name=arcname)
+                info.size = len(data)
+                info.mode = 0o644
+                info.mtime = int(source.stat().st_mtime)
+                archive.addfile(info, io.BytesIO(data))
+            else:
+                archive.add(source, arcname=arcname)
         for name, files in nodes.items():
             for source, relative in files:
                 archive.add(source, arcname=f"local_custom_nodes/{name}/{relative}")
@@ -73,7 +115,7 @@ def build_sync_tar_gz(
     raw = buf.getvalue()
     return raw, {
         "archive_mb": round(len(raw) / (1024 * 1024), 2),
-        "workflows": [name for _, name in wf_files],
+        "workflows": [name for _, name, _ in wf_files],
         "prompt_ide_files": len(nodes.get(PROMPT_IDE, [])),
         "fineknobs": "FineKnobs" in nodes,
         "transport": "",
@@ -142,7 +184,6 @@ if not workflows_only:
 
 shutil.rmtree(tmp_dir, ignore_errors=True)
 tar_path.unlink(missing_ok=True)
-pathlib.Path("/tmp/_comfy_sync.tar.gz.b64").unlink(missing_ok=True)
 for extra_path in {extra_cleanups!r}:
     pathlib.Path(extra_path).unlink(missing_ok=True)
 print("LIVE_SYNC_APPLIED")
@@ -303,9 +344,9 @@ def sync_live(
             stats["transport"] = "exec"
 
     if restart:
-        payload = build_remote_payload(
+        payload = build_link_start_payload(
             cfg,
-            include_fineknobs=True,
+            include_stager=True,
             remote_port=port or cfg.colab.remote_port,
             restart_comfyui=True,
         )

@@ -11,7 +11,16 @@ exclude = [
   "**/.ruff_cache/**",
   "**/.mypy_cache/**",
   "**/.pytest_cache/**",
-  "**/custom_nodes/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/web/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/data/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/contracts/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/services/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/fixtures/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/frontend/src/integrations/keyword/data/**",
+  "**/custom_nodes/ComfyUI-Prompt-IDE/frontend/pnpm-lock.yaml",
+  "**/sources/**",
+  "**/.codegraph/**",
+  "uv.lock",
   "**/workflows/**",
   "**/notebooks/**",
   "**/runtime/**",
@@ -68,3 +77,11 @@ block = 900
 [limits.extensions.rs]
 warn = 500
 block = 800
+
+[limits.extensions.vue]
+warn = 600
+block = 900
+
+[limits.extensions.css]
+warn = 600
+block = 900

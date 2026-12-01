@@ -11,7 +11,7 @@
    .\python_embeded\python.exe -s -m pip install -r .\ComfyUI\custom_nodes\ComfyUI-Prompt-IDE\requirements.txt
    ```
 
-3. 重启 ComfyUI，把 `workflows/portrait-production.json` 拖入窗口。专用工作流默认打开应用模式。所需节点包和默认模型见 [依赖和素材](dependencies.md)。
+3. 重启 ComfyUI，把 `workflows/CunnyLite-EX-V1.json` 拖入窗口。专用工作流默认打开应用模式。所需节点包和默认模型见 [依赖和素材](dependencies.md)。
 4. 首屏直接编辑 **正面提示词** 和 **负面提示词**。宽窗口将提示词编辑器和预览并排，右侧是 ComfyUI 参数。切到节点图后，可以从左侧 **Prompt IDE** 或节点上的 **编辑提示词** 进入。Windows/Linux 的 `Ctrl+Alt+P` 和 macOS 的 `⌘⌥P` 都可从当前模式打开编辑器。
 
 将随包 `workflows/erase-mask.png` 复制到 `ComfyUI/input/prompt-ide/`，即可在默认擦除区域槽位上绘制。场景、估姿、手绘骨骼和配色使用你的本机图片。图上各阶段与参数见 [生产工作流](workflow.md)。
@@ -51,7 +51,8 @@ groups:
 - 用 **更多编辑操作 → 保存选中分组为资产** 把分组的正负内容存为可复用预设。在 **提示词库** 可切换 **整套提示词** 或 **分组预设** 打开作品与复用预设。
 - **保存** 会保存当前顺序、资产快照、覆盖和外部引用。遇到另一个窗口已保存的新版本，比较两份内容后选择以当前内容保存、另存作品或保留当前编辑。用 ComfyUI 原生的保存操作把提示词连同节点和生成参数存进工作流。
 - 在编辑范围内用 `Ctrl/⌘+S` 保存，`Ctrl/⌘+Z` 撤销，`Ctrl/⌘+Shift+Z` 重做，`Ctrl/⌘+K` 聚焦查词。
-- 面向浏览器自动化与 Agent 协作，可在 **更多编辑操作 → Agent 模式 (AX)** 开启低噪模式与顶部 **Agent 协作控制条**，并通过 `window.__PROMPT_IDE_AGENT__` 执行结构化 YAML 读写与状态检查。
+- 面向浏览器自动化与 Agent 协作，可在 **更多编辑操作 → Agent 模式 (AX)** 开启低噪模式与顶部 **Agent 协作控制条**，通过 `window.__PROMPT_IDE_AGENT__` 或 `/prompt-ide/ax/*` 执行结构化读写。
+- **隐私与访问控制 (`Tag [REDACTED]`)**：AX 默认处于**受限协作**模式，支持在词条或分组上点击盾牌图标标为**保密**，或在顶部控制条 **脱敏规则** 中配置自动正则（持久化至 `user/prompt-ide/ax-policy.json`）。受限模式下模型与外部 Agent 仅看到 `[REDACTED]`，图片引用显示为 `[REDACTED IMAGE]` 且默认禁止读图和修改；仅在用户主动点击 **开启完全访问** 后才允许读取原文与图片。
 
 ## 查词、选图和选模型
 

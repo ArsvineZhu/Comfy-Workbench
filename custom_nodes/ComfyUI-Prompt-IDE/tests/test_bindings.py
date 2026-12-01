@@ -12,20 +12,11 @@ from uuid import uuid4
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from prompt_ide._types import JsonObject, is_json_dict
+from prompt_ide._types import JsonObject
 from prompt_ide.library.bindings import binding_uuid
 from prompt_ide.library.routes import register_library_routes
-
-
-class _LibraryServer:
-    def __init__(self, routes: web.RouteTableDef) -> None:
-        self.routes = routes
-
-
-def _as_dict(value: object) -> JsonObject:
-    if not is_json_dict(value):
-        raise AssertionError(f"Expected JSON object, got {value!r}")
-    return value
+from tests.helpers import FakeLibraryServer
+from tests.helpers import as_dict as _as_dict
 
 
 def _freeze(document_id: str, freeze_id: str) -> JsonObject:
@@ -60,7 +51,7 @@ class BindingsTest(IsolatedAsyncioTestCase):
         _ = override_patch.start()
         self.addCleanup(override_patch.stop)
         routes = web.RouteTableDef()
-        register_library_routes(_LibraryServer(routes))
+        register_library_routes(FakeLibraryServer(routes))
         app = web.Application()
         app.add_routes(routes)
         self.client = TestClient(TestServer(app))

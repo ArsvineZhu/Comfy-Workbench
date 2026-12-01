@@ -27,14 +27,6 @@ export function finite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-export function pathWithQuery(path: string, parameters: Record<string, string | number | boolean | undefined>): string {
-  const query = new URLSearchParams()
-  for (const [key, value] of Object.entries(parameters)) {
-    if (value !== undefined) query.set(key, String(value))
-  }
-  return query.size ? `${path}?${query}` : path
-}
-
 export function sameOriginUrl(value: string): string | undefined {
   try {
     const url = new URL(value, location.origin)
@@ -43,16 +35,6 @@ export function sameOriginUrl(value: string): string | undefined {
     }
   } catch { /* Invalid upstream preview URL. */ }
   return undefined
-}
-
-let resolveAssetUrl = (path: string) => path
-
-export function configureAssetUrl(resolve: (path: string) => string) {
-  resolveAssetUrl = resolve
-}
-
-export function assetUrl(path: string): string {
-  return resolveAssetUrl(path)
 }
 
 export async function upstreamJson(

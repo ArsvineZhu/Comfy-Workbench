@@ -21,7 +21,7 @@ function parseColorLuminance(value: string): number | null {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
 }
 
-export function detectHostTheme(): PieTheme {
+function detectHostTheme(): PieTheme {
   if (explicitTheme) return explicitTheme
   if (typeof document === 'undefined') return 'dark'
 
@@ -63,7 +63,10 @@ export function applyTheme(element: HTMLElement | null | undefined, theme?: PieT
   return resolved
 }
 
-export function followHostTheme(): void {
+let stopFollowingHostTheme: (() => void) | undefined
+
+export function followHostTheme(): () => void {
+  if (stopFollowingHostTheme) return stopFollowingHostTheme
   const refresh = () => {
     const theme = detectHostTheme()
     for (const surface of document.querySelectorAll<HTMLElement>('[data-pie-theme]')) {
@@ -74,7 +77,15 @@ export function followHostTheme(): void {
   const options = { attributeFilter: ['style', 'class'] }
   observer.observe(document.documentElement, options)
   observer.observe(document.body, options)
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refresh)
+  const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+  media?.addEventListener('change', refresh)
+  const dispose = () => {
+    observer.disconnect()
+    media?.removeEventListener('change', refresh)
+    if (stopFollowingHostTheme === dispose) stopFollowingHostTheme = undefined
+  }
+  stopFollowingHostTheme = dispose
+  return dispose
 }
 
 export function setThemeOverride(theme: PieTheme | null): void {

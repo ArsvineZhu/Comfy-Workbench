@@ -246,46 +246,6 @@ defineExpose({ close })
   from { opacity: 0; }
 }
 
-.pie-popover-divider {
-  block-size: 1px;
-  margin: 0.25rem 0.375rem;
-  background: var(--pie-border);
-}
-
-button.pie-popover-item {
-  inline-size: 100%;
-  min-block-size: 2rem;
-  justify-content: flex-start;
-  padding: 0.375rem 0.625rem;
-  border-color: transparent;
-  background: transparent;
-  border-radius: var(--pie-radius-xs);
-  font-size: var(--pie-text-sm);
-  font-weight: 400;
-  color: var(--pie-text);
-  text-align: start;
-}
-
-button.pie-popover-item:hover:not(:disabled) {
-  background: var(--pie-accent-fill);
-  color: var(--pie-on-accent);
-}
-
-button.pie-popover-item.pie-danger {
-  color: var(--pie-danger);
-}
-
-button.pie-popover-item.pie-danger:hover:not(:disabled) {
-  background: var(--pie-danger);
-  color: #ffffff;
-}
-
-.pie-popover-item-label {
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .pie-popover-check {
   color: var(--pie-accent-text);
 }

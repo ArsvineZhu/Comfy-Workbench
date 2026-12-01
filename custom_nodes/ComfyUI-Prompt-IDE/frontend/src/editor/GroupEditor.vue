@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { defaultPromptSeparators, partitionSelection, previewPartition } from "../document/raw";
-import type { EditCommand, InsertTarget, NodeLocator, PartitionOptions, Polarity, PromptGroup, PromptRun, TextRange } from "../document/types";
+import { resolveGroupGuide } from "../document/groupCatalog";
+import type { EditCommand, InsertTarget, LosslessPartition, NodeLocator, Polarity, PromptGroup, PromptRun, TextRange } from "../document/types";
 import ActionMenu, { type ActionMenuItem } from "../ui/ActionMenu.vue";
 import Icon from "../ui/Icon.vue";
 import SegmentedControl from "../ui/SegmentedControl.vue";
+import { buildLaneAppendTarget, lanePlaceholder, laneStats } from "./laneHelpers";
 import RawFragmentEditor from "./RawFragmentEditor.vue";
+import RawRunSplitPreview from "./RawRunSplitPreview.vue";
 import { activeTokenDrag, activeTokenDrop, computeLaneAppendTarget, endTokenDrag, setTokenDrop } from "./tokenDrag";
 import TokenItem from "./TokenItem.vue";
 
@@ -13,12 +15,9 @@ const props = defineProps<{
   group: PromptGroup;
   instanceId: string;
   inheritedLock: boolean;
-  active: boolean;
+  inheritedRedacted?: boolean;
   asset: boolean;
   working: boolean;
-  selected: boolean;
-  order: number;
-  groupIds: string[];
   destinations: { label: string; target: InsertTarget }[];
 }>();
 
@@ -28,7 +27,9 @@ const emit = defineEmits<{
 }>();
 
 const groupAddress = computed(() => ({ kind: "group", instanceId: props.instanceId, groupId: props.group.id } as const));
+const groupGuide = computed(() => resolveGroupGuide(props.group));
 const locked = computed(() => props.inheritedLock || props.group.locked);
+
 const directions = [
   { side: "positive", label: "正面提示词", shortLabel: "正面" },
   { side: "negative", label: "负面提示词", shortLabel: "负面" },
@@ -39,29 +40,13 @@ const snippets = ref({ positive: "", negative: "" });
 const appending = ref({ positive: false, negative: false });
 const activeRuns = ref<Record<Polarity, string | null>>({ positive: null, negative: null });
 const snippetFields = new Map<Polarity, HTMLInputElement>();
-
-const splitting = ref<{ side: Polarity; runId: string } | null>(null);
-const separators = ref<PartitionOptions["separators"]>([...defaultPromptSeparators]);
-const manual = ref(false);
-const ranges = ref<TextRange[]>([]);
+const splittingRunId = ref<string | null>(null);
 const currentRange = ref<TextRange | null>(null);
-
-const preview = computed(() => {
-  const target = splitting.value;
-  if (!target) return null;
-  const run = props.group.lanes[target.side].runs.find(({ id }) => id === target.runId);
-  if (run?.kind !== "opaque") return null;
-  return manual.value ? partitionSelection(run.raw, ranges.value) : previewPartition(run.raw, { separators: separators.value });
-});
 
 const lanes = computed(() => directions.map(({ side, label, shortLabel }) => {
   const lane = props.group.lanes[side];
   const optionRun = lane.runs.find((run) => run.id === activeRuns.value[side]) ?? lane.runs[0];
-  const tokenCount = lane.runs.reduce((sum, run) => sum + (run.kind === "tokens" ? run.items.length : 0), 0);
-  const charCount = lane.runs.reduce((sum, run) => {
-    if (run.kind === "opaque") return sum + run.raw.length;
-    return sum + run.items.reduce((acc, item) => acc + item.raw.length, 0);
-  }, 0);
+  const { tokenCount, charCount } = laneStats(lane);
   return { side, label, shortLabel, lane, optionRun, tokenCount, charCount };
 }));
 
@@ -134,7 +119,7 @@ function laneMenuItems(side: Polarity, lane: PromptGroup["lanes"]["positive"], o
   if (optionRun?.kind === "opaque") {
     items.push({
       id: "split",
-      label: splitting.value?.runId === optionRun.id ? "关闭拆分预览" : "拆分为词条",
+      label: splittingRunId.value === optionRun.id ? "关闭拆分预览" : "拆分为词条",
       icon: "split",
       disabled: locked.value || optionRun.locked || !optionRun.raw.trim(),
     });
@@ -158,6 +143,11 @@ function laneMenuItems(side: Polarity, lane: PromptGroup["lanes"]["positive"], o
         id: "lock-run",
         label: optionRun.locked ? "解锁当前片段" : "锁定当前片段",
         icon: optionRun.locked ? "unlock" : "lock",
+      },
+      {
+        id: "toggle-redact-run",
+        label: optionRun.redacted ? "取消保密片段" : "设为保密片段",
+        icon: "shield",
       },
     );
     if (props.asset && props.working) {
@@ -189,7 +179,7 @@ function handleLaneMenu(id: string, side: Polarity, lane: PromptGroup["lanes"]["
       showAppend(side);
       break;
     case "split":
-      if (optionRun) showSplit(side, optionRun);
+      if (optionRun) toggleSplit(optionRun);
       break;
     case "toggle-lane":
       emit("command", { type: "set-enabled", target: laneAddress(side), enabled: !lane.enabled });
@@ -199,6 +189,9 @@ function handleLaneMenu(id: string, side: Polarity, lane: PromptGroup["lanes"]["
       break;
     case "lock-run":
       if (optionRun) emit("command", { type: "set-locked", target: runAddress(side, optionRun), locked: !optionRun.locked });
+      break;
+    case "toggle-redact-run":
+      if (optionRun) emit("command", { type: "set-redacted", target: runAddress(side, optionRun), redacted: !optionRun.redacted });
       break;
     case "reset-run":
       if (optionRun) emit("command", { type: "reset-override", target: runAddress(side, optionRun) });
@@ -220,69 +213,31 @@ function hideAppend(side: Polarity) {
 
 function submit(polarity: Polarity) {
   if (!snippets.value[polarity] || locked.value) return;
-  const lane = props.group.lanes[polarity];
-  const lastRun = lane.runs.at(-1);
-  const target: InsertTarget = lastRun?.kind === "tokens"
-    ? {
-      instanceId: props.instanceId,
-      groupId: props.group.id,
-      polarity,
-      runId: lastRun.id,
-      afterItemId: lastRun.items.at(-1)?.id ?? null,
-    }
-    : {
-      instanceId: props.instanceId,
-      groupId: props.group.id,
-      polarity,
-      runId: null,
-      afterItemId: null,
-    };
+  const target = buildLaneAppendTarget(props.instanceId, props.group.id, polarity, props.group.lanes[polarity]);
   emit("command", { type: "insert-items", target, items: [{ raw: snippets.value[polarity] }] });
   snippets.value[polarity] = "";
   appending.value[polarity] = false;
 }
 
 function rawChange(raw: string, kind: "typing" | "boundary", typingGroup: number, polarity: Polarity, run: PromptRun) {
-  if (splitting.value?.runId === run.id) {
-    ranges.value = [];
-    currentRange.value = null;
-  }
+  if (splittingRunId.value === run.id) currentRange.value = null;
   const target = { ...runAddress(polarity, run), kind: "opaque-run" as const };
   emit("command", { type: "edit-raw", target, raw }, kind === "typing" ? `${run.id}/${typingGroup}` : undefined);
 }
 
-function showSplit(polarity: Polarity, run: PromptRun) {
-  splitting.value = splitting.value?.runId === run.id ? null : { side: polarity, runId: run.id };
-  manual.value = false;
-  ranges.value = [];
+function toggleSplit(run: PromptRun) {
+  splittingRunId.value = splittingRunId.value === run.id ? null : run.id;
   currentRange.value = null;
 }
 
-function toggleSeparator(sep: "," | ";" | "newline") {
-  if (separators.value.includes(sep)) {
-    separators.value = separators.value.filter((item) => item !== sep);
-  } else {
-    separators.value = [...separators.value, sep];
-  }
-}
-
-function markRange() {
-  const range = currentRange.value;
-  if (!range || range.start === range.end) return;
-  ranges.value = [...ranges.value, range];
-  currentRange.value = null;
-}
-
-function split(polarity: Polarity, run: PromptRun) {
-  if (preview.value?.kind !== "partition") return;
-  emit("command", { type: "split-raw-run", target: runAddress(polarity, run), partition: preview.value.partition });
-  splitting.value = null;
+function applySplit(polarity: Polarity, run: PromptRun, partition: LosslessPartition) {
+  emit("command", { type: "split-raw-run", target: runAddress(polarity, run), partition });
+  splittingRunId.value = null;
 }
 </script>
 
 <template>
   <article
-    v-if="active"
     class="pie-group-stage"
     :class="{ 'pie-muted': !group.enabled }"
     :data-prompt-id="group.id"
@@ -317,8 +272,8 @@ function split(polarity: Polarity, run: PromptRun) {
       >
         <header class="pie-lane-header">
           <div class="pie-lane-title-wrap">
-            <span class="pie-lane-dot" :class="side === 'positive' ? 'is-pos' : 'is-neg'" aria-hidden="true" />
-            <h3>{{ label }}</h3>
+            <span class="pie-dot pie-lane-dot" :class="side === 'positive' ? 'pie-dot-pos' : 'pie-dot-neg'" aria-hidden="true" />
+            <h3 :title="groupGuide ? `${shortLabel}建议：${side === 'positive' ? groupGuide.positiveHint : groupGuide.negativeHint}` : undefined">{{ label }}</h3>
             <span class="pie-badge pie-num">
               {{ tokenCount ? `${tokenCount} 词` : `${charCount} 字` }}
             </span>
@@ -329,17 +284,17 @@ function split(polarity: Polarity, run: PromptRun) {
             <button
               v-if="optionRun?.kind === 'opaque' && optionRun.raw.trim() && !locked && !optionRun.locked"
               type="button"
-              class="pie-tonal pie-lane-pill-btn"
-              :aria-expanded="splitting?.runId === optionRun.id"
-              @click="showSplit(side, optionRun)"
+              class="pie-tonal pie-compact-btn pie-lane-pill-btn"
+              :aria-expanded="splittingRunId === optionRun.id"
+              @click="toggleSplit(optionRun)"
             >
               <Icon name="split" :size="13" />
-              <span>{{ splitting?.runId === optionRun.id ? "收起拆分" : "拆分为词条" }}</span>
+              <span>{{ splittingRunId === optionRun.id ? "收起拆分" : "拆分为词条" }}</span>
             </button>
             <button
               v-if="lane.runs.length && !locked"
               type="button"
-              class="pie-quiet pie-icon-btn pie-lane-icon-btn"
+              class="pie-quiet pie-icon-btn pie-compact-btn"
               aria-label="追加词条"
               title="追加词条"
               @click="showAppend(side)"
@@ -374,10 +329,11 @@ function split(polarity: Polarity, run: PromptRun) {
             :class="{ 'pie-run-direct': run.kind === 'opaque' && lane.runs.length === 1, 'pie-muted': !run.enabled }"
             :data-prompt-id="run.id"
           >
-            <div v-if="lane.runs.length > 1 || !run.enabled || run.locked" class="pie-run-label">
+            <div v-if="lane.runs.length > 1 || !run.enabled || run.locked || run.redacted" class="pie-run-label">
               <span v-if="lane.runs.length > 1" class="pie-badge">{{ run.kind === "opaque" ? "原文" : "词条" }} {{ index + 1 }}</span>
               <span v-if="!run.enabled" class="pie-badge">已禁用</span>
               <span v-if="run.locked" class="pie-badge"><Icon name="lock" :size="11" /> 已锁定</span>
+              <span v-if="run.redacted" class="pie-badge pie-badge-warning"><Icon name="shield" :size="11" /> 保密</span>
             </div>
 
             <template v-if="run.kind === 'opaque'">
@@ -388,49 +344,17 @@ function split(polarity: Polarity, run: PromptRun) {
                 :locked="locked || run.locked"
                 @focus="focusRun(side, run)"
                 @raw-change="(raw, kind, typingGroup) => rawChange(raw, kind, typingGroup, side, run)"
-                @selection-change="range => { if (splitting?.runId === run.id) currentRange = range; }"
+                @selection-change="range => { if (splittingRunId === run.id) currentRange = range; }"
               />
 
-              <section v-if="splitting?.runId === run.id && preview" class="group-split" aria-label="拆分预览">
-                <header class="group-split-header">
-                  <h4>拆分预览</h4>
-                  <label class="pie-check-inline">
-                    <input v-model="manual" type="checkbox"> 手动选区
-                  </label>
-                </header>
-
-                <div v-if="manual" class="group-split-range">
-                  <p class="group-split-hint">在上方文本框选中片段后点“标记”。</p>
-                  <div class="group-split-tools">
-                    <button class="pie-tonal pie-lane-pill-btn" type="button"
-                      :disabled="!currentRange || currentRange.start === currentRange.end" @click="markRange">
-                      标记所选文字
-                    </button>
-                    <button class="pie-quiet pie-lane-pill-btn" type="button" :disabled="!ranges.length" @click="ranges = []">
-                      清除 ({{ ranges.length }})
-                    </button>
-                  </div>
-                </div>
-                <div v-else class="group-split-tools" role="group" aria-label="分隔符">
-                  <button type="button" class="pie-sep-pill" :aria-pressed="separators.includes(',')" @click="toggleSeparator(',')">逗号 ,</button>
-                  <button type="button" class="pie-sep-pill" :aria-pressed="separators.includes(';')" @click="toggleSeparator(';')">分号 ;</button>
-                  <button type="button" class="pie-sep-pill" :aria-pressed="separators.includes('newline')" @click="toggleSeparator('newline')">换行 ↵</button>
-                </div>
-
-                <p v-if="preview.kind === 'opaque'" class="group-split-hint">{{ preview.reason }}</p>
-                <ol v-else class="group-split-chips" aria-label="拆分后词条" tabindex="0">
-                  <li v-for="part in preview.partition.items" :key="part.raw.start" class="pie-mono">
-                    {{ run.raw.slice(part.raw.start, part.raw.end) }}
-                  </li>
-                </ol>
-
-                <footer class="group-split-footer">
-                  <button class="pie-quiet pie-lane-pill-btn" type="button" @click="splitting = null">取消拆分</button>
-                  <button v-if="preview.kind === 'partition'" class="pie-primary pie-lane-pill-btn" type="button" @click="split(side, run)">
-                    应用拆分 ({{ preview.partition.items.length }})
-                  </button>
-                </footer>
-              </section>
+              <RawRunSplitPreview
+                v-if="splittingRunId === run.id"
+                :run="run"
+                :selected-range="currentRange"
+                @split="applySplit(side, run, $event)"
+                @close="splittingRunId = null"
+                @clear-selection="currentRange = null"
+              />
             </template>
 
             <ul v-else class="pie-token-cloud">
@@ -442,6 +366,7 @@ function split(polarity: Polarity, run: PromptRun) {
                 :target="{ instanceId, groupId: group.id, polarity: side, runId: run.id, itemId: item.id }"
                 :locked="locked || run.locked || item.locked"
                 :run-locked="locked || run.locked"
+                :inherited-redacted="Boolean(inheritedRedacted || group.redacted || run.redacted)"
                 :groups="destinations"
                 @select="focusRun(side, run, $event)"
                 @command="emit('command', $event)"
@@ -454,12 +379,12 @@ function split(polarity: Polarity, run: PromptRun) {
               v-model="snippets[side]"
               class="pie-mono"
               :aria-label="`添加${shortLabel}描述`"
-              :placeholder="`输入${shortLabel}标签或片段，Enter 添加…`"
+              :placeholder="lanePlaceholder(side, groupGuide)"
               :readonly="locked"
               :ref="element => { if (element) snippetFields.set(side, element as HTMLInputElement); else snippetFields.delete(side); }"
             />
-            <button type="submit" class="pie-tonal pie-lane-pill-btn" :disabled="locked || !snippets[side].trim()">添加</button>
-            <button v-if="lane.runs.length" type="button" class="pie-quiet pie-lane-pill-btn" @click="hideAppend(side)">取消</button>
+            <button type="submit" class="pie-tonal pie-compact-btn pie-lane-pill-btn" :disabled="locked || !snippets[side].trim()">添加</button>
+            <button v-if="lane.runs.length" type="button" class="pie-quiet pie-compact-btn pie-lane-pill-btn" @click="hideAppend(side)">取消</button>
           </form>
         </div>
       </section>
@@ -538,17 +463,13 @@ function split(polarity: Polarity, run: PromptRun) {
 .pie-lane-dot {
   inline-size: 0.5rem;
   block-size: 0.5rem;
-  border-radius: 50%;
-  flex: none;
 }
 
-.pie-lane-dot.is-pos {
-  background: var(--pie-positive-dot);
+.pie-lane-dot.pie-dot-pos {
   box-shadow: 0 0 0 3px var(--pie-positive-surface);
 }
 
-.pie-lane-dot.is-neg {
-  background: var(--pie-negative-dot);
+.pie-lane-dot.pie-dot-neg {
   box-shadow: 0 0 0 3px var(--pie-negative-surface);
 }
 
@@ -559,16 +480,8 @@ function split(polarity: Polarity, run: PromptRun) {
 }
 
 button.pie-lane-pill-btn {
-  min-block-size: var(--pie-control-h-sm);
-  padding-inline: 0.625rem;
-  font-size: var(--pie-text-xs);
   border-radius: var(--pie-radius-pill);
-}
-
-button.pie-lane-icon-btn {
-  min-block-size: var(--pie-control-h-sm);
-  min-inline-size: var(--pie-control-h-sm);
-  padding: 0;
+  padding-inline: 0.625rem;
 }
 
 .pie-lane-run-picker {
@@ -582,12 +495,6 @@ button.pie-lane-icon-btn {
 .pie-lane-run-picker select {
   min-block-size: 1.875rem;
   font-size: var(--pie-text-xs);
-}
-
-.pie-popover-divider {
-  block-size: 1px;
-  margin-block: 0.25rem;
-  background: var(--pie-border);
 }
 
 .pie-lane-body {
@@ -637,90 +544,5 @@ button.pie-lane-icon-btn {
   min-block-size: var(--pie-control-h-sm);
   font-size: var(--pie-text-sm);
   padding-block: 0.3125rem;
-}
-
-/* Split Preview Inset */
-.group-split {
-  display: grid;
-  gap: var(--pie-space-2);
-  padding: var(--pie-space-3);
-  border-radius: var(--pie-radius-sm);
-  background: var(--pie-well);
-  border: 1px solid var(--pie-border);
-}
-
-.group-split-header,
-.group-split-tools,
-.group-split-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.group-split-header {
-  justify-content: space-between;
-}
-
-.group-split-header h4 {
-  font-size: var(--pie-text-sm);
-  font-weight: 600;
-}
-
-.pie-check-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: var(--pie-text-xs);
-  color: var(--pie-text-secondary);
-  cursor: pointer;
-}
-
-button.pie-sep-pill {
-  min-block-size: 1.75rem;
-  padding: 0.125rem 0.5625rem;
-  border-radius: var(--pie-radius-pill);
-  font-size: var(--pie-text-xs);
-}
-
-button.pie-sep-pill[aria-pressed="true"] {
-  background: var(--pie-accent-surface);
-  border-color: var(--pie-accent-border);
-  color: var(--pie-accent-text);
-  font-weight: 600;
-}
-
-.group-split-hint {
-  font-size: var(--pie-text-xs);
-  color: var(--pie-text-secondary);
-}
-
-.group-split-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3125rem;
-  list-style: none;
-  padding: var(--pie-space-2);
-  margin: 0;
-  max-block-size: 11rem;
-  overflow: auto;
-  border-radius: var(--pie-radius-xs);
-  background: var(--pie-surface);
-  border: 1px solid var(--pie-border);
-}
-
-.group-split-chips li {
-  padding: 0.1875rem 0.5rem;
-  border-radius: var(--pie-radius-xs);
-  background: var(--pie-well);
-  border: 1px solid var(--pie-border);
-  font-size: var(--pie-text-xs);
-  overflow-wrap: anywhere;
-}
-
-.group-split-footer {
-  justify-content: end;
-  padding-block-start: var(--pie-space-2);
-  border-block-start: 1px solid var(--pie-border);
 }
 </style>

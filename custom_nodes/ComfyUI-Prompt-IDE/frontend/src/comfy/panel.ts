@@ -26,7 +26,8 @@ function mountPanel(container: HTMLElement, host: ComfyHost, expanded: boolean, 
       node, surface, closeEditor,
     })
     onMounted?.()
-  }).catch(() => {
+  }).catch((error) => {
+    console.warn('[PromptIDE] Failed to load editor view:', error)
     if (!disposed) container.textContent = '无法加载编辑器。请刷新 ComfyUI 后重试。'
   }).finally(() => {
     if (!disposed) container.removeAttribute('aria-busy')

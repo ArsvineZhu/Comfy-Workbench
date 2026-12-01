@@ -1,12 +1,16 @@
 import type { ApiResult, FrozenPromptDocument } from '../../../contracts/document'
 import { freezeDocument, importRawPrompt } from '../document/compile'
+import { newId } from '../document/model'
 import { requestJson } from '../http'
-import { indexOutputFiles, probeMajoor } from '../integrations/majoor/majoorClient'
 import type { ComfyApi } from './host'
 import type { GenerationRun, PreparedRun, RunPage, RunSummary, SubmissionEvent } from './runTypes'
 
+export type ExecutedOutputFile = { filename: string; subfolder: string; type: 'output' }
+export type ExecutedOutputsListener = (files: ExecutedOutputFile[]) => Promise<void> | void
+
 const path = '/prompt-ide/runs'
 const listeners = new Set<() => void>()
+const outputListeners = new Set<ExecutedOutputsListener>()
 const matchingPrompts = new Set<string>()
 
 function changed() { for (const listener of listeners) listener() }
@@ -52,10 +56,17 @@ export function watchRuns(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-async function indexRunImages(promptId: string, files: Parameters<typeof indexOutputFiles>[0]) {
+export function onExecutedOutputs(listener: ExecutedOutputsListener): () => void {
+  outputListeners.add(listener)
+  return () => { outputListeners.delete(listener) }
+}
+
+async function notifyExecutedOutputs(promptId: string, files: ExecutedOutputFile[]) {
   if (!matchingPrompts.has(promptId)) await reconcileHistory()
   if (!matchingPrompts.has(promptId)) return
-  if ((await probeMajoor()).state === 'ready') await indexOutputFiles(files)
+  for (const listener of outputListeners) {
+    await listener(files)
+  }
 }
 
 export function connectRunEvents(api: ComfyApi) {
@@ -73,7 +84,11 @@ export function connectRunEvents(api: ComfyApi) {
         image?.type === 'output' && typeof image.filename === 'string' && typeof image.subfolder === 'string'
           ? [{ filename: image.filename, subfolder: image.subfolder, type: 'output' as const }]
           : [])
-      if (files.length) void indexRunImages(detail.prompt_id, files).catch(() => {})
+      if (files.length && outputListeners.size) {
+        void notifyExecutedOutputs(detail.prompt_id, files).catch((error) => {
+          console.warn('[PromptIDE] Failed to notify executed output listeners:', error)
+        })
+      }
     })
   }
   void reconcileHistory()
@@ -88,7 +103,6 @@ export function runSnapshot(run: GenerationRun, nodeExecutionId?: string): Froze
   const actual = run.actualPrompt?.[document.nodeExecutionId]?.inputs
   if (!actual || typeof actual.positive !== 'string' || typeof actual.negative !== 'string' ||
       (actual.positive === freeze.positive && actual.negative === freeze.negative)) return freeze
-  const newId = () => crypto.randomUUID()
   const origin = { kind: 'import' as const, source: 'generation', workflowId: run.workflowId, nodeId: document.nodeExecutionId }
   return freezeDocument(importRawPrompt({
     positive: actual.positive, negative: actual.negative, origin: {

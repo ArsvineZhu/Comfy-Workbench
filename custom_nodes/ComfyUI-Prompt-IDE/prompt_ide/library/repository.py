@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import copy
-import json
 from collections.abc import Mapping
 from typing import Literal
 from uuid import uuid4
 
 from .._types import JsonObject, is_json_dict, is_object_list
-from ..storage import AtomicJsonStore, RestoreResult, StorageError, object_uuid
-from .validation import validate
+from ..http import decode_cursor, encode_cursor
+from ..storage import AtomicJsonStore, RestoreResult, StorageError, TrashResult, object_uuid
+from ..validation import validate
 
 type RecordKind = Literal["asset", "work"]
 
@@ -56,6 +54,10 @@ async def read(kind: RecordKind, object_id: str) -> JsonObject:
     return await stores[kind].read(object_id)
 
 
+async def trash(kind: RecordKind, object_id: str, expected_revision: str) -> TrashResult:
+    return await stores[kind].trash(object_id, expected_revision)
+
+
 async def save(
     kind: RecordKind,
     object_id: str,
@@ -70,21 +72,11 @@ async def save(
     return await stores[kind].put(object_id, fields, expected_revision=revision, create=create)
 
 
-def _cursor(data: tuple[str, str]) -> str:
-    return base64.urlsafe_b64encode(json.dumps(data, separators=(",", ":")).encode("utf-8")).decode("ascii")
-
-
 def _read_cursor(encoded: str) -> tuple[str, str]:
+    first, second = decode_cursor(encoded)
     try:
-        value: object = json.loads(base64.b64decode(encoded, altchars=b"-_", validate=True))
-        if not is_object_list(value) or len(value) != 2:
-            raise ValueError("Invalid cursor shape")
-        first = value[0]
-        second = value[1]
-        if not isinstance(first, str) or not isinstance(second, str):
-            raise ValueError("Invalid cursor elements")
         return first, object_uuid(second)
-    except (ValueError, TypeError, binascii.Error, StorageError) as error:
+    except StorageError as error:
         raise StorageError("INVALID_CURSOR", "列表位置已失效，请从第一页重新加载。") from error
 
 
@@ -171,7 +163,7 @@ async def list_records(kind: RecordKind, query: Mapping[str, str]) -> JsonObject
     items.sort(key=_sort_key_id)
     items.sort(key=_sort_key_updated, reverse=True)
     page = items[:limit]
-    next_cursor = _cursor((_str(page[-1], "updatedAt"), _str(page[-1], "id"))) if len(items) > limit and page else None
+    next_cursor = encode_cursor((_str(page[-1], "updatedAt"), _str(page[-1], "id"))) if len(items) > limit and page else None
     return {"items": page, "nextCursor": next_cursor, "unreadable": scan["unreadable"]}
 
 

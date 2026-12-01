@@ -1,3 +1,4 @@
+import { pathWithQuery } from '../http'
 import type { ComfyHost, ComfyWidget } from './host'
 import { rootGraph } from './workflowIdentity'
 
@@ -30,7 +31,7 @@ export async function includeExistingNestedImages(host: ComfyHost) {
     const originalChoices = choices(widget)
     if (!path || !Array.isArray(originalChoices) || originalChoices.includes(value)) return
 
-    const verified = await host.api.fetchApi(`/view?${new URLSearchParams(path)}`, {
+    const verified = await host.api.fetchApi(pathWithQuery('/view', path), {
       method: 'HEAD', signal: AbortSignal.timeout(2500),
     }).catch(() => undefined)
     if (!verified?.ok || rootGraph(host.app) !== graph || graph.id !== graphId || widget.value !== value) return

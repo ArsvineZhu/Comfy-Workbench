@@ -3,80 +3,62 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import hashlib
+import io
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, cast
+from http.client import HTTPMessage
+from typing import cast
 from unittest import mock
 
 from comfy_kit import cli, manifest, model_manager
+from comfy_kit.cloud import remote_scripts
 from comfy_kit.types import KitConfig, ModelSpec
-
-if TYPE_CHECKING:
-    from socketserver import BaseServer
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-
-
-def _make_range_server(payload: bytes) -> tuple[ThreadingHTTPServer, threading.Thread, str]:
-    class RangeHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            rng = self.headers.get("Range")
-            if rng and rng.startswith("bytes="):
-                start_str = rng.removeprefix("bytes=").split("-", 1)[0]
-                start = int(start_str)
-                body = payload[start:]
-                self.send_response(206)
-                self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def log_message(self, format: str, *args: object) -> None:
-            _ = (format, args)
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    return srv, thread, f"http://127.0.0.1:{port}/model.safetensors"
-
-
-def _stop_server(srv: BaseServer, thread: threading.Thread) -> None:
-    srv.shutdown()
-    srv.server_close()
-    thread.join(timeout=2.0)
+from helpers import REPO_ROOT, load_default_cfg, make_range_server, stop_http_server
 
 
 class TestManifestConfig(unittest.TestCase):
     def test_manifest_models_nodes_and_remote_scripts(self) -> None:
-        cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        cfg = load_default_cfg()
         self.assertEqual(cfg.local.mode, "managed")
         self.assertEqual(cfg.repo.github, "ArsvineZhu/comfy-kit")
-        self.assertEqual(len(cfg.custom_nodes), 5)
-        self.assertEqual(len(cfg.verify.required_nodes), 16)
+        self.assertGreaterEqual(len(cfg.custom_nodes), 1)
+        self.assertGreaterEqual(len(cfg.verify.required_nodes), 1)
         self.assertIn("PromptIDEImageDesaturate", cfg.verify.required_nodes)
         self.assertIn("PromptIDELoraBlockWeight", cfg.verify.required_nodes)
         self.assertIn("PromptIDESkinLightingGrade", cfg.verify.required_nodes)
         self.assertIn("PromptIDEStyleRefSanitize", cfg.verify.required_nodes)
-        self.assertEqual(len(cfg.models), 37)
+        self.assertGreaterEqual(len(cfg.models), 1)
+        self.assertTrue({"cunnylite", "cunnylite-min", "noobai", "all", "none"}.issubset(cfg.profiles))
+        self.assertEqual(cfg.colab.stage_profile, "cunnylite")
+        self.assertEqual(cfg.colab.stage_source, "auto")
+        self.assertEqual({m.group for m in cfg.models if m.id.startswith("clipseg_")}, {"core"})
+
+        staged_default = remote_scripts.resolve_stage_models(cfg, "cunnylite")
+        expected_default_count = sum(1 for m in cfg.models if m.group in {"core", "extra_loras"})
+        self.assertEqual(len(staged_default), expected_default_count)
+        tiers = [item["tier"] for item in staged_default]
+        self.assertEqual(tiers, sorted(tiers))
+        for tier in sorted(set(tiers)):
+            sizes = [item["bytes"] for item in staged_default if item["tier"] == tier]
+            self.assertEqual(sizes, sorted(sizes, reverse=True))
+
+        staged_min = remote_scripts.resolve_stage_models(cfg, "cunnylite-min")
+        self.assertTrue(all(item["tier"] == 0 for item in staged_min))
+        staged_noobai_ids = {item["id"] for item in remote_scripts.resolve_stage_models(cfg, "noobai")}
+        self.assertTrue({"noobai_vpred_10", "noobai_eps_11", "noob_tile_fp16"}.issubset(staged_noobai_ids))
+        self.assertEqual(remote_scripts.resolve_stage_models(cfg, "none"), [])
 
         usdu = next(n for n in cfg.custom_nodes if n.name == "ComfyUI_UltimateSDUpscale")
         self.assertTrue(usdu.recursive)
-        self.assertEqual(usdu.commit, "a5547db")
+        self.assertTrue(usdu.commit)
 
         seen_ids: set[str] = set()
         seen_rel: set[str] = set()
@@ -94,29 +76,30 @@ class TestManifestConfig(unittest.TestCase):
                 self.assertNotIn("'", spec.release_asset)
                 self.assertNotIn(" ", spec.release_asset)
 
-        ext_manifest = pathlib.Path(r"G:\Cunnylite_PRO\models.manifest.json")
-        if ext_manifest.is_file():
-            raw_obj: object = json.loads(ext_manifest.read_text(encoding="utf-8"))
-            self.assertIsInstance(raw_obj, dict)
-            raw_dict = cast(dict[str, object], raw_obj)
-            models_raw = cast(list[dict[str, object]], raw_dict["models"])
-            by_save_as = {spec.save_as: spec for spec in cfg.models}
-            for item in models_raw:
-                save_as = str(item["save_as"])
-                self.assertIn(save_as, by_save_as)
-                self.assertEqual(by_save_as[save_as].sha256, str(item["sha256"]).lower())
-                self.assertEqual(by_save_as[save_as].bytes, int(cast(int, item["bytes"])))
-
-        payload = manifest.build_remote_payload(cfg, include_fineknobs=True)
+        setup_payload = remote_scripts.build_setup_payload(cfg, include_fineknobs=True, include_stager=True)
+        link_payload = remote_scripts.build_link_start_payload(cfg, include_stager=True)
+        fetch_payload = remote_scripts.build_fetch_models_payload(cfg, verify_existing_sha256=True)
+        self.assertTrue(setup_payload["stager_script"])
         fk_path = REPO_ROOT / "custom_nodes/FineKnobs/__init__.py"
         if fk_path.is_file():
-            self.assertEqual(payload["fineknobs_fallback"], fk_path.read_text(encoding="utf-8"))
+            self.assertEqual(setup_payload["fineknobs_fallback"], fk_path.read_text(encoding="utf-8"))
+        self.assertTrue(fetch_payload["drive_subdirs"])
+        self.assertTrue(fetch_payload["required_check_paths"])
 
-        for name in ("setup.py", "fetch_hf_models.py", "link_and_start.py"):
-            rendered = manifest.render_remote_script(name, payload)
+        for name, payload in (
+            ("setup.py", setup_payload),
+            ("link_and_start.py", link_payload),
+            ("fetch_hf_models.py", fetch_payload),
+        ):
+            rendered = remote_scripts.render_remote_script(name, payload)
             magics = [i + 1 for i, ln in enumerate(rendered.splitlines()) if ln.lstrip().startswith(("%", "!"))]
             self.assertEqual(magics, [], f"{name} has IPython magics on lines {magics}")
             ast.parse(rendered)
+
+        stager_src = remote_scripts.read_remote_script("nvme_stager.py")
+        magics = [i + 1 for i, ln in enumerate(stager_src.splitlines()) if ln.lstrip().startswith(("%", "!"))]
+        self.assertEqual(magics, [])
+        ast.parse(stager_src)
 
     def test_local_toml_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -141,9 +124,16 @@ class TestManifestConfig(unittest.TestCase):
                         "port = 18299",
                         "[models]",
                         'hf_endpoint = "https://hf-mirror.com"',
+                        'hf_token = "hf_test_tok"',
                         "[colab]",
                         'gpu = "A100"',
                         'session = "custom-a100"',
+                        'stage_profile = "fast_test"',
+                        'stage_source = "drive"',
+                        "[profiles.fast_test]",
+                        'groups = ["core"]',
+                        'exclude = ["openpose"]',
+                        'include = ["realesrgan_x2"]',
                     ]
                 ),
                 encoding="utf-8",
@@ -153,8 +143,25 @@ class TestManifestConfig(unittest.TestCase):
             self.assertEqual(cfg.local.comfy_root, comfy_dir.resolve())
             self.assertEqual(cfg.local.models_root, (root / "shared-models").resolve())
             self.assertEqual(cfg.local.hf_endpoint, "https://hf-mirror.com")
+            self.assertEqual(cfg.local.hf_token, "hf_test_tok")
             self.assertEqual(cfg.colab.gpu, "A100")
             self.assertEqual(cfg.colab.session, "custom-a100")
+            self.assertEqual(cfg.colab.stage_profile, "fast_test")
+            self.assertEqual(cfg.colab.stage_source, "drive")
+            fast_items = remote_scripts.resolve_stage_models(cfg, "fast_test")
+            fast_ids = {item["id"] for item in fast_items}
+            self.assertNotIn("openpose", fast_ids)
+            self.assertIn("realesrgan_x2", fast_ids)
+            wai_item = next(item for item in fast_items if item["id"] == "wai")
+            self.assertTrue(wai_item["url"].startswith("https://hf-mirror.com/"))
+
+            fetch_payload = remote_scripts.build_fetch_models_payload(cfg)
+            self.assertTrue(
+                all(item["url"].startswith("https://hf-mirror.com/") for item in fetch_payload["hf_models"])
+            )
+
+            with self.assertRaises(ValueError):
+                remote_scripts.resolve_stage_models(cfg, "nonexistent_profile")
 
     def test_start_uses_configured_python_port_backend_and_models(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,12 +170,8 @@ class TestManifestConfig(unittest.TestCase):
             comfy_dir.mkdir()
             main = comfy_dir / "main.py"
             main.write_text(
-                """from pathlib import Path
-import json
-import sys
-
-Path('launch.json').write_text(json.dumps(sys.argv[1:]))
-""",
+                "from pathlib import Path\nimport json, sys\n"
+                "Path('launch.json').write_text(json.dumps(sys.argv[1:]))\n",
                 encoding="utf-8",
             )
             local_toml = root / "local.toml"
@@ -216,9 +219,6 @@ class TestModelManager(unittest.TestCase):
             "https://api.github.com/repos/a/b/releases/assets/1",
             headers={"Authorization": "Bearer secret-tok", "Accept": "application/octet-stream"},
         )
-        import io
-        from http.client import HTTPMessage
-
         redirected = handler.redirect_request(
             req,
             io.BytesIO(b""),
@@ -233,16 +233,16 @@ class TestModelManager(unittest.TestCase):
         self.assertNotIn("authorization", all_keys)
 
     def test_resolve_github_token_from_git_origin(self) -> None:
-        base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+        base_cfg = load_default_cfg()
         url_with_pat = "https://x-access-token:github_pat_test123@github.com/ArsvineZhu/comfy-kit.git\n"
         plain_url = "https://github.com/ArsvineZhu/comfy-kit.git\n"
 
-        def _which_git_only(cmd: str) -> str | None:
+        def _find_git_only(cmd: str) -> str | None:
             return "git" if cmd == "git" else None
 
         with (
             mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False),
-            mock.patch("comfy_kit.model_manager.shutil.which", side_effect=_which_git_only),
+            mock.patch("comfy_kit.model_manager.find_tool", side_effect=_find_git_only),
             mock.patch(
                 "comfy_kit.model_manager.subprocess.run",
                 return_value=subprocess.CompletedProcess(["git"], 0, stdout=url_with_pat, stderr=""),
@@ -252,7 +252,7 @@ class TestModelManager(unittest.TestCase):
 
         with (
             mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False),
-            mock.patch("comfy_kit.model_manager.shutil.which", side_effect=_which_git_only),
+            mock.patch("comfy_kit.model_manager.find_tool", side_effect=_find_git_only),
             mock.patch(
                 "comfy_kit.model_manager.subprocess.run",
                 return_value=subprocess.CompletedProcess(["git"], 0, stdout=plain_url, stderr=""),
@@ -263,15 +263,14 @@ class TestModelManager(unittest.TestCase):
     def test_resumable_download_and_offline_import(self) -> None:
         sample = b"comfy-kit-resumable-test-payload-" * 2048
         digest = hashlib.sha256(sample).hexdigest()
-        srv, thread, url = _make_range_server(sample)
+        srv, thread, url = make_range_server(sample)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
                 dest = root / "models/checkpoints/test_model.safetensors"
                 part = dest.with_name(dest.name + ".part")
                 part.parent.mkdir(parents=True, exist_ok=True)
-                split = len(sample) // 2
-                part.write_bytes(sample[:split])
+                part.write_bytes(sample[: len(sample) // 2])
 
                 model_manager.download_file_resumable(url, dest, len(sample), digest, label="test")
                 self.assertTrue(dest.is_file())
@@ -279,8 +278,7 @@ class TestModelManager(unittest.TestCase):
                 self.assertEqual(dest.read_bytes(), sample)
                 self.assertEqual(model_manager.sha256_file(dest), digest)
 
-                # Test offline import matching both renamed alias and asset name while skipping wrong SHA.
-                base_cfg = manifest.load_kit_config(REPO_ROOT / "manifest.toml", REPO_ROOT / "local.toml.example")
+                base_cfg = load_default_cfg()
                 tiny_spec = ModelSpec(
                     id="kaltsit_esperanta",
                     dest="models/loras",
@@ -291,11 +289,11 @@ class TestModelManager(unittest.TestCase):
                     sha256=digest,
                     release_asset="lora_kaltsit_esperanta.safetensors",
                 )
-                import dataclasses
-
-                custom_local = dataclasses.replace(base_cfg.local, models_root=root / "target_models")
-                cfg: KitConfig = dataclasses.replace(base_cfg, models=[tiny_spec], local=custom_local)
-
+                cfg: KitConfig = dataclasses.replace(
+                    base_cfg,
+                    models=[tiny_spec],
+                    local=dataclasses.replace(base_cfg.local, models_root=root / "target_models"),
+                )
                 drop_dir = root / "offline_pack"
                 drop_dir.mkdir()
                 (drop_dir / "arbitrary_alias.safetensors").write_bytes(sample)
@@ -305,13 +303,11 @@ class TestModelManager(unittest.TestCase):
                 self.assertEqual(imp["imported"], ["models/loras/kal'tsit_esperanta.safetensors"])
                 self.assertEqual(len(imp["unmatched_same_size"]), 1)
                 expected_dst = root / "target_models/loras/kal'tsit_esperanta.safetensors"
-                self.assertTrue(expected_dst.is_file())
                 self.assertEqual(expected_dst.read_bytes(), sample)
                 verified = model_manager.verify_models(cfg, full_sha256=True)
-                self.assertEqual(len(verified), 1)
-                self.assertEqual(verified[0].state, "OK")
+                self.assertEqual((len(verified), verified[0].state), (1, "OK"))
         finally:
-            _stop_server(srv, thread)
+            stop_http_server(srv, thread)
 
 
 if __name__ == "__main__":

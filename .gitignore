@@ -45,3 +45,6 @@ Desktop.ini
 # Prompt-IDE transient user state
 custom_nodes/ComfyUI-Prompt-IDE/user/
 custom_nodes/ComfyUI-Prompt-IDE/.cache/
+
+# Local CodeGraph index
+.codegraph/

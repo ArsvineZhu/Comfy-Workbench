@@ -1,6 +1,6 @@
 /**
  * Prompt IDE 的持久化与模块交界契约。
- * 本文件只有类型和待实现函数声明；实现位置见 docs/plans/01-core-editor-plan.md。
+ * 实现位于 frontend/src/document/ 与 prompt_ide/。
  * 字符串始终保存原文。位置均为 UTF-16 code unit 的半开区间。
  */
 import type { HostInputs, HostInputValue, HostTarget } from "./host";
@@ -74,6 +74,7 @@ export interface PromptItem {
   raw: string;
   enabled: boolean;
   locked: boolean;
+  redacted?: boolean;
   interpretation: ItemInterpretation;
   origin: ItemOrigin;
   categories: Facet[];
@@ -84,6 +85,7 @@ export interface RunBase {
   before: string | null;
   enabled: boolean;
   locked: boolean;
+  redacted?: boolean;
   origin: ItemOrigin;
 }
 
@@ -114,6 +116,7 @@ export interface PromptGroup {
   categories: Facet[];
   enabled: boolean;
   locked: boolean;
+  redacted?: boolean;
   before: Pair<string | null>;
   lanes: Pair<PromptLane>;
 }
@@ -140,6 +143,7 @@ export interface BlockBase {
   slot: string | null; // 用户可命名，例如 camera；只用于选择替换目标。
   enabled: boolean;
   locked: boolean;
+  redacted?: boolean;
   before: Pair<string | null>;
 }
 export interface LocalBlock extends BlockBase { kind: "local"; content: PromptContent }
@@ -222,6 +226,11 @@ export interface SetLockedCommand {
   target: Exclude<NodeLocator, { kind: "lane" }>;
   locked: boolean;
 }
+export interface SetRedactedCommand {
+  type: "set-redacted";
+  target: Exclude<NodeLocator, { kind: "lane" }>;
+  redacted: boolean;
+}
 export interface RemoveCommand {
   type: "remove";
   target: Exclude<NodeLocator, { kind: "lane" }>;
@@ -231,6 +240,7 @@ export interface MoveGroupCommand {
   type: "move-group";
   target: GroupLocator;
   afterGroupId: Id | null;
+  destinationInstanceId?: Id;
 }
 export interface MoveBlockCommand { type: "move-block"; instanceId: Id; afterInstanceId: Id | null }
 
@@ -288,7 +298,7 @@ export interface ReplaceEntirePromptCommand {
 }
 export type EditCommand =
   | InsertItemsCommand | EditRawCommand | SetWeightCommand | SetEnabledCommand
-  | SetLockedCommand | RemoveCommand | MoveItemCommand | MoveGroupCommand
+  | SetLockedCommand | SetRedactedCommand | RemoveCommand | MoveItemCommand | MoveGroupCommand
   | MoveBlockCommand | InsertBlockCommand | InsertGroupCommand | SetMetadataCommand
   | SplitRawRunCommand | ReplacePresetCommand | ResetOverrideCommand | ReplaceEntirePromptCommand;
 
@@ -300,7 +310,7 @@ export interface DocumentChange {
   focus?: NodeLocator;
 }
 export interface EditRejection {
-  code: "LOCKED_TARGET" | "TARGET_MISSING" | "TARGET_NOT_TOKEN_RUN" | "INVALID_PARTITION"
+  code: "LOCKED_TARGET" | "REDACTED_TARGET" | "TARGET_MISSING" | "TARGET_NOT_TOKEN_RUN" | "INVALID_PARTITION"
     | "INVALID_WEIGHT" | "SOURCE_IS_LOCAL" | "INVALID_DOCUMENT"
     | "HOST_INPUT_CHANGED" | "HOST_INPUT_UNAVAILABLE" | "HOST_WRITE_FAILED";
   message: string;

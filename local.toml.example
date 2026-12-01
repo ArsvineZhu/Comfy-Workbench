@@ -14,6 +14,8 @@
 [models]
 # Uncomment to use a HuggingFace mirror (e.g. https://hf-mirror.com)
 # hf_endpoint = "https://hf-mirror.com"
+# Optional HuggingFace token for faster authenticated pulls on cloud runs
+# hf_token = ""
 
 [github]
 # Optional read-only PAT if `gh` CLI is not logged in (needs `Contents: Read` on ArsvineZhu/comfy-kit)
@@ -22,6 +24,8 @@
 [colab]
 # Optional Colab overrides.
 # staging_root = "C:/Path/To/ComfyUI_Cloud_Upload"
+# stage_profile = "cunnylite"  # cunnylite, cunnylite-min, noobai, all, none
+# stage_source = "auto"  # auto, drive, hf
 # ssh_key_path = "~/.ssh/colab_ed25519"
 # ssh_connect_timeout = 90
 # ssh_startup_timeout = 120

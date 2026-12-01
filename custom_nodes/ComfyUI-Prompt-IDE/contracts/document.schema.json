@@ -227,6 +227,9 @@
         "locked": {
           "type": "boolean"
         },
+        "redacted": {
+          "type": "boolean"
+        },
         "interpretation": {
           "$ref": "#/$defs/ItemInterpretation"
         },
@@ -274,6 +277,9 @@
         "locked": {
           "type": "boolean"
         },
+        "redacted": {
+          "type": "boolean"
+        },
         "origin": {
           "$ref": "#/$defs/ItemOrigin"
         },
@@ -312,6 +318,9 @@
           "type": "boolean"
         },
         "locked": {
+          "type": "boolean"
+        },
+        "redacted": {
           "type": "boolean"
         },
         "origin": {
@@ -406,6 +415,9 @@
           "type": "boolean"
         },
         "locked": {
+          "type": "boolean"
+        },
+        "redacted": {
           "type": "boolean"
         },
         "before": {
@@ -579,6 +591,9 @@
         "locked": {
           "type": "boolean"
         },
+        "redacted": {
+          "type": "boolean"
+        },
         "before": {
           "type": "object",
           "properties": {
@@ -643,6 +658,9 @@
           "type": "boolean"
         },
         "locked": {
+          "type": "boolean"
+        },
+        "redacted": {
           "type": "boolean"
         },
         "before": {

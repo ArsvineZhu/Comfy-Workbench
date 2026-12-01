@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import type { DocumentStore } from "../../../../contracts/document";
 import type { ExternalGeneration, ImageCandidate, ImagePage, ImageQuery, PromptPairCandidate } from "../../../../contracts/integrations";
 import ActionMenu from "../../ui/ActionMenu.vue";
 import Icon from "../../ui/Icon.vue";
@@ -10,7 +9,6 @@ import { customRoots, getGeneration, listImages, probeMajoor } from "../majoor/m
 import type { IntegrationActions } from "../useIntegrations";
 
 const props = defineProps<{ actions: IntegrationActions; dirty: boolean }>();
-const emit = defineEmits<{ openStore: [store: DocumentStore] }>();
 
 const query = ref("");
 const scope = ref<ImageQuery["scope"]>("output");
@@ -117,8 +115,7 @@ async function reference() {
 function restore(asNew: boolean) {
   const result = props.actions.restore(generation.value?.promptIdeSnapshot, asNew);
   if (!result.ok) message.value = result.error.message;
-  else if (result.data) emit("openStore", result.data);
-  else message.value = "已恢复图片中的作品快照。";
+  else message.value = asNew ? "已从图片快照创建并打开新作品。" : "已恢复图片中的作品快照。";
 }
 
 function importText() {

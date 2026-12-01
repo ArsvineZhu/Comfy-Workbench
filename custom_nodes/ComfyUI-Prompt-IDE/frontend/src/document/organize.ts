@@ -1,16 +1,17 @@
 import { freezeDocument } from "./compile";
-import { effectiveContent, newBlock, newGroup, newId, pair, polarities, same } from "./model";
+import { createPresetGroup, PRODUCTION_PROMPT_NODE_ID, PRODUCTION_WORKFLOW_ID, promptGroupCatalog } from "./groupCatalog";
+import { descendants, effectiveContent, lockPath, newBlock, newId, pair, polarities, same } from "./model";
 import { inspectWeight } from "./raw";
 import type {
   DocumentStore, EditResult, EditorBinding, FrozenPromptDocument, ItemOrigin, Pair,
-  Polarity, PromptDocument, PromptGroup, PromptLane, PromptRun, TokenRun,
+  Polarity, PromptBlock, PromptDocument, PromptLane, PromptRun, TokenRun,
 } from "./types";
 
 type Range = readonly [start: number, end: number];
 type Purpose = { key: string; title: string; positive?: Range; negative?: Range };
 
 // Authored spans of v4 nodes 29 and 30, with inter-section separators between spans.
-const portrait: readonly Purpose[] = [
+const v4Portrait: readonly Purpose[] = [
   { key: "model-triggers", title: "模型触发", positive: [0, 31] },
   { key: "quality", title: "画质与色调", positive: [33, 124], negative: [0, 104] },
   { key: "character", title: "人物锚定", positive: [126, 353], negative: [106, 346] },
@@ -22,13 +23,10 @@ const portrait: readonly Purpose[] = [
   { key: "finish", title: "线条与材质", negative: [739, 817] },
 ];
 
-export const promptGroupPresets: readonly string[] = Object.freeze(portrait.map(({ title }) => title));
-
 const portraitSource = {
   positive: { length: 722, sha256: "c06466a9b21d7867c21e3a41f35b97246e31d90f9720d25615ee7c90c035043a" },
   negative: { length: 817, sha256: "10ad4df0a7ed2e2873137494a32a4a5c16e537434296c9c38fb4e8aab56d5751" },
 };
-const productionWorkflowId = "e4f05503-254d-440f-af31-13e24da53edb";
 const styleTrigger: Range = [19, 31];
 
 export type PromptOrganizationPreset = "portrait" | "empty";
@@ -43,20 +41,40 @@ type SectionPart = { before: string | null; run: PromptRun };
 type SectionParts = Map<string, SectionPart>;
 type Portion = { key: string; range: Range };
 
-function namedGroup({ key, title }: Purpose): PromptGroup {
-  return newGroup({ title, scope: { key: "work", label: "作品" },
-    categories: [{ key, label: title }], items: pair(() => []) }, newId);
+function isBlockTreeUnlocked(document: PromptDocument, block: PromptBlock): boolean {
+  return !descendants(document, { kind: "block", instanceId: block.id }).some(
+    (target) => lockPath(document, target).length > 0,
+  );
 }
 
 function appendEmptyGroups(document: PromptDocument): { document: PromptDocument; titles: string[] } | undefined {
-  const existing = new Set(document.blocks.flatMap(block => effectiveContent(block).groups.map(group => group.title)));
-  const groups = portrait.filter(({ title }) => !existing.has(title)).map(namedGroup);
+  const existing = new Set(document.blocks.flatMap((block) => effectiveContent(block).groups.map((group) => group.title)));
+  const groups = promptGroupCatalog
+    .filter(({ title }) => !existing.has(title))
+    .map((preset) => createPresetGroup(preset.key, preset.title));
   if (!groups.length) return;
+  const targetBlock = document.blocks.find(
+    (block): block is Extract<PromptBlock, { kind: "local" }> => block.kind === "local" && isBlockTreeUnlocked(document, block),
+  );
+  if (targetBlock) {
+    const blockIndex = document.blocks.indexOf(targetBlock);
+    const updatedBlock: PromptBlock = {
+      ...targetBlock,
+      content: { ...targetBlock.content, groups: [...targetBlock.content.groups, ...groups] },
+    };
+    return {
+      document: {
+        ...document,
+        blocks: document.blocks.map((block, index) => index === blockIndex ? updatedBlock : block),
+      },
+      titles: groups.map((group) => group.title),
+    };
+  }
   return {
     document: { ...document, blocks: [...document.blocks, {
       ...newBlock(newId()), kind: "local", label: "用途分区", content: { groupSeparator: pair(() => "\n"), groups },
     }] },
-    titles: groups.map(group => group.title),
+    titles: groups.map((group) => group.title),
   };
 }
 
@@ -64,7 +82,7 @@ function plainImportLane(lane: PromptLane): PromptRun | undefined {
   const [run] = lane.runs;
   if (!run || !lane.enabled || lane.runs.length !== 1 || !run.enabled || run.locked ||
       (run.origin.kind !== "import" && run.origin.kind !== "manual")) return;
-  if (run.kind === "tokens" && (!run.items.length || run.items.some(item =>
+  if (run.kind === "tokens" && (!run.items.length || run.items.some((item) =>
     !item.enabled || item.locked || !item.raw.length || (item.origin.kind !== "import" && item.origin.kind !== "manual")))) return;
   return run;
 }
@@ -72,7 +90,7 @@ function plainImportLane(lane: PromptLane): PromptRun | undefined {
 async function digest(text: string): Promise<string | undefined> {
   if (!globalThis.crypto?.subtle) return;
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function authoredShift(raw: string, side: Polarity): Promise<number | undefined> {
@@ -90,7 +108,7 @@ async function authoredShift(raw: string, side: Polarity): Promise<number | unde
 }
 
 function portions(side: Polarity): Portion[] {
-  return portrait.flatMap(purpose => {
+  return v4Portrait.flatMap((purpose) => {
     const range = purpose[side];
     return range ? [{ key: purpose.key, range }] : [];
   });
@@ -129,8 +147,8 @@ function splitOpaque(run: Extract<PromptRun, { kind: "opaque" }>, side: Polarity
 
 function importedOffsets(run: TokenRun, side: Polarity): Array<number | undefined> | undefined {
   const origin = run.origin;
-  if (origin.kind !== "import" || origin.source !== "workflow" || origin.workflowId !== productionWorkflowId ||
-      origin.nodeId !== "97" || origin.field !== side || origin.originalRange?.start !== 0 ||
+  if (origin.kind !== "import" || origin.source !== "workflow" || origin.workflowId !== PRODUCTION_WORKFLOW_ID ||
+      origin.nodeId !== PRODUCTION_PROMPT_NODE_ID || origin.field !== side || origin.originalRange?.start !== 0 ||
       origin.originalRange.end !== portraitSource[side].length) return;
   let end = 0;
   const starts: Array<number | undefined> = [];
@@ -149,8 +167,8 @@ function importedOffsets(run: TokenRun, side: Polarity): Array<number | undefine
 function splitTokens(run: TokenRun, frozen: FrozenPromptDocument, side: Polarity, shift?: number): SectionParts | undefined {
   const ranges = portions(side);
   const offsets = shift === undefined ? importedOffsets(run, side)
-    : frozen.sourceMap[side].filter(segment => segment.part === "raw" && segment.owner.kind === "item")
-      .map(segment => segment.start);
+    : frozen.sourceMap[side].filter((segment) => segment.part === "raw" && segment.owner.kind === "item")
+      .map((segment) => segment.start);
   if (!offsets || offsets.length !== run.items.length) return undefined;
   const indices = ranges.map(({ range: [start] }) => offsets.indexOf(shifted(start, shift ?? 0)));
   if (indices[0] !== 0 || indices.some((index, position) => index < 0 || (position > 0 && index <= (indices[position - 1] ?? -1)))) {
@@ -201,8 +219,8 @@ export async function preparePromptOrganization(store: DocumentStore, preset: Pr
     const [positive, negative] = sides;
     if (!positive || !negative) return { ok: false, message: "当前提示词的分区位置与人像预设不匹配。可以添加空白分区后手动整理。" };
     const parts: Pair<SectionParts> = { positive, negative };
-    const groups = portrait.map(purpose => {
-      const next = namedGroup(purpose);
+    const groups = v4Portrait.map((purpose) => {
+      const next = createPresetGroup(purpose.key, purpose.title);
       for (const side of polarities) {
         const part = parts[side].get(purpose.key);
         if (!part) continue;
@@ -213,7 +231,7 @@ export async function preparePromptOrganization(store: DocumentStore, preset: Pr
     });
     proposed = {
       document: { ...frozen.document, blocks: [{ ...block, label: "用途分区", content: { ...block.content, groups } }] },
-      titles: groups.map(group => group.title),
+      titles: groups.map((group) => group.title),
     };
   }
 

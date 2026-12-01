@@ -2,7 +2,7 @@ import type { HostInputs, HostInputValue, HostTarget } from '../../../contracts/
 import type { ComfyApp, ComfyNode, ComfyWidget } from './host'
 import { locateNode, rootGraph } from './workflowIdentity'
 
-export class HostInputError extends Error {
+class HostInputError extends Error {
   constructor(readonly code: string, message: string, readonly target: HostTarget) {
     super(message)
   }
@@ -34,11 +34,11 @@ function comboValues(widget: ComfyWidget): unknown[] | undefined {
   return typeof values === 'function' ? values.call(widget) : values
 }
 
-export function readHostInput(target: HostTarget): HostInputValue {
+function readHostInput(target: HostTarget): HostInputValue {
   return resolve(target).value
 }
 
-export function hostInputOptions(target: HostTarget): string[] {
+function hostInputOptions(target: HostTarget): string[] {
   return (comboValues(resolve(target).widget) ?? []).filter((value): value is string => typeof value === 'string')
 }
 
@@ -64,11 +64,11 @@ function validated(target: HostTarget, value: HostInputValue) {
   return resolved
 }
 
-export function validateHostInput(target: HostTarget, value: HostInputValue): void {
+function validateHostInput(target: HostTarget, value: HostInputValue): void {
   validated(target, value)
 }
 
-export function applyHostInput(target: HostTarget, value: HostInputValue): void {
+function applyHostInput(target: HostTarget, value: HostInputValue): void {
   const { node, widget, value: before } = validated(target, value)
   if (Object.is(before, value)) return
   const graph = rootGraph(app)

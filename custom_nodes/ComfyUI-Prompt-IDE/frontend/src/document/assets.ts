@@ -1,9 +1,7 @@
-import { effectiveContent, newId, polarities, same } from "./model";
+import { deduplicateGroupIds, effectiveContent, newId, polarities, same } from "./model";
 import type {
   AssetComparison, AssetDifference, AssetSnapshot, GroupLocator, PromptAsset, PromptContent, PromptDocument,
 } from "./types";
-
-export { effectiveContent } from "./model";
 
 function byIdArray(value: unknown): value is Array<{ id: string }> {
   return Array.isArray(value) && value.every((entry) => entry && typeof entry.id === "string");
@@ -57,28 +55,16 @@ export function forkDocument(document: PromptDocument, context: { documentId: st
 
 export function extractAsset(document: PromptDocument, selection: GroupLocator[], context: { assetId: string; title: string }): PromptAsset {
   const content: PromptContent = { groupSeparator: { ...document.blockSeparator }, groups: [] };
-  const groupIds = new Set<string>();
-  const runIds = new Set<string>();
-  const itemIds = new Set<string>();
-  function unique(id: string, seen: Set<string>): string {
-    const result = seen.has(id) ? newId() : id;
-    seen.add(result);
-    return result;
-  }
   for (const block of document.blocks) {
     const source = effectiveContent(block);
     let first = true;
     for (const original of source.groups) {
       if (!selection.some((where) => where.instanceId === block.id && where.groupId === original.id)) continue;
       const group = structuredClone(original);
-      group.id = unique(group.id, groupIds);
+      deduplicateGroupIds(group, content.groups, newId);
       for (const side of polarities) {
         if (first) group.before[side] = block.before[side] ?? document.blockSeparator[side];
         else group.before[side] ??= source.groupSeparator[side];
-        for (const run of group.lanes[side].runs) {
-          run.id = unique(run.id, runIds);
-          if (run.kind === "tokens") for (const item of run.items) item.id = unique(item.id, itemIds);
-        }
       }
       first = false;
       content.groups.push(group);

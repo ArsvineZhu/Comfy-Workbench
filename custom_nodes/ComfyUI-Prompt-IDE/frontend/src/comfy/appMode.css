@@ -4,6 +4,10 @@
   border-radius: 14px;
 }
 
+.prompt-ide-app-slot > .prompt-ide {
+  border-radius: inherit;
+}
+
 .prompt-ide-app-slot:focus-visible {
   outline: 2px solid var(--primary, #0a84ff);
   outline-offset: -2px;

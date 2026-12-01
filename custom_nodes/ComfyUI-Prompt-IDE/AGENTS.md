@@ -20,6 +20,7 @@ Run these commands from `comfy-kit/custom_nodes/ComfyUI-Prompt-IDE`. The Kit che
   - `pnpm --dir frontend install --frozen-lockfile`
   - `pnpm --dir frontend run typecheck`
   - `pnpm --dir frontend run test`
+  - `pnpm --dir frontend run deadcode`
   - `pnpm --dir frontend run build`
   - `ruff check`
 
@@ -34,29 +35,32 @@ Run these commands from `comfy-kit/custom_nodes/ComfyUI-Prompt-IDE`. The Kit che
 
 | Directory | Responsibility |
 | --- | --- |
-| `contracts/` | Immutable schema & TypeScript module contracts (`document.ts`, `host.ts`, `integrations.ts`, `document.schema.json`). |
-| `prompt_ide/` | Python ComfyUI backend (`PromptIDE`, `PromptIDEWorkflowModes`, `PromptIDEImagePlacement`, shared typing protocols/guards in `_types.py`, storage, history, library, semantic manager). |
-| `frontend/src/document/` | Pure immutable prompt AST, compiler, validator, undo/redo store, IndexedDB drafts, portrait organizer, YAML `loadYamlPrompt` & `dumpYamlPrompt`. |
+| `contracts/` | Schema & TypeScript contracts (`document.ts`, `host.ts`, `integrations.ts`, `document.schema.json`). |
+| `prompt_ide/` | Python ComfyUI backend: core nodes & helpers (`node.py`, `workflow_nodes.py`, `workflow_modes.py`, `workflow_graph.py`, `lora_nodes.py`, `skin_parser.py`, `grading_nodes.py`, `style_nodes.py`, `color.py`, `http.py`, `validation.py`, `storage.py`, `_types.py`), subpackages `ax/` (`compiler.py`, `hub.py`, `policy.py`, `redaction.py`, `run_redaction.py`, `routes.py`, `ws.py`), `history/`, `integrations/` (`custom_tags.py`, `tag_taxonomy.py`, `routes.py`, `semantic_install.py`, `semantic_manager.py`), and `library/` (`bindings.py`, `repository.py`, `routes.py`). |
+| `frontend/src/document/` | Pure immutable prompt AST, compiler, validator, undo/redo store, IndexedDB drafts, catalog (`groupCatalog.ts`), portrait organizer, persistence interface (`persistence.ts`), YAML `loadYamlPrompt` & `dumpYamlPrompt`. |
 | `frontend/src/ui/` | Apple HIG 3-layer design tokens (`tokens.css`), shared primitives (`primitives.css`), `theme.ts`, `dialogHelpers.ts`, `Icon.vue`, `ActionMenu.vue`, `SegmentedControl.vue`, `ToastBanner.vue`. |
-| `frontend/src/ax/` | `agentBridge.ts` — exposes `window.__PROMPT_IDE_AGENT__` and `agentMode` low-noise toggle. |
-| `frontend/src/editor/` | Prompt studio UI (`PromptIDEPanel.vue`, `GroupRail.vue`, `GroupEditor.vue`, `TokenItem.vue`, `FinalPromptPreview.vue`, `WorkSwitcher.vue`, `AssetPicker.vue`, `HistoryPanel.vue`, `ReplacePromptDialog.vue`, `YamlPromptPreview.vue`). |
+| `frontend/src/ax/` | 3-tier AX bridge (`off`, `restricted`, `full-access`): `agentBridge.ts` (`window.__PROMPT_IDE_AGENT__`), `redactionPolicy.ts` (`Tag [REDACTED]`, `[REDACTED IMAGE]`, default image gating), `agentProjection.ts`, and `axRelay.ts` (`/prompt-ide/ax/ws`). |
+| `frontend/src/editor/` | Modular prompt studio UI (`PromptIDEPanel.vue`, `PanelHeader.vue`, `GroupRail.vue`, `ActiveGroupBar.vue`, `AddGroupMenu.vue`, `GroupSettingsMenu.vue`, `GroupEditor.vue`, `RawRunSplitPreview.vue`, `TokenItem.vue`, `TokenInspector.vue`, `AxAgentBar.vue`, `AssetRevisionCallouts.vue`, `OrganizationCallouts.vue`, `PromptDiagnosticsPanel.vue`, `FinalPromptPreview.vue`, `WorkSwitcher.vue`, `AssetPicker.vue`, `LibraryImportMenu.vue`, `InsertTargetMenu.vue`, `HistoryPanel.vue`, `ReplacePromptDialog.vue`, `YamlPromptPreview.vue`). |
 | `frontend/src/integrations/` | Offline tag worker, Chinese semantic client, Majoor image gallery, LoRA Manager model picker. |
-| `frontend/src/comfy/` | ComfyUI node widget binding, App Mode layout integration, queue/history hooks, dialog mount. |
+| `frontend/src/comfy/` | ComfyUI node widget binding, App Mode layout integration (`appMode.css` rounded 14px slot corners), queue/history hooks, dialog mount. |
 | `frontend/src/dev/` | Dev-only Vite preview harness (`index.html`, `preview.ts`, `mockHost.ts`) — excluded from `vite build` output (`web/`). |
 | `web/` | Prebuilt ComfyUI runtime bundle. **Invariant:** `web/prompt-ide.js` MUST be the ONLY `.js` file under `web/`; chunks/workers/assets live under `web/assets/*.mjs`. |
 
 ---
 
-## Programmatic Agent Interface (`window.__PROMPT_IDE_AGENT__`)
+## Programmatic Agent Interface & Security (`window.__PROMPT_IDE_AGENT__` & `/prompt-ide/ax/*`)
 
 When any `PromptIDEPanel` is mounted (in ComfyUI or in `frontend/index.html` dev preview):
 
-- `window.__PROMPT_IDE_AGENT__.describe()` — version, capabilities, shortcuts, tabs.
-- `window.__PROMPT_IDE_AGENT__.getState()` — compact deterministic JSON snapshot (`workId`, `title`, `dirty`, `tab`, `agentMode`, `positive`, `negative`, `diagnostics`, `groups`, `selection`, `workflowTargets`).
-- `window.__PROMPT_IDE_AGENT__.setAgentMode(true | false)` — toggles AX low-noise mode (disables decorative motion/blur, surfaces Agent Context Bar).
-- `window.__PROMPT_IDE_AGENT__.exportYaml()` / `.importYaml(yaml, 'replace' | 'new')` — lossless structured YAML round-trip (`'replace'` is single-step undoable).
+- **Three access modes (`axAccessMode`)**: `off` (external bridge disabled), `restricted` (default when enabling AX; redacts `redacted: true` nodes, pattern matches from `ax-policy.json`, and `Tag [REDACTED]`, blocks external reads/mutations/undo across redacted items/notes, and masks image targets as `[REDACTED IMAGE]` / blocks host image staging), and `full-access` (explicitly enabled by user only).
+- `window.__PROMPT_IDE_AGENT__.describe()` — version, accessMode, imageAccess, capabilities, shortcuts, tabs.
+- `window.__PROMPT_IDE_AGENT__.getState()` — redacted (in `restricted`) or plaintext (in `full-access`) JSON snapshot (`workId`, `title`, `dirty`, `tab`, `agentMode`, `accessMode`, `imageAccess`, `redaction`, `positive`, `negative`, `diagnostics`, `groups`, `selection`, `workflowTargets`).
+- `window.__PROMPT_IDE_AGENT__.setAgentMode(true | false)` — toggles AX mode (switching from `off` enters `restricted`).
+- `window.__PROMPT_IDE_AGENT__.exportYaml()` / `.importYaml(yaml, 'replace' | 'new')` — structured YAML round-trip (blocked on `replace` in `restricted` if redacted content exists).
 - `window.__PROMPT_IDE_AGENT__.dispatch(EditCommand)` / `.undo()` / `.redo()` / `.save()`.
 - `window.__PROMPT_IDE_AGENT__.setTab('editor' | 'search' | 'assets' | 'history')` / `.selectGroup(groupId, polarity?)`.
+
+HTTP & WebSocket bridge routes (`/prompt-ide/ax/ws` for JSON-RPC & `set-policy` frames, plus HTTP `/prompt-ide/ax/status`, `/state`, `/yaml`, `/command`, `/undo`, `/redo`, `/save`, `/select-group`, `/import-yaml`, `/works`, `/works/{id}`, `/runs`, `/runs/{id}`, and `/image`) enforce the same redaction & `full-access` gate server-side.
 
 Stable DOM hooks for browser agents:
 - `data-ax-region`: `prompt-ide-shell`, `group-rail`, `group-editor`, `lane-positive`, `lane-negative`, `compiled-output`, `search-and-assets`, `library`, `history`, `agent-bar`, `tag-discovery`, `gallery-picker`, `model-picker`, `integration-settings`.
@@ -66,7 +70,7 @@ Stable DOM hooks for browser agents:
 
 ## Non-Negotiable Constraints
 
-1. **Zero new runtime npm dependencies** unless explicitly approved (`scripts/package_release.py` validates exact bundled MIT license texts in `frontend/node_modules`).
-2. **Strict Type Safety & Zero Sloppy Suppressions:** Both Python (`[tool.ruff]` + `[tool.basedpyright]` `typeCheckingMode = "strict"` in `pyproject.toml`) and TypeScript (`frontend/tsconfig.json` `strict`, `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noImplicitOverride`, `verbatimModuleSyntax`) MUST pass with 0 errors and no `# type: ignore`, `# pyright: ignore`, `@ts-ignore`, `@ts-expect-error`, or `as any`.
-3. **ComfyUI entry bundling:** `frontend/vite.config.ts` uses `rollupOptions.input: 'src/main.ts'`. `styles.css` and `appMode.css` use `?url&no-inline` so offline ComfyUI can load them as same-origin stylesheet files. Keep these stylesheets self-contained. Shared tokens and primitives are imported via JS/Vue modules.
+1. **Zero new runtime npm dependencies** unless explicitly approved (`scripts/package_release.py` validates exact bundled MIT license texts in `frontend/node_modules`; `knip` is dev-only in `devDependencies`).
+2. **Strict Type Safety & Zero Sloppy Suppressions:** Both Python (`[tool.ruff]` + `[tool.basedpyright]` `typeCheckingMode = "strict"` in `pyproject.toml`) and TypeScript (`frontend/tsconfig.json` `strict`, `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noImplicitOverride`, `verbatimModuleSyntax`) MUST pass with 0 errors and no `# type: ignore`, `# pyright: ignore`, `@ts-ignore`, `@ts-expect-error`, or `as any`. Architecture tests enforce layer isolation (`tests/test_architecture_boundaries.py` & `frontend/src/architecture.test.ts`).
+3. **ComfyUI entry bundling:** `frontend/vite.config.ts` uses `rollupOptions.input: 'src/main.ts'`. `styles.css` and `appMode.css` use `?url&no-inline` so offline ComfyUI can load them as same-origin stylesheet files. Keep these stylesheets self-contained and preserve rounded bottom corners on `.prompt-ide-app-slot`.
 4. **Preserve contracts & IME safety:** Never break UTF-16 `SourceMapSegment` ranges, `RawFragmentEditor.vue` CRLF/IME handling (`data-prompt-ide-composing`), or `tests/` / `frontend/src/**/*.test.ts`.

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "project": [
+    "src/**/*.{ts,vue}"
+  ],
+  "ignoreDependencies": [
+    "typescript-for-vue",
+    "vue-tsc"
+  ],
+  "ignoreUnresolved": [
+    "../../scripts/app.js",
+    "../../scripts/api.js",
+    "../../scripts/widgets.js"
+  ]
+}

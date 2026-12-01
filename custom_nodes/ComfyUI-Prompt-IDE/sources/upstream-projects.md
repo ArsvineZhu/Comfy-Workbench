@@ -124,4 +124,4 @@ Vue SFC 使用 `@vitejs/plugin-vue 6.0.11` 与 `vue-tsc 3.3.14`；包管理器�
 - [Hugging Face bucket 下载 API](https://huggingface.co/docs/huggingface_hub/guides/buckets)
 - [PyTorch CPU wheel 索引](https://download.pytorch.org/whl/cpu/torch/)
 
-各条来源的具体字段与完整下载清单均可在 [upstream-lock.json](upstream-lock.json) 中定位；集成行为、错误和请求样例见 [集成 Spec](../docs/specs/04-integrations.md)。
+各条来源的具体字段与完整下载清单均可在 [upstream-lock.json](upstream-lock.json) 中定位。

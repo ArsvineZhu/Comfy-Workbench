@@ -1,11 +1,15 @@
-"""Remote script: rebuild ComfyUI and custom nodes onto fast local NVMe."""
+"""Remote script: rebuild ComfyUI and custom nodes while overlapping model NVMe staging."""
+
+from __future__ import annotations
 
 import base64
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import cast
 
 _CFG_B64 = ""
@@ -55,10 +59,122 @@ def sync_local_node(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
     )
 
 
+def _stage_local_plugins_first(
+    drive_root: pathlib.Path,
+    stage_dir: pathlib.Path,
+    fineknobs_fallback: str,
+) -> tuple[bool, bool]:
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    fk_ok = False
+    fk_drive = drive_root / "local_custom_nodes/FineKnobs"
+    fk_stage = stage_dir / "FineKnobs"
+    if (fk_drive / "__init__.py").exists():
+        sync_local_node(fk_drive, fk_stage)
+        fk_ok = True
+    elif fineknobs_fallback:
+        fk_stage.mkdir(parents=True, exist_ok=True)
+        (fk_stage / "__init__.py").write_text(fineknobs_fallback, encoding="utf-8")
+        fk_ok = True
+
+    pide_ok = False
+    pide_drive = drive_root / "local_custom_nodes/ComfyUI-Prompt-IDE"
+    pide_stage = stage_dir / "ComfyUI-Prompt-IDE"
+    if (pide_drive / "__init__.py").exists():
+        sync_local_node(pide_drive, pide_stage)
+        pide_ok = True
+
+    return fk_ok, pide_ok
+
+
+def _launch_background_stager(cfg: dict[str, object], drive_root: pathlib.Path, nvme_models_dir: pathlib.Path) -> None:
+    stager_script = str(cfg.get("stager_script", ""))
+    if not stager_script:
+        return
+    work_dir = nvme_models_dir.parent
+    work_dir.mkdir(parents=True, exist_ok=True)
+    stager_py = work_dir / "_nvme_stager.py"
+    cfg_json = work_dir / "_nvme_stager_cfg.json"
+    stager_py.write_text(stager_script, encoding="utf-8")
+    stager_payload: dict[str, object] = {
+        "drive_models": str(drive_root / "models"),
+        "nvme_models": str(nvme_models_dir),
+        "stage_profile": str(cfg.get("stage_profile", "none")),
+        "stage_source": str(cfg.get("stage_source", "auto")),
+        "stage_models": cfg.get("stage_models", []),
+    }
+    cfg_json.write_text(json.dumps(stager_payload, ensure_ascii=False), encoding="utf-8")
+
+    subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
+    if stager_payload["stage_profile"] != "none" and stager_payload["stage_models"]:
+        log_path = work_dir / "nvme_stager.log"
+        with open(log_path, "w", encoding="utf-8") as log_fh:
+            subprocess.Popen(
+                [sys.executable, str(stager_py), str(cfg_json)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=os.environ.copy(),
+            )
+        print(
+            f"[stager] Background NVMe promotion started for profile '{stager_payload['stage_profile']}'.",
+            flush=True,
+        )
+
+
+def _sync_git_repo(
+    repo_dir: pathlib.Path,
+    url: str,
+    commit: str,
+    *,
+    pin_commits: bool,
+    recursive: bool,
+) -> str:
+    if not (repo_dir / ".git").exists():
+        cmd = ["git", "clone", "-q", "--filter=blob:none"]
+        if recursive:
+            cmd.append("--recursive")
+        cmd.extend([url, str(repo_dir)])
+        subprocess.run(cmd, check=True)
+    elif pin_commits:
+        subprocess.run(["git", "-C", str(repo_dir), "fetch", "-q", "--tags"], check=True)
+    if pin_commits:
+        subprocess.run(["git", "-C", str(repo_dir), "checkout", "-q", commit], check=True)
+    if recursive:
+        subprocess.run(["git", "-C", str(repo_dir), "submodule", "update", "--init", "--recursive", "-q"], check=True)
+    return subprocess.check_output(["git", "-C", str(repo_dir), "rev-parse", "--short", "HEAD"], text=True).strip()
+
+
+def _install_dependencies(comfy_root: pathlib.Path, node_pip_deps: list[str]) -> None:
+    req_args: list[str] = []
+    for req_name in ("requirements.txt", "manager_requirements.txt"):
+        req_file = comfy_root / req_name
+        if req_file.is_file():
+            req_args.extend(["-r", str(req_file)])
+    req_args.extend(node_pip_deps)
+    if not req_args:
+        return
+
+    uv_exe = shutil.which("uv")
+    if uv_exe:
+        uv_res = subprocess.run(
+            [uv_exe, "pip", "install", "--python", sys.executable, "--quiet", *req_args],
+            check=False,
+        )
+        if uv_res.returncode == 0:
+            return
+        print("[WARN] uv pip install failed; falling back to pip...", flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *req_args], check=True)
+
+
 def main() -> int:
     cfg = _load_cfg()
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
+    nvme_models_dir = pathlib.Path(_as_str(cfg.get("remote_nvme_models", "/content/models_nvme"), "remote_nvme_models"))
     pin_commits = bool(cfg.get("pin_commits", True))
     comfy_repo = _as_str(cfg["comfyui_repo"], "comfyui_repo")
     comfy_commit = _as_str(cfg["comfyui_commit"], "comfyui_commit")
@@ -73,68 +189,85 @@ def main() -> int:
         )
         return 1
 
-    if not (comfy_root / ".git").exists():
-        print(f"[1/4] Cloning ComfyUI into {comfy_root}...", flush=True)
-        subprocess.run(["git", "clone", "-q", comfy_repo, str(comfy_root)], check=True)
-    if pin_commits:
-        subprocess.run(["git", "-C", str(comfy_root), "checkout", "-q", comfy_commit], check=True)
-    comfy_sha = subprocess.check_output(
-        ["git", "-C", str(comfy_root), "rev-parse", "--short", "HEAD"], text=True
-    ).strip()
+    print("[1/4] Staging bundled plugins from Drive before model I/O...", flush=True)
+    plugins_stage = comfy_root.parent / "_local_custom_nodes_stage"
+    fk_ok, pide_ok = _stage_local_plugins_first(drive_root, plugins_stage, fineknobs_fallback)
+    _launch_background_stager(cfg, drive_root, nvme_models_dir)
+
+    print("[2/4] Cloning ComfyUI and custom nodes in parallel...", flush=True)
+    fresh_comfy = not (comfy_root / ".git").exists()
+    temp_nodes_stage = comfy_root.parent / "_custom_nodes_stage"
+    if fresh_comfy:
+        if temp_nodes_stage.exists():
+            shutil.rmtree(temp_nodes_stage)
+        temp_nodes_stage.mkdir(parents=True, exist_ok=True)
+        nodes_target_dir = temp_nodes_stage
+    else:
+        nodes_target_dir = comfy_root / "custom_nodes"
+        nodes_target_dir.mkdir(parents=True, exist_ok=True)
+
+    node_shas: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        comfy_fut = pool.submit(
+            _sync_git_repo,
+            comfy_root,
+            comfy_repo,
+            comfy_commit,
+            pin_commits=pin_commits,
+            recursive=False,
+        )
+        node_futs: dict[Future[str], str] = {}
+        for spec in custom_nodes:
+            name = _as_str(spec["name"], "name")
+            fut = pool.submit(
+                _sync_git_repo,
+                nodes_target_dir / name,
+                _as_str(spec["repo"], "repo"),
+                _as_str(spec["commit"], "commit"),
+                pin_commits=pin_commits,
+                recursive=bool(spec.get("recursive", False)),
+            )
+            node_futs[fut] = name
+
+        comfy_sha = comfy_fut.result()
+        for fut in as_completed(node_futs):
+            node_name = node_futs[fut]
+            node_shas[node_name] = fut.result()
+
     print(f"[OK] ComfyUI @ {comfy_sha}", flush=True)
-
-    print("[2/4] Installing ComfyUI core requirements...", flush=True)
-    subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt", "-r", "manager_requirements.txt"],
-        cwd=str(comfy_root),
-        check=True,
-    )
-
-    print("[3/4] Installing custom nodes...", flush=True)
     custom_nodes_dir = comfy_root / "custom_nodes"
     custom_nodes_dir.mkdir(parents=True, exist_ok=True)
+    if fresh_comfy:
+        for spec in custom_nodes:
+            name = _as_str(spec["name"], "name")
+            dst = custom_nodes_dir / name
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.move(str(temp_nodes_stage / name), str(dst))
+        shutil.rmtree(temp_nodes_stage, ignore_errors=True)
+
     for spec in custom_nodes:
         name = _as_str(spec["name"], "name")
-        url = _as_str(spec["repo"], "repo")
-        commit = _as_str(spec["commit"], "commit")
-        recursive = bool(spec.get("recursive", False))
-        dst = custom_nodes_dir / name
-        if not (dst / ".git").exists():
-            cmd = ["git", "clone", "-q"]
-            if recursive:
-                cmd.append("--recursive")
-            cmd.extend([url, str(dst)])
-            subprocess.run(cmd, check=True)
-        if pin_commits:
-            subprocess.run(["git", "-C", str(dst), "checkout", "-q", commit], check=True)
-        if recursive:
-            subprocess.run(["git", "-C", str(dst), "submodule", "update", "--init", "--recursive", "-q"], check=True)
-        sha = subprocess.check_output(["git", "-C", str(dst), "rev-parse", "--short", "HEAD"], text=True).strip()
-        print(f"  [OK] {name} @ {sha}", flush=True)
+        print(f"  [OK] {name} @ {node_shas[name]}", flush=True)
 
-    fk_drive = drive_root / "local_custom_nodes/FineKnobs"
-    fk_local = custom_nodes_dir / "FineKnobs"
-    if (fk_drive / "__init__.py").exists():
-        sync_local_node(fk_drive, fk_local)
-        print("  [OK] FineKnobs (from Drive -> NVMe)", flush=True)
-    elif fineknobs_fallback:
-        fk_local.mkdir(parents=True, exist_ok=True)
-        (fk_local / "__init__.py").write_text(fineknobs_fallback, encoding="utf-8")
-        print("  [OK] FineKnobs (embedded fallback -> NVMe)", flush=True)
-    else:
-        print("  [WARN] FineKnobs not found on Drive and no fallback provided.", flush=True)
+    print("[3/4] Installing bundled plugins...", flush=True)
+    for plugin_name, ok, ok_msg, miss_msg in (
+        ("FineKnobs", fk_ok, "FineKnobs (staged -> NVMe)", "FineKnobs not found on Drive and no fallback provided."),
+        ("ComfyUI-Prompt-IDE", pide_ok, "ComfyUI-Prompt-IDE (staged -> NVMe)", "ComfyUI-Prompt-IDE missing on Drive."),
+    ):
+        src_plugin = plugins_stage / plugin_name
+        dst_plugin = custom_nodes_dir / plugin_name
+        if ok and src_plugin.is_dir():
+            if dst_plugin.exists():
+                shutil.rmtree(dst_plugin)
+            shutil.move(str(src_plugin), str(dst_plugin))
+            print(f"  [OK] {ok_msg}", flush=True)
+        else:
+            print(f"  [WARN] {miss_msg}", flush=True)
+    shutil.rmtree(plugins_stage, ignore_errors=True)
 
-    pide_drive = drive_root / "local_custom_nodes/ComfyUI-Prompt-IDE"
-    pide_local = custom_nodes_dir / "ComfyUI-Prompt-IDE"
-    if (pide_drive / "__init__.py").exists():
-        sync_local_node(pide_drive, pide_local)
-        print("  [OK] ComfyUI-Prompt-IDE (from Drive -> NVMe)", flush=True)
-    else:
-        print("  [WARN] ComfyUI-Prompt-IDE missing on Drive.", flush=True)
-
-    if node_pip_deps:
-        print("[4/4] Installing custom node pip dependencies...", flush=True)
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", *node_pip_deps], check=True)
+    print("[4/4] Installing core and custom-node dependencies...", flush=True)
+    _install_dependencies(comfy_root, node_pip_deps)
     print("SETUP_COMPLETE", flush=True)
     return 0
 

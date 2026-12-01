@@ -1,21 +1,21 @@
 """Preflight and run the original DanbooruSearchOnline ASGI application."""
+
+from __future__ import annotations
+
 import argparse
 import asyncio
-import json
 import os
 import socket
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
+from typing import override
 
-from assets import AssetError, validate_dataset, validate_model
-
-
-def event(**fields):
-    print("PROMPT_IDE " + json.dumps(fields, ensure_ascii=False), flush=True)
+from assets import AssetError, emit_event, validate_dataset, validate_model
 
 
-async def serve(root, port):
+async def serve(root: Path, port: int) -> None:
     with socket.socket() as listener:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -28,7 +28,7 @@ async def serve(root, port):
         await serve_bound(root, port, listener)
 
 
-async def serve_bound(root, port, listener):
+async def serve_bound(root: Path, port: int, listener: socket.socket) -> None:
     started = time.perf_counter()
     data = root / "data"
     model = root / "models" / "bge-m3"
@@ -58,29 +58,29 @@ async def serve_bound(root, port, listener):
     )
     if str(engine.device) != "cpu" or str(engine.model.device) != "cpu":
         raise AssetError("MODEL_UNAVAILABLE", "中文语义引擎未运行在 CPU 上。")
-    await engine.search_async(SearchRequest(query="海边日落", limit=5))
-    event(device="cpu", torchVersion=torch.__version__, warmSeconds=round(time.perf_counter() - started, 2))
+    _ = await engine.search_async(SearchRequest(query="海边日落", limit=5))
+    emit_event(device="cpu", torchVersion=torch.__version__, warmSeconds=round(time.perf_counter() - started, 2))
+
     class PromptIDEServer(uvicorn.Server):
-        async def startup(self, sockets=None):
+        @override
+        async def startup(self, sockets: Sequence[socket.socket] | None = None) -> None:
             await super().startup(sockets)
             if self.started:
-                event(listening=True)
+                emit_event(listening=True)
 
-    server = PromptIDEServer(uvicorn.Config(
-        app, host="127.0.0.1", port=port, workers=1, access_log=False,
-    ))
+    server = PromptIDEServer(uvicorn.Config(app, host="127.0.0.1", port=port, workers=1, access_log=False))
     await server.serve(sockets=[listener])
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--port", required=True, type=int)
+    _ = parser.add_argument("--root", required=True, type=Path)
+    _ = parser.add_argument("--port", required=True, type=int)
     args = parser.parse_args()
     try:
-        asyncio.run(serve(args.root.resolve(), args.port))
+        asyncio.run(serve(Path(str(args.root)).resolve(), int(args.port)))
     except AssetError as error:
-        event(error=str(error), code=error.code)
+        emit_event(error=str(error), code=error.code)
         raise SystemExit(1) from error
 
 

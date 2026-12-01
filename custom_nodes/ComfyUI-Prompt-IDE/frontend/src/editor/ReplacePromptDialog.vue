@@ -132,15 +132,6 @@ function replace() {
   font-weight: 500;
 }
 
-.pie-dot {
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 50%;
-}
-
-.pie-dot-pos { background: var(--pie-positive-dot); }
-.pie-dot-neg { background: var(--pie-negative-dot); }
-
 .pie-dialog-footer {
   display: flex;
   justify-content: end;

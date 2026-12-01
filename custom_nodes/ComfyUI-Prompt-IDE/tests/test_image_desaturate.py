@@ -4,7 +4,8 @@ import unittest
 
 import torch
 
-from prompt_ide.workflow_nodes import PromptIDEImageDesaturate, srgb_to_linear
+from prompt_ide.color import REC709_LUMA_WEIGHTS, srgb_to_linear
+from prompt_ide.workflow_nodes import PromptIDEImageDesaturate
 
 
 class TestPromptIDEImageDesaturate(unittest.TestCase):
@@ -23,18 +24,18 @@ class TestPromptIDEImageDesaturate(unittest.TestCase):
 
         self.assertEqual(out.shape, image.shape)
         self.assertEqual(out.dtype, torch.float32)
+        wr, wg, wb = REC709_LUMA_WEIGHTS
         src_linear = srgb_to_linear(image[..., :3])
-        src_y = src_linear[..., 0] * 0.2126 + src_linear[..., 1] * 0.7152 + src_linear[..., 2] * 0.0722
+        src_y = src_linear[..., 0] * wr + src_linear[..., 1] * wg + src_linear[..., 2] * wb
         out_linear = srgb_to_linear(out[..., :3])
-        out_y = out_linear[..., 0] * 0.2126 + out_linear[..., 1] * 0.7152 + out_linear[..., 2] * 0.0722
+        out_y = out_linear[..., 0] * wr + out_linear[..., 1] * wg + out_linear[..., 2] * wb
 
         # All RGB channels must match and decode to the exact Rec.709 linear luminance.
         self.assertTrue(torch.allclose(out[..., 0], out[..., 1], atol=1e-6))
         self.assertTrue(torch.allclose(out[..., 1], out[..., 2], atol=1e-6))
         self.assertTrue(torch.allclose(out_y, src_y, atol=1e-5))
-        # Pure red and pure blue stay perceptually accurate (~0.4981 and ~0.2980 in sRGB) instead of crushed gamma values.
-        self.assertAlmostEqual(float(out_y[0, 0, 1]), 0.2126, places=5)
-        self.assertAlmostEqual(float(out_y[0, 0, 2]), 0.0722, places=5)
+        self.assertAlmostEqual(float(out_y[0, 0, 1]), wr, places=5)
+        self.assertAlmostEqual(float(out_y[0, 0, 2]), wb, places=5)
         self.assertTrue(torch.allclose(out[..., 3], image[..., 3], atol=1e-6))
 
     def test_desaturate_one_preserves_original_rgb(self) -> None:

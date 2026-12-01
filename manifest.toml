@@ -1,4 +1,4 @@
-# repo-kit: allow length reason="Unified 30-model SHA256 registry and pinned runtime manifest"
+# repo-kit: allow length reason="Unified 37-model SHA256 registry and pinned runtime manifest"
 # ComfyUI, workflow, model, and runtime defaults for local installs and Google Colab.
 
 [repo]
@@ -80,8 +80,18 @@ node_pip_deps = [
 ]
 
 [sync]
-prompt_ide_files = ["__init__.py", "pyproject.toml", "requirements.txt"]
-prompt_ide_dirs = ["contracts", "data", "prompt_ide", "services", "sources", "web", "workflows"]
+prompt_ide_files = [
+    "__init__.py",
+    "pyproject.toml",
+    "requirements.txt",
+    "contracts/document.schema.json",
+    "data/tags/NOTICE.md",
+    "data/tags/LICENSE-TagComplete",
+    "data/tags/LICENSE-TagComplete-CN",
+    "data/tags/amenorira/LICENSE",
+    "workflows/erase-mask.png",
+]
+prompt_ide_dirs = ["prompt_ide", "services", "web"]
 workflows = ["CunnyLite-EX-V1.json"]
 
 [verify]
@@ -125,13 +135,30 @@ remote_nvme_models = "/content/models_nvme"
 ssh_key_path = "~/.ssh/colab_ed25519"
 ssh_connect_timeout = 90
 ssh_startup_timeout = 120
-stage_models_to_nvme = true
+stage_profile = "cunnylite"
+stage_source = "auto"
 ephemeral_output = false
 persist_prompt_ide = true
 pin_commits = true
 
+[profiles.cunnylite]
+groups = ["core", "extra_loras"]
+
+[profiles.cunnylite-min]
+groups = ["core"]
+
+[profiles.noobai]
+groups = ["core", "extra_loras"]
+include = ["noobai_vpred_10", "noobai_eps_11", "noob_tile_fp16"]
+
+[profiles.all]
+groups = ["core", "extra_loras", "extra"]
+
+[profiles.none]
+groups = []
+
 # ==============================================================================
-# All 30 verified models (~31.49 GiB total)
+# All 37 verified models (~32.05 GiB total)
 # Tier 1  : Public HuggingFace / GitHub direct links (auto-download, resumable)
 # Tier 2  : Private GitHub Release (`models-v1`) or offline `models import`
 # ==============================================================================
@@ -283,7 +310,7 @@ id = "clipseg_config"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "config.json"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/config.json"
 bytes = 4732
 sha256 = "c023375966d31b3b1392764f7bd91df47098ce19f62f11b0263d8eedcf708bcd"
@@ -293,7 +320,7 @@ id = "clipseg_preprocessor"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "preprocessor_config.json"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/preprocessor_config.json"
 bytes = 380
 sha256 = "4fb09ebcfd7651205ca8299b993c30088e5535ef350a72d46c5c4580eeac0440"
@@ -303,7 +330,7 @@ id = "clipseg_tokenizer"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "tokenizer_config.json"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/tokenizer_config.json"
 bytes = 974
 sha256 = "4c75d57fd9bd0be8478ad2d6f8b9cebdd4a45338eb108547329c2b6333476ca6"
@@ -313,7 +340,7 @@ id = "clipseg_vocab"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "vocab.json"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/vocab.json"
 bytes = 1059962
 sha256 = "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"
@@ -323,7 +350,7 @@ id = "clipseg_merges"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "merges.txt"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/merges.txt"
 bytes = 524619
 sha256 = "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
@@ -333,7 +360,7 @@ id = "clipseg_special_tokens"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "special_tokens_map.json"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/special_tokens_map.json"
 bytes = 472
 sha256 = "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac"
@@ -343,7 +370,7 @@ id = "clipseg_model"
 dest = "models/parsing/clipseg_rd64_refined"
 save_as = "model.safetensors"
 source = "hf"
-group = "extra"
+group = "core"
 url = "https://huggingface.co/CIDAS/clipseg-rd64-refined/resolve/main/model.safetensors"
 bytes = 603049496
 sha256 = "d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55"

@@ -36,6 +36,43 @@ export function effectiveContent(block: PromptBlock): PromptContent {
   return block.kind === "asset" ? block.working ?? block.pinned.asset.content : block.content;
 }
 
+export function blockDisplayLabel(block: PromptBlock): string {
+  return block.label || (block.kind === "asset" ? block.pinned.asset.title : "本地分组");
+}
+
+function claimUniqueId(id: string, used: Set<string>, makeId: () => string): string {
+  const next = used.has(id) ? makeId() : id;
+  used.add(next);
+  return next;
+}
+
+/** Reassigns conflicting group, run, and item IDs inside `group` against existing `existing` groups. */
+export function deduplicateGroupIds(group: PromptGroup, existing: readonly PromptGroup[], makeId: () => string): void {
+  const usedGroups = new Set<string>();
+  const usedRuns = new Set<string>();
+  const usedItems = new Set<string>();
+  for (const entry of existing) {
+    usedGroups.add(entry.id);
+    for (const side of polarities) {
+      for (const run of entry.lanes[side].runs) {
+        usedRuns.add(run.id);
+        if (run.kind === "tokens") {
+          for (const item of run.items) usedItems.add(item.id);
+        }
+      }
+    }
+  }
+  group.id = claimUniqueId(group.id, usedGroups, makeId);
+  for (const side of polarities) {
+    for (const run of group.lanes[side].runs) {
+      run.id = claimUniqueId(run.id, usedRuns, makeId);
+      if (run.kind === "tokens") {
+        for (const item of run.items) item.id = claimUniqueId(item.id, usedItems, makeId);
+      }
+    }
+  }
+}
+
 export function newBlock(id: string): BlockBase {
   return { id, label: null, slot: null, enabled: true, locked: false, before: pair(() => null) };
 }
@@ -103,6 +140,22 @@ export function lockPath(document: PromptDocument, address: NodeLocator): NodeLo
     const lane = { instanceId, groupId: group.id, polarity: address.polarity };
     if (run.locked) result.push({ kind: "run", ...lane, runId: run.id });
     if (item?.locked) result.push({ kind: "item", ...lane, runId: run.id, itemId: item.id });
+  }
+  return result;
+}
+
+export function redactedPath(document: PromptDocument, address: NodeLocator): NodeLocator[] {
+  const resolved = resolveNode(document, address);
+  if (!resolved) return [];
+  const { block, group, run, item } = resolved;
+  const instanceId = block.id;
+  const result: NodeLocator[] = [];
+  if (block.redacted) result.push({ kind: "block", instanceId });
+  if (group?.redacted) result.push({ kind: "group", instanceId, groupId: group.id });
+  if ("polarity" in address && group && run) {
+    const lane = { instanceId, groupId: group.id, polarity: address.polarity };
+    if (run.redacted) result.push({ kind: "run", ...lane, runId: run.id });
+    if (item?.redacted) result.push({ kind: "item", ...lane, runId: run.id, itemId: item.id });
   }
   return result;
 }

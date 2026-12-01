@@ -1,8 +1,9 @@
-import { libraryClient } from "../library/client";
 import { forkDocument } from "./assets";
 import { freezeDocument, importRawPrompt } from "./compile";
 import { flushDraft, listDrafts, readDraft, writeDraft, type DraftRecord } from "./drafts";
+import { createPresetGroup, promptGroupCatalog } from "./groupCatalog";
 import { newId, pair, same } from "./model";
+import { getLibraryPersistence } from "./persistence";
 import { createDocumentStore } from "./store";
 import { validateFreeze } from "./validate";
 import type { ApiResult, DocumentOpenSource, DocumentStore, EditorBinding, FrozenPromptDocument, HostInputs, StoredWork } from "./types";
@@ -58,9 +59,9 @@ async function runBindingSync(key: string): Promise<void> {
       const { freezeId } = state.store.session.frozen;
       const { saved } = state.store.session;
       try {
-        await libraryClient.saveBinding(state.binding, state.store.session.frozen, saved);
-      } catch {
-        // Offline or unconfigured-HTTP test environments skip server binding persistence.
+        await getLibraryPersistence().saveBinding(state.binding, state.store.session.frozen, saved);
+      } catch (error) {
+        console.warn("[PromptIDE] Failed to persist workflow binding:", error);
       }
       if (stores.get(key) === state.store && state.store.session.frozen.freezeId !== freezeId) {
         state.pending = true;
@@ -114,13 +115,6 @@ async function flushBindingState(key: string, state: BindingSyncState): Promise<
   await runBindingSync(key);
 }
 
-export async function flushBindingSync(binding: EditorBinding): Promise<void> {
-  const key = keyOf(binding);
-  const state = bindingSyncs.get(key);
-  if (!state) return;
-  await flushBindingState(key, state);
-}
-
 export async function flushWorkflowBindings(workflowId: string): Promise<void> {
   const entries = [...bindingSyncs.entries()].filter(([, state]) => state.binding.workflowId === workflowId);
   await Promise.all(entries.map(([key, state]) => flushBindingState(key, state)));
@@ -136,13 +130,20 @@ export function hydrateBinding(binding: EditorBinding, placeholder: DocumentStor
 
   const promise = (async () => {
     try {
-      const remote = await libraryClient.getBinding(binding).catch(() => null);
+      const persistence = getLibraryPersistence();
+      const remote = await persistence.getBinding(binding).catch((error) => {
+        console.warn("[PromptIDE] Failed to fetch workflow binding:", error);
+        return null;
+      });
       if (!canApply()) return;
       if (remote?.ok) {
         validateFreeze(remote.data.freeze);
         let savedWork: StoredWork | null = null;
         if (remote.data.savedWorkId) {
-          const workRes = await libraryClient.getWork(remote.data.savedWorkId).catch(() => null);
+          const workRes = await persistence.getWork(remote.data.savedWorkId).catch((error) => {
+            console.warn("[PromptIDE] Failed to fetch bound saved work:", error);
+            return null;
+          });
           if (workRes?.ok) savedWork = workRes.data;
         }
         if (!canApply()) return;
@@ -151,7 +152,10 @@ export function hydrateBinding(binding: EditorBinding, placeholder: DocumentStor
         publish(binding, hydrated);
         return;
       }
-      const drafts = await listDrafts(binding).catch(() => [] as DraftRecord[]);
+      const drafts = await listDrafts(binding).catch((error) => {
+        console.warn("[PromptIDE] Failed to read browser drafts:", error);
+        return [] as DraftRecord[];
+      });
       if (!canApply() || !drafts.length) return;
       const latest = [...drafts].sort((a, b) => b.freeze.createdAt.localeCompare(a.freeze.createdAt))[0];
       if (!latest) return;
@@ -161,8 +165,8 @@ export function hydrateBinding(binding: EditorBinding, placeholder: DocumentStor
       hydratedStores.add(restored);
       publish(binding, restored);
       scheduleBindingSync(binding, restored, true);
-    } catch {
-      // Keep the starter store if external binding or draft records are invalid.
+    } catch (error) {
+      console.warn("[PromptIDE] Ignored invalid binding or draft during hydration:", error);
     }
   })().finally(() => {
     if (activeHydrations.get(key)?.promise === promise) activeHydrations.delete(key);
@@ -244,11 +248,7 @@ export function activateDocument(binding: EditorBinding): DocumentStore {
     { title: "新作品", documentId: newId(), newId });
   const group = document.blocks[0];
   if (group?.kind === "local") {
-    group.content.groups = ["角色身份", "表情与姿态", "镜头", "光照", "其他描述"].map((title) => ({
-      id: newId(), title, scope: { key: "work", label: "作品" }, categories: [],
-      enabled: true, locked: false, before: pair(() => null),
-      lanes: pair(() => ({ enabled: true, separator: ", ", runs: [] })),
-    }));
+    group.content.groups = promptGroupCatalog.map((preset) => createPresetGroup(preset.key, preset.title));
     group.label = null;
   }
   const store = openFrozenDocument(freezeDocument(document, { freezeId: newId(), createdAt: new Date().toISOString() }), "workflow", binding);
@@ -259,7 +259,7 @@ export function activateDocument(binding: EditorBinding): DocumentStore {
 export async function openWork(workId: string, binding: EditorBinding, mode: "bind" | "copy"): Promise<ApiResult<DocumentStore>> {
   const key = keyOf(binding);
   const current = stores.get(key);
-  const result = await libraryClient.getWork(workId);
+  const result = await getLibraryPersistence().getWork(workId);
   if (!result.ok) return result;
   try {
     validateFreeze(result.data.freeze);

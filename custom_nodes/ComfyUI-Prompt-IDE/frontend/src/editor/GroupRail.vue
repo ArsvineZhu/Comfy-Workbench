@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { effectiveContent } from "../document/model";
-import { promptGroupPresets } from "../document/organize";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { blockDisplayLabel, effectiveContent } from "../document/model";
 import type { EditCommand, GroupLocator, NodeLocator, Polarity, PromptBlock, PromptGroup } from "../document/types";
-import ActionMenu from "../ui/ActionMenu.vue";
 import Icon from "../ui/Icon.vue";
+import AddGroupMenu from "./AddGroupMenu.vue";
+import {
+  GROUP_DRAG_MIME, activeGroupDrag, activeGroupDrop, computeAdjacentGroupMove,
+  computeGroupDropCommand, endGroupDrag, setGroupDrop, startGroupDrag, wasGroupRecentlyDragged,
+  type GroupDropPlacement,
+} from "./groupDrag";
 import { activeTokenDrag, activeTokenDrop, computeLaneAppendTarget, endTokenDrag, setTokenDrop } from "./tokenDrag";
 
 const props = defineProps<{
@@ -12,27 +16,19 @@ const props = defineProps<{
   activeBlock: PromptBlock | undefined;
   activeGroup: PromptGroup | undefined;
   side: Polarity;
-  checkedGroups: GroupLocator[];
   composing: boolean;
-  assetBusy: boolean;
-  assetMessage: string;
 }>();
 
 const emit = defineEmits<{
   select: [target: NodeLocator];
   command: [command: EditCommand];
-  "toggle-asset": [group: GroupLocator];
-  "check-asset": [mode: "adopt" | "conflict"];
-  "update-asset": [];
-  "browse-assets": [];
+  "add-all-presets": [];
 }>();
 
-const addMenuRef = ref<InstanceType<typeof ActionMenu>>();
-const settingsMenuRef = ref<InstanceType<typeof ActionMenu>>();
-const customGroupName = ref("");
-
-const blockLabel = (block: PromptBlock): string =>
-  block.label || (block.kind === "asset" ? block.pinned.asset.title : "本地分组");
+const railRef = ref<HTMLElement>();
+const canScrollLeft = ref(false);
+const canScrollRight = ref(false);
+const railOverflows = computed(() => canScrollLeft.value || canScrollRight.value);
 
 const totalGroups = computed(() =>
   props.blocks.reduce((sum, block) => sum + effectiveContent(block).groups.length, 0),
@@ -46,23 +42,164 @@ const activeGroupIndex = computed(() =>
   props.activeGroup ? activeGroupsInBlock.value.findIndex((g) => g.id === props.activeGroup!.id) : -1,
 );
 
-const activeBlockIndex = computed(() =>
-  props.activeBlock ? props.blocks.findIndex((b) => b.id === props.activeBlock!.id) : -1,
+const groupSignature = computed(() =>
+  props.blocks
+    .map((block) => `${block.id}:${effectiveContent(block).groups.map((group) => `${group.id}:${group.title}`).join(",")}`)
+    .join("|"),
 );
 
-const activeGroupChecked = computed(() => {
-  if (!props.activeBlock || !props.activeGroup) return false;
-  return props.checkedGroups.some(
-    (item) => item.instanceId === props.activeBlock!.id && item.groupId === props.activeGroup!.id,
-  );
+function updateRailScroll() {
+  const el = railRef.value;
+  if (!el) {
+    canScrollLeft.value = false;
+    canScrollRight.value = false;
+    return;
+  }
+  const maxScroll = el.scrollWidth - el.clientWidth;
+  canScrollLeft.value = el.scrollLeft > 2;
+  canScrollRight.value = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+}
+
+function scrollRail(direction: -1 | 1) {
+  const el = railRef.value;
+  if (!el) return;
+  const distance = Math.max(120, Math.round(el.clientWidth * 0.65));
+  if (typeof el.scrollBy === "function") {
+    el.scrollBy({ left: direction * distance, behavior: "smooth" });
+  } else {
+    el.scrollLeft += direction * distance;
+  }
+  updateRailScroll();
+}
+
+function onRailWheel(event: WheelEvent) {
+  const el = railRef.value;
+  if (!el || event.ctrlKey) return;
+  if (el.scrollWidth <= el.clientWidth + 1) return;
+  const primaryDelta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : 0;
+  if (!primaryDelta) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const scale = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? el.clientWidth * 0.8 : 1;
+  el.scrollLeft += primaryDelta * scale;
+  updateRailScroll();
+}
+
+function onRailDragOver(event: DragEvent) {
+  if (!activeGroupDrag.value && !activeTokenDrag.value) return;
+  const el = railRef.value;
+  if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+  event.preventDefault();
+  const rect = el.getBoundingClientRect();
+  const edge = 36;
+  if (event.clientX < rect.left + edge) {
+    el.scrollLeft -= 14;
+    updateRailScroll();
+  } else if (event.clientX > rect.right - edge) {
+    el.scrollLeft += 14;
+    updateRailScroll();
+  }
+}
+
+function scrollActiveIntoView() {
+  const rail = railRef.value;
+  const blockId = props.activeBlock?.id;
+  const groupId = props.activeGroup?.id;
+  if (!rail || !blockId || !groupId) return;
+  const pill = rail.querySelector<HTMLElement>(`[data-group-pill="${blockId}:${groupId}"]`);
+  pill?.scrollIntoView?.({ behavior: "smooth", inline: "nearest", block: "nearest" });
+}
+
+let resizeObserver: ResizeObserver | null = null;
+onMounted(() => {
+  void nextTick(() => {
+    updateRailScroll();
+    scrollActiveIntoView();
+  });
+  if (typeof ResizeObserver !== "undefined" && railRef.value) {
+    resizeObserver = new ResizeObserver(() => updateRailScroll());
+    resizeObserver.observe(railRef.value);
+  } else if (typeof window !== "undefined") {
+    window.addEventListener("resize", updateRailScroll);
+  }
 });
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("resize", updateRailScroll);
+  }
+});
+
+watch(groupSignature, () => {
+  void nextTick(() => {
+    updateRailScroll();
+    scrollActiveIntoView();
+  });
+});
+
+watch(() => [props.activeBlock?.id, props.activeGroup?.id, activeGroupIndex.value], () => {
+  void nextTick(() => {
+    scrollActiveIntoView();
+    updateRailScroll();
+  });
+});
+
+function groupDropPlacementForEvent(event: DragEvent, element: HTMLElement): GroupDropPlacement {
+  const rect = element.getBoundingClientRect();
+  return event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+}
+
+function isGroupDragging(instanceId: string, groupId: string): boolean {
+  const drag = activeGroupDrag.value;
+  return Boolean(drag && drag.instanceId === instanceId && drag.groupId === groupId);
+}
+
+function groupDropPlacement(instanceId: string, groupId: string): GroupDropPlacement | null {
+  const drop = activeGroupDrop.value;
+  return drop && drop.instanceId === instanceId && drop.groupId === groupId ? drop.placement : null;
+}
 
 function isGroupDropTarget(instanceId: string, groupId: string): boolean {
   const drop = activeTokenDrop.value;
   return drop?.kind === "group" && drop.instanceId === instanceId && drop.groupId === groupId;
 }
 
+function onGroupDragStart(event: DragEvent, block: PromptBlock, group: PromptGroup) {
+  if (block.locked || props.composing) {
+    event.preventDefault();
+    return;
+  }
+  const source: GroupLocator = { instanceId: block.id, groupId: group.id };
+  startGroupDrag(source);
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(GROUP_DRAG_MIME, JSON.stringify(source));
+    event.dataTransfer.setData("text/plain", group.title || "未命名");
+  }
+}
+
 function onGroupDragOver(event: DragEvent, block: PromptBlock, group: PromptGroup) {
+  const groupSource = activeGroupDrag.value;
+  if (groupSource) {
+    event.preventDefault();
+    event.stopPropagation();
+    const placement = groupDropPlacementForEvent(event, event.currentTarget as HTMLElement);
+    const moveCmd = computeGroupDropCommand(props.blocks, groupSource, {
+      instanceId: block.id,
+      groupId: group.id,
+      placement,
+    });
+    if (moveCmd) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      setGroupDrop({ instanceId: block.id, groupId: group.id, placement });
+    } else {
+      setGroupDrop(null);
+    }
+    return;
+  }
+
   const source = activeTokenDrag.value;
   if (!source) return;
   event.preventDefault();
@@ -88,10 +225,26 @@ function onGroupDragOver(event: DragEvent, block: PromptBlock, group: PromptGrou
 function onGroupDragLeave(event: DragEvent, blockId: string, groupId: string) {
   const element = event.currentTarget as HTMLElement;
   if (element.contains(event.relatedTarget as Node | null)) return;
+  if (groupDropPlacement(blockId, groupId) !== null) setGroupDrop(null);
   if (isGroupDropTarget(blockId, groupId)) setTokenDrop(null);
 }
 
 function onGroupDrop(event: DragEvent, block: PromptBlock, group: PromptGroup) {
+  const groupSource = activeGroupDrag.value;
+  if (groupSource) {
+    event.preventDefault();
+    event.stopPropagation();
+    const placement = groupDropPlacementForEvent(event, event.currentTarget as HTMLElement);
+    const moveCmd = computeGroupDropCommand(props.blocks, groupSource, {
+      instanceId: block.id,
+      groupId: group.id,
+      placement,
+    });
+    endGroupDrag();
+    if (moveCmd) emit("command", moveCmd);
+    return;
+  }
+
   const source = activeTokenDrag.value;
   if (!source) return;
   event.preventDefault();
@@ -109,338 +262,119 @@ function onGroupDrop(event: DragEvent, block: PromptBlock, group: PromptGroup) {
   if (moveTarget) emit("command", { type: "move-item", source, target: moveTarget });
 }
 
-const existingTitles = computed(() =>
-  new Set(props.blocks.flatMap((block) => effectiveContent(block).groups.map((group) => group.title))),
-);
-
-const groupLocked = computed(() => Boolean(props.activeBlock?.locked || props.activeGroup?.locked));
-
 function hasContent(group: PromptGroup, polarity: Polarity): boolean {
   return group.lanes[polarity].runs.some((run) =>
     run.kind === "opaque" ? run.raw.trim().length > 0 : run.items.some((item) => item.raw.trim().length > 0),
   );
 }
 
-function selectGroup(blockId: string, groupId: string) {
+function onGroupClick(blockId: string, groupId: string) {
+  if (wasGroupRecentlyDragged()) return;
   emit("select", { kind: "lane", instanceId: blockId, groupId, polarity: props.side });
 }
 
-function addGroup(title: string) {
-  const name = title.trim();
-  if (!name || props.composing) return;
-  const draft = { title: name, scope: { key: "work", label: "作品" }, categories: [], items: { positive: [], negative: [] } };
-  const block = props.activeBlock;
-  if (block?.kind === "local" && !block.locked) {
-    emit("command", {
-      type: "insert-group",
-      instanceId: block.id,
-      afterGroupId: effectiveContent(block).groups.at(-1)?.id ?? null,
-      group: draft,
-    });
-  } else {
-    emit("command", {
-      type: "insert-block",
-      afterInstanceId: props.blocks.at(-1)?.id ?? null,
-      payload: { kind: "local", label: "本地分组", groups: [draft] },
-    });
-  }
-  customGroupName.value = "";
-  addMenuRef.value?.close();
-}
-
-function moveGroup(delta: number) {
-  if (!props.activeBlock || !props.activeGroup) return;
-  const list = activeGroupsInBlock.value;
-  const afterGroupId = list[activeGroupIndex.value + (delta > 0 ? 1 : -2)]?.id ?? null;
-  emit("command", {
-    type: "move-group",
-    target: { instanceId: props.activeBlock.id, groupId: props.activeGroup.id },
-    afterGroupId,
-  });
-}
-
-function moveBlock(delta: number) {
-  if (!props.activeBlock) return;
-  const afterInstanceId = props.blocks[activeBlockIndex.value + (delta > 0 ? 1 : -2)]?.id ?? null;
-  emit("command", { type: "move-block", instanceId: props.activeBlock.id, afterInstanceId });
-}
-
-function updateGroupMetadata(field: "title" | "scope" | "categories" | "note", value: string) {
-  if (!props.activeBlock || !props.activeGroup) return;
-  emit("command", {
-    type: "set-metadata",
-    target: { kind: "group", instanceId: props.activeBlock.id, groupId: props.activeGroup.id },
-    title: field === "title" ? value : props.activeGroup.title,
-    scope: field === "scope" && value ? { key: value, label: value } : props.activeGroup.scope,
-    categories: field === "categories"
-      ? value.split("、").filter(Boolean).map((label) => ({ key: label, label }))
-      : props.activeGroup.categories,
-    ...(field === "note" ? { note: value } : {}),
-  });
+function onGroupKeydown(event: KeyboardEvent, block: PromptBlock, group: PromptGroup) {
+  if (!event.altKey || props.composing) return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const moveCmd = computeAdjacentGroupMove(
+    props.blocks,
+    { instanceId: block.id, groupId: group.id },
+    event.key === "ArrowLeft" ? -1 : 1,
+  );
+  if (!moveCmd) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("command", moveCmd);
 }
 </script>
 
 <template>
   <section class="pie-group-rail-wrap" aria-label="提示词分组导航" data-ax-region="group-rail">
     <div class="pie-group-rail-row">
-      <div class="pie-group-rail" role="tablist" aria-label="用途分组">
-      <template v-for="(block, bIndex) in blocks" :key="block.id">
-        <span v-if="blocks.length > 1 && bIndex > 0" class="pie-rail-divider" aria-hidden="true" />
-        <span v-if="blocks.length > 1" class="pie-rail-block-tag" :title="blockLabel(block)">
-          {{ blockLabel(block) }}
-        </span>
-        <button
-          v-for="group in effectiveContent(block).groups"
-          :key="group.id"
-          type="button"
-          role="tab"
-          class="pie-group-pill"
-          :class="{
-            'pie-group-pill-active': activeBlock?.id === block.id && activeGroup?.id === group.id,
-            'pie-group-pill-muted': !block.enabled || !group.enabled,
-            'pie-group-pill-drop-target': isGroupDropTarget(block.id, group.id),
-          }"
-          :aria-selected="activeBlock?.id === block.id && activeGroup?.id === group.id"
-          :data-ax-action="`select-group:${group.title}`"
-          @click="selectGroup(block.id, group.id)"
-          @dragover="onGroupDragOver($event, block, group)"
-          @dragleave="onGroupDragLeave($event, block.id, group.id)"
-          @drop="onGroupDrop($event, block, group)"
-        >
-          <span class="pie-pill-dots" aria-hidden="true">
-            <span class="pie-pill-dot pie-pill-dot-pos" :class="{ 'is-filled': hasContent(group, 'positive') }" />
-            <span class="pie-pill-dot pie-pill-dot-neg" :class="{ 'is-filled': hasContent(group, 'negative') }" />
+      <button
+        v-if="railOverflows"
+        type="button"
+        class="pie-quiet pie-icon-btn pie-rail-scroll-btn"
+        :disabled="!canScrollLeft"
+        aria-label="向左滚动分组"
+        title="向左滚动分组（也可直接在分组栏滚动鼠标滚轮）"
+        @click="scrollRail(-1)"
+      >
+        <Icon name="chevron-left" :size="14" />
+      </button>
+
+      <div
+        ref="railRef"
+        class="pie-group-rail"
+        role="tablist"
+        aria-label="用途分组"
+        @scroll="updateRailScroll"
+        @wheel="onRailWheel"
+        @dragover="onRailDragOver"
+      >
+        <template v-for="(block, bIndex) in blocks" :key="block.id">
+          <span v-if="blocks.length > 1 && bIndex > 0" class="pie-rail-divider" aria-hidden="true" />
+          <span v-if="blocks.length > 1" class="pie-rail-block-tag" :title="blockDisplayLabel(block)">
+            {{ blockDisplayLabel(block) }}
           </span>
-          <span class="pie-pill-title">{{ group.title || "未命名" }}</span>
-          <Icon v-if="block.locked || group.locked" name="lock" :size="12" class="pie-pill-lock" />
-        </button>
-      </template>
-    </div>
-
-      <ActionMenu ref="addMenuRef" label="添加分组" icon="plus" :show-label="totalGroups <= 1" :tonal="totalGroups <= 1" compact align="end">
-        <div class="pie-add-group-popover">
-          <p class="pie-popover-section-title">常用用途分区</p>
-          <div class="pie-preset-chips">
-            <button
-              v-for="title in promptGroupPresets"
-              :key="title"
-              type="button"
-              class="pie-preset-chip"
-              :class="{ 'is-existing': existingTitles.has(title) }"
-              :disabled="composing"
-              @click="addGroup(title)"
-            >
-              {{ title }}
-            </button>
-          </div>
-          <form class="pie-custom-group-form" @submit.prevent="addGroup(customGroupName)">
-            <input
-              v-model="customGroupName"
-              type="text"
-              maxlength="100"
-              placeholder="自定义分组名称"
-              aria-label="自定义分组名称"
-            />
-            <button type="submit" class="pie-primary" :disabled="!customGroupName.trim() || composing">添加</button>
-          </form>
-        </div>
-      </ActionMenu>
-    </div>
-
-    <div v-if="activeBlock && activeGroup" class="pie-active-group-bar">
-      <div class="pie-active-group-meta">
-        <span class="pie-active-group-name">{{ activeGroup.title || "未命名" }}</span>
-        <span v-if="activeGroup.scope.label" class="pie-badge">{{ activeGroup.scope.label }}</span>
-        <span v-if="activeBlock.kind === 'asset'" class="pie-badge pie-badge-accent">
-          <Icon name="bookmark" :size="11" />
-          {{ blockLabel(activeBlock) }}
-        </span>
-        <span v-if="activeBlock.kind === 'asset' && activeBlock.working" class="pie-badge pie-badge-warning">
-          本作品已修改
-        </span>
-        <span v-if="groupLocked" class="pie-badge">
-          <Icon name="lock" :size="11" />
-          已锁定
-        </span>
-        <span v-if="!activeBlock.enabled || !activeGroup.enabled" class="pie-badge">
-          已禁用
-        </span>
-        <span v-if="activeGroup.note" class="pie-active-group-note" :title="activeGroup.note">
-          {{ activeGroup.note }}
-        </span>
+          <button
+            v-for="group in effectiveContent(block).groups"
+            :key="group.id"
+            type="button"
+            role="tab"
+            class="pie-group-pill"
+            :class="{
+              'pie-group-pill-active': activeBlock?.id === block.id && activeGroup?.id === group.id,
+              'pie-group-pill-muted': !block.enabled || !group.enabled,
+              'pie-group-pill-drop-target': isGroupDropTarget(block.id, group.id),
+              'pie-group-pill-dragging': isGroupDragging(block.id, group.id),
+              'pie-drop-before': groupDropPlacement(block.id, group.id) === 'before',
+              'pie-drop-after': groupDropPlacement(block.id, group.id) === 'after',
+            }"
+            :draggable="!block.locked && !composing"
+            :data-group-pill="`${block.id}:${group.id}`"
+            :aria-selected="activeBlock?.id === block.id && activeGroup?.id === group.id"
+            :title="block.locked ? '分组所在组合已锁定' : `${group.title || '未命名'} · 拖动可调整位置（Alt+左右方向键亦可移动）`"
+            :data-ax-action="`select-group:${group.title}`"
+            @click="onGroupClick(block.id, group.id)"
+            @keydown="onGroupKeydown($event, block, group)"
+            @dragstart="onGroupDragStart($event, block, group)"
+            @dragend="endGroupDrag()"
+            @dragover="onGroupDragOver($event, block, group)"
+            @dragleave="onGroupDragLeave($event, block.id, group.id)"
+            @drop="onGroupDrop($event, block, group)"
+          >
+            <span class="pie-pill-dots" aria-hidden="true">
+              <span class="pie-pill-dot pie-pill-dot-pos" :class="{ 'is-filled': hasContent(group, 'positive') }" />
+              <span class="pie-pill-dot pie-pill-dot-neg" :class="{ 'is-filled': hasContent(group, 'negative') }" />
+            </span>
+            <span class="pie-pill-title">{{ group.title || "未命名" }}</span>
+            <Icon v-if="block.redacted || group.redacted" name="shield" :size="12" class="pie-pill-redact" />
+            <Icon v-if="block.locked || group.locked" name="lock" :size="12" class="pie-pill-lock" />
+          </button>
+        </template>
       </div>
 
-      <div class="pie-active-group-controls">
-        <button
-          type="button"
-          class="pie-quiet pie-icon-btn pie-compact-btn"
-          :aria-pressed="activeGroup.locked"
-          :aria-label="activeGroup.locked ? '解锁分组' : '锁定分组'"
-          :title="activeGroup.locked ? '解锁分组' : '锁定分组'"
-          @click="emit('command', { type: 'set-locked', target: { kind: 'group', instanceId: activeBlock.id, groupId: activeGroup.id }, locked: !activeGroup.locked })"
-        >
-          <Icon :name="activeGroup.locked ? 'lock' : 'unlock'" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="pie-quiet pie-icon-btn pie-compact-btn"
-          :disabled="groupLocked"
-          :aria-pressed="!activeGroup.enabled"
-          :aria-label="activeGroup.enabled ? '禁用分组' : '启用分组'"
-          :title="activeGroup.enabled ? '禁用分组' : '启用分组'"
-          @click="emit('command', { type: 'set-enabled', target: { kind: 'group', instanceId: activeBlock.id, groupId: activeGroup.id }, enabled: !activeGroup.enabled })"
-        >
-          <Icon :name="activeGroup.enabled ? 'eye' : 'eye-off'" :size="14" />
-        </button>
+      <button
+        v-if="railOverflows"
+        type="button"
+        class="pie-quiet pie-icon-btn pie-rail-scroll-btn"
+        :disabled="!canScrollRight"
+        aria-label="向右滚动分组"
+        title="向右滚动分组（也可直接在分组栏滚动鼠标滚轮）"
+        @click="scrollRail(1)"
+      >
+        <Icon name="chevron-right" :size="14" />
+      </button>
 
-        <ActionMenu ref="settingsMenuRef" label="分组设置" icon="sliders" compact align="end">
-          <div class="pie-group-settings-popover">
-            <p class="pie-popover-section-title">分组属性</p>
-            <div class="pie-settings-grid">
-              <label class="pie-field">
-                <span>组名</span>
-                <input :value="activeGroup.title" :readonly="groupLocked" @change="updateGroupMetadata('title', ($event.target as HTMLInputElement).value)">
-              </label>
-              <label class="pie-field">
-                <span>作用域</span>
-                <input :value="activeGroup.scope.label" :readonly="groupLocked" @change="updateGroupMetadata('scope', ($event.target as HTMLInputElement).value)">
-              </label>
-              <label class="pie-field pie-field-wide">
-                <span>分类（顿号分隔）</span>
-                <input :value="activeGroup.categories.map(({ label }) => label).join('、')" :readonly="groupLocked"
-                  @change="updateGroupMetadata('categories', ($event.target as HTMLInputElement).value)">
-              </label>
-              <label class="pie-field pie-field-wide">
-                <span>备注</span>
-                <textarea :value="activeGroup.note ?? ''" :readonly="groupLocked" rows="2"
-                  @change="updateGroupMetadata('note', ($event.target as HTMLTextAreaElement).value)" />
-              </label>
-            </div>
-            <label class="pie-check-row">
-              <input
-                type="checkbox"
-                :checked="activeGroupChecked"
-                @change="emit('toggle-asset', { instanceId: activeBlock.id, groupId: activeGroup.id })"
-              />
-              <span>选入新资产（已选 {{ checkedGroups.length }}）</span>
-            </label>
-
-            <div class="pie-popover-actions-row">
-              <button
-                v-if="activeGroupsInBlock.length > 1"
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="groupLocked || activeGroupIndex === 0"
-                @click="moveGroup(-1)"
-              >
-                <Icon name="arrow-left" :size="13" /> 前移分组
-              </button>
-              <button
-                v-if="activeGroupsInBlock.length > 1"
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="groupLocked || activeGroupIndex === activeGroupsInBlock.length - 1"
-                @click="moveGroup(1)"
-              >
-                后移分组 <Icon name="arrow-right" :size="13" />
-              </button>
-              <button
-                v-if="activeBlock.kind === 'asset' && activeBlock.working"
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="groupLocked"
-                @click="emit('command', { type: 'reset-override', target: { kind: 'group', instanceId: activeBlock.id, groupId: activeGroup.id } })"
-              >
-                恢复资产原值
-              </button>
-              <button
-                type="button"
-                class="pie-danger pie-compact-btn"
-                :disabled="groupLocked"
-                @click="emit('command', { type: 'remove', target: { kind: 'group', instanceId: activeBlock.id, groupId: activeGroup.id } }); settingsMenuRef?.close()"
-              >
-                <Icon name="trash" :size="13" /> 删除分组
-              </button>
-            </div>
-
-            <div class="pie-popover-divider" />
-            <p class="pie-popover-section-title">
-              {{ activeBlock.kind === "asset" ? "资产组合管理" : "本地组合管理" }}
-            </p>
-            <div class="pie-settings-grid">
-              <label class="pie-field">
-                <span>组合名称</span>
-                <input :value="activeBlock.label ?? ''"
-                  @change="emit('command', { type: 'set-metadata', target: { kind: 'block', instanceId: activeBlock.id }, label: ($event.target as HTMLInputElement).value || null, slot: activeBlock.slot })">
-              </label>
-              <label v-if="activeBlock.kind === 'asset'" class="pie-field">
-                <span>预设位置</span>
-                <input :value="activeBlock.slot ?? ''"
-                  @change="emit('command', { type: 'set-metadata', target: { kind: 'block', instanceId: activeBlock.id }, slot: ($event.target as HTMLInputElement).value || null, label: activeBlock.label })">
-              </label>
-            </div>
-
-            <div class="pie-popover-actions-row">
-              <button
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                @click="emit('command', { type: 'set-locked', target: { kind: 'block', instanceId: activeBlock.id }, locked: !activeBlock.locked })"
-              >
-                {{ activeBlock.locked ? "解锁组合" : "锁定组合" }}
-              </button>
-              <button
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="activeBlock.locked"
-                @click="emit('command', { type: 'set-enabled', target: { kind: 'block', instanceId: activeBlock.id }, enabled: !activeBlock.enabled })"
-              >
-                {{ activeBlock.enabled ? "禁用组合" : "启用组合" }}
-              </button>
-              <button
-                v-if="blocks.length > 1"
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="activeBlock.locked || activeBlockIndex === 0"
-                @click="moveBlock(-1)"
-              >
-                前移组合
-              </button>
-              <button
-                v-if="blocks.length > 1"
-                type="button"
-                class="pie-quiet pie-compact-btn"
-                :disabled="activeBlock.locked || activeBlockIndex === blocks.length - 1"
-                @click="moveBlock(1)"
-              >
-                后移组合
-              </button>
-              <button
-                type="button"
-                class="pie-danger pie-compact-btn"
-                :disabled="activeBlock.locked"
-                @click="emit('command', { type: 'remove', target: { kind: 'block', instanceId: activeBlock.id } }); settingsMenuRef?.close()"
-              >
-                删除组合
-              </button>
-            </div>
-
-            <template v-if="activeBlock.kind === 'asset'">
-              <div class="pie-popover-divider" />
-              <p class="pie-asset-source">
-                固定来源 · {{ activeBlock.pinned.asset.title }}
-                <code class="pie-mono">{{ activeBlock.pinned.revision.slice(0, 8) }}</code>
-              </p>
-              <div class="pie-popover-actions-row">
-                <button type="button" class="pie-quiet pie-compact-btn" @click="emit('check-asset', 'adopt'); settingsMenuRef?.close()">比较资产版本</button>
-                <button v-if="activeBlock.working" type="button" class="pie-tonal pie-compact-btn" :disabled="activeBlock.locked || assetBusy" @click="emit('update-asset'); settingsMenuRef?.close()">更新这个资产</button>
-                <button v-if="activeBlock.working" type="button" class="pie-quiet pie-compact-btn" :disabled="activeBlock.locked" @click="emit('command', { type: 'reset-override', target: { kind: 'block', instanceId: activeBlock.id } }); settingsMenuRef?.close()">恢复整组原值</button>
-                <button type="button" class="pie-quiet pie-compact-btn" @click="emit('browse-assets'); settingsMenuRef?.close()">替换预设</button>
-              </div>
-              <p v-if="assetMessage" class="pie-asset-status" role="status">{{ assetMessage }}</p>
-            </template>
-          </div>
-        </ActionMenu>
-      </div>
+      <AddGroupMenu
+        :blocks="blocks"
+        :active-block="activeBlock"
+        :total-groups="totalGroups"
+        :composing="composing"
+        @command="emit('command', $event)"
+        @add-all-presets="emit('add-all-presets')"
+      />
     </div>
   </section>
 </template>
@@ -449,15 +383,24 @@ function updateGroupMetadata(field: "title" | "scope" | "categories" | "note", v
 .pie-group-rail-wrap {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--pie-space-2);
   min-inline-size: 0;
 }
 
 .pie-group-rail-row {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
   min-inline-size: 0;
+}
+
+.pie-rail-scroll-btn {
+  inline-size: var(--pie-control-h-sm);
+  block-size: var(--pie-control-h-sm);
+  min-inline-size: var(--pie-control-h-sm);
+  min-block-size: var(--pie-control-h-sm);
+  padding: 0;
+  border-radius: var(--pie-radius-pill);
+  flex: none;
 }
 
 .pie-group-rail {
@@ -467,14 +410,9 @@ function updateGroupMetadata(field: "title" | "scope" | "categories" | "note", v
   align-items: center;
   gap: 0.375rem;
   overflow-x: auto;
-  padding-block: 0.125rem;
+  padding-block: 0.1875rem;
+  padding-inline: 0.25rem;
   scrollbar-width: none;
-}
-
-.pie-active-group-name {
-  font-size: var(--pie-text-xs);
-  font-weight: 600;
-  color: var(--pie-text-secondary);
 }
 
 .pie-group-rail::-webkit-scrollbar {
@@ -499,6 +437,7 @@ function updateGroupMetadata(field: "title" | "scope" | "categories" | "note", v
 }
 
 button.pie-group-pill {
+  position: relative;
   flex: 0 0 auto;
   min-block-size: var(--pie-control-h-sm);
   padding: 0.25rem 0.6875rem;
@@ -508,6 +447,14 @@ button.pie-group-pill {
   color: var(--pie-text-secondary);
   font-size: var(--pie-text-sm);
   font-weight: 500;
+}
+
+button.pie-group-pill[draggable="true"] {
+  cursor: grab;
+}
+
+button.pie-group-pill[draggable="true"]:active {
+  cursor: grabbing;
 }
 
 button.pie-group-pill:hover:not(:disabled) {
@@ -524,6 +471,11 @@ button.pie-group-pill.pie-group-pill-active {
 
 button.pie-group-pill.pie-group-pill-muted {
   opacity: 0.56;
+}
+
+button.pie-group-pill.pie-group-pill-dragging {
+  opacity: 0.38;
+  transform: scale(0.97);
 }
 
 button.pie-group-pill.pie-group-pill-drop-target {
@@ -558,129 +510,7 @@ button.pie-group-pill.pie-group-pill-drop-target {
   color: var(--pie-text-tertiary);
 }
 
-.pie-active-group-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--pie-space-2);
-  padding-inline: 0.125rem;
-  min-block-size: 1.875rem;
-}
-
-.pie-active-group-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  min-inline-size: 0;
-  flex: 1 1 12rem;
-}
-
-.pie-active-group-note {
-  color: var(--pie-text-secondary);
-  font-size: var(--pie-text-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-inline-size: 42ch;
-}
-
-.pie-active-group-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  flex: none;
-}
-
-button.pie-compact-btn {
-  min-block-size: var(--pie-control-h-sm);
-  padding-inline: 0.5625rem;
-  font-size: var(--pie-text-xs);
-}
-
-button.pie-icon-btn.pie-compact-btn {
-  min-inline-size: var(--pie-control-h-sm);
-  padding-inline: 0;
-}
-
-/* Popover contents */
-.pie-add-group-popover,
-.pie-group-settings-popover {
-  display: grid;
-  gap: var(--pie-space-3);
-  padding: var(--pie-space-2);
-  inline-size: min(22rem, calc(100vw - 2.5rem));
-}
-
-.pie-popover-section-title {
-  font-size: var(--pie-text-xs);
-  font-weight: 600;
-  color: var(--pie-text-secondary);
-}
-
-.pie-preset-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
-button.pie-preset-chip {
-  min-block-size: 1.75rem;
-  padding: 0.1875rem 0.5625rem;
-  border-radius: var(--pie-radius-pill);
-  font-size: var(--pie-text-xs);
-}
-
-button.pie-preset-chip.is-existing {
-  opacity: 0.65;
-}
-
-.pie-custom-group-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--pie-space-2);
-}
-
-.pie-settings-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--pie-space-2);
-}
-
-.pie-field {
-  display: grid;
-  gap: 0.25rem;
-  font-size: var(--pie-text-xs);
-  color: var(--pie-text-secondary);
-}
-
-.pie-field-wide {
-  grid-column: 1 / -1;
-}
-
-.pie-check-row {
-  display: flex;
-  align-items: center;
-  gap: var(--pie-space-2);
-  font-size: var(--pie-text-sm);
-  cursor: pointer;
-}
-
-.pie-popover-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
-.pie-popover-divider {
-  block-size: 1px;
-  background: var(--pie-border);
-}
-
-.pie-asset-source,
-.pie-asset-status {
-  font-size: var(--pie-text-xs);
-  color: var(--pie-text-secondary);
+.pie-pill-redact {
+  color: var(--pie-warning);
 }
 </style>

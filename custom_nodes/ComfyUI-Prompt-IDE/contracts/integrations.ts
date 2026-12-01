@@ -1,6 +1,6 @@
 /**
- * Prompt IDE 的集成契约。这里描述拟实现的接口，不是上游源码导出的类型。
- * 上游原始 HTTP 字段见 docs/specs/04-integrations.md。
+ * Prompt IDE 的集成契约。
+ * 定义本地词库、语义搜索、Majoor 图库与 LoRA Manager 适配层共享的接口。
  */
 import type { ApiError, ApiResult, DocumentStore, ItemDraft, InsertItemsCommand } from './document';
 import type { HostTarget } from './host';

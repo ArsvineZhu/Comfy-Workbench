@@ -32,6 +32,6 @@
 ## 随包资源
 
 - 英文标签、别名、中文译名与一句话释义结合了 Prompt Bridge（DominikDoom / byzod）及 `amenorira/danbooru-tags-data-zh` 锁定 MIT 副本。词典许可和署名见 [词典声明](../data/tags/NOTICE.md)；另支持把自定义 `.csv` 放入 `ComfyUI/user/prompt-ide/tags/` 进行本机覆盖或扩展。
-- 前端构建编入 Vue、Ajv、Ajv Formats 和 MiniSearch。MIT 许可证副本位于发行包的 `docs/licenses/`。
+- 前端构建编入 Vue、Ajv、Ajv Formats、MiniSearch 和 YAML。MIT 许可证副本位于发行包的 `docs/licenses/`。
 - 语义安装器从原作者下载 GPL-3.0 服务源码和发布数据，从 BAAI 下载 MIT 模型。固定 revision 和文件完整性信息随安装清单提供。[语义清单](../services/semantic/manifest.json)
-- 插件 ZIP 随附原始 v4 工作流副本。图片和生成模型由使用者在宿主中选择。
+- 插件 ZIP 随附规范生产工作流 `workflows/CunnyLite-EX-V1.json`。图片和生成模型由使用者在宿主中选择。

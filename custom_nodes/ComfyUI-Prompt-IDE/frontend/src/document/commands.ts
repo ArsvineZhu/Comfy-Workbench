@@ -1,10 +1,13 @@
 import { importRawPrompt } from "./compile";
-import { descendants, effectiveContent, lockPath, newBlock, newGroup, newItem, newTokenRun, pair, resolveNode, same } from "./model";
+import {
+  deduplicateGroupIds, descendants, effectiveContent, lockPath, newBlock, newGroup,
+  newItem, newTokenRun, pair, resolveNode, same,
+} from "./model";
 import { decimalWeight, inspectWeight, replaceOuterWeight, validRange } from "./raw";
 import { DocumentFormatError, validateDocument } from "./validate";
 import type {
   AssetSnapshot, EditCommand, EditContext, EditRejection, EditResult, EditableLocator, InsertTarget,
-  NodeLocator, PromptBlock, PromptContent, PromptDocument, PromptItem, PromptRun,
+  MoveGroupCommand, NodeLocator, PromptBlock, PromptContent, PromptDocument, PromptItem, PromptRun,
   ResetOverrideCommand, SplitRawRunCommand,
 } from "./types";
 
@@ -202,6 +205,37 @@ function replacePreset(document: PromptDocument, instanceId: string, snapshot: A
   return target;
 }
 
+function moveGroupBetweenBlocks(document: PromptDocument, command: MoveGroupCommand, context: EditContext): NodeLocator {
+  const target = { ...command.target, kind: "group" } as const;
+  const sourceNode = requireNode(document, target);
+  const destInstanceId = command.destinationInstanceId ?? target.instanceId;
+  if (destInstanceId === target.instanceId) {
+    const { block } = editable(document, { kind: "block", instanceId: target.instanceId });
+    const list = editContent(block).groups;
+    const prior = list[list.findIndex((entry) => entry.id === target.groupId) - 1]?.id ?? null;
+    if (command.afterGroupId === target.groupId || prior === command.afterGroupId) return target;
+    const group = remove(list, target.groupId);
+    if (!group) reject("TARGET_MISSING", "找不到指定的分组。", [target]);
+    group.before = pair(() => null);
+    list.splice(position(list, command.afterGroupId, target), 0, group);
+    return target;
+  }
+  const { block: sourceBlock } = editable(document, { kind: "block", instanceId: target.instanceId });
+  if (sourceNode.block.kind === "asset") requireUnlocked(document, target, true);
+  const destBlockTarget = { kind: "block", instanceId: destInstanceId } as const;
+  const { block: destBlock } = editable(document, destBlockTarget);
+  const destList = editContent(destBlock).groups;
+  const insertAt = position(destList, command.afterGroupId, destBlockTarget);
+  const sourceList = editContent(sourceBlock).groups;
+  const group = remove(sourceList, target.groupId);
+  if (!group) reject("TARGET_MISSING", "找不到指定的分组。", [target]);
+  group.before = pair(() => null);
+  deduplicateGroupIds(group, destList, context.newId);
+  destList.splice(insertAt, 0, group);
+  if (sourceBlock.kind === "local" && sourceList.length === 0) remove(document.blocks, sourceBlock.id);
+  return { kind: "group", instanceId: destInstanceId, groupId: group.id };
+}
+
 function apply(document: PromptDocument, command: EditCommand, context: EditContext): NodeLocator | undefined {
   switch (command.type) {
     case "insert-items": {
@@ -229,7 +263,8 @@ function apply(document: PromptDocument, command: EditCommand, context: EditCont
       return target;
     }
     case "set-enabled":
-    case "set-locked": {
+    case "set-locked":
+    case "set-redacted": {
       const target = command.target;
       const { block } = requireNode(document, target);
       if (target.kind !== "block") editContent(block);
@@ -239,7 +274,13 @@ function apply(document: PromptDocument, command: EditCommand, context: EditCont
         if (object.enabled === command.enabled) return target;
         requireUnlocked(document, target, true);
         object.enabled = command.enabled;
-      } else if ("locked" in object) object.locked = command.locked;
+      } else if (command.type === "set-locked") {
+        if ("locked" in object) object.locked = command.locked;
+      } else {
+        const redactedObject = item ?? run ?? group ?? block;
+        if (command.redacted) redactedObject.redacted = true;
+        else delete redactedObject.redacted;
+      }
       return target;
     }
     case "remove": {
@@ -274,21 +315,11 @@ function apply(document: PromptDocument, command: EditCommand, context: EditCont
       if (instanceId !== source.instanceId) item.id = context.newId();
       return insert(document, command.target, [item], context);
     }
-    case "move-group": {
-      const target = { ...command.target, kind: "group" } as const;
-      const { block } = editable(document, target, true);
-      const list = editContent(block).groups;
-      const prior = list[list.findIndex((entry) => entry.id === target.groupId) - 1]?.id ?? null;
-      if (command.afterGroupId === target.groupId || prior === command.afterGroupId) return target;
-      const group = remove(list, target.groupId);
-      if (!group) reject("TARGET_MISSING", "找不到指定的分组。", [target]);
-      group.before = pair(() => null);
-      list.splice(position(list, command.afterGroupId, target), 0, group);
-      return target;
-    }
+    case "move-group":
+      return moveGroupBetweenBlocks(document, command, context);
     case "move-block": {
       const target = { kind: "block", instanceId: command.instanceId } as const;
-      editable(document, target, true);
+      editable(document, target);
       const list = document.blocks;
       const prior = list[list.findIndex((entry) => entry.id === command.instanceId) - 1]?.id ?? null;
       if (command.afterInstanceId === command.instanceId || prior === command.afterInstanceId) return target;
@@ -365,7 +396,11 @@ export function applyCommand(document: PromptDocument, command: EditCommand, con
     validateDocument(next);
     const changed = !same(document, next);
     const removed = command.type === "remove" ? command.target : undefined;
-    const moved = command.type === "move-item" ? { kind: "item" as const, ...command.source } : undefined;
+    const moved = command.type === "move-item"
+      ? { kind: "item" as const, ...command.source }
+      : command.type === "move-group"
+        ? { kind: "group" as const, ...command.target }
+        : undefined;
     const affected = changed ? [removed ?? moved, focus].filter((target): target is NodeLocator => Boolean(target)) : [];
     return { ok: true, change: { document: changed ? next : document, changed, affected, focus } };
   } catch (error) {

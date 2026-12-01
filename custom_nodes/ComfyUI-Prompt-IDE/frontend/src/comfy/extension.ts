@@ -2,13 +2,16 @@ import type { ComfyGraph, ComfyHost, ComfyNode } from './host'
 import { mountSidebar, openEditorForActiveBinding } from './panel'
 import { configureEditorHost } from '../document/registry'
 import { flushDraft } from '../document/drafts'
+import { configureLibraryPersistence } from '../document/persistence'
 import { configureIntegrations } from '../integrations/useIntegrations'
+import { indexOutputFiles, probeMajoor } from '../integrations/majoor/majoorClient'
+import { libraryClient } from '../library/client'
 import { bindPromptNode, configureNodeBinding, editorBinding, installPromptWidgets } from './nodeBinding'
 import { configureHostInputs, hostInputs } from './hostInputs'
 import { configureWorkflowControls, roleTargets } from './roleBindings'
 import { promptNodes, rootGraph } from './workflowIdentity'
 import { installQueueAdapter } from './queue'
-import { connectRunEvents } from './history'
+import { connectRunEvents, onExecutedOutputs } from './history'
 import { installApplicationEditor } from './appMode'
 import { includeExistingNestedImages } from './loadImageChoices'
 import { followHostTheme } from '../ui/theme'
@@ -44,6 +47,7 @@ function clearLinkedClipText(root: ComfyGraph) {
 export function registerPromptIDE(host: ComfyHost) {
   const { app, api } = host
   const open = (node?: ComfyNode) => openEditorForActiveBinding(host, node)
+  configureLibraryPersistence(libraryClient)
   configureNodeBinding(host, open)
   configureHostInputs(app)
   configureEditorHost(hostInputs)
@@ -70,6 +74,9 @@ export function registerPromptIDE(host: ComfyHost) {
       followHostTheme()
       installQueueAdapter(host)
       connectRunEvents(api)
+      onExecutedOutputs(async (files) => {
+        if ((await probeMajoor()).state === 'ready') await indexOutputFiles(files)
+      })
       application = installApplicationEditor(host)
       let unmount: (() => void) | undefined
       app.extensionManager.registerSidebarTab({

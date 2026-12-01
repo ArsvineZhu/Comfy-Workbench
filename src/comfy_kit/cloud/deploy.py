@@ -1,36 +1,41 @@
-"""Remote Colab deployment orchestration and argument helpers."""
+"""Remote Colab deployment orchestration."""
 
 from __future__ import annotations
 
-import argparse
 import sys
+import time
 import webbrowser
 
-from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, mount_drive
-from comfy_kit.cloud.share import start_share_tunnel
+from comfy_kit.cloud.colab_runner import ColabCliError, GpuUnavailableError, create_session, exec_script, mount_drive
+from comfy_kit.cloud.remote_scripts import (
+    build_link_start_payload,
+    build_setup_payload,
+    render_remote_script,
+    resolve_hf_env,
+)
+from comfy_kit.cloud.share import print_share_banner, start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import run_tunnel
-from comfy_kit.manifest import build_remote_payload, render_remote_script
 from comfy_kit.types import KitConfig
 from comfy_kit.verifier import format_verify_summary, verify_endpoint
 
 
-def arg_opt_str(args: argparse.Namespace, name: str) -> str | None:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, str) and val else None
-
-
-def arg_opt_int(args: argparse.Namespace, name: str) -> int | None:
-    val: object = getattr(args, name, None)
-    return val if isinstance(val, int) and not isinstance(val, bool) else None
-
-
-def arg_int(args: argparse.Namespace, name: str, default: int) -> int:
-    val = arg_opt_int(args, name)
-    return val if val is not None else default
-
-
-def arg_bool(args: argparse.Namespace, name: str) -> bool:
-    return bool(getattr(args, name, False))
+def reserve_gpu_session(session: str, *, gpu: str, max_probes: int, interval: int) -> int:
+    """Poll until `gpu` can be reserved as `session`; returns 0 on success, 3 on timeout, 130 on Ctrl+C."""
+    for attempt in range(1, max_probes + 1):
+        try:
+            ts = time.strftime("%H:%M:%S")
+            print(f"[{ts}] Probe {attempt}/{max_probes}: requesting {gpu} as '{session}'...", flush=True)
+            create_session(session, gpu=gpu, retries=0)
+            print(f"\a[comfy-cloud] SUCCESS: Reserved {gpu} session '{session}'!", flush=True)
+            return 0
+        except GpuUnavailableError:
+            if attempt < max_probes:
+                time.sleep(interval)
+        except KeyboardInterrupt:
+            print("\n[comfy-cloud] Watch cancelled by user.")
+            return 130
+    print(f"[comfy-cloud] Timed out after {max_probes} probes without {gpu} availability.", file=sys.stderr)
+    return 3
 
 
 def run_remote_deploy(
@@ -38,26 +43,33 @@ def run_remote_deploy(
     session: str,
     *,
     ephemeral: bool,
-    no_nvme: bool,
+    stage_profile: str | None = None,
+    stage_source: str | None = None,
     no_persist_ide: bool,
     remote_port: int,
 ) -> None:
-    setup_payload = build_remote_payload(cfg, include_fineknobs=True)
+    hf_env = resolve_hf_env(cfg)
+    setup_payload = build_setup_payload(
+        cfg,
+        stage_profile=stage_profile,
+        stage_source=stage_source,
+    )
     setup_script = render_remote_script("setup.py", setup_payload)
-    rc, out = exec_script(session, setup_script, timeout=0, stream=True)
+    rc, out = exec_script(session, setup_script, timeout=0, env=hf_env, stream=True)
     if rc != 0 or "SETUP_COMPLETE" not in out:
         raise ColabCliError(f"Remote setup failed on '{session}' (exit {rc}).")
 
-    start_payload = build_remote_payload(
+    start_payload = build_link_start_payload(
         cfg,
-        include_fineknobs=True,
-        stage_models_to_nvme=cfg.colab.stage_models_to_nvme and not no_nvme,
+        include_stager=True,
+        stage_profile=stage_profile,
+        stage_source=stage_source,
         ephemeral_output=cfg.colab.ephemeral_output or ephemeral,
         persist_prompt_ide=cfg.colab.persist_prompt_ide and not no_persist_ide,
         remote_port=remote_port,
     )
     start_script = render_remote_script("link_and_start.py", start_payload)
-    rc, out = exec_script(session, start_script, timeout=0, stream=True)
+    rc, out = exec_script(session, start_script, timeout=0, env=hf_env, stream=True)
     if rc != 0 or "COMFYUI_READY" not in out:
         raise ColabCliError(f"Remote ComfyUI startup failed on '{session}' (exit {rc}).")
 
@@ -66,45 +78,43 @@ def deploy_and_tunnel(
     cfg: KitConfig,
     session: str,
     *,
-    ephemeral: bool,
-    no_nvme: bool,
-    no_persist_ide: bool,
-    local_port: int,
-    remote_port: int,
-    no_tunnel: bool,
-    open_browser: bool,
+    ephemeral: bool = False,
+    stage_profile: str | None = None,
+    stage_source: str | None = None,
+    no_persist_ide: bool = False,
+    local_port: int | None = None,
+    remote_port: int | None = None,
+    no_tunnel: bool = False,
+    open_browser: bool = False,
     share: bool = False,
 ) -> int:
+    actual_local_port = cfg.colab.local_port if local_port is None else local_port
+    actual_remote_port = cfg.colab.remote_port if remote_port is None else remote_port
     print(f"[comfy-cloud] Mounting Google Drive on '{session}'...", flush=True)
     mount_drive(session, cfg.colab.drive_root)
 
-    print(f"[comfy-cloud] Building ComfyUI and staging models on '{session}'...", flush=True)
+    print(f"[comfy-cloud] Building ComfyUI and starting NVMe model staging on '{session}'...", flush=True)
     run_remote_deploy(
         cfg,
         session,
         ephemeral=ephemeral,
-        no_nvme=no_nvme,
+        stage_profile=stage_profile,
+        stage_source=stage_source,
         no_persist_ide=no_persist_ide,
-        remote_port=remote_port,
+        remote_port=actual_remote_port,
     )
 
     if share:
         print(f"[comfy-cloud] Opening public share tunnel on '{session}'...", flush=True)
         try:
-            share_url = start_share_tunnel(session, remote_port)
-            print(
-                "[comfy-cloud] Phone share URL (public: anyone with this link can use the "
-                "ComfyUI; it dies when the session stops):",
-                flush=True,
-            )
-            print(share_url, flush=True)
+            print_share_banner(start_share_tunnel(session, actual_remote_port))
         except ColabCliError as exc:
             # Share is an add-on: ComfyUI itself is up, so warn and continue.
             print(f"[comfy-cloud] WARNING: share tunnel failed: {exc}", file=sys.stderr)
 
     if no_tunnel:
-        print(f"[comfy-cloud] ComfyUI is ready on remote '{session}' (port {remote_port}).")
-        print(f"Run `comfy-cloud tunnel -s {session} --port {local_port}` when ready to connect.")
+        print(f"[comfy-cloud] ComfyUI is ready on remote '{session}' (port {actual_remote_port}).")
+        print(f"Run `comfy-cloud tunnel -s {session} --port {actual_local_port}` when ready to connect.")
         return 0
 
     def _on_ready(port: int) -> None:
@@ -116,9 +126,9 @@ def deploy_and_tunnel(
     return run_tunnel(
         session=session,
         key_path=cfg.colab.ssh_key_path,
-        local_port=local_port,
-        remote_port=remote_port,
-        reconnect=False,
+        local_port=actual_local_port,
+        remote_port=actual_remote_port,
+        reconnect=True,
         connect_timeout=cfg.colab.ssh_connect_timeout,
         startup_timeout=cfg.colab.ssh_startup_timeout,
         on_ready=_on_ready,

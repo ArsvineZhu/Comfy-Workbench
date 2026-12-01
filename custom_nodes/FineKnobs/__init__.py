@@ -24,12 +24,15 @@ class FineFloat:
     def INPUT_TYPES(cls) -> dict[Literal["required"], dict[Literal["value"], FloatInput]]:
         return {
             "required": {
-                "value": ("FLOAT", {
-                    "default": 0.0,
-                    "min": -1000.0,
-                    "max": 1000.0,
-                    "step": 0.01,
-                }),
+                "value": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": -1000.0,
+                        "max": 1000.0,
+                        "step": 0.01,
+                    },
+                ),
             }
         }
 
@@ -67,9 +70,7 @@ class FineShiftImage:
         dx1, dy1 = min(bw, x + sw), min(bh, y + sh)
         if dx1 > dx0 and dy1 > dy0:
             sx0, sy0 = dx0 - x, dy0 - y
-            out[:, dy0:dy1, dx0:dx1, :] = image[
-                :, sy0:sy0 + (dy1 - dy0), sx0:sx0 + (dx1 - dx0), :
-            ]
+            out[:, dy0:dy1, dx0:dx1, :] = image[:, sy0 : sy0 + (dy1 - dy0), sx0 : sx0 + (dx1 - dx0), :]
         return (out,)
 
 
