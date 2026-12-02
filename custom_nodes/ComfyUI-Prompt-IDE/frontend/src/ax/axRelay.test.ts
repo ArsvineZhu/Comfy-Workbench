@@ -51,7 +51,7 @@ function makeStubApi(selectGroupResult: boolean): PromptIDEAgentAPI {
       agentMode: true,
       accessMode: "restricted",
       imageAccess: false,
-      tabs: ["editor", "search", "assets", "history"],
+      tabs: ["editor", "search", "assets"],
       shortcuts: {},
       capabilities: [],
     }),

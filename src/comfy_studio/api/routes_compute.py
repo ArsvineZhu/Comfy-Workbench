@@ -1,0 +1,281 @@
+"""Compute control plane API for cloud-first Colab and fallback local ComfyUI."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+import time
+import urllib.parse
+from dataclasses import asdict
+from typing import Any, cast
+
+from comfy_kit.cloud import colab_runner
+from comfy_kit.cloud.deploy import deploy_and_tunnel
+from comfy_kit.cloud.share import start_share_tunnel
+from comfy_kit.cloud.ssh_tunnel import run_tunnel, stop_local_tunnels
+from comfy_kit.cloud.syncer import sync_live
+from comfy_kit.gpu import installed_torch_backend
+from comfy_kit.host_tools import is_port_open
+from comfy_kit.local_env import sync_to_local
+from comfy_kit.manifest import load_kit_config
+from comfy_kit.types import KitConfig
+from comfy_kit.verifier import endpoint_url, probe_endpoint, probe_host
+
+from . import runtime_bridge
+from .routes_core import StudioContext
+
+_TUNNEL_THREADS: dict[str, threading.Thread] = {}
+_TUNNEL_LOCK = threading.Lock()
+
+
+def _safe_kit_config() -> KitConfig | None:
+    try:
+        return load_kit_config()
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+
+def _start_tunnel_background(cfg: KitConfig, session_name: str, local_port: int, remote_port: int) -> None:
+    session_info = next(
+        (s for s in colab_runner.list_sessions() if s.name == session_name or s.endpoint == session_name),
+        None,
+    )
+    if session_info is None:
+        raise RuntimeError(f"未找到活跃 Colab 会话: {session_name}")
+    tracked = colab_runner.track_session(session_info)
+    stop_local_tunnels(port=local_port)
+    stop_local_tunnels(session=tracked)
+    time.sleep(0.3)
+
+    def _run() -> None:
+        run_tunnel(
+            session=tracked,
+            key_path=cfg.colab.ssh_key_path,
+            local_port=local_port,
+            remote_port=remote_port,
+            reconnect=True,
+            connect_timeout=cfg.colab.ssh_connect_timeout,
+            startup_timeout=cfg.colab.ssh_startup_timeout,
+        )
+
+    with _TUNNEL_LOCK:
+        thread = threading.Thread(target=_run, daemon=True, name=f"colab-tunnel-{tracked}")
+        _TUNNEL_THREADS[tracked] = thread
+        thread.start()
+
+    deadline = time.monotonic() + 25.0
+    while time.monotonic() < deadline:
+        alive, _ = probe_endpoint(local_port, timeout=1.0)
+        if alive:
+            return
+        time.sleep(1.0)
+
+
+def _compute_status(ctx: StudioContext) -> dict[str, Any]:
+    cfg = _safe_kit_config()
+    settings = ctx.get_settings()
+    all_instances = runtime_bridge.instances()
+
+    usage_dict: dict[str, Any] | None = None
+    usage_error = ""
+    colab_available = False
+    try:
+        usage = colab_runner.get_usage()
+        colab_available = True
+        usage_dict = {
+            "balance": usage.balance,
+            "rateHourly": usage.rate_hourly,
+            "activeAssignments": usage.active_assignments,
+            "estimatedHours": round(usage.balance / usage.rate_hourly, 1) if usage.rate_hourly > 0 else None,
+        }
+    except (colab_runner.ColabCliError, OSError, ValueError) as exc:
+        usage_error = str(exc)
+
+    prefer_kind = "colab" if settings["computeTarget"] == "cloud" else "local"
+    active_url = next(
+        (str(item["url"]) for item in all_instances if item.get("online") and item.get("kind") == prefer_kind),
+        next((str(item["url"]) for item in all_instances if item.get("online")), ""),
+    )
+    local_cfg = (
+        {
+            "mode": cfg.local.mode,
+            "comfyRoot": str(cfg.local.comfy_root),
+            "port": cfg.local.port,
+            "listen": cfg.local.listen,
+            "installed": (cfg.local.comfy_root / "main.py").is_file(),
+        }
+        if cfg
+        else None
+    )
+    return {
+        "defaultTarget": settings["computeTarget"],
+        "defaultGpu": settings["defaultGpu"],
+        "defaultStageProfile": settings["defaultStageProfile"],
+        "colabAvailable": colab_available,
+        "usage": usage_dict,
+        "usageError": usage_error,
+        "instances": all_instances,
+        "activeComfyUrl": active_url,
+        "localConfig": local_cfg,
+    }
+
+
+def _colab_up(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_kit_config()
+    settings = ctx.get_settings()
+    gpu = str(body.get("gpu") or settings["defaultGpu"] or cfg.colab.gpu).upper()
+    session = str(
+        body.get("session") or (f"comfy-{gpu.lower()}" if gpu != cfg.colab.gpu.upper() else cfg.colab.session)
+    )
+    local_port = int(body.get("port") or cfg.colab.local_port)
+    profile = str(body.get("profile") or settings["defaultStageProfile"] or cfg.colab.stage_profile)
+    ephemeral = bool(body.get("ephemeral", False))
+
+    def _task(log: Any, _stop: threading.Event) -> dict[str, Any]:
+        active = {s.name: s for s in colab_runner.list_sessions()}
+        if session in active:
+            log(f"复用已有 Colab 会话 {session} ({active[session].hardware})")
+        else:
+            log(f"正在申请 {gpu} 会话 {session}…")
+            colab_runner.create_session(session, gpu=gpu)
+        rc = deploy_and_tunnel(
+            cfg,
+            session,
+            ephemeral=ephemeral,
+            stage_profile=profile,
+            local_port=local_port,
+            remote_port=cfg.colab.remote_port,
+            no_tunnel=True,
+        )
+        if rc != 0:
+            raise RuntimeError(f"云端部署失败 (退出码 {rc})")
+        log(f"正在建立 SSH 隧道 -> http://127.0.0.1:{local_port}…")
+        _start_tunnel_background(cfg, session, local_port, cfg.colab.remote_port)
+        alive, _ = probe_endpoint(local_port, timeout=2.0)
+        url = f"http://127.0.0.1:{local_port}"
+        log(f"隧道就绪: {url} (online={alive})")
+        return {"session": session, "url": url, "online": alive}
+
+    return {"job": ctx.jobs.start("colab-up", f"启动云端 {gpu} ({session})", _task)}
+
+
+def _colab_down(body: dict[str, Any]) -> dict[str, Any]:
+    sessions = colab_runner.list_sessions()
+    stop_all = bool(body.get("all", False))
+    target_name = str(body.get("session") or "").strip()
+    if stop_all:
+        targets = list(sessions)
+    elif target_name:
+        targets = [s for s in sessions if s.name == target_name or s.endpoint == target_name]
+        if not targets:
+            raise FileNotFoundError(f"未找到会话 {target_name}")
+    else:
+        targets = list(sessions)
+
+    stopped: list[str] = []
+    for s in targets:
+        if s.is_tracked:
+            stop_local_tunnels(session=s.name)
+        colab_runner.stop_session_info(s)
+        stopped.append(s.name if s.is_tracked else s.endpoint)
+    return {"stopped": stopped, "sessions": [asdict(s) for s in colab_runner.list_sessions()]}
+
+
+def _local_start(ctx: StudioContext) -> dict[str, Any]:
+    cfg = load_kit_config()
+    comfy_root = cfg.local.comfy_root
+    py_exe = cfg.local.python_exe
+    main_py = comfy_root / "main.py"
+    if not main_py.is_file() or not py_exe.is_file():
+        raise FileNotFoundError(f"本机 ComfyUI 未就绪: {main_py}")
+
+    host = probe_host(cfg.local.listen)
+    port = cfg.local.port
+    url = endpoint_url(port, host=host)
+    alive, _ = probe_endpoint(port, timeout=1.5, host=host)
+    if alive:
+        return {"ok": True, "url": url, "online": True, "alreadyRunning": True}
+    if is_port_open(port, host=host):
+        raise RuntimeError(f"本机端口 {port} 已被其他程序占用")
+
+    cmd = [str(py_exe), str(main_py), "--listen", cfg.local.listen, "--port", str(port)]
+    if (comfy_root / "manager_requirements.txt").is_file():
+        cmd.append("--enable-manager")
+    if cfg.local.models_root != (comfy_root / "models").resolve():
+        cfg.local.models_root.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--models-directory", str(cfg.local.models_root)])
+    if cfg.local.backend == "cpu" or (cfg.local.backend == "auto" and installed_torch_backend(py_exe) == "cpu"):
+        cmd.append("--cpu")
+
+    log_path = ctx.data_dir / "local_comfyui.log"
+    kwargs: dict[str, Any] = {"cwd": str(comfy_root), "stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000 | 0x00000008
+    else:
+        kwargs["start_new_session"] = True
+    with log_path.open("ab") as fh:
+        subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, **kwargs)
+
+    for _ in range(8):
+        time.sleep(1.0)
+        alive, _ = probe_endpoint(port, timeout=1.0, host=host)
+        if alive:
+            break
+    return {"ok": True, "url": url, "online": alive, "logPath": str(log_path)}
+
+
+def _sync_local_task(cfg: KitConfig) -> dict[str, Any]:
+    return {"installedNodes": sync_to_local(cfg)}
+
+
+def route(ctx: StudioContext, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    if path == "/api/compute/status" and method == "GET":
+        return _compute_status(ctx)
+    if path == "/api/compute/colab/up" and method == "POST":
+        return _colab_up(ctx, body)
+    if path == "/api/compute/colab/tunnel" and method == "POST":
+        cfg = load_kit_config()
+        session = str(body.get("session") or cfg.colab.session)
+        local_port = int(body.get("port") or cfg.colab.local_port)
+        _start_tunnel_background(cfg, session, local_port, cfg.colab.remote_port)
+        alive, _ = probe_endpoint(local_port, timeout=2.0)
+        return {"ok": True, "url": f"http://127.0.0.1:{local_port}", "online": alive}
+    if path == "/api/compute/colab/sync" and method == "POST":
+        cfg = load_kit_config()
+        session = str(body.get("session") or cfg.colab.session)
+        wf_only = bool(body.get("workflowsOnly", False))
+        pl_only = bool(body.get("pluginsOnly", False))
+        restart = bool(body.get("restart", False))
+
+        def _sync_colab(_log: Any, _stop: threading.Event) -> dict[str, Any]:
+            return cast(
+                dict[str, Any],
+                sync_live(
+                    cfg,
+                    session,
+                    workflows_only=wf_only,
+                    plugins_only=pl_only,
+                    restart=restart,
+                    port=cfg.colab.remote_port,
+                ),
+            )
+
+        return {"job": ctx.jobs.start("colab-sync", f"热同步 PromptIDE 与工作流到 {session}", _sync_colab)}
+    if path == "/api/compute/colab/share" and method == "POST":
+        cfg = load_kit_config()
+        session = str(body.get("session") or cfg.colab.session)
+        url = start_share_tunnel(session, int(body.get("remotePort") or cfg.colab.remote_port))
+        return {"url": urllib.parse.urlsplit(url).geturl()}
+    if path == "/api/compute/colab/down" and method == "POST":
+        return _colab_down(body)
+    if path == "/api/compute/local/start" and method == "POST":
+        return _local_start(ctx)
+    if path == "/api/compute/local/sync" and method == "POST":
+        cfg = load_kit_config()
+
+        def _sync_local(_log: Any, _stop: threading.Event) -> dict[str, Any]:
+            return _sync_local_task(cfg)
+
+        return {"job": ctx.jobs.start("local-sync", "同步内置节点与工作流到本机 ComfyUI", _sync_local)}
+    raise NotImplementedError("Route not found")

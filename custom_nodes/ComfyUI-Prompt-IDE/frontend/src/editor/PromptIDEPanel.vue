@@ -22,7 +22,6 @@ import AxAgentBar from "./AxAgentBar.vue";
 import FinalPromptPreview from "./FinalPromptPreview.vue";
 import GroupEditor from "./GroupEditor.vue";
 import GroupRail from "./GroupRail.vue";
-import HistoryPanel from "./HistoryPanel.vue";
 import InsertTargetMenu from "./InsertTargetMenu.vue";
 import LibraryImportMenu from "./LibraryImportMenu.vue";
 import OrganizationCallouts from "./OrganizationCallouts.vue";
@@ -99,7 +98,6 @@ const sectionOptions = computed<SegmentOption[]>(() => [
   },
   { id: "search", label: "查词与素材", icon: "search" },
   { id: "assets", label: "提示词库", icon: "bookmark" },
-  { id: "history", label: "生成对照", icon: "history" },
 ]);
 
 const insertTarget = computed<InsertTarget | null>(() => {
@@ -238,16 +236,7 @@ function openYamlPrompt() {
   }
 }
 
-function restore(snapshot: FrozenPromptDocument, mode: "current" | "new") {
-  if (mode === "new") {
-    openFrozenDocument(snapshot, "generation", props.store.session.binding);
-    report("已从历史创建新作品。");
-    tab.value = "editor";
-  } else if (applyResult(props.store.restoreSnapshot(snapshot))) {
-    report("已恢复历史内容。");
-    tab.value = "editor";
-  }
-}
+
 
 function replacePrompt(value: { positive: string; negative: string }) {
   if (command({ type: "replace-entire-prompt", ...value })) replacing.value = false;
@@ -568,9 +557,7 @@ function onPanelDrop(event: DragEvent) {
         @export="id => downloadLibraryBundle([], [id], reportError)"
       />
 
-      <section v-show="tab === 'history'" class="pie-column" aria-label="生成对照">
-        <HistoryPanel :session="session" :active="tab === 'history'" @restore="restore" @locate="address => goTo(address, true)" />
-      </section>
+
     </div>
 
     <ReplacePromptDialog

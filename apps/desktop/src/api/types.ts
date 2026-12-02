@@ -1,19 +1,280 @@
-export interface BackendConfig { baseUrl: string; token: string }
-export interface BackendHealth { ok: boolean; version: string }
-export interface ModelStatus { id: string; name: string; installed: boolean; path: string | null; sizeBytes: number; expectedBytes: number }
-export interface Asset { sha256: string; sourcePath: string; width: number; height: number; mimeType: string; sizeBytes: number; createdAt: string; updatedAt: string; imageUrl: string }
-export interface Tag { category: string; tag: string; score: number; chinese: string; isNsfw: boolean }
-export interface SearchTag { tag: string; chinese: string; isNsfw: boolean }
-export interface Swatch { hex: string; r: number; g: number; b: number; fraction: number }
-export interface Palette { isSubject: boolean; coverage: number; averageHex: string; selectedAverageHex: string; swatches: Swatch[] }
-export interface AssetDetail { asset: Asset; tags: Tag[]; palette: Palette | null }
-export interface PromptWork { id: string; title: string; positive: string; negative: string; notes: string; linkedAssets: string[]; createdAt: string; updatedAt: string }
-export interface PromptInput { id: string | null; title: string; positive: string; negative: string; notes: string; linkedAssets: string[] }
-export interface Instance { id: string; kind: string; name: string; url: string; online: boolean; checkpoints: string[]; loras: string[]; hardware: unknown }
-export interface RunInput { instanceUrl: string; checkpoint: string; positive: string; negative: string; loraName: string | null; loraStrength: number; width: number; height: number; steps: number; cfg: number; seed: number | null; promptWorkId: string | null; inputAssetSha256: string | null }
-export interface Run { runId: string; instanceId: string; workflowName: string; promptWorkId: string | null; inputAssetSha256: string | null; outputAssetSha256: string | null; status: string; createdAt: string; outputImageUrl: string | null }
-export interface LoraProject { name: string; preset: 'locon' | 'lora'; baseModel: string; triggerWord: string; itemCount: number; updatedAt: string }
-export interface LoraItem { sha256: string; groupFolder: string; captionOverride: string | null; excluded: boolean; imageUrl: string; tagsPreview: string[] | string }
-export interface TrainPlan { preset: string; imageCount: number; batchSize: number; gradAccum: number; stepsPerEpoch: number; maxTrainEpochs: number; totalSteps: number; lrWarmupSteps: number; saveEveryNEpochs: number; trainConfigPath: string }
-export interface LoraDetail { project: LoraProject; items: LoraItem[]; auditReport: string; planSummary: TrainPlan | null }
-export interface LoraItemInput { sha256: string; groupFolder: string; captionOverride: string | null; excluded: boolean }
+export type StudioTab = "vision" | "prompts" | "lora" | "compute";
+
+export type ComputeTarget = "cloud" | "local";
+export type VisionComputeMode = "auto" | "cloud" | "local";
+export type GpuPreset = "L4" | "A100" | "T4";
+
+export interface BackendConfig {
+  baseUrl: string;
+  token: string;
+}
+
+export interface StudioSettings {
+  computeTarget: ComputeTarget;
+  visionCompute: VisionComputeMode;
+  defaultGpu: GpuPreset;
+  defaultStageProfile: string;
+}
+
+export interface SystemInfo {
+  dataDir: string;
+  repoRoot: string;
+  loraProjectsDir: string;
+  blobsDir: string;
+  settings: StudioSettings;
+}
+
+export interface JobSummary {
+  id: string;
+  kind: string;
+  label: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: string;
+  finishedAt: string | null;
+  lineCount: number;
+  error: string | null;
+}
+
+export interface JobSnapshot {
+  id: string;
+  kind: string;
+  label: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: string;
+  finishedAt: string | null;
+  lines: string[];
+  nextOffset: number;
+  result: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export interface ModelStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  path: string;
+  sizeBytes: number;
+  expectedBytes: number | null;
+}
+
+export interface AssetSummary {
+  sha256: string;
+  sourcePath: string;
+  resolvedPath?: string;
+  width: number;
+  height: number;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  imageUrl: string;
+}
+
+export interface AssetTag {
+  category: string;
+  tag: string;
+  score: number;
+  chinese: string;
+  isNsfw: boolean;
+}
+
+export interface PaletteSwatch {
+  hex: string;
+  r: number;
+  g: number;
+  b: number;
+  fraction: number;
+}
+
+export interface AssetPalette {
+  isSubject: boolean;
+  coverage: number;
+  averageHex: string;
+  selectedAverageHex: string;
+  swatches: PaletteSwatch[];
+}
+
+export interface ComputeReceipt {
+  backend: "cloud" | "local";
+  session: string | null;
+  fallbackReason: string | null;
+}
+
+export interface AssetDetail {
+  asset: AssetSummary;
+  tags: AssetTag[];
+  palette: AssetPalette | null;
+  compute?: ComputeReceipt;
+}
+
+export interface TagSearchHit {
+  tag: string;
+  chinese: string;
+  isNsfw: boolean;
+}
+
+export interface PromptWork {
+  id: string;
+  title: string;
+  positive: string;
+  negative: string;
+  notes: string;
+  linkedAssets: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArchivedRunOutput {
+  filename: string;
+  subfolder: string;
+  type: string;
+  nodeExecutionId: string;
+  cached: boolean;
+  localSha256: string | null;
+  localImageUrl?: string | null;
+}
+
+export interface ArchivedRun {
+  submissionId: string;
+  instanceKind: string;
+  instanceName: string;
+  workflowId: string;
+  state: string;
+  createdAt: string;
+  updatedAt: string;
+  title: string;
+  positive: string;
+  negative: string;
+  documents: Record<string, unknown>[];
+  outputs: ArchivedRunOutput[];
+}
+
+export interface ComfyInstance {
+  id: string;
+  kind: "colab" | "local";
+  name: string;
+  url: string;
+  online: boolean;
+  checkpoints: string[];
+  loras: string[];
+  hardware: unknown;
+}
+
+export interface ComputeUsage {
+  balance: number;
+  rateHourly: number;
+  activeAssignments: number;
+  estimatedHours: number | null;
+}
+
+export interface LocalConfigInfo {
+  mode: string;
+  comfyRoot: string;
+  port: number;
+  listen: string;
+  installed: boolean;
+}
+
+export interface ComputeStatus {
+  defaultTarget: ComputeTarget;
+  defaultGpu: GpuPreset;
+  defaultStageProfile: string;
+  colabAvailable: boolean;
+  usage: ComputeUsage | null;
+  usageError: string;
+  instances: ComfyInstance[];
+  activeComfyUrl: string;
+  localConfig: LocalConfigInfo | null;
+}
+
+export interface LoraProject {
+  name: string;
+  preset: "lora" | "locon";
+  baseModel: string;
+  triggerWord: string;
+  itemCount: number;
+  updatedAt: string;
+}
+
+export interface LoraProjectPaths {
+  root: string;
+  rawDir: string;
+  datasetDir: string;
+  reportsDir: string;
+  outputDir: string;
+}
+
+export interface LoraItem {
+  sha256: string;
+  relPath: string;
+  groupFolder: string;
+  captionOverride: string | null;
+  excluded: boolean;
+  imageUrl: string;
+  tagsPreview: string[];
+}
+
+export interface LoraAuditSummary {
+  totalRaw: number;
+  excludedCount: number;
+  corruptCount: number;
+  activeCount: number;
+  goldResCount: number;
+  mediumResCount: number;
+  lowResCount: number;
+  downscaleCount: number;
+  duplicateClusterCount: number;
+  untaggedCount: number;
+  taggedCount: number;
+  lightingCoveredCount: number;
+  charQuotaWarnPct: number;
+  minShortSideWarn: number;
+  maxLongSide: number;
+  dhashMaxDistance: number;
+}
+
+export interface LoraAuditData {
+  projectName: string;
+  summary: LoraAuditSummary;
+  corruptFiles: Array<{ relPath: string; error: string }>;
+  lowResFiles: Array<{ relPath: string; width: number; height: number }>;
+  buckets: Array<{ width: number; height: number; label: string; count: number; percent: number }>;
+  folders: Array<{ folder: string; count: number; percent: number; warn: boolean }>;
+  duplicateClusters: Array<{
+    index: number;
+    members: Array<{
+      sha256: string;
+      relPath: string;
+      width: number;
+      height: number;
+      minDistance: number;
+    }>;
+  }>;
+  characters: Array<{ name: string; count: number; percent: number; warn: boolean }>;
+  styles: Array<{ name: string; count: number; percent: number }>;
+  lighting: Array<{ name: string; count: number; percent: number }>;
+  noLightingFiles: string[];
+  tagOutliers: Array<{ relPath: string; count: number }>;
+}
+
+export interface LoraPlan {
+  preset: "lora" | "locon";
+  imageCount: number;
+  batchSize: number;
+  gradAccum: number;
+  stepsPerEpoch: number;
+  maxTrainEpochs: number;
+  totalSteps: number;
+  lrWarmupSteps: number;
+  saveEveryNEpochs: number;
+  trainConfigPath: string;
+}
+
+export interface LoraProjectDetail {
+  project: LoraProject;
+  paths: LoraProjectPaths;
+  items: LoraItem[];
+  auditReport: string | null;
+  auditData: LoraAuditData | null;
+  planSummary: LoraPlan | null;
+}

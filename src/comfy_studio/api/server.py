@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
-from . import routes_core, routes_lora
+from . import routes_compute, routes_core, routes_history, routes_lora
 from .routes_core import StudioContext
 
 _ORIGINS = {
@@ -65,7 +65,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         if path == "/health" and method == "GET":
-            self._json(200, {"ok": True, "version": "0.2.0"})
+            self._json(200, {"ok": True, "version": "0.3.0"})
             return
         if not path.startswith("/api/"):
             self._json(404, {"error": "Route not found"})
@@ -91,6 +91,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 result: dict[str, Any] | tuple[bytes, str] = routes_lora.route(
                     self.studio_server.context, method, path, payload
                 )
+            elif path.startswith("/api/compute/"):
+                result = routes_compute.route(self.studio_server.context, method, path, payload)
+            elif path.startswith("/api/prompt-hub/"):
+                result = routes_history.route(self.studio_server.context, method, path, payload)
             else:
                 result = routes_core.route(self.studio_server.context, method, path, query, payload)
             if isinstance(result, tuple):

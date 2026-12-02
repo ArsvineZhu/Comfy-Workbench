@@ -45,7 +45,15 @@ def parser() -> argparse.ArgumentParser:
         if name == "plan-train":
             action.add_argument("--preset", choices=["lora", "locon"])
             action.add_argument("--target-steps", type=int)
-    for name in ("colab-init", "colab-sync", "colab-setup", "colab-train", "colab-pull-reports", "colab-deploy-lora"):
+    for name in (
+        "colab-init",
+        "colab-sync",
+        "colab-push-dataset",
+        "colab-setup",
+        "colab-train",
+        "colab-pull-reports",
+        "colab-deploy-lora",
+    ):
         action = lora.add_parser(name)
         action.add_argument("--session", required=True)
         if name not in {"colab-sync", "colab-setup"}:
@@ -102,6 +110,10 @@ def execute(args: argparse.Namespace) -> Any:
     name = routes_lora.slug(args.name)
     if args.action == "colab-init":
         return colab_ops.colab_init(session=args.session, project=name, preset=args.preset)
+    if args.action == "colab-push-dataset":
+        return colab_ops.colab_push_dataset(
+            session=args.session, project=name, local_project_dir=routes_lora.project_path(ctx, name)
+        )
     if args.action == "colab-train":
         return colab_ops.colab_train(
             session=args.session, project=name, preset=args.preset, resume=args.resume, target_steps=args.target_steps

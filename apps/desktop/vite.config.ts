@@ -1,13 +1,17 @@
-import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
-import vue from '@vitejs/plugin-vue'
+import { fileURLToPath, URL } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@prompt-ide-ui': fileURLToPath(new URL('../../custom_nodes/ComfyUI-Prompt-IDE/frontend/src/ui', import.meta.url)),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
-  build: { outDir: 'dist', emptyOutDir: true },
-})
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+  },
+});

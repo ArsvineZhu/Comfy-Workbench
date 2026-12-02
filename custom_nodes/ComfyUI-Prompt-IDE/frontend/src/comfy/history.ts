@@ -1,6 +1,4 @@
-import type { ApiResult, FrozenPromptDocument } from '../../../contracts/document'
-import { freezeDocument, importRawPrompt } from '../document/compile'
-import { newId } from '../document/model'
+import type { ApiResult } from '../../../contracts/document'
 import { requestJson } from '../http'
 import type { ComfyApi } from './host'
 import type { GenerationRun, PreparedRun, RunPage, RunSummary, SubmissionEvent } from './runTypes'
@@ -25,10 +23,6 @@ export function listRuns(cursor?: string, limit = 50): Promise<ApiResult<RunPage
   return requestJson(`${path}?${params}`)
 }
 
-export function getRun(id: string): Promise<ApiResult<GenerationRun>> {
-  return requestJson(`${path}/${encodeURIComponent(id)}`)
-}
-
 export async function prepareRun(id: string, run: PreparedRun): Promise<ApiResult<GenerationRun>> {
   const result = await requestJson<GenerationRun>(`${path}/${id}`, json('PUT', run))
   if (result.ok) changed()
@@ -42,7 +36,7 @@ export async function recordSubmission(id: string, event: SubmissionEvent) {
   return result
 }
 
-export async function reconcileHistory(): Promise<ApiResult<RunSummary[]>> {
+async function reconcileHistory(): Promise<ApiResult<RunSummary[]>> {
   const result = await requestJson<RunSummary[]>(`${path}/reconcile`, json('POST', {}))
   if (result.ok) {
     for (const run of result.data) if (run.promptId) matchingPrompts.add(run.promptId)
@@ -92,22 +86,4 @@ export function connectRunEvents(api: ComfyApi) {
     })
   }
   void reconcileHistory()
-}
-
-export function runSnapshot(run: GenerationRun, nodeExecutionId?: string): FrozenPromptDocument | null {
-  const document = nodeExecutionId
-    ? run.documents.find(item => item.nodeExecutionId === nodeExecutionId)
-    : run.documents.length === 1 ? run.documents[0] : undefined
-  if (!document) return null
-  const { freeze } = document
-  const actual = run.actualPrompt?.[document.nodeExecutionId]?.inputs
-  if (!actual || typeof actual.positive !== 'string' || typeof actual.negative !== 'string' ||
-      (actual.positive === freeze.positive && actual.negative === freeze.negative)) return freeze
-  const origin = { kind: 'import' as const, source: 'generation', workflowId: run.workflowId, nodeId: document.nodeExecutionId }
-  return freezeDocument(importRawPrompt({
-    positive: actual.positive, negative: actual.negative, origin: {
-      positive: { ...origin, field: 'positive' }, negative: { ...origin, field: 'negative' },
-    },
-  }, { documentId: freeze.document.id, title: freeze.document.title, newId }),
-  { freezeId: newId(), createdAt: new Date().toISOString() })
 }

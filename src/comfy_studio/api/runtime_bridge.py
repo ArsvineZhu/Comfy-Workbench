@@ -1,15 +1,12 @@
-"""ComfyUI discovery, prompt import, and workflow execution."""
+"""ComfyUI discovery and PromptIDE HTTP bridge."""
 
 from __future__ import annotations
 
 import json
 import os
-import secrets
 import shlex
-import time
 import tomllib
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import cast
@@ -21,29 +18,54 @@ from comfy_kit.manifest import find_repo_root
 from comfy_kit.types import as_opt_list, as_opt_table, as_seq
 
 
-def request_bytes(url: str, payload: dict[str, object] | None = None, *, timeout: float = 10) -> bytes:
+def request_bytes(
+    url: str,
+    payload: dict[str, object] | None = None,
+    *,
+    method: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10,
+) -> bytes:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    req_headers = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read()
 
 
-def request_json(url: str, payload: dict[str, object] | None = None, *, timeout: float = 10) -> dict[str, object]:
-    decoded: object = json.loads(request_bytes(url, payload, timeout=timeout))
+def request_json(
+    url: str,
+    payload: dict[str, object] | None = None,
+    *,
+    method: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10,
+) -> dict[str, object]:
+    decoded: object = json.loads(request_bytes(url, payload, method=method, headers=headers, timeout=timeout))
     if not isinstance(decoded, dict):
         raise ValueError("Expected a JSON object from ComfyUI")
     return cast(dict[str, object], decoded)
 
 
-def push_prompt(url: str, positive: str, negative: str, title: str | None) -> dict[str, object]:
+def push_prompt(url: str, positive: str, negative: str, title: str | None, *, mode: str = "new") -> dict[str, object]:
+    import_mode = "replace" if mode == "replace" else "new"
     yaml = (
         f"title: {json.dumps(title or 'ComfyStudio', ensure_ascii=False)}\ngroups:\n"
         f"  - name: Prompt\n    positive: {json.dumps(positive, ensure_ascii=False)}\n"
         f"    negative: {json.dumps(negative, ensure_ascii=False)}\n"
     )
     try:
-        result = request_json(f"{url.rstrip('/')}/prompt-ide/ax/import-yaml", {"yaml": yaml, "mode": "new"})
+        result = request_json(f"{url.rstrip('/')}/prompt-ide/ax/import-yaml", {"yaml": yaml, "mode": import_mode})
         return {"ok": bool(result.get("ok")), "detail": str(result.get("workId", ""))}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            err_json = cast(dict[str, object], json.loads(body))
+            err = as_opt_table(err_json.get("error"))
+            msg = str(err.get("message")) if err and err.get("message") else body
+        except (ValueError, TypeError):
+            msg = body or str(exc)
+        return {"ok": False, "detail": msg}
     except (OSError, ValueError, urllib.error.URLError) as exc:
         return {"ok": False, "detail": str(exc)}
 
@@ -54,7 +76,8 @@ def _ports() -> list[int]:
         path = Path(os.environ.get("COMFY_KIT_LOCAL") or find_repo_root() / "local.toml")
         if path.is_file():
             config = tomllib.loads(path.read_text(encoding="utf-8"))
-            port = config.get("local", {}).get("port")
+            local_sec = as_opt_table(config.get("local"))
+            port = local_sec.get("port") if local_sec else None
             if isinstance(port, int) and 0 < port < 65536 and port not in ports:
                 ports.insert(0, port)
     except (OSError, ValueError, TypeError):
@@ -116,6 +139,10 @@ def _tunnels() -> dict[str, int]:
     return tunnels
 
 
+def active_tunnels() -> dict[str, int]:
+    return _tunnels()
+
+
 def instances() -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     tunnels = _tunnels()
@@ -162,83 +189,3 @@ def instances() -> list[dict[str, object]]:
             )
         )
     return result
-
-
-def workflow_graph(data: dict[str, object]) -> dict[str, object]:
-    checkpoint = str(data["checkpoint"])
-    model: list[object] = ["1", 0]
-    clip: list[object] = ["1", 1]
-    graph: dict[str, object] = {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}}}
-    if data.get("loraName"):
-        strength = float(cast(float, data.get("loraStrength", 1.0)))
-        graph["2"] = {
-            "class_type": "LoraLoader",
-            "inputs": {
-                "model": model,
-                "clip": clip,
-                "lora_name": data["loraName"],
-                "strength_model": strength,
-                "strength_clip": strength,
-            },
-        }
-        model, clip = ["2", 0], ["2", 1]
-    graph.update(
-        {
-            "3": {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": str(data.get("positive", ""))}},
-            "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": str(data.get("negative", ""))}},
-            "5": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {
-                    "width": int(cast(int, data.get("width", 1024))),
-                    "height": int(cast(int, data.get("height", 1024))),
-                    "batch_size": 1,
-                },
-            },
-            "6": {
-                "class_type": "KSampler",
-                "inputs": {
-                    "model": model,
-                    "positive": ["3", 0],
-                    "negative": ["4", 0],
-                    "latent_image": ["5", 0],
-                    "seed": int(cast(int, data.get("seed") if data.get("seed") is not None else secrets.randbits(63))),
-                    "steps": int(cast(int, data.get("steps", 20))),
-                    "cfg": float(cast(float, data.get("cfg", 7))),
-                    "sampler_name": "euler",
-                    "scheduler": "normal",
-                    "denoise": 1.0,
-                },
-            },
-            "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
-            "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "ComfyStudio"}},
-        }
-    )
-    return graph
-
-
-def run_workflow(data: dict[str, object], *, timeout: float = 300) -> tuple[str, bytes]:
-    base = str(data["instanceUrl"]).rstrip("/")
-    response = request_json(f"{base}/prompt", {"prompt": workflow_graph(data)})
-    prompt_id = str(response["prompt_id"])
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        history = request_json(f"{base}/history/{urllib.parse.quote(prompt_id, safe='')}")
-        entry = history.get(prompt_id)
-        if isinstance(entry, dict):
-            record = cast(dict[str, object], entry)
-            status = record.get("status")
-            if isinstance(status, dict) and cast(dict[str, object], status).get("status_str") == "error":
-                raise RuntimeError(f"ComfyUI execution failed: {status}")
-            outputs = record.get("outputs", {})
-            if isinstance(outputs, dict):
-                for output in cast(dict[str, object], outputs).values():
-                    if isinstance(output, dict):
-                        images = cast(dict[str, object], output).get("images")
-                        if isinstance(images, list) and images and isinstance(images[0], dict):
-                            item = cast(dict[str, object], images[0])
-                            params = urllib.parse.urlencode(
-                                {key: str(item.get(key, "")) for key in ("filename", "subfolder", "type")}
-                            )
-                            return prompt_id, request_bytes(f"{base}/view?{params}")
-        time.sleep(0.5)
-    raise TimeoutError(f"Timed out waiting for ComfyUI prompt {prompt_id}")

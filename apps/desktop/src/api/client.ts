@@ -1,66 +1,233 @@
-import { invoke } from '@tauri-apps/api/core'
-import type { Asset, AssetDetail, BackendConfig, BackendHealth, Instance, LoraDetail, LoraItemInput, LoraProject, ModelStatus, PromptInput, PromptWork, Run, RunInput, SearchTag, TrainPlan } from './types'
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AssetDetail,
+  AssetSummary,
+  ArchivedRun,
+  BackendConfig,
+  ComputeReceipt,
+  ComputeStatus,
+  JobSnapshot,
+  JobSummary,
+  LoraAuditData,
+  LoraPlan,
+  LoraProject,
+  LoraProjectDetail,
+  ModelStatus,
+  PromptWork,
+  StudioSettings,
+  SystemInfo,
+  TagSearchHit,
+} from "./types";
 
-declare global { interface Window { __TAURI_INTERNALS__?: unknown } }
+let cachedConfig: BackendConfig | null = null;
 
-export async function loadBackendConfig(): Promise<BackendConfig> {
-  if (window.__TAURI_INTERNALS__) return invoke<BackendConfig>('get_backend_config')
-  return { baseUrl: 'http://127.0.0.1:8765', token: '' }
+export async function getBackendConfig(): Promise<BackendConfig> {
+  if (cachedConfig) {
+    return cachedConfig;
+  }
+  const cfg = await invoke<BackendConfig>("get_backend_config");
+  cachedConfig = cfg;
+  return cfg;
 }
 
-export class StudioApiClient {
-  constructor(private readonly config: BackendConfig) {}
+export async function pingBackend(): Promise<boolean> {
+  return invoke<boolean>("ping_backend");
+}
 
-  private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-    const headers = new Headers()
-    if (this.config.token) headers.set('Authorization', `Bearer ${this.config.token}`)
-    if (body !== undefined) headers.set('Content-Type', 'application/json')
-    const response = await fetch(`${this.config.baseUrl.replace(/\/$/, '')}${path}`, {
-      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    if (!response.ok) {
-      const text = await response.text()
-      let detail = text
-      try {
-        const payload: unknown = JSON.parse(text)
-        if (payload && typeof payload === 'object') {
-          if ('error' in payload && typeof payload.error === 'string') detail = payload.error
-          else if ('detail' in payload && typeof payload.detail === 'string') detail = payload.detail
-        }
-      } catch { /* Some services return plain text. */ }
-      throw new Error(detail || `本地服务返回 ${response.status}`)
+export async function readClipboardImagePng(): Promise<string | null> {
+  return invoke<string | null>("read_clipboard_image_png");
+}
+
+export async function writeClipboardText(text: string): Promise<void> {
+  await invoke("write_clipboard_text", { text });
+}
+
+export async function captureScreenPng(): Promise<string | null> {
+  return invoke<string | null>("capture_screen_png");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  await invoke("open_external_url", { url });
+}
+
+export async function openLocalPath(path: string): Promise<void> {
+  await invoke("open_local_path", { path });
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const cfg = await getBackendConfig();
+  const headers = new Headers(init?.headers);
+  if (cfg.token) {
+    headers.set("Authorization", `Bearer ${cfg.token}`);
+  }
+  if (init?.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(`${cfg.baseUrl}${path}`, { ...init, headers });
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (!response.ok) {
+        throw new Error(text);
+      }
+      throw new Error(`无效的 JSON 响应: ${path}`);
     }
-    return await response.json() as T
   }
-
-  imageUrl(path: string | null): string {
-    if (!path) return ''
-    const url = new URL(path, this.config.baseUrl)
-    if (this.config.token) url.searchParams.set('token', this.config.token)
-    return url.toString()
+  if (!response.ok) {
+    const err = parsed.error;
+    const msg =
+      typeof err === "string"
+        ? err
+        : typeof parsed.detail === "string"
+          ? parsed.detail
+          : `请求失败 (${response.status})`;
+    throw new Error(msg);
   }
-  ping() { return this.request<BackendHealth>('/health') }
-  models() { return this.request<{ models: ModelStatus[] }>('/api/models/status') }
-  downloadModel(id: string) { return this.request<{ ok: boolean; model: ModelStatus }>('/api/models/download', 'POST', { id }) }
-  assets() { return this.request<{ assets: Asset[] }>('/api/assets') }
-  importAsset(input: { imageBase64: string; filename: string } | { path: string }) { return this.request<{ asset: Asset }>('/api/assets/import', 'POST', input) }
-  asset(sha256: string) { return this.request<AssetDetail>(`/api/assets/${encodeURIComponent(sha256)}`) }
-  deleteAsset(sha256: string) { return this.request<{ ok: boolean }>(`/api/assets/${encodeURIComponent(sha256)}`, 'DELETE') }
-  analyze(sha256: string, options: { threshold: number; colorCount: number; useSubjectMask: boolean }) { return this.request<AssetDetail>(`/api/vision/analyze/${encodeURIComponent(sha256)}`, 'POST', options) }
-  searchTags(query: string) { return this.request<{ items: SearchTag[] }>(`/api/vision/tags/search?q=${encodeURIComponent(query)}&limit=30`) }
-  prompts() { return this.request<{ works: PromptWork[] }>('/api/prompts') }
-  savePrompt(work: PromptInput) { return this.request<{ work: PromptWork }>('/api/prompts', 'POST', work) }
-  deletePrompt(id: string) { return this.request<{ ok: boolean }>(`/api/prompts/${encodeURIComponent(id)}`, 'DELETE') }
-  pushPrompt(input: { instanceUrl: string; positive: string; negative: string; title: string | null }) { return this.request<{ ok: boolean; detail: string }>('/api/prompts/push-comfyui', 'POST', input) }
-  instances() { return this.request<{ instances: Instance[] }>('/api/instances') }
-  runWorkflow(input: RunInput) { return this.request<{ run: Run; outputAsset: Asset | null }>('/api/workflows/run', 'POST', input) }
-  runs() { return this.request<{ runs: Run[] }>('/api/runs') }
-  projects() { return this.request<{ projects: LoraProject[] }>('/api/lora/projects') }
-  createProject(input: { name: string; preset: 'locon' | 'lora'; triggerWord: string }) { return this.request<{ project: LoraProject }>('/api/lora/projects', 'POST', input) }
-  project(name: string) { return this.request<LoraDetail>(`/api/lora/projects/${encodeURIComponent(name)}`) }
-  saveItem(name: string, item: LoraItemInput) { return this.request<{ ok: boolean }>(`/api/lora/projects/${encodeURIComponent(name)}/items`, 'POST', item) }
-  tagProject(name: string) { return this.request<{ newlyTagged: number; cachedHits: number; failed: number }>(`/api/lora/projects/${encodeURIComponent(name)}/tag`, 'POST', {}) }
-  auditProject(name: string) { return this.request<{ auditReport: string }>(`/api/lora/projects/${encodeURIComponent(name)}/audit`, 'POST', {}) }
-  prepareProject(name: string) { return this.request<{ preparedCount: number; downscaledCount: number; skippedExcluded: number; skippedCorrupt: number; auditReport: string }>(`/api/lora/projects/${encodeURIComponent(name)}/prepare`, 'POST', {}) }
-  planProject(name: string, preset: string, targetSteps: number) { return this.request<{ plan: TrainPlan }>(`/api/lora/projects/${encodeURIComponent(name)}/plan`, 'POST', { preset, targetSteps }) }
+  return parsed as T;
 }
+
+export function resolveBackendUrl(path: string): string {
+  if (!path.startsWith("/") || !cachedConfig) {
+    return path;
+  }
+  return `${cachedConfig.baseUrl}${path}`;
+}
+
+export const api = {
+  getSystemInfo: () => request<SystemInfo>("/api/system/info"),
+  updateSettings: (patch: Partial<StudioSettings>) =>
+    request<{ settings: StudioSettings }>("/api/system/settings", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+
+  listJobs: () => request<{ jobs: JobSummary[] }>("/api/jobs"),
+  getJob: (jobId: string, offset = 0) => request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}?offset=${offset}`),
+  cancelJob: (jobId: string) =>
+    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: "{}" }),
+
+  getModelsStatus: () => request<{ models: ModelStatus[] }>("/api/models/status"),
+  downloadModel: (id: string) =>
+    request<{ ok: boolean; model: ModelStatus }>("/api/models/download", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+
+  listAssets: () => request<{ assets: AssetSummary[] }>("/api/assets"),
+  importAssetBase64: (imageBase64: string, filename = "clipboard.png") =>
+    request<{ asset: AssetSummary }>("/api/assets/import", {
+      method: "POST",
+      body: JSON.stringify({ imageBase64, filename }),
+    }),
+  getAssetDetail: (sha: string) => request<AssetDetail>(`/api/assets/${sha}`),
+  deleteAsset: (sha: string) => request<{ ok: boolean }>(`/api/assets/${sha}`, { method: "DELETE" }),
+  analyzeAsset: (
+    sha: string,
+    params: { threshold: number; colorCount: number; useSubjectMask: boolean; visionCompute?: string },
+  ) =>
+    request<AssetDetail>(`/api/vision/analyze/${sha}`, {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
+  searchTags: (q: string, limit = 30) =>
+    request<{ items: TagSearchHit[] }>(`/api/vision/tags/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+
+  syncPromptHub: (payload: { instanceUrl?: string; instanceKind?: string; instanceName?: string } = {}) =>
+    request<{ instanceUrl: string; syncedWorks: number; syncedRuns: number; cachedImages: number }>(
+      "/api/prompt-hub/sync",
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  pushPrompt: (payload: { instanceUrl: string; positive: string; negative: string; title?: string; mode?: "new" | "replace" }) =>
+    request<{ ok: boolean; detail: string }>("/api/prompt-hub/push", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listWorks: () => request<{ works: PromptWork[] }>("/api/prompt-hub/works"),
+  saveWork: (work: Partial<PromptWork>) =>
+    request<{ work: PromptWork }>("/api/prompt-hub/works", { method: "POST", body: JSON.stringify(work) }),
+  deleteWork: (id: string) => request<{ ok: boolean }>(`/api/prompt-hub/works/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listRuns: () => request<{ runs: ArchivedRun[] }>("/api/prompt-hub/runs"),
+  deleteRun: (submissionId: string) =>
+    request<{ ok: boolean }>(`/api/prompt-hub/runs/${encodeURIComponent(submissionId)}`, { method: "DELETE" }),
+
+  getComputeStatus: () => request<ComputeStatus>("/api/compute/status"),
+  colabUp: (payload: { gpu?: string; session?: string; profile?: string; ephemeral?: boolean }) =>
+    request<{ job: JobSnapshot }>("/api/compute/colab/up", { method: "POST", body: JSON.stringify(payload) }),
+  colabTunnel: (payload: { session?: string; port?: number } = {}) =>
+    request<{ ok: boolean; url: string; online: boolean }>("/api/compute/colab/tunnel", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  colabSync: (payload: { session?: string; workflowsOnly?: boolean; pluginsOnly?: boolean; restart?: boolean } = {}) =>
+    request<{ job: JobSnapshot }>("/api/compute/colab/sync", { method: "POST", body: JSON.stringify(payload) }),
+  colabShare: (payload: { session?: string; remotePort?: number } = {}) =>
+    request<{ url: string }>("/api/compute/colab/share", { method: "POST", body: JSON.stringify(payload) }),
+  colabDown: (payload: { session?: string; all?: boolean } = {}) =>
+    request<{ stopped: string[]; sessions: unknown[] }>("/api/compute/colab/down", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  localStart: () => request<{ ok: boolean; url: string; online: boolean; alreadyRunning?: boolean }>("/api/compute/local/start", { method: "POST", body: "{}" }),
+  localSync: () => request<{ job: JobSnapshot }>("/api/compute/local/sync", { method: "POST", body: "{}" }),
+
+  listLoraProjects: () => request<{ projects: LoraProject[] }>("/api/lora/projects"),
+  createLoraProject: (payload: { name: string; preset: "lora" | "locon"; triggerWord: string }) =>
+    request<{ project: LoraProject }>("/api/lora/projects", { method: "POST", body: JSON.stringify(payload) }),
+  getLoraProject: (name: string) => request<LoraProjectDetail>(`/api/lora/projects/${encodeURIComponent(name)}`),
+  addLoraItem: (name: string, payload: { sha256: string; groupFolder?: string; excluded?: boolean; captionOverride?: string | null }) =>
+    request<{ ok: boolean }>(`/api/lora/projects/${encodeURIComponent(name)}/items`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncLoraRaw: (name: string) =>
+    request<{ count: number }>(`/api/lora/projects/${encodeURIComponent(name)}/sync-raw`, { method: "POST", body: "{}" }),
+  importLoraBatch: (name: string, files: Array<{ filename: string; groupFolder: string; imageBase64: string }>) =>
+    request<{ importedCount: number }>(`/api/lora/projects/${encodeURIComponent(name)}/import-batch`, {
+      method: "POST",
+      body: JSON.stringify({ files }),
+    }),
+  excludeLoraRelPath: (name: string, relPath: string, excluded: boolean) =>
+    request<{ auditReport: string; auditData: LoraAuditData }>(`/api/lora/projects/${encodeURIComponent(name)}/exclude`, {
+      method: "POST",
+      body: JSON.stringify({ relPath, excluded }),
+    }),
+  tagLoraProject: (name: string, payload: { force?: boolean; visionCompute?: string } = {}) =>
+    request<{ newlyTagged: number; cachedHits: number; failed: number; compute?: ComputeReceipt }>(
+      `/api/lora/projects/${encodeURIComponent(name)}/tag`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  auditLoraProject: (name: string) =>
+    request<{ auditReport: string; auditData: LoraAuditData }>(`/api/lora/projects/${encodeURIComponent(name)}/audit`, {
+      method: "POST",
+      body: "{}",
+    }),
+  prepareLoraProject: (name: string) =>
+    request<{
+      preparedCount: number;
+      downscaledCount: number;
+      skippedExcluded: number;
+      skippedCorrupt: number;
+      auditReport: string;
+      auditData: LoraAuditData;
+    }>(`/api/lora/projects/${encodeURIComponent(name)}/prepare`, { method: "POST", body: "{}" }),
+  planLoraProject: (name: string, payload: { preset: "lora" | "locon"; targetSteps: number | null }) =>
+    request<{ plan: LoraPlan }>(`/api/lora/projects/${encodeURIComponent(name)}/plan`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  loraColabAction: (
+    name: string,
+    action: "push" | "setup" | "train" | "deploy",
+    payload: { session: string; preset?: string; targetSteps?: number | null; resume?: boolean; checkpointName?: string },
+  ) =>
+    request<{ job: JobSnapshot }>(`/api/lora/projects/${encodeURIComponent(name)}/colab/${action}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+};

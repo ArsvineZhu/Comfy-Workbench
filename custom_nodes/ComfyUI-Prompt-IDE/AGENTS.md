@@ -40,7 +40,7 @@ Run these commands from `comfy-kit/custom_nodes/ComfyUI-Prompt-IDE`. The Kit che
 | `frontend/src/document/` | Pure immutable prompt AST, compiler, validator, undo/redo store, IndexedDB drafts, catalog (`groupCatalog.ts`), portrait organizer, persistence interface (`persistence.ts`), YAML `loadYamlPrompt` & `dumpYamlPrompt`. |
 | `frontend/src/ui/` | Apple HIG 3-layer design tokens (`tokens.css`), shared primitives (`primitives.css`), `theme.ts`, `dialogHelpers.ts`, `Icon.vue`, `ActionMenu.vue`, `SegmentedControl.vue`, `ToastBanner.vue`. |
 | `frontend/src/ax/` | 3-tier AX bridge (`off`, `restricted`, `full-access`): `agentBridge.ts` (`window.__PROMPT_IDE_AGENT__`), `nsfwCatalog.ts` (Tag-library NSFW catalog matcher), `redactionPolicy.ts` (`Tag [REDACTED]`, `[REDACTED IMAGE]`, default image gating), `agentProjection.ts`, and `axRelay.ts` (`/prompt-ide/ax/ws`). |
-| `frontend/src/editor/` | Modular prompt studio UI (`PromptIDEPanel.vue`, `PanelHeader.vue`, `GroupRail.vue`, `ActiveGroupBar.vue`, `AddGroupMenu.vue`, `GroupSettingsMenu.vue`, `GroupEditor.vue`, `RawRunSplitPreview.vue`, `TokenItem.vue`, `TokenInspector.vue`, `AxAgentBar.vue`, `AssetRevisionCallouts.vue`, `OrganizationCallouts.vue`, `PromptDiagnosticsPanel.vue`, `FinalPromptPreview.vue`, `WorkSwitcher.vue`, `AssetPicker.vue`, `LibraryImportMenu.vue`, `InsertTargetMenu.vue`, `HistoryPanel.vue`, `ReplacePromptDialog.vue`, `YamlPromptPreview.vue`). |
+| `frontend/src/editor/` | Modular prompt studio UI (`PromptIDEPanel.vue`, `PanelHeader.vue`, `GroupRail.vue`, `ActiveGroupBar.vue`, `AddGroupMenu.vue`, `GroupSettingsMenu.vue`, `GroupEditor.vue`, `RawRunSplitPreview.vue`, `TokenItem.vue`, `TokenInspector.vue`, `AxAgentBar.vue`, `AssetRevisionCallouts.vue`, `OrganizationCallouts.vue`, `PromptDiagnosticsPanel.vue`, `FinalPromptPreview.vue`, `WorkSwitcher.vue`, `AssetPicker.vue`, `LibraryImportMenu.vue`, `InsertTargetMenu.vue`, `ReplacePromptDialog.vue`, `YamlPromptPreview.vue`). Run History UI lives in ComfyStudio Desktop. |
 | `frontend/src/integrations/` | Offline tag worker, Chinese semantic client, Majoor image gallery, LoRA Manager model picker. |
 | `frontend/src/comfy/` | ComfyUI node widget binding, App Mode layout integration (`appMode.css` rounded 14px slot corners), queue/history hooks, dialog mount. |
 | `frontend/src/dev/` | Dev-only Vite preview harness (`index.html`, `preview.ts`, `mockHost.ts`) — excluded from `vite build` output (`web/`). |
@@ -59,12 +59,12 @@ When any `PromptIDEPanel` is mounted (in ComfyUI or in `frontend/index.html` dev
 - `window.__PROMPT_IDE_AGENT__.setAgentMode(true | false)` — toggles AX mode (switching from `off` enters `restricted`).
 - `window.__PROMPT_IDE_AGENT__.exportYaml()` / `.importYaml(yaml, 'replace' | 'new')` — structured YAML round-trip (blocked on `replace` when protected content exists under the active policy or NSFW catalog).
 - `window.__PROMPT_IDE_AGENT__.dispatch(EditCommand)` / `.undo()` / `.redo()` / `.save()`.
-- `window.__PROMPT_IDE_AGENT__.setTab('editor' | 'search' | 'assets' | 'history')` / `.selectGroup(groupId, polarity?)`.
+- `window.__PROMPT_IDE_AGENT__.setTab('editor' | 'search' | 'assets')` / `.selectGroup(groupId, polarity?)`.
 
 HTTP & WebSocket bridge routes (`/prompt-ide/ax/ws` for JSON-RPC & `set-policy` frames, plus HTTP `/prompt-ide/ax/status`, `/state`, `/yaml`, `/command`, `/undo`, `/redo`, `/save`, `/select-group`, `/import-yaml`, `/works`, `/works/{id}`, `/runs`, `/runs/{id}`, and `/image`) enforce the same redaction & `full-access` gate server-side.
 
 Stable DOM hooks for browser agents:
-- `data-ax-region`: `prompt-ide-shell`, `group-rail`, `group-editor`, `lane-positive`, `lane-negative`, `compiled-output`, `search-and-assets`, `library`, `history`, `agent-bar`, `tag-discovery`, `gallery-picker`, `model-picker`, `integration-settings`.
+- `data-ax-region`: `prompt-ide-shell`, `group-rail`, `group-editor`, `lane-positive`, `lane-negative`, `compiled-output`, `search-and-assets`, `library`, `agent-bar`, `tag-discovery`, `gallery-picker`, `model-picker`, `integration-settings`.
 - `data-ax-state`: token chip states (`ready`, `editing`, `disabled`, `locked`).
 
 ---

@@ -138,21 +138,28 @@ class ApiTests(unittest.TestCase):
 
     def test_health_auth_cors_and_assets(self) -> None:
         status, raw, _ = self.request("/health", auth=False)
-        self.assertEqual((status, json.loads(raw)), (200, {"ok": True, "version": "0.2.0"}))
+        self.assertEqual((status, json.loads(raw)), (200, {"ok": True, "version": "0.3.0"}))
         self.assertEqual(self.request("/api/assets", auth=False)[0], 401)
         status, _, headers = self.request("/api/assets", method="OPTIONS", auth=False, origin="tauri://localhost")
         self.assertEqual(status, 204)
         self.assertEqual(headers["Access-Control-Allow-Origin"], "tauri://localhost")
+        info = self.call("/api/system/info")
+        self.assertEqual(Path(info["dataDir"]).resolve(), Path(self.tmp.name).resolve())
+        updated = self.call("/api/system/settings", {"visionCompute": "local", "defaultGpu": "A100"})["settings"]
+        self.assertEqual((updated["visionCompute"], updated["defaultGpu"]), ("local", "A100"))
+        self.assertEqual(self.request("/api/system/settings", {"visionCompute": "invalid"})[0], 400)
+        self.call("/api/system/settings", {"visionCompute": "auto", "defaultGpu": "L4"})
         asset = self.import_image()
         sha = asset["sha256"]
         self.assertEqual((asset["width"], asset["height"], asset["mimeType"]), (32, 24, "image/png"))
+        self.assertTrue(asset["sourcePath"].startswith("assets/blobs/"))
         self.assertEqual(self.call("/api/assets")["assets"][0]["sha256"], sha)
         self.assertEqual(self.request(asset["imageUrl"], auth=False)[1], png_bytes())
         self.assertEqual(self.request(f"/api/assets/{sha}/image?token=bad", auth=False)[0], 401)
         self.assertEqual(self.request("/api/assets/not-a-hash")[0], 400)
         self.assertTrue(self.call(f"/api/assets/{sha}", method="DELETE")["ok"])
         self.assertEqual(self.request(asset["imageUrl"])[0], 404)
-        self.assertFalse(Path(asset["sourcePath"]).exists())
+        self.assertFalse(Path(asset["resolvedPath"]).exists())
 
     def test_vision_and_search(self) -> None:
         asset = self.import_image()
@@ -173,6 +180,7 @@ class ApiTests(unittest.TestCase):
         with (
             patch.object(self.server.context, "translator", return_value=translator),
             patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
+            patch("comfy_studio.api.routes_core.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
             patch("comfy_studio.vision.pixai_onnx.PixaiOnnxTagger") as tagger,
         ):
             tagger.return_value.tag_raw.return_value = {"general": {"red_hair": 0.8, "low": 0.05}}
@@ -180,6 +188,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(detail["tags"][0]["chinese"], "红发")
             self.assertEqual(len(detail["tags"]), 1)
             self.assertEqual(detail["palette"]["averageHex"], "#DC2846")
+            self.assertEqual(detail["compute"]["backend"], "local")
             self.assertEqual(self.call("/api/vision/tags/search?q=red")["items"][0]["tag"], "red_hair")
             from comfy_studio.vision.u2net import SubjectMask
 
@@ -190,6 +199,29 @@ class ApiTests(unittest.TestCase):
             whole = self.call(f"/api/vision/analyze/{asset['sha256']}", {"useSubjectMask": False})
             self.assertFalse(whole["palette"]["isSubject"])
             tagger.assert_called_once()
+
+        cloud_payload = (
+            "comfy-l4",
+            {
+                asset["sha256"]: {
+                    "categories": {"general": {"red_hair": 0.9}},
+                    "palette": {
+                        "isSubject": True,
+                        "coverage": 0.5,
+                        "averageHex": "#DC2846",
+                        "selectedAverageHex": "#DC2846",
+                        "swatches": [{"hex": "#DC2846", "r": 220, "g": 40, "b": 70, "fraction": 1.0}],
+                    },
+                }
+            },
+        )
+        with (
+            patch.object(self.server.context, "translator", return_value=translator),
+            patch("comfy_studio.api.routes_core.run_colab_vision_batch", return_value=cloud_payload),
+        ):
+            cloud = self.call(f"/api/vision/analyze/{asset['sha256']}", {"visionCompute": "cloud"})
+            self.assertEqual(cloud["compute"]["backend"], "cloud")
+            self.assertEqual(cloud["compute"]["session"], "comfy-l4")
 
     def test_prompt_crud_and_push(self) -> None:
         comfy = ThreadingHTTPServer(("127.0.0.1", 0), FakeComfy)
@@ -236,33 +268,6 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(colab["checkpoints"], ["model.safetensors"])
         self.assertEqual(colab["loras"], ["style.safetensors"])
 
-    def test_workflow_and_run_history(self) -> None:
-        comfy = ThreadingHTTPServer(("127.0.0.1", 0), FakeComfy)
-        thread = threading.Thread(target=comfy.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.stop, comfy, thread)
-        url = f"http://127.0.0.1:{comfy.server_port}"
-        result = self.call(
-            "/api/workflows/run",
-            {
-                "instanceUrl": url,
-                "checkpoint": "model.safetensors",
-                "positive": "blue",
-                "negative": "bad",
-                "loraName": "style.safetensors",
-                "loraStrength": 0.8,
-                "width": 512,
-                "height": 768,
-                "steps": 12,
-                "cfg": 5,
-                "seed": 42,
-            },
-        )
-        self.assertEqual(result["run"]["status"], "completed")
-        self.assertEqual(result["outputAsset"]["sha256"], self.call("/api/runs")["runs"][0]["outputAssetSha256"])
-        self.assertEqual(FakeComfy.graph["2"]["class_type"], "LoraLoader")
-        self.assertEqual(FakeComfy.graph["6"]["inputs"]["seed"], 42)
-
     def test_lora_project_prepare_and_plan(self) -> None:
         asset = self.import_image()
         sha = asset["sha256"]
@@ -273,16 +278,46 @@ class ApiTests(unittest.TestCase):
             "/api/lora/projects/style/items",
             {"sha256": sha, "groupFolder": "people", "captionOverride": "my style, portrait", "excluded": False},
         )
-        self.assertEqual(self.call("/api/lora/projects/style")["project"]["itemCount"], 1)
-        self.assertTrue(self.call("/api/lora/projects/style/audit", {})["auditReport"])
+        proj_detail = self.call("/api/lora/projects/style")
+        self.assertEqual(proj_detail["project"]["itemCount"], 1)
+        rel_path = proj_detail["items"][0]["relPath"]
+        self.assertTrue(rel_path)
+
+        imported = self.call(
+            "/api/lora/projects/style/import-batch",
+            {
+                "files": [
+                    {
+                        "filename": "extra.png",
+                        "groupFolder": "people",
+                        "imageBase64": base64.b64encode(png_bytes()).decode(),
+                    }
+                ]
+            },
+        )
+        self.assertEqual(imported["importedCount"], 1)
+        self.assertGreaterEqual(self.call("/api/lora/projects/style/sync-raw", {})["count"], 1)
+
+        audit_res = self.call("/api/lora/projects/style/audit", {})
+        self.assertTrue(audit_res["auditReport"])
+        self.assertEqual(audit_res["auditData"]["summary"]["activeCount"], 2)
+        excluded_extra = self.call(
+            "/api/lora/projects/style/exclude", {"relPath": "people/extra.png", "excluded": True}
+        )
+        self.assertEqual(excluded_extra["auditData"]["summary"]["activeCount"], 1)
+
         from comfy_studio.assets.models import AssetTagEntry
         from comfy_studio.assets.store import AssetStore
 
         with self.server.context.lock, AssetStore(self.server.context.db_path) as store:
             store.replace_asset_tags(sha, [AssetTagEntry(sha, "general", "portrait", 0.9)])
         tagged = self.call("/api/lora/projects/style/tag", {})
-        self.assertEqual(tagged, {"newlyTagged": 0, "cachedHits": 1, "failed": 0})
+        self.assertEqual(tagged["newlyTagged"], 0)
+        self.assertEqual(tagged["cachedHits"], 1)
+        self.assertEqual(tagged["failed"], 0)
+        self.assertEqual(tagged["compute"]["backend"], "local")
         with (
+            patch("comfy_studio.api.routes_lora.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
             patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
             patch("comfy_studio.vision.pixai_onnx.PixaiOnnxTagger") as tagger,
         ):
@@ -301,8 +336,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((plan["preset"], plan["imageCount"]), ("lora", 1))
         self.assertTrue(Path(plan["trainConfigPath"]).exists())
         self.assertEqual(self.call("/api/lora/projects/style")["planSummary"], plan)
-        self.call("/api/lora/projects/style/items", {"sha256": sha, "groupFolder": "other", "excluded": True})
-        self.assertEqual(self.call("/api/lora/projects/style/prepare", {})["skippedExcluded"], 1)
+        excluded_res = self.call("/api/lora/projects/style/exclude", {"relPath": rel_path, "excluded": True})
+        self.assertEqual(excluded_res["auditData"]["summary"]["excludedCount"], 2)
+        self.assertEqual(self.call("/api/lora/projects/style/prepare", {})["skippedExcluded"], 2)
 
 
 if __name__ == "__main__":

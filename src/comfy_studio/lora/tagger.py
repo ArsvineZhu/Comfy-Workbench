@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -47,6 +47,7 @@ def run_lora_tagging(
     prefer_gpu: bool = True,
     checkpoint_interval: int = 20,
     tag_fn: TagFn | None = None,
+    precomputed: Mapping[str, dict[str, dict[str, float]]] | None = None,
 ) -> TaggingSummary:
     if checkpoint_interval <= 0:
         raise ValueError("Checkpoint interval must be positive.")
@@ -82,7 +83,10 @@ def run_lora_tagging(
     newly_tagged = 0
     failed = 0
     if pending:
-        if tag_fn is None:
+        need_local_tagger = tag_fn is None and any(
+            not (precomputed is not None and item.sha256 in precomputed) for item in pending
+        )
+        if need_local_tagger:
             models = model_store if model_store is not None else StudioModelStore()
             tagger = PixaiOnnxTagger(
                 models.resolve_path("pixai_onnx"), models.resolve_path("pixai_config"), prefer_gpu=prefer_gpu
@@ -98,7 +102,12 @@ def run_lora_tagging(
                     with Image.open(item.path) as opened:
                         mime_type = Image.MIME.get(opened.format or "", "application/octet-stream")
                         with ImageOps.exif_transpose(opened) as image:
-                            categories = tag_fn(image)
+                            if precomputed is not None and item.sha256 in precomputed:
+                                categories = precomputed[item.sha256]
+                            elif tag_fn is not None:
+                                categories = tag_fn(image)
+                            else:
+                                raise RuntimeError("Tag function unavailable.")
                             if asset_store is not None:
                                 previous = asset_store.get_asset(item.sha256)
                                 now = datetime.now(UTC).isoformat()

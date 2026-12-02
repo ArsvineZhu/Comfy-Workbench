@@ -17,7 +17,15 @@ from PIL import Image, ImageDraw
 
 from comfy_kit.cloud.colab_runner import ColabCliError
 from comfy_studio.lora import colab_ops
-from comfy_studio.lora.audit import assign_sdxl_bucket, cluster_duplicates, compute_dhash, hamming_distance, run_audit
+from comfy_studio.lora.audit import (
+    assign_sdxl_bucket,
+    cluster_duplicates,
+    compute_dhash,
+    hamming_distance,
+    inspect_images,
+    run_audit,
+)
+from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.prepare import run_prepare
 from comfy_studio.lora.project import discover_raw_images, init_project, normalize_tag
 from comfy_studio.lora.train_builder import build_train_plan
@@ -193,6 +201,84 @@ class LoraPipelineTests(unittest.TestCase):
             self.assertRaisesRegex(ColabCliError, "not mounted"),
         ):
             colab_ops.colab_init(session="test", project="style")
+
+    def test_build_audit_data_metrics_and_clusters(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "proj"
+            paths = init_project(root, name="style", preset="locon")
+            char_a = paths.raw_dir / "char_a"
+            char_a.mkdir(parents=True, exist_ok=True)
+            img1 = char_a / "a1.png"
+            img2 = char_a / "a2.png"
+            gradient((1024, 1024)).save(img1)
+            gradient((1024, 1024)).save(img2)
+            small = paths.raw_dir / "small.png"
+            gradient((256, 256)).save(small)
+            from comfy_studio.lora.project import load_exclude_set, load_project_config
+
+            cfg = load_project_config(root)
+            audits = inspect_images(discover_raw_images(root), load_exclude_set(root))
+            raw_tags = {
+                audits[0].raw.sha256: {
+                    "categories": {
+                        "character": {"heroine": 0.9},
+                        "style": {"anime": 0.8},
+                        "general": {
+                            "1girl": 0.95,
+                            "solo": 0.9,
+                            "backlighting": 0.8,
+                            "upper_body": 0.8,
+                            "dress": 0.8,
+                            "hat": 0.8,
+                            "ribbon": 0.8,
+                            "smile": 0.8,
+                            "outdoors": 0.8,
+                            "blue_sky": 0.8,
+                            "grass": 0.8,
+                            "long_hair": 0.8,
+                        },
+                    }
+                }
+            }
+            data = build_audit_data(audits, raw_tags, cfg)
+            self.assertEqual(data["summary"]["activeCount"], 3)
+            self.assertEqual(data["summary"]["goldResCount"], 2)
+            self.assertEqual(data["summary"]["lowResCount"], 1)
+            self.assertGreaterEqual(data["summary"]["duplicateClusterCount"], 1)
+            self.assertTrue(data["buckets"])
+            self.assertTrue(data["folders"])
+            self.assertEqual(data["characters"][0]["name"], "heroine")
+            lighting_names = {item["name"] for item in data["lighting"]}
+            self.assertIn("backlighting", lighting_names)
+            self.assertIn("outdoors", lighting_names)
+
+    def test_colab_push_dataset_uploads_and_cleans_tmp(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "proj"
+            paths = init_project(root, name="style", preset="locon")
+            paths.dataset_subset_dir.mkdir(parents=True, exist_ok=True)
+            gradient((512, 512)).save(paths.dataset_subset_dir / "001.png")
+            (paths.dataset_subset_dir / "001.txt").write_text("1girl\n", encoding="utf-8")
+            (paths.reports_dir / "exclude.txt").write_text("", encoding="utf-8")
+            captured: list[bytes] = []
+
+            def fake_upload(_session: str, local_path: Path, remote_target: str) -> None:
+                self.assertEqual(remote_target, "content/_lora_dataset.tar.gz")
+                captured.append(local_path.read_bytes())
+
+            with (
+                patch.object(colab_ops, "check_drive_mounted", return_value=True),
+                patch.object(colab_ops, "upload_file", side_effect=fake_upload),
+                patch.object(colab_ops, "exec_script", return_value=(0, "LORA_DATASET_PUSHED")) as execute,
+            ):
+                out = colab_ops.colab_push_dataset(session="s1", project="style", local_project_dir=root)
+                self.assertEqual(out, "LORA_DATASET_PUSHED")
+                execute.assert_called_once()
+            with tarfile.open(fileobj=io.BytesIO(captured[0]), mode="r:gz") as tar:
+                names = tar.getnames()
+                self.assertIn("project.toml", names)
+                self.assertIn("02_dataset/1_style/001.png", names)
+                self.assertIn("02_dataset/1_style/001.txt", names)
 
 
 if __name__ == "__main__":

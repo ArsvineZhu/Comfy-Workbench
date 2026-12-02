@@ -42,7 +42,7 @@ interface IncomingWelcomeMessage {
   nsfwCatalog?: unknown;
 }
 
-const WORKSPACE_TABS = new Set<WorkspaceTab>(["editor", "search", "assets", "history"]);
+const WORKSPACE_TABS = new Set<WorkspaceTab>(["editor", "search", "assets"]);
 const VALID_COMMANDS = new Set<EditCommand["type"]>([
   "insert-items", "edit-raw", "set-weight", "set-enabled", "set-locked", "set-redacted",
   "remove", "move-item", "move-group", "move-block", "insert-block", "insert-group",

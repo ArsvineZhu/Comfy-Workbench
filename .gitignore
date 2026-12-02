@@ -1,6 +1,7 @@
 # Local machine overrides & runtime directory
 local.toml
 runtime/
+studio_data/
 models/
 input/
 output/

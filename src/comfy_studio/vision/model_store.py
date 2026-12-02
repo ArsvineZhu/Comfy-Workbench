@@ -4,19 +4,53 @@ import hashlib
 import os
 import sys
 import tempfile
+import tomllib
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
+
+from comfy_kit.manifest import find_repo_root
+
+
+def _studio_dir_from_local_toml(local_toml: Path) -> Path | None:
+    if not local_toml.is_file():
+        return None
+    try:
+        raw = tomllib.loads(local_toml.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    studio = raw.get("studio")
+    if not isinstance(studio, dict):
+        return None
+    raw_dir = cast(dict[str, object], studio).get("data_dir")
+    if not isinstance(raw_dir, str) or not raw_dir.strip():
+        return None
+    candidate = Path(raw_dir.strip()).expanduser()
+    return (candidate if candidate.is_absolute() else (local_toml.resolve().parent / candidate)).resolve()
 
 
 def default_data_dir() -> Path:
-    if override := os.environ.get("COMFY_STUDIO_DATA_DIR"):
-        return Path(override)
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ComfyStudio"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "ComfyStudio"
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "comfy-studio"
+    if override := os.environ.get("COMFY_STUDIO_DATA_DIR", "").strip():
+        return Path(override).expanduser().resolve()
+
+    local_toml_env = os.environ.get("COMFY_KIT_LOCAL", "").strip()
+    if local_toml_env and (resolved := _studio_dir_from_local_toml(Path(local_toml_env).expanduser().resolve())):
+        return resolved
+
+    try:
+        repo_root = find_repo_root()
+    except FileNotFoundError:
+        repo_root = None
+
+    if repo_root is not None:
+        if not local_toml_env and (resolved := _studio_dir_from_local_toml(repo_root / "local.toml")):
+            return resolved
+        return (repo_root / "studio_data").resolve()
+
+    if getattr(sys, "frozen", False):
+        return (Path(sys.executable).resolve().parent / "studio_data").resolve()
+    return (Path.cwd() / "studio_data").resolve()
 
 
 @dataclass(frozen=True, slots=True)

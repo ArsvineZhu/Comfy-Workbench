@@ -23,7 +23,7 @@ import { type AgentGroupSummary, dumpAgentYaml, projectGroupsForAgent } from "./
 
 export type { AxAccessMode, AxRedactionRules };
 
-export type WorkspaceTab = "editor" | "search" | "assets" | "history";
+export type WorkspaceTab = "editor" | "search" | "assets";
 
 interface AgentWorkflowTargetSummary {
   key: string;
@@ -287,7 +287,7 @@ export function createAgentApi(getHost: () => AgentBridgeHost | null): PromptIDE
         agentMode: agentMode.value,
         accessMode: mode,
         imageAccess: mode === "full-access",
-        tabs: ["editor", "search", "assets", "history"],
+        tabs: ["editor", "search", "assets"],
         shortcuts: {
           save: "Ctrl/Cmd+S",
           undo: "Ctrl/Cmd+Z",

@@ -1,0 +1,156 @@
+"""Structured JSON dataset audit report builder for LoRA projects."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, cast
+
+from .audit import ImageAudit, cleaned_general_tags, cluster_duplicates
+from .project import CONFIGS_DIR, ProjectConfig, build_blacklist, load_word_list, normalize_tag
+
+
+def _pct(part: int, total: int) -> float:
+    return round((part / total * 100.0), 1) if total else 0.0
+
+
+def build_audit_data(
+    audits: Sequence[ImageAudit],
+    raw_tags: Mapping[str, Mapping[str, object]],
+    cfg: ProjectConfig,
+    *,
+    configs_dir: Path = CONFIGS_DIR,
+) -> dict[str, Any]:
+    blacklist = build_blacklist(cfg, configs_dir)
+    lighting_vocab = load_word_list(configs_dir / "lighting_tags.txt")
+
+    active = [a for a in audits if not a.excluded and not a.corrupt]
+    excluded = [a for a in audits if a.excluded]
+    corrupt = [a for a in audits if not a.excluded and a.corrupt]
+    low_res = [a for a in active if a.short_side < cfg.min_short_side_warn]
+    med_res = [a for a in active if cfg.min_short_side_warn <= a.short_side < 768]
+    gold_res = [a for a in active if a.short_side >= 768]
+    downscale = [a for a in active if a.long_side > cfg.max_long_side]
+    clusters = cluster_duplicates(audits, cfg.dhash_max_distance)
+    untagged = [a for a in active if a.raw.sha256 not in raw_tags]
+    tagged = [a for a in active if a.raw.sha256 in raw_tags]
+
+    bucket_counts = Counter(rec.bucket for rec in active)
+    buckets = [
+        {"width": bw, "height": bh, "label": f"{bw}x{bh}", "count": cnt, "percent": _pct(cnt, len(active))}
+        for (bw, bh), cnt in sorted(bucket_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+    folder_counts = Counter(rec.raw.group_folder for rec in active)
+    folders = [
+        {
+            "folder": folder,
+            "count": cnt,
+            "percent": _pct(cnt, len(active)),
+            "warn": bool(folder != "_root" and _pct(cnt, len(active)) > cfg.char_quota_warn_pct),
+        }
+        for folder, cnt in sorted(folder_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+    duplicate_clusters = [
+        {
+            "index": idx,
+            "members": [
+                {
+                    "sha256": rec.raw.sha256,
+                    "relPath": rec.raw.rel_path,
+                    "width": rec.width,
+                    "height": rec.height,
+                    "minDistance": dist,
+                }
+                for rec, dist in members
+            ],
+        }
+        for idx, members in enumerate(clusters, start=1)
+    ]
+
+    characters: list[dict[str, Any]] = []
+    styles: list[dict[str, Any]] = []
+    lighting: list[dict[str, Any]] = []
+    no_lighting: list[str] = []
+    tag_outliers: list[dict[str, Any]] = []
+
+    if tagged:
+        char_counts: Counter[str] = Counter()
+        style_counts: Counter[str] = Counter()
+        lighting_counts: Counter[str] = Counter()
+
+        for rec in tagged:
+            cats = raw_tags[rec.raw.sha256].get("categories")
+            if not isinstance(cats, dict):
+                continue
+            categories = cast(dict[str, object], cats)
+            chars = categories.get("character")
+            if isinstance(chars, dict):
+                for cname, score in cast(dict[str, object], chars).items():
+                    if isinstance(score, int | float) and float(score) >= 0.40:
+                        char_counts[normalize_tag(str(cname))] += 1
+            style_map = categories.get("style")
+            if isinstance(style_map, dict):
+                for sname, score in cast(dict[str, object], style_map).items():
+                    if isinstance(score, int | float) and float(score) >= 0.25:
+                        style_counts[normalize_tag(str(sname))] += 1
+            cleaned = cleaned_general_tags(categories, cfg, blacklist)
+            if len(cleaned) < 12 or len(cleaned) > 60:
+                tag_outliers.append({"relPath": rec.raw.rel_path, "count": len(cleaned)})
+            matched_lights = [t for t in cleaned if t in lighting_vocab]
+            if matched_lights:
+                for lt in matched_lights:
+                    lighting_counts[lt] += 1
+            else:
+                no_lighting.append(rec.raw.rel_path)
+
+        characters = [
+            {
+                "name": cname,
+                "count": cnt,
+                "percent": _pct(cnt, len(tagged)),
+                "warn": bool(_pct(cnt, len(tagged)) > cfg.char_quota_warn_pct),
+            }
+            for cname, cnt in char_counts.most_common(25)
+        ]
+        styles = [
+            {"name": sname, "count": cnt, "percent": _pct(cnt, len(tagged))}
+            for sname, cnt in style_counts.most_common(15)
+        ]
+        lighting = [
+            {"name": lt, "count": cnt, "percent": _pct(cnt, len(tagged))} for lt, cnt in lighting_counts.most_common(20)
+        ]
+
+    return {
+        "projectName": cfg.name,
+        "summary": {
+            "totalRaw": len(audits),
+            "excludedCount": len(excluded),
+            "corruptCount": len(corrupt),
+            "activeCount": len(active),
+            "goldResCount": len(gold_res),
+            "mediumResCount": len(med_res),
+            "lowResCount": len(low_res),
+            "downscaleCount": len(downscale),
+            "duplicateClusterCount": len(clusters),
+            "untaggedCount": len(untagged),
+            "taggedCount": len(tagged),
+            "lightingCoveredCount": len(tagged) - len(no_lighting),
+            "charQuotaWarnPct": cfg.char_quota_warn_pct,
+            "minShortSideWarn": cfg.min_short_side_warn,
+            "maxLongSide": cfg.max_long_side,
+            "dhashMaxDistance": cfg.dhash_max_distance,
+        },
+        "corruptFiles": [{"relPath": rec.raw.rel_path, "error": rec.error} for rec in corrupt],
+        "lowResFiles": [{"relPath": rec.raw.rel_path, "width": rec.width, "height": rec.height} for rec in low_res],
+        "buckets": buckets,
+        "folders": folders,
+        "duplicateClusters": duplicate_clusters,
+        "characters": characters,
+        "styles": styles,
+        "lighting": lighting,
+        "noLightingFiles": no_lighting[:30],
+        "tagOutliers": tag_outliers[:30],
+    }

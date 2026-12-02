@@ -13,7 +13,13 @@ from typing import cast
 
 from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, upload_file
 
-from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, atomic_write_text, default_project_toml
+from .project import (
+    DEFAULT_DRIVE_ROOT,
+    DEFAULT_LORA_CLOUD_ROOT,
+    ProjectPaths,
+    atomic_write_text,
+    default_project_toml,
+)
 
 
 def _require_drive(session: str, drive_root: str) -> None:
@@ -253,3 +259,71 @@ for dst_dir in (pathlib.Path({drive_root!r}) / "models" / "loras", pathlib.Path(
         print("DEPLOYED", dst_dir / src.name)
 """
     return _exec_checked(session, script, timeout=60.0)
+
+
+def build_dataset_bundle_tar_gz(local_project_dir: Path) -> tuple[bytes, int]:
+    paths = ProjectPaths(local_project_dir.resolve())
+    if not paths.config_file.is_file():
+        raise FileNotFoundError(f"Missing project.toml in {paths.root}")
+    if not paths.dataset_subset_dir.is_dir():
+        raise FileNotFoundError(f"Prepared dataset directory not found: {paths.dataset_subset_dir}")
+    subset_files = [p for p in sorted(paths.dataset_subset_dir.iterdir()) if p.is_file() and not p.name.startswith(".")]
+    if not subset_files:
+        raise ValueError(f"No prepared dataset files found in {paths.dataset_subset_dir}. Run `prepare` first.")
+
+    buffer = io.BytesIO()
+    count = 0
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive.add(paths.config_file, arcname="project.toml", recursive=False)
+        for item in subset_files:
+            archive.add(item, arcname=f"02_dataset/1_style/{item.name}", recursive=False)
+            count += 1
+        for report_file in (paths.dataset_manifest_file, paths.exclude_file, paths.audit_report_file):
+            if report_file.is_file():
+                archive.add(report_file, arcname=f"03_reports/{report_file.name}", recursive=False)
+    return buffer.getvalue(), count
+
+
+def colab_push_dataset(
+    *,
+    session: str,
+    project: str,
+    local_project_dir: Path,
+    lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
+    drive_root: str = DEFAULT_DRIVE_ROOT,
+) -> str:
+    _require_drive(session, drive_root)
+    archive, file_count = build_dataset_bundle_tar_gz(local_project_dir)
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz", prefix="lora_ds_", delete=False) as temporary:
+        temporary.write(archive)
+        tar_file = Path(temporary.name)
+    try:
+        upload_file(session, tar_file, "content/_lora_dataset.tar.gz")
+    finally:
+        tar_file.unlink(missing_ok=True)
+
+    proj_dir = f"{lora_root}/projects/{project}"
+    script = f"""import pathlib, shutil, tarfile, tempfile
+proj = pathlib.Path({proj_dir!r})
+tar_path = pathlib.Path("/content/_lora_dataset.tar.gz")
+for rel in ("01_raw", "02_dataset/1_style", "03_reports", "04_output/checkpoints", "04_output/logs", "04_output/state"):
+    (proj / rel).mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix=".ds_stage_", dir="/content") as tmp:
+    stage = pathlib.Path(tmp) / "incoming"
+    stage.mkdir()
+    with tarfile.open(tar_path, "r:gz") as tf:
+        tf.extractall(stage, filter="data")
+    shutil.copy2(stage / "project.toml", proj / "project.toml")
+    dst_subset = proj / "02_dataset" / "1_style"
+    if dst_subset.exists():
+        shutil.rmtree(dst_subset)
+    shutil.copytree(stage / "02_dataset" / "1_style", dst_subset)
+    rep_src = stage / "03_reports"
+    if rep_src.is_dir():
+        for f in rep_src.iterdir():
+            if f.is_file():
+                shutil.copy2(f, proj / "03_reports" / f.name)
+tar_path.unlink(missing_ok=True)
+print("LORA_DATASET_PUSHED", proj, "files=", {file_count}, "bytes=", {len(archive)})
+"""
+    return _exec_checked(session, script, timeout=180.0)

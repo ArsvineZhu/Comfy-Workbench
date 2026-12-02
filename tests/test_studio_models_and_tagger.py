@@ -22,21 +22,32 @@ from comfy_studio.vision.translations import TagAnnotation, TagSearchHit, TagTra
 class ModelStoreTests(unittest.TestCase):
     def test_paths_status_and_local_translations(self) -> None:
         with TemporaryDirectory() as directory:
-            root = Path(directory)
-            with patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": directory}):
+            root = Path(directory).resolve()
+            with patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": str(root)}):
                 self.assertEqual(default_data_dir(), root)
+            local_toml = root / "local.toml"
+            local_toml.write_text('[studio]\ndata_dir = "custom_portable"\n', encoding="utf-8")
+            with patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "COMFY_KIT_LOCAL": str(local_toml)}):
+                self.assertEqual(default_data_dir(), root / "custom_portable")
             with (
-                patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "LOCALAPPDATA": directory, "XDG_DATA_HOME": ""}),
-                patch.object(Path, "home", return_value=root),
+                patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "COMFY_KIT_LOCAL": ""}),
+                patch("comfy_studio.vision.model_store.find_repo_root", return_value=root / "repo"),
             ):
-                with patch("comfy_studio.vision.model_store.sys.platform", "win32"):
-                    self.assertEqual(default_data_dir(), root / "ComfyStudio")
-                with patch("comfy_studio.vision.model_store.sys.platform", "darwin"):
-                    self.assertEqual(default_data_dir(), root / "Library" / "Application Support" / "ComfyStudio")
-                with patch("comfy_studio.vision.model_store.sys.platform", "linux"):
-                    self.assertEqual(default_data_dir(), root / ".local" / "share" / "comfy-studio")
-                    with patch.dict(os.environ, {"XDG_DATA_HOME": directory}):
-                        self.assertEqual(default_data_dir(), root / "comfy-studio")
+                self.assertEqual(default_data_dir(), root / "repo" / "studio_data")
+            with (
+                patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "COMFY_KIT_LOCAL": ""}),
+                patch("comfy_studio.vision.model_store.find_repo_root", side_effect=FileNotFoundError),
+            ):
+                with (
+                    patch("comfy_studio.vision.model_store.sys.frozen", True, create=True),
+                    patch("comfy_studio.vision.model_store.sys.executable", str(root / "bin" / "studio.exe")),
+                ):
+                    self.assertEqual(default_data_dir(), root / "bin" / "studio_data")
+                with (
+                    patch("comfy_studio.vision.model_store.sys.frozen", False, create=True),
+                    patch("comfy_studio.vision.model_store.Path.cwd", return_value=root / "work"),
+                ):
+                    self.assertEqual(default_data_dir(), root / "work" / "studio_data")
             store = StudioModelStore(root)
             self.assertEqual(len(store.status_all()), 4)
             self.assertEqual(store.models_dir, root / "models")

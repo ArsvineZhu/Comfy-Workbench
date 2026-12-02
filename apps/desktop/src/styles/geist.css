@@ -1,0 +1,153 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --bg-app: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f4f4f5;
+  --bg-subtle: #f4f4f5;
+  --fg-primary: #171717;
+  --fg-secondary: #52525b;
+  --fg-muted: #71717a;
+  --border-hairline: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --cta-bg: #171717;
+  --cta-fg: #fafafa;
+  --cta-hover: #27272a;
+  --geist-blue: #0070f3;
+  --geist-blue-soft: rgba(0, 112, 243, 0.12);
+  --geist-green: #16a34a;
+  --geist-green-soft: rgba(22, 163, 74, 0.12);
+  --geist-amber: #d97706;
+  --geist-amber-soft: rgba(217, 119, 6, 0.12);
+  --geist-red: #dc2626;
+  --geist-red-soft: rgba(220, 38, 38, 0.12);
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-app: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-elevated: #111111;
+  --bg-subtle: #161616;
+  --fg-primary: #ededed;
+  --fg-secondary: #a1a1aa;
+  --fg-muted: #71717a;
+  --border-hairline: #242424;
+  --border-strong: #333333;
+  --cta-bg: #ededed;
+  --cta-fg: #0a0a0a;
+  --cta-hover: #ffffff;
+  --geist-blue: #52a8ff;
+  --geist-blue-soft: rgba(82, 168, 255, 0.14);
+  --geist-green: #45a557;
+  --geist-green-soft: rgba(69, 165, 87, 0.14);
+  --geist-amber: #ffb224;
+  --geist-amber-soft: rgba(255, 178, 36, 0.14);
+  --geist-red: #ff6166;
+  --geist-red-soft: rgba(255, 97, 102, 0.14);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border-hairline);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-app);
+    color: var(--fg-primary);
+    font-family: "Inter", "Geist", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--fg-muted);
+  }
+}
+
+.tabular-mono {
+  font-family: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.geist-prose {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-primary);
+}
+
+.geist-prose h1,
+.geist-prose h2,
+.geist-prose h3 {
+  margin: 14px 0 6px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--fg-primary);
+}
+
+.geist-prose h1 {
+  font-size: 16px;
+}
+
+.geist-prose h2 {
+  font-size: 14px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.geist-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+
+.geist-prose th,
+.geist-prose td {
+  border: 1px solid var(--border-hairline);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.geist-prose th {
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+
+.geist-prose code {
+  font-family: "Geist Mono", "Cascadia Code", ui-monospace, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+.geist-prose ul,
+.geist-prose ol {
+  padding-left: 18px;
+  margin: 6px 0;
+}

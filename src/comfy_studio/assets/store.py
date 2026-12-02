@@ -228,6 +228,13 @@ class AssetStore:
             for name, sha256, folder, caption, excluded, updated_at in rows
         ]
 
+    def delete_lora_item(self, project_name: str, sha256: str) -> None:
+        with self._db:
+            self._db.execute(
+                "DELETE FROM lora_project_items WHERE project_name = ? AND sha256 = ?",
+                (project_name, sha256),
+            )
+
     def record_run(self, record: RunRecord) -> None:
         with self._db:
             self._db.execute(

@@ -62,11 +62,21 @@ fn spawn_backend(config: &BackendConfig) -> Option<Child> {
     command.args(["--host", "127.0.0.1", "--port", &config.port.to_string(), "--token-env", "COMFY_STUDIO_TOKEN"])
         .env("COMFY_STUDIO_TOKEN", &config.token)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let has_data_override = env::var_os("COMFY_STUDIO_DATA_DIR").filter(|value| !value.is_empty()).is_some();
     if let Some(root) = root {
+        if !has_data_override {
+            command.env("COMFY_STUDIO_DATA_DIR", root.join("studio_data"));
+        }
         command.current_dir(&root);
         let mut paths = vec![root.join("src")];
         if let Some(existing) = env::var_os("PYTHONPATH") { paths.extend(env::split_paths(&existing)); }
         if let Ok(path) = env::join_paths(paths) { command.env("PYTHONPATH", path); }
+    } else if !has_data_override {
+        if let Ok(exe) = env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                command.env("COMFY_STUDIO_DATA_DIR", parent.join("studio_data"));
+            }
+        }
     }
     #[cfg(windows)]
     {
@@ -132,12 +142,40 @@ fn open_external_url(url: String) -> Result<(), String> {
     open::that(url).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn open_local_path(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".into());
+    }
+    let target = PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err(format!("路径不存在：{trimmed}"));
+    }
+    let dir = if target.is_file() {
+        target
+            .parent()
+            .ok_or_else(|| format!("无法确定父目录：{trimmed}"))?
+            .to_path_buf()
+    } else {
+        target
+    };
+    if !dir.is_dir() {
+        return Err(format!("目标不是文件夹：{trimmed}"));
+    }
+    let canonical = dir.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical.is_dir() {
+        return Err(format!("目标不是文件夹：{trimmed}"));
+    }
+    open::that(&canonical).map_err(|error| error.to_string())
+}
+
 pub fn run() {
     let config = backend_config();
     let child = spawn_backend(&config);
     let app = tauri::Builder::default()
         .manage(config).manage(BackendProcess(Mutex::new(child)))
-        .invoke_handler(tauri::generate_handler![get_backend_config, ping_backend, read_clipboard_image_png, write_clipboard_text, capture_screen_png, open_external_url])
+        .invoke_handler(tauri::generate_handler![get_backend_config, ping_backend, read_clipboard_image_png, write_clipboard_text, capture_screen_png, open_external_url, open_local_path])
         .build(tauri::generate_context!()).expect("error building ComfyStudio");
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {

@@ -29,3 +29,7 @@
 # ssh_key_path = "~/.ssh/colab_ed25519"
 # ssh_connect_timeout = 90
 # ssh_startup_timeout = 120
+
+[studio]
+# Optional portable ComfyStudio data directory (relative to this file or absolute). Defaults to `studio_data/`.
+# data_dir = "studio_data"

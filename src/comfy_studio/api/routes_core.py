@@ -1,4 +1,4 @@
-"""Asset, vision, prompt, and workflow API operations."""
+"""Asset, vision, system settings, and job API operations."""
 
 from __future__ import annotations
 
@@ -12,17 +12,22 @@ import tomllib
 import urllib.parse
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from PIL import Image
 
+from comfy_kit.cloud.colab_runner import ColabCliError
 from comfy_kit.manifest import find_repo_root
 from comfy_kit.types import as_opt_table
-from comfy_studio.assets.models import AssetPaletteRecord, AssetRecord, AssetTagEntry, PaletteSwatch, RunRecord
+from comfy_studio.assets.models import AssetPaletteRecord, AssetRecord, AssetTagEntry, PaletteSwatch
 from comfy_studio.assets.store import AssetStore
+from comfy_studio.vision.cloud_vision import run_colab_vision_batch
+from comfy_studio.vision.model_store import StudioModelStore, default_data_dir
 
 from . import runtime_bridge
+from .jobs import JobManager
 from .prompt_store import PromptStore, now
+from .settings_store import build_system_info, read_settings, write_settings
 
 if TYPE_CHECKING:
     from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger
@@ -46,16 +51,16 @@ def validate_sha(value: str) -> str:
 
 class StudioContext:
     def __init__(self, data_dir: Path | None = None, token: str = "") -> None:
-        from comfy_studio.vision.model_store import StudioModelStore, default_data_dir
-
         self.data_dir = (data_dir or default_data_dir()).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.blob_dir = self.data_dir / "assets" / "blobs"
         self.blob_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "studio.sqlite3"
+        self.settings_path = self.data_dir / "settings.json"
         self.lock = threading.Lock()
         self.project_lock = threading.RLock()
         self._vision_lock = threading.Lock()
+        self.jobs = JobManager()
         self._tagger: PixaiOnnxTagger | None = None
         self._tagger_key: tuple[Path, Path] | None = None
         self._u2net: U2NetExtractor | None = None
@@ -64,15 +69,35 @@ class StudioContext:
         self._translator_key: tuple[Path | None, int | None, Path | None, int | None] | None = None
         self.model_store = StudioModelStore(self.data_dir)
         self.token = token
-        with self.lock, AssetStore(self.db_path):
+        with self.lock, AssetStore(self.db_path), PromptStore(self.db_path):
             pass
+
+    def to_stored_path(self, path: Path) -> str:
+        resolved = path.resolve()
+        if resolved.is_relative_to(self.data_dir):
+            return resolved.relative_to(self.data_dir).as_posix()
+        return str(path)
+
+    def resolve_stored_path(self, raw: str) -> Path:
+        candidate = Path(raw)
+        return candidate if candidate.is_absolute() else (self.data_dir / candidate).resolve()
+
+    def get_settings(self) -> dict[str, str]:
+        return read_settings(self.settings_path)
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, str]:
+        return write_settings(self.settings_path, patch)
+
+    def system_info(self) -> dict[str, Any]:
+        return build_system_info(self.data_dir, self.blob_dir, self.settings_path)
 
     def image_url(self, sha256: str) -> str:
         url = f"/api/assets/{validate_sha(sha256)}/image"
         return f"{url}?{urllib.parse.urlencode({'token': self.token})}" if self.token else url
 
     def asset_json(self, asset: AssetRecord) -> dict[str, Any]:
-        return camel(asdict(asset)) | {"imageUrl": self.image_url(asset.sha256)}
+        resolved = self.resolve_stored_path(asset.source_path)
+        return camel(asdict(asset)) | {"imageUrl": self.image_url(asset.sha256), "resolvedPath": str(resolved)}
 
     def asset(self, sha256: str) -> AssetRecord:
         with self.lock, AssetStore(self.db_path) as store:
@@ -82,8 +107,7 @@ class StudioContext:
         return asset
 
     def image_path(self, sha256: str) -> Path:
-        asset = self.asset(sha256)
-        source = Path(asset.source_path)
+        source = self.resolve_stored_path(self.asset(sha256).source_path)
         if not source.is_file():
             raise FileNotFoundError("Asset image not found")
         return source
@@ -112,7 +136,14 @@ class StudioContext:
             timestamp = now()
             blob.write_bytes(data)
             asset = AssetRecord(
-                sha256, str(blob), width, height, mime, len(data), old.created_at if old else timestamp, timestamp
+                sha256,
+                self.to_stored_path(blob),
+                width,
+                height,
+                mime,
+                len(data),
+                old.created_at if old else timestamp,
+                timestamp,
             )
             store.upsert_asset(asset)
         return self.asset_json(asset)
@@ -124,7 +155,7 @@ class StudioContext:
             if asset is None:
                 raise FileNotFoundError("Asset not found")
             store.delete_asset(sha256)
-            source = Path(asset.source_path).resolve()
+            source = self.resolve_stored_path(asset.source_path).resolve()
             if source.parent == self.blob_dir.resolve() and source.stem == sha256:
                 source.unlink(missing_ok=True)
 
@@ -149,11 +180,7 @@ class StudioContext:
             pass
         candidates.append(Path.home() / "ComfyUI" / "ComfyUI_windows_portable" / "ComfyUI")
         rel = Path("user/prompt-ide/integrations/semantic/data/origin_database/tags_enhanced.csv")
-        for root in candidates:
-            candidate = root / rel
-            if candidate.is_file():
-                return candidate
-        return None
+        return next((root / rel for root in candidates if (root / rel).is_file()), None)
 
     def translator(self) -> TagTranslator:
         from comfy_studio.vision.translations import TagTranslator
@@ -207,18 +234,16 @@ class StudioContext:
         if asset is None:
             raise FileNotFoundError("Asset not found")
         translator = self.translator()
-        tag_json: list[dict[str, Any]] = []
-        for tag in tags:
-            annotation = translator.annotate(tag.category, tag.tag)
-            tag_json.append(
-                {
-                    "category": tag.category,
-                    "tag": tag.tag,
-                    "score": tag.score,
-                    "chinese": annotation.chinese,
-                    "isNsfw": annotation.is_nsfw,
-                }
-            )
+        tag_json = [
+            {
+                "category": t.category,
+                "tag": t.tag,
+                "score": t.score,
+                "chinese": (ann := translator.annotate(t.category, t.tag)).chinese,
+                "isNsfw": ann.is_nsfw,
+            }
+            for t in tags
+        ]
         palette_json = (
             None
             if palette is None
@@ -236,59 +261,88 @@ class StudioContext:
         from comfy_studio.vision.oklab import analyze_image
 
         path = self.image_path(sha256)
-        with Image.open(path) as image:
-            raw = self.tag_raw_cached(image, raw_threshold=0.09999999)
-            mask = self.extract_mask_cached(image) if data.get("useSubjectMask", True) else None
-            result = analyze_image(
-                image, mask, threshold=float(data.get("threshold", 0.5)), color_count=int(data.get("colorCount", 5))
+        threshold = float(data.get("threshold", 0.5))
+        color_count = int(data.get("colorCount", 5))
+        use_mask = bool(data.get("useSubjectMask", True))
+        vision_mode = str(data.get("visionCompute") or self.get_settings()["visionCompute"])
+        fallback_reason: str | None = None
+        cloud_session: str | None = None
+        backend = "local"
+        raw: dict[str, dict[str, float]] = {}
+        palette: AssetPaletteRecord | None = None
+
+        if vision_mode in {"auto", "cloud"}:
+            try:
+                cloud_session, payload = run_colab_vision_batch(
+                    [(sha256, path)],
+                    raw_threshold=0.09999999,
+                    with_palette=True,
+                    threshold=threshold,
+                    color_count=color_count,
+                    use_subject_mask=use_mask,
+                )
+                item = payload[sha256]
+                raw = cast(dict[str, dict[str, float]], item["categories"])
+                pal = cast(dict[str, Any], item["palette"])
+                swatches = tuple(
+                    PaletteSwatch(s["hex"], s["r"], s["g"], s["b"], s["fraction"]) for s in pal["swatches"]
+                )
+                palette = AssetPaletteRecord(
+                    sha256,
+                    bool(pal["isSubject"]),
+                    float(pal["coverage"]),
+                    str(pal["averageHex"]),
+                    str(pal["selectedAverageHex"]),
+                    swatches,
+                    now(),
+                )
+                backend = "cloud"
+            except (ColabCliError, OSError, RuntimeError, ValueError, KeyError) as exc:
+                if vision_mode == "cloud":
+                    raise RuntimeError(f"云端视觉推理失败: {exc}") from exc
+                fallback_reason = str(exc)
+
+        if palette is None:
+            with Image.open(path) as image:
+                raw = self.tag_raw_cached(image, raw_threshold=0.09999999)
+                mask = self.extract_mask_cached(image) if use_mask else None
+                res = analyze_image(image, mask, threshold=threshold, color_count=color_count)
+            swatches = tuple(
+                PaletteSwatch(s.color.hex, s.color.r, s.color.g, s.color.b, s.fraction) for s in res.palette
             )
+            palette = AssetPaletteRecord(
+                sha256, res.is_subject, res.coverage, res.average.hex, res.selected_average.hex, swatches, now()
+            )
+
         tags = [
-            AssetTagEntry(sha256, category, tag, score)
+            AssetTagEntry(sha256, category, tag, float(score))
             for category, values in raw.items()
             for tag, score in values.items()
-            if score >= 0.10
+            if float(score) >= 0.10
         ]
-        swatches = tuple(
-            PaletteSwatch(s.color.hex, s.color.r, s.color.g, s.color.b, s.fraction) for s in result.palette
-        )
-        palette = AssetPaletteRecord(
-            sha256, result.is_subject, result.coverage, result.average.hex, result.selected_average.hex, swatches, now()
-        )
         with self.lock, AssetStore(self.db_path) as store:
             store.replace_asset_tags(sha256, tags)
             store.upsert_asset_palette(palette)
-        return self.detail(sha256)
-
-    def run_json(self, run: RunRecord) -> dict[str, Any]:
-        return camel(asdict(run)) | {
-            "outputImageUrl": self.image_url(run.output_asset_sha256) if run.output_asset_sha256 else None
+        return self.detail(sha256) | {
+            "compute": {"backend": backend, "session": cloud_session, "fallbackReason": fallback_reason}
         }
-
-    def run(self, data: dict[str, Any]) -> dict[str, Any]:
-        input_sha = data.get("inputAssetSha256")
-        if input_sha:
-            self.asset(str(input_sha))
-        run_id, png = runtime_bridge.run_workflow(data)
-        output = self.import_bytes(png)
-        record = RunRecord(
-            run_id,
-            str(data["instanceUrl"]),
-            "SDXL",
-            str(data.get("promptWorkId") or ""),
-            str(input_sha) if input_sha else None,
-            output["sha256"],
-            "completed",
-            now(),
-        )
-        with self.lock, AssetStore(self.db_path) as store:
-            store.record_run(record)
-        return {"run": self.run_json(record), "outputAsset": output}
 
 
 def route(
     ctx: StudioContext, method: str, path: str, query: dict[str, list[str]], body: dict[str, Any]
 ) -> dict[str, Any] | tuple[bytes, str]:
     parts = path.strip("/").split("/")
+    if path == "/api/system/info" and method == "GET":
+        return ctx.system_info()
+    if path == "/api/system/settings":
+        return {"settings": ctx.get_settings() if method == "GET" else ctx.update_settings(body)}
+    if path == "/api/jobs" and method == "GET":
+        return {"jobs": ctx.jobs.list()}
+    if len(parts) in (3, 4) and parts[:2] == ["api", "jobs"]:
+        if len(parts) == 3 and method == "GET":
+            return ctx.jobs.snapshot(parts[2], offset=int(query.get("offset", ["0"])[0]))
+        if len(parts) == 4 and parts[3] == "cancel" and method == "POST":
+            return ctx.jobs.cancel(parts[2])
     if path == "/api/models/status" and method == "GET":
         return {"models": [camel(asdict(item)) for item in ctx.model_store.status_all()]}
     if path == "/api/models/download" and method == "POST":
@@ -298,16 +352,14 @@ def route(
             return {"assets": [ctx.asset_json(item) for item in store.list_assets()]}
     if path == "/api/assets/import" and method == "POST":
         if "imageBase64" in body:
-            encoded = str(body["imageBase64"]).split(",", 1)[-1]
-            data = base64.b64decode(encoded, validate=True)
+            data = base64.b64decode(str(body["imageBase64"]).split(",", 1)[-1], validate=True)
         else:
             data = Path(str(body["path"])).expanduser().read_bytes()
         return {"asset": ctx.import_bytes(data)}
     if len(parts) in (3, 4) and parts[:2] == ["api", "assets"]:
         sha = validate_sha(parts[2])
         if len(parts) == 4 and parts[3] == "image" and method == "GET":
-            asset = ctx.asset(sha)
-            return (ctx.image_path(sha).read_bytes(), asset.mime_type)
+            return (ctx.image_path(sha).read_bytes(), ctx.asset(sha).mime_type)
         if len(parts) == 3 and method == "GET":
             return ctx.detail(sha)
         if len(parts) == 3 and method == "DELETE":
@@ -323,7 +375,11 @@ def route(
             return {"works": store.list()} if method == "GET" else {"work": store.save(body)}
     if path == "/api/prompts/push-comfyui" and method == "POST":
         return runtime_bridge.push_prompt(
-            str(body["instanceUrl"]), str(body.get("positive", "")), str(body.get("negative", "")), body.get("title")
+            str(body["instanceUrl"]),
+            str(body.get("positive", "")),
+            str(body.get("negative", "")),
+            cast(str | None, body.get("title")),
+            mode=str(body.get("mode", "new")),
         )
     if len(parts) == 3 and parts[:2] == ["api", "prompts"] and method == "DELETE":
         with ctx.lock, PromptStore(ctx.db_path) as store:
@@ -331,9 +387,4 @@ def route(
         return {"ok": True}
     if path == "/api/instances" and method == "GET":
         return {"instances": runtime_bridge.instances()}
-    if path == "/api/workflows/run" and method == "POST":
-        return ctx.run(body)
-    if path == "/api/runs" and method == "GET":
-        with ctx.lock, AssetStore(ctx.db_path) as store:
-            return {"runs": [ctx.run_json(item) for item in store.list_runs()]}
     raise NotImplementedError("Route not found")

@@ -7,7 +7,7 @@ interface ApiNode {
   _meta?: Record<string, unknown>
 }
 export type ApiWorkflow = Record<string, ApiNode>
-export type RunState = 'prepared' | 'submission_unknown' | 'queued' | 'running' |
+type RunState = 'prepared' | 'submission_unknown' | 'queued' | 'running' |
   'succeeded' | 'failed' | 'interrupted' | 'removed'
 
 export interface PromptNodeSnapshot {
