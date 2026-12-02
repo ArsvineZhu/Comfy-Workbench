@@ -125,7 +125,7 @@ watch(() => [studio.connected, studio.activeTab], ([connected, tab]) => {
     <header class="view-header"><div><h1>素材与视觉</h1><p>收集图片，提取色彩与标签</p></div>
       <div class="actions wrap"><button type="button" @click="fileInput?.click()">选择图片</button>
         <button type="button" @click="readClipboard">读取剪贴板</button><button type="button" @click="capture">屏幕截取</button>
-        <input ref="fileInput" class="pie-sr-only" type="file" accept="image/*" tabindex="-1" aria-label="选择图片" @change="onFileChange">
+        <input ref="fileInput" hidden type="file" accept="image/*" tabindex="-1" aria-label="选择图片" @change="onFileChange">
       </div>
     </header>
     <div v-if="missingModels.length" class="notice"><span>分析需要模型：{{ missingModels.map(model => model.name).join('、') }}</span>
@@ -146,10 +146,10 @@ watch(() => [studio.connected, studio.activeTab], ([connected, tab]) => {
       </div>
       <div class="panel stack">
         <h2>图像分析</h2>
-        <label>标签阈值 <span class="value">{{ tagThreshold.toFixed(2) }}</span><input v-model.number="tagThreshold" type="range" min="0.05" max="0.95" step="0.01"></label>
-        <label>色彩数量 <span class="value">{{ colorCount }}</span><input v-model.number="colorCount" type="range" min="2" max="8" step="1"></label>
+        <label><span class="label-row"><span>标签阈值</span><span class="value">{{ tagThreshold.toFixed(2) }}</span></span><input v-model.number="tagThreshold" type="range" min="0.05" max="0.95" step="0.01"></label>
+        <label><span class="label-row"><span>色彩数量</span><span class="value">{{ colorCount }}</span></span><input v-model.number="colorCount" type="range" min="2" max="8" step="1"></label>
         <label class="check"><input v-model="subject" type="checkbox">提取主体色彩</label>
-        <label v-if="subject">主体阈值 <span class="value">{{ subjectThreshold.toFixed(2) }}</span><input v-model.number="subjectThreshold" type="range" min="0.10" max="0.90" step="0.05"></label>
+        <label v-if="subject"><span class="label-row"><span>主体阈值</span><span class="value">{{ subjectThreshold.toFixed(2) }}</span></span><input v-model.number="subjectThreshold" type="range" min="0.10" max="0.90" step="0.05"></label>
         <button type="button" class="primary-button" :disabled="busy || !studio.asset" @click="analyze">{{ busy ? '处理中…' : '分析图像' }}</button>
         <div v-if="studio.asset" class="actions wrap"><button type="button" @click="sendToLora(studio.asset.asset.sha256)">加入 LoRA 项目</button>
           <button type="button" @click="removeAsset">删除素材</button></div>
