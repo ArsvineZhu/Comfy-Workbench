@@ -1,0 +1,253 @@
+import json
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import astuple
+from pathlib import Path
+from types import TracebackType
+from typing import Self, cast
+
+from .models import (
+    AssetPaletteRecord,
+    AssetRecord,
+    AssetTagEntry,
+    LoraProjectItem,
+    LoraProjectRecord,
+    PaletteSwatch,
+    RunRecord,
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS assets (
+    sha256 TEXT PRIMARY KEY NOT NULL,
+    source_path TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS asset_tags (
+    sha256 TEXT NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    score REAL NOT NULL,
+    PRIMARY KEY (sha256, category, tag)
+);
+CREATE TABLE IF NOT EXISTS asset_palettes (
+    sha256 TEXT NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    is_subject INTEGER NOT NULL,
+    coverage REAL NOT NULL,
+    average_hex TEXT NOT NULL,
+    selected_average_hex TEXT NOT NULL,
+    swatches TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (sha256, is_subject)
+);
+CREATE TABLE IF NOT EXISTS lora_projects (
+    name TEXT PRIMARY KEY NOT NULL,
+    preset TEXT NOT NULL,
+    base_model TEXT NOT NULL,
+    trigger_word TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lora_project_items (
+    project_name TEXT NOT NULL REFERENCES lora_projects(name) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    group_folder TEXT NOT NULL,
+    caption_override TEXT,
+    excluded INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_name, sha256)
+);
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY NOT NULL,
+    instance_id TEXT NOT NULL,
+    workflow_name TEXT NOT NULL,
+    prompt_work_id TEXT NOT NULL,
+    input_asset_sha256 TEXT REFERENCES assets(sha256) ON DELETE CASCADE,
+    output_asset_sha256 TEXT REFERENCES assets(sha256) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lora_items_sha256 ON lora_project_items(sha256);
+CREATE INDEX IF NOT EXISTS runs_input_sha256 ON runs(input_asset_sha256);
+CREATE INDEX IF NOT EXISTS runs_output_sha256 ON runs(output_asset_sha256);
+"""
+
+
+class AssetStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db = sqlite3.connect(db_path)
+        try:
+            self._db.execute("PRAGMA journal_mode = WAL")
+            self._db.execute("PRAGMA foreign_keys = ON")
+            self._db.executescript(_SCHEMA)
+        except sqlite3.Error:
+            self._db.close()
+            raise
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def upsert_asset(self, record: AssetRecord) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sha256) DO UPDATE SET source_path = excluded.source_path,
+                    width = excluded.width, height = excluded.height, mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes, updated_at = excluded.updated_at
+                """,
+                astuple(record),
+            )
+
+    def get_asset(self, sha256: str) -> AssetRecord | None:
+        row = cast(
+            tuple[str, str, int, int, str, int, str, str] | None,
+            self._db.execute("SELECT * FROM assets WHERE sha256 = ?", (sha256,)).fetchone(),
+        )
+        return AssetRecord(*row) if row is not None else None
+
+    def list_assets(self) -> list[AssetRecord]:
+        rows = cast(
+            list[tuple[str, str, int, int, str, int, str, str]],
+            self._db.execute("SELECT * FROM assets ORDER BY created_at DESC, sha256").fetchall(),
+        )
+        return [AssetRecord(*row) for row in rows]
+
+    def delete_asset(self, sha256: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))
+
+    def replace_asset_tags(self, sha256: str, entries: Iterable[AssetTagEntry]) -> None:
+        tags = tuple(entries)
+        if any(entry.sha256 != sha256 for entry in tags):
+            raise ValueError("All tags must belong to the asset being updated.")
+        with self._db:
+            self._db.execute("DELETE FROM asset_tags WHERE sha256 = ?", (sha256,))
+            self._db.executemany("INSERT INTO asset_tags VALUES (?, ?, ?, ?)", (astuple(entry) for entry in tags))
+
+    def get_asset_tags(self, sha256: str) -> list[AssetTagEntry]:
+        rows = cast(
+            list[tuple[str, str, str, float]],
+            self._db.execute(
+                "SELECT * FROM asset_tags WHERE sha256 = ? ORDER BY category, score DESC, tag",
+                (sha256,),
+            ).fetchall(),
+        )
+        return [AssetTagEntry(*row) for row in rows]
+
+    def upsert_asset_palette(self, record: AssetPaletteRecord) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO asset_palettes VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sha256, is_subject) DO UPDATE SET coverage = excluded.coverage,
+                    average_hex = excluded.average_hex, selected_average_hex = excluded.selected_average_hex,
+                    swatches = excluded.swatches, updated_at = excluded.updated_at
+                """,
+                (
+                    record.sha256,
+                    record.is_subject,
+                    record.coverage,
+                    record.average_hex,
+                    record.selected_average_hex,
+                    json.dumps([astuple(swatch) for swatch in record.swatches]),
+                    record.updated_at,
+                ),
+            )
+
+    def get_asset_palette(self, sha256: str, is_subject: bool = False) -> AssetPaletteRecord | None:
+        row = cast(
+            tuple[str, int, float, str, str, str, str] | None,
+            self._db.execute(
+                "SELECT * FROM asset_palettes WHERE sha256 = ? AND is_subject = ?",
+                (sha256, is_subject),
+            ).fetchone(),
+        )
+        if row is None:
+            return None
+        _, subject, coverage, average_hex, selected_average_hex, payload, updated_at = row
+        swatches = cast(list[tuple[str, int, int, int, float]], json.loads(payload))
+        return AssetPaletteRecord(
+            sha256,
+            bool(subject),
+            coverage,
+            average_hex,
+            selected_average_hex,
+            tuple(PaletteSwatch(*swatch) for swatch in swatches),
+            updated_at,
+        )
+
+    def upsert_lora_project(self, record: LoraProjectRecord) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO lora_projects VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (name) DO UPDATE SET preset = excluded.preset, base_model = excluded.base_model,
+                    trigger_word = excluded.trigger_word, updated_at = excluded.updated_at
+                """,
+                astuple(record),
+            )
+
+    def upsert_lora_item(self, item: LoraProjectItem) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO lora_project_items VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (project_name, sha256) DO UPDATE SET group_folder = excluded.group_folder,
+                    caption_override = excluded.caption_override, excluded = excluded.excluded,
+                    updated_at = excluded.updated_at
+                """,
+                astuple(item),
+            )
+
+    def list_lora_items(self, project_name: str) -> list[LoraProjectItem]:
+        rows = cast(
+            list[tuple[str, str, str, str | None, int, str]],
+            self._db.execute(
+                "SELECT * FROM lora_project_items WHERE project_name = ? ORDER BY group_folder, sha256",
+                (project_name,),
+            ).fetchall(),
+        )
+        return [
+            LoraProjectItem(name, sha256, folder, caption, bool(excluded), updated_at)
+            for name, sha256, folder, caption, excluded, updated_at in rows
+        ]
+
+    def record_run(self, record: RunRecord) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (run_id) DO UPDATE SET instance_id = excluded.instance_id,
+                    workflow_name = excluded.workflow_name, prompt_work_id = excluded.prompt_work_id,
+                    input_asset_sha256 = excluded.input_asset_sha256,
+                    output_asset_sha256 = excluded.output_asset_sha256, status = excluded.status
+                """,
+                astuple(record),
+            )
+
+    def list_runs(self, instance_id: str | None = None) -> list[RunRecord]:
+        if instance_id is None:
+            cursor = self._db.execute("SELECT * FROM runs ORDER BY created_at DESC, run_id")
+        else:
+            cursor = self._db.execute(
+                "SELECT * FROM runs WHERE instance_id = ? ORDER BY created_at DESC, run_id",
+                (instance_id,),
+            )
+        rows = cast(list[tuple[str, str, str, str, str | None, str | None, str, str]], cursor.fetchall())
+        return [RunRecord(*row) for row in rows]

@@ -8,7 +8,9 @@
 - [local.toml.example](local.toml.example) — 本机配置模板（被 Git 忽略的 `local.toml` 从此复制）。
 - [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 初始化本地运行环境。
 - [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 服务。
+- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动 ComfyStudio 桌面工作台或 `comfy-studio` CLI。
 - [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) — Canonical 生产工作流（含 9 个子图）。
+- [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md) — ComfyStudio 跨平台架构与集成设计。
 
 ## Kit 核心与云端模块（`src/comfy_kit/`）
 
@@ -19,6 +21,14 @@
 - `cloud/cli_cloud.py` / `cloud/colab_runner.py` / `cloud/colab_sdk_adapter.py` — Colab 会话调度与 SDK 适配。
 - `cloud/deploy.py` / `cloud/syncer.py` / `cloud/ssh_tunnel.py` / `cloud/share.py` — Drive 同步、SSH 端口转发与临时链接。
 - `cloud/remote_scripts.py` + `cloud/remote/{setup,fetch_hf_models,nvme_stager,link_and_start}.py` — 远端 Colab VM 部署脚本、HF 多流拉取与 NVMe 分级预热。
+
+## ComfyStudio 控制面与桌面应用（`src/comfy_studio/` & `apps/desktop/`）
+
+- `src/comfy_studio/assets/` — SHA-256 去重 SQLite WAL 资产库（原图、标签、Oklab 色板、运行记录、提示词、LoRA 项目索引）。
+- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配（DirectML / CoreML / CUDA / CPU）、PixAI Tagger v1.0、U²-Net 主体提取、Oklab 主色聚类与中英词典 / NSFW 标注。
+- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、增量打标、数据集审计、缩放预处理、训练计划生成与 Colab 训练调度。
+- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 本地环回 HTTP API 守护进程与 `comfy-studio` CLI。
+- [apps/desktop/](apps/desktop/) — Tauri v2 原生壳与 Vue 3 + TypeScript 前端，复用 Prompt IDE 设计令牌。
 
 ## 内置节点包
 

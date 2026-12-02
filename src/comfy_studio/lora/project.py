@@ -1,0 +1,268 @@
+"""Project layout discovery, configuration loading, and shared tag helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
+
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+CONFIGS_DIR = Path(__file__).resolve().parent / "configs"
+REMOTE_DIR = Path(__file__).resolve().parent / "remote"
+DEFAULT_DRIVE_ROOT = "/content/drive/MyDrive/ComfyUI_Cloud"
+DEFAULT_LORA_CLOUD_ROOT = f"{DEFAULT_DRIVE_ROOT}/lora_training"
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_KAOMOJI_RE = re.compile(
+    r"^(?:[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]_+[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]"
+    r"|[:;=8xX]['\"\-]?[)D(\[\]pPoO3/\\|*])$"
+)
+
+_DEFAULT_EXCLUDE_HEADER = (
+    "# List relative paths under 01_raw/ (e.g. char_a/dup_02.png) or exact filenames to exclude.\n"
+    "# Lines starting with # are ignored.\n"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectConfig:
+    name: str
+    preset: str = "locon"
+    base_model: str = "waiIllustriousSDXL_v170.safetensors"
+    general_threshold: float = 0.26
+    raw_threshold: float = 0.10
+    max_long_side: int = 2048
+    min_short_side_warn: int = 512
+    char_quota_warn_pct: float = 12.0
+    target_steps: int = 2000
+    effective_batch: int = 4
+    dhash_max_distance: int = 8
+    extra_blacklist: tuple[str, ...] = ()
+    keep_tags: tuple[str, ...] = ()
+    trigger_word: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RawImage:
+    path: Path
+    rel_path: str
+    group_folder: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectPaths:
+    root: Path
+    raw_dir: Path = field(init=False)
+    dataset_dir: Path = field(init=False)
+    dataset_subset_dir: Path = field(init=False)
+    reports_dir: Path = field(init=False)
+    output_dir: Path = field(init=False)
+    checkpoints_dir: Path = field(init=False)
+    logs_dir: Path = field(init=False)
+    state_dir: Path = field(init=False)
+    config_file: Path = field(init=False)
+    raw_tags_file: Path = field(init=False)
+    audit_report_file: Path = field(init=False)
+    exclude_file: Path = field(init=False)
+    dataset_manifest_file: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        root = self.root
+        object.__setattr__(self, "raw_dir", root / "01_raw")
+        object.__setattr__(self, "dataset_dir", root / "02_dataset")
+        object.__setattr__(self, "dataset_subset_dir", root / "02_dataset" / "1_style")
+        object.__setattr__(self, "reports_dir", root / "03_reports")
+        object.__setattr__(self, "output_dir", root / "04_output")
+        object.__setattr__(self, "checkpoints_dir", root / "04_output" / "checkpoints")
+        object.__setattr__(self, "logs_dir", root / "04_output" / "logs")
+        object.__setattr__(self, "state_dir", root / "04_output" / "state")
+        object.__setattr__(self, "config_file", root / "project.toml")
+        object.__setattr__(self, "raw_tags_file", root / "03_reports" / "raw_tags.json")
+        object.__setattr__(self, "audit_report_file", root / "03_reports" / "audit_report.md")
+        object.__setattr__(self, "exclude_file", root / "03_reports" / "exclude.txt")
+        object.__setattr__(self, "dataset_manifest_file", root / "03_reports" / "dataset_manifest.json")
+
+
+def normalize_tag(raw: str) -> str:
+    """Convert underscored Danbooru tags to WAI-friendly space form while preserving kaomoji."""
+    cleaned = _WHITESPACE_RE.sub(" ", raw.strip().lower())
+    if not cleaned or _KAOMOJI_RE.fullmatch(cleaned):
+        return cleaned
+    if "_" in cleaned and any(ch.isalpha() for ch in cleaned):
+        return _WHITESPACE_RE.sub(" ", cleaned.replace("_", " ")).strip()
+    return cleaned
+
+
+def load_word_list(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    words: set[str] = set()
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if line:
+            words.add(normalize_tag(line))
+    return words
+
+
+def build_blacklist(cfg: ProjectConfig, configs_dir: Path = CONFIGS_DIR) -> set[str]:
+    blacklist = load_word_list(configs_dir / "tag_blacklist.txt")
+    blacklist.update(normalize_tag(item) for item in cfg.extra_blacklist if item.strip())
+    keep = {normalize_tag(item) for item in cfg.keep_tags if item.strip()}
+    return blacklist - keep
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def atomic_write_json(path: Path, payload: object, *, indent: int | None = None) -> None:
+    dumped = json.dumps(payload, ensure_ascii=False, indent=indent) + "\n"
+    atomic_write_text(path, dumped)
+
+
+def default_project_toml(name: str, *, preset: str = "locon") -> str:
+    return (
+        f'name = "{name}"\n'
+        f'preset = "{preset}"\n'
+        'base_model = "waiIllustriousSDXL_v170.safetensors"\n'
+        "general_threshold = 0.26\n"
+        "raw_threshold = 0.10\n"
+        "max_long_side = 2048\n"
+        "min_short_side_warn = 512\n"
+        "char_quota_warn_pct = 12.0\n"
+        "target_steps = 2000\n"
+        "effective_batch = 4\n"
+        "dhash_max_distance = 8\n"
+        "extra_blacklist = []\n"
+        "keep_tags = []\n"
+        'trigger_word = ""\n'
+    )
+
+
+def ensure_project_dirs(project_dir: Path) -> ProjectPaths:
+    paths = ProjectPaths(project_dir.resolve())
+    for directory in (
+        paths.raw_dir,
+        paths.dataset_subset_dir,
+        paths.reports_dir,
+        paths.output_dir,
+        paths.checkpoints_dir,
+        paths.logs_dir,
+        paths.state_dir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+    return paths
+
+
+def init_project(project_dir: Path, *, name: str | None = None, preset: str = "locon") -> ProjectPaths:
+    paths = ensure_project_dirs(project_dir)
+    proj_name = name or paths.root.name
+    if not paths.config_file.is_file():
+        atomic_write_text(paths.config_file, default_project_toml(proj_name, preset=preset))
+    if not paths.exclude_file.is_file():
+        atomic_write_text(paths.exclude_file, _DEFAULT_EXCLUDE_HEADER)
+    return paths
+
+
+def load_project_config(project_dir: Path) -> ProjectConfig:
+    paths = ProjectPaths(project_dir.resolve())
+    if not paths.config_file.is_file():
+        return ProjectConfig(name=paths.root.name)
+    raw = tomllib.loads(paths.config_file.read_text(encoding="utf-8"))
+    return ProjectConfig(
+        name=str(raw.get("name", paths.root.name)),
+        preset=str(raw.get("preset", "locon")),
+        base_model=str(raw.get("base_model", "waiIllustriousSDXL_v170.safetensors")),
+        general_threshold=float(raw.get("general_threshold", 0.26)),
+        raw_threshold=float(raw.get("raw_threshold", 0.10)),
+        max_long_side=int(raw.get("max_long_side", 2048)),
+        min_short_side_warn=int(raw.get("min_short_side_warn", 512)),
+        char_quota_warn_pct=float(raw.get("char_quota_warn_pct", 12.0)),
+        target_steps=int(raw.get("target_steps", 2000)),
+        effective_batch=int(raw.get("effective_batch", 4)),
+        dhash_max_distance=int(raw.get("dhash_max_distance", 8)),
+        extra_blacklist=tuple(str(item) for item in raw.get("extra_blacklist", [])),
+        keep_tags=tuple(str(item) for item in raw.get("keep_tags", [])),
+        trigger_word=str(raw.get("trigger_word", "")),
+    )
+
+
+def load_exclude_set(project_dir: Path) -> set[str]:
+    paths = ProjectPaths(project_dir.resolve())
+    if not paths.exclude_file.is_file():
+        return set()
+    entries: set[str] = set()
+    for raw_line in paths.exclude_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.split("#", 1)[0].strip().replace("\\", "/")
+        line = line.removeprefix("./")
+        if line:
+            entries.add(line.casefold())
+    return entries
+
+
+def is_excluded(rel_path: str, exclude_set: set[str]) -> bool:
+    if not exclude_set:
+        return False
+    norm = rel_path.replace("\\", "/").casefold()
+    return norm in exclude_set or Path(norm).name in exclude_set
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def discover_raw_images(project_dir: Path) -> list[RawImage]:
+    paths = ProjectPaths(project_dir.resolve())
+    if not paths.raw_dir.is_dir():
+        return []
+    found: list[RawImage] = []
+    for candidate in sorted(paths.raw_dir.rglob("*"), key=lambda p: p.as_posix().casefold()):
+        if not candidate.is_file() or candidate.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        rel = candidate.relative_to(paths.raw_dir)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        rel_posix = rel.as_posix()
+        group = rel.parts[0] if len(rel.parts) > 1 else "_root"
+        found.append(
+            RawImage(
+                path=candidate,
+                rel_path=rel_posix,
+                group_folder=group,
+                sha256=sha256_file(candidate),
+                size_bytes=int(candidate.stat().st_size),
+            )
+        )
+    return found
+
+
+def load_raw_tags_cache(project_dir: Path) -> dict[str, dict[str, object]]:
+    paths = ProjectPaths(project_dir.resolve())
+    if not paths.raw_tags_file.is_file():
+        return {}
+    try:
+        raw: object = json.loads(paths.raw_tags_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    items = cast(dict[str, object], raw).get("images")
+    if not isinstance(items, dict):
+        return {}
+    return {
+        str(k): cast(dict[str, object], v) for k, v in cast(dict[str, object], items).items() if isinstance(v, dict)
+    }

@@ -48,3 +48,8 @@ custom_nodes/ComfyUI-Prompt-IDE/.cache/
 
 # Local CodeGraph index
 .codegraph/
+
+# Desktop / Node / Tauri build artifacts
+node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/

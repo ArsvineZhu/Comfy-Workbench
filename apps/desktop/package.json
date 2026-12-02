@@ -1,0 +1,23 @@
+{
+  "name": "comfy-studio-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5175",
+    "typecheck": "node -e \"require('vue-tsc').run(require.resolve('typescript-for-vue/lib/tsc'))\" vue-tsc --noEmit",
+    "build": "vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "vue": "3.5.46"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "@vitejs/plugin-vue": "6.0.11",
+    "typescript": "7.0.2",
+    "typescript-for-vue": "npm:typescript@6.0.3",
+    "vite": "8.4.0",
+    "vue-tsc": "3.3.14"
+  }
+}
