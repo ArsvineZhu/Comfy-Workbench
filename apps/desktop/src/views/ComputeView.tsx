@@ -24,9 +24,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { InfoTip } from "@/components/ui/tooltip";
+import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/utils";
 
 interface ComputeViewProps {
@@ -58,6 +59,7 @@ export function ComputeView({
   const [localExpanded, setLocalExpanded] = useState(false);
   const [preflight, setPreflight] = useState<ComputePreflight | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"down" | "logout" | null>(null);
 
   const loadPreflight = () => {
     void api
@@ -160,24 +162,23 @@ export function ComputeView({
                   {preflight?.googleAuth.authenticated ? "已授权" : "未登录"}
                 </Badge>
               </div>
-              <Button
-                size="sm"
-                variant={preflight?.googleAuth.authenticated ? "ghost" : "primary"}
-                disabled={busy !== null}
-                onClick={() => {
-                  if (preflight?.googleAuth.authenticated) {
-                    void runAction("auth-logout", async () => {
-                      await api.authLogout();
+              <ActionTip text={preflight?.googleAuth.authenticated ? "退出当前 Google 账号授权并重新登录其他账号" : "打开 Google Colab 登录授权向导"}>
+                <Button
+                  size="sm"
+                  variant={preflight?.googleAuth.authenticated ? "ghost" : "primary"}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    if (preflight?.googleAuth.authenticated) {
+                      setConfirmAction("logout");
+                    } else {
                       setAuthOpen(true);
-                    });
-                  } else {
-                    setAuthOpen(true);
-                  }
-                }}
-              >
-                <KeyRound className="h-3 w-3" />
-                {preflight?.googleAuth.authenticated ? "切换" : "登录"}
-              </Button>
+                    }
+                  }}
+                >
+                  <KeyRound className="h-3 w-3" />
+                  {preflight?.googleAuth.authenticated ? "切换" : "登录"}
+                </Button>
+              </ActionTip>
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs">
@@ -218,20 +219,22 @@ export function ComputeView({
                 <span className="text-[11px] text-[var(--fg-secondary)]">云端底模库</span>
                 <InfoTip text="创建临时免费 CPU 会话或复用现有会话，将预设 Checkpoint 下载到 Google Drive" />
               </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy !== null || isJobRunning || !preflight?.googleAuth.authenticated}
-                onClick={() =>
-                  void runAction("fetch-models", async () => {
-                    const { job } = await api.colabFetchModels({});
-                    onStartJob(job);
-                  })
-                }
-              >
-                <Download className="h-3 w-3" />
-                拉取底模
-              </Button>
+              <ActionTip text="使用临时免费 CPU 会话或复用现有会话，将预设 Checkpoint 下载到 Google Drive">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null || isJobRunning || !preflight?.googleAuth.authenticated}
+                  onClick={() =>
+                    void runAction("fetch-models", async () => {
+                      const { job } = await api.colabFetchModels({});
+                      onStartJob(job);
+                    })
+                  }
+                >
+                  <Download className="h-3 w-3" />
+                  拉取底模
+                </Button>
+              </ActionTip>
             </div>
           </div>
         </CardContent>
@@ -304,81 +307,86 @@ export function ComputeView({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy !== null || isJobRunning}
-              onClick={() =>
-                void runAction("up", async () => {
-                  const { job } = await api.colabUp({ gpu, session: effectiveSession, profile: profile.trim() || undefined });
-                  onStartJob(job);
-                })
-              }
-            >
-              {busy === "up" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              启动或部署云端
-            </Button>
+            <ActionTip text="按需申请 Colab GPU，自动部署并启动 ComfyUI、同步插件与模型并建立本地访问隧道">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy !== null || isJobRunning}
+                onClick={() =>
+                  void runAction("up", async () => {
+                    const { job } = await api.colabUp({ gpu, session: effectiveSession, profile: profile.trim() || undefined });
+                    onStartJob(job);
+                  })
+                }
+              >
+                {busy === "up" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                启动或部署云端
+              </Button>
+            </ActionTip>
 
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy !== null}
-              onClick={() =>
-                void runAction("tunnel", async () => {
-                  const res = await api.colabTunnel({ session: effectiveSession });
-                  onNotify(res.online ? `隧道已连接 (${res.url})` : `隧道已建立 (${res.url})，等待服务响应`);
-                })
-              }
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              重连隧道
-            </Button>
+            <ActionTip text="仅重新建立或修复本机到指定 Colab 会话的 SSH 端口转发隧道">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction("tunnel", async () => {
+                    const res = await api.colabTunnel({ session: effectiveSession });
+                    onNotify(res.online ? `隧道已连接 (${res.url})` : `隧道已建立 (${res.url})，等待服务响应`);
+                  })
+                }
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                重连隧道
+              </Button>
+            </ActionTip>
 
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy !== null || isJobRunning}
-              onClick={() =>
-                void runAction("sync", async () => {
-                  const { job } = await api.colabSync({ session: effectiveSession });
-                  onStartJob(job);
-                })
-              }
-            >
-              <FolderSync className="h-3.5 w-3.5" />
-              热同步 PromptIDE
-            </Button>
+            <ActionTip text="将本机修改的 PromptIDE、FineKnobs 节点与工作流增量同步到云端实例">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy !== null || isJobRunning}
+                onClick={() =>
+                  void runAction("sync", async () => {
+                    const { job } = await api.colabSync({ session: effectiveSession });
+                    onStartJob(job);
+                  })
+                }
+              >
+                <FolderSync className="h-3.5 w-3.5" />
+                热同步 PromptIDE
+              </Button>
+            </ActionTip>
 
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy !== null}
-              onClick={() =>
-                void runAction("share", async () => {
-                  const res = await api.colabShare({ session: effectiveSession });
-                  setShareUrl(res.url);
-                  onNotify("已生成公网分享隧道");
-                })
-              }
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              生成分享链接
-            </Button>
+            <ActionTip text="通过 trycloudflare 为当前云端 ComfyUI 创建临时公网访问链接">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction("share", async () => {
+                    const res = await api.colabShare({ session: effectiveSession });
+                    setShareUrl(res.url);
+                    onNotify("已生成公网分享隧道");
+                  })
+                }
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                生成分享链接
+              </Button>
+            </ActionTip>
 
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy !== null || colabInstances.length === 0}
-              onClick={() =>
-                void runAction("down", async () => {
-                  const res = await api.colabDown({ session: effectiveSession });
-                  onNotify(res.stopped.length > 0 ? `已释放 ${res.stopped.join(", ")}` : "当前无活跃会话");
-                })
-              }
-            >
-              <PowerOff className="h-3.5 w-3.5" />
-              释放会话
-            </Button>
+            <ActionTip text="立即销毁指定 Colab 虚拟机并停止计费，会中断正在运行的 LoRA 训练与 ComfyUI">
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy !== null || colabInstances.length === 0}
+                onClick={() => setConfirmAction("down")}
+              >
+                <PowerOff className="h-3.5 w-3.5" />
+                释放会话
+              </Button>
+            </ActionTip>
           </div>
 
           {shareUrl ? (
@@ -522,6 +530,31 @@ export function ComputeView({
           void onRefreshStatus();
         }}
         onNotify={onNotify}
+      />
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+        title={confirmAction === "down" ? "确认释放 Colab 会话？" : "确认切换 Google 账号？"}
+        description={
+          confirmAction === "down"
+            ? `将立即销毁会话 ${effectiveSession} 的 Colab 虚拟机并停止 CU 计费。\n\n正在进行的 LoRA 训练或 ComfyUI 生成会被强制中断，尚未同步到 Google Drive 的临时文件将会丢失。`
+            : "该操作会注销当前本机保存的 Google Colab 登录凭据，随后打开新的授权页面重新绑定账号。"
+        }
+        confirmLabel={confirmAction === "down" ? "确认释放" : "确认切换"}
+        onConfirm={() => {
+          if (confirmAction === "down") {
+            void runAction("down", async () => {
+              const res = await api.colabDown({ session: effectiveSession });
+              onNotify(res.stopped.length > 0 ? `已释放 ${res.stopped.join(", ")}` : "当前无活跃会话");
+            });
+          } else if (confirmAction === "logout") {
+            void runAction("auth-logout", async () => {
+              await api.authLogout();
+              setAuthOpen(true);
+            });
+          }
+        }}
       />
     </div>
   );

@@ -40,3 +40,15 @@ export function DialogTitle({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
   return <DialogPrimitive.Title className={cn("text-sm font-semibold text-[var(--fg-primary)]", className)} {...props} />;
 }
+
+export function DialogDescription({
+  className,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
+  return (
+    <DialogPrimitive.Description
+      className={cn("text-xs leading-relaxed text-[var(--fg-secondary)]", className)}
+      {...props}
+    />
+  );
+}

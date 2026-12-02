@@ -2,6 +2,7 @@ import { RefreshCw, TerminalSquare } from "lucide-react";
 import type { LoraColabReadiness } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ActionTip } from "@/components/ui/tooltip";
 
 interface LoraReadinessBarProps {
   readiness: LoraColabReadiness | null;
@@ -60,6 +61,7 @@ export function LoraReadinessBar({
               {remote.comfyRunning ? (
                 <Badge variant="outline">ComfyUI 运行中 (训练时自动让出显存)</Badge>
               ) : null}
+              {remote.trainRunning ? <Badge variant="blue">云端训练运行中</Badge> : null}
             </>
           ) : (
             <Badge variant="outline">
@@ -70,20 +72,24 @@ export function LoraReadinessBar({
 
         <div className="flex items-center gap-1.5">
           {remote?.trainRunning && readiness?.session ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={jobRunning}
-              onClick={() => readiness.session && onAttachTrain(readiness.session)}
-            >
-              <TerminalSquare className="h-3 w-3" />
-              接管远端日志
-            </Button>
+            <ActionTip text="重新连接正在运行的 Colab 后台训练并续看实时进度。训练完成后请展开下方分步控制，手动点击「部署权重到 ComfyUI」。">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={jobRunning}
+                onClick={() => readiness.session && onAttachTrain(readiness.session)}
+              >
+                <TerminalSquare className="h-3 w-3" />
+                接管远端日志
+              </Button>
+            </ActionTip>
           ) : null}
-          <Button size="sm" variant="ghost" disabled={loading} onClick={onRefresh}>
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-            刷新状态
-          </Button>
+          <ActionTip text="重新检测 Colab 会话、显存占用、Drive 挂载和远端训练进程状态">
+            <Button size="sm" variant="ghost" disabled={loading} onClick={onRefresh}>
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+              刷新状态
+            </Button>
+          </ActionTip>
         </div>
       </div>
 

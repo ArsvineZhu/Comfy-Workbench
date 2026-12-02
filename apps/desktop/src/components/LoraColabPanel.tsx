@@ -7,10 +7,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { InfoTip } from "@/components/ui/tooltip";
+import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 
 interface LoraColabPanelProps {
   projectName: string;
@@ -68,6 +69,7 @@ export function LoraColabPanel({
   const [resume, setResume] = useState(false);
   const [checkpointName, setCheckpointName] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<"auto" | "train" | null>(null);
 
   useEffect(() => {
     const first = readiness?.session ?? colabInstances[0]?.name;
@@ -78,6 +80,7 @@ export function LoraColabPanel({
 
   const trimmedSession = session.trim();
   const jobRunning = activeJob?.status === "running";
+  const remoteTrainRunning = Boolean(readiness?.remote?.trainRunning);
   const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : null;
 
   return (
@@ -109,28 +112,30 @@ export function LoraColabPanel({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={jobRunning}
-              onClick={() =>
-                onAutoTrain({
-                  gpu,
-                  session: trimmedSession || undefined,
-                  preset,
-                  targetSteps: parsedSteps,
-                  resume,
-                })
+            <ActionTip
+              text={
+                remoteTrainRunning
+                  ? "检测到该会话已有训练在后台运行，请优先点击上方「接管远端日志」；再次启动新训练会覆盖现有日志。"
+                  : "自动准备会话与 Drive、同步训练集与环境、启动独立后台训练，并在完成后自动部署权重。"
               }
             >
-              {jobRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              一键云端训练
-            </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={jobRunning}
+                onClick={() => setConfirmMode("auto")}
+              >
+                {jobRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                一键云端训练
+              </Button>
+            </ActionTip>
 
-            <div className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-1.5">
-              <span className="text-[11px] text-[var(--fg-secondary)]">从断点续训</span>
-              <Switch checked={resume} onCheckedChange={setResume} />
-            </div>
+            <ActionTip text="开启后会从 Google Drive 最近保存的检查点状态续训，首次训练保持关闭">
+              <div className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-1.5">
+                <span className="text-[11px] text-[var(--fg-secondary)]">从断点续训</span>
+                <Switch checked={resume} onCheckedChange={setResume} />
+              </div>
+            </ActionTip>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -186,54 +191,55 @@ export function LoraColabPanel({
                 />
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!trimmedSession || jobRunning}
-                  onClick={() => onTriggerAction("push", { session: trimmedSession, preset })}
-                >
-                  <CloudUpload className="h-3.5 w-3.5" />
-                  推送数据集
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!trimmedSession || jobRunning}
-                  onClick={() => onTriggerAction("setup", { session: trimmedSession })}
-                >
-                  <Wrench className="h-3.5 w-3.5" />
-                  初始化环境
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!trimmedSession || jobRunning}
-                  onClick={() =>
-                    onTriggerAction("train", {
-                      session: trimmedSession,
-                      preset,
-                      targetSteps: parsedSteps,
-                      resume,
-                    })
-                  }
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  仅启动训练
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!trimmedSession || jobRunning}
-                  onClick={() =>
-                    onTriggerAction("deploy", {
-                      session: trimmedSession,
-                      checkpointName: checkpointName.trim() || undefined,
-                    })
-                  }
-                >
-                  <PackageCheck className="h-3.5 w-3.5" />
-                  部署权重到 ComfyUI
-                </Button>
+                <ActionTip text="分块增量同步 02_prepared 中的图像与标签到 Colab 和 Drive，已同步且未改动的文件自动跳过">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!trimmedSession || jobRunning}
+                    onClick={() => onTriggerAction("push", { session: trimmedSession, preset })}
+                  >
+                    <CloudUpload className="h-3.5 w-3.5" />
+                    推送数据集
+                  </Button>
+                </ActionTip>
+                <ActionTip text="在 Colab 会话内安装或校验 sd-scripts、LyCORIS 及训练依赖环境">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!trimmedSession || jobRunning}
+                    onClick={() => onTriggerAction("setup", { session: trimmedSession })}
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    初始化环境
+                  </Button>
+                </ActionTip>
+                <ActionTip text="仅触发远端独立训练并实时回传日志，训练完成后需手动点击「部署权重到 ComfyUI」">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!trimmedSession || jobRunning}
+                    onClick={() => setConfirmMode("train")}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    仅启动训练
+                  </Button>
+                </ActionTip>
+                <ActionTip text="将训练好的 LoRA 权重同步到云端 ComfyUI 的 loras 目录（留空默认选取最新文件）">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!trimmedSession || jobRunning}
+                    onClick={() =>
+                      onTriggerAction("deploy", {
+                        session: trimmedSession,
+                        checkpointName: checkpointName.trim() || undefined,
+                      })
+                    }
+                  >
+                    <PackageCheck className="h-3.5 w-3.5" />
+                    部署权重到 ComfyUI
+                  </Button>
+                </ActionTip>
               </div>
             </div>
           </CollapsibleContent>
@@ -243,6 +249,57 @@ export function LoraColabPanel({
           <JobLogPanel job={activeJob} onCancel={onCancelJob} onSubmitInput={onSubmitInput} onCopy={onCopyLog} />
         ) : null}
       </CardContent>
+
+      <ConfirmDialog
+        open={confirmMode !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setConfirmMode(null);
+          }
+        }}
+        variant={remoteTrainRunning ? "destructive" : "primary"}
+        title={
+          remoteTrainRunning
+            ? "检测到云端训练正在运行"
+            : confirmMode === "auto"
+              ? "确认启动一键云端训练？"
+              : "确认仅启动云端训练？"
+        }
+        description={
+          remoteTrainRunning
+            ? `会话 ${trimmedSession || readiness?.session || `comfy-${gpu.toLowerCase()}`} 当前已有远端训练进程在运行。\n\n继续启动新训练会覆盖远程 train.log 并可能导致 GPU 显存冲突。如需查看当前训练进度，请取消并点击上方「接管远端日志」。`
+            : confirmMode === "auto"
+              ? `将在 ${trimmedSession || `自动分配 ${gpu}`} 会话执行完整流程（同步工具链与数据集、环境校验、${preset.toUpperCase()} 训练、${resume ? "从断点续训" : "从头训练"}，并在结束后自动部署权重）。\n\n启动后可直接关闭本软件，训练会在 Colab 后台继续运行。`
+              : `将在会话 ${trimmedSession} 启动独立后台 ${preset.toUpperCase()} 训练（${resume ? "从断点续训" : "从头训练"}）。\n\n该操作不会自动同步最新本地数据集或部署权重，完成后请手动点击「部署权重到 ComfyUI」。`
+        }
+        confirmLabel={
+          remoteTrainRunning
+            ? confirmMode === "auto"
+              ? "仍要启动新训练"
+              : "仍要启动"
+            : confirmMode === "auto"
+              ? "开始训练"
+              : "启动训练"
+        }
+        onConfirm={() => {
+          if (confirmMode === "auto") {
+            onAutoTrain({
+              gpu,
+              session: trimmedSession || undefined,
+              preset,
+              targetSteps: parsedSteps,
+              resume,
+            });
+          } else if (confirmMode === "train") {
+            onTriggerAction("train", {
+              session: trimmedSession,
+              preset,
+              targetSteps: parsedSteps,
+              resume,
+            });
+          }
+        }}
+      />
     </Card>
   );
 }

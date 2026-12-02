@@ -1,10 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Square, Terminal } from "lucide-react";
 import { openExternalUrl } from "@/api/client";
 import type { JobSnapshot } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ActionTip } from "@/components/ui/tooltip";
 
 interface JobLogPanelProps {
   job: JobSnapshot | null;
@@ -15,6 +17,7 @@ interface JobLogPanelProps {
 
 export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPanelProps) {
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const [confirmStopOpen, setConfirmStopOpen] = useState(false);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -23,9 +26,31 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
     }
   }, [job?.lines.length, job?.status]);
 
+  useEffect(() => {
+    if (job?.status !== "running") {
+      setConfirmStopOpen(false);
+    }
+  }, [job?.id, job?.status]);
+
   if (!job) {
     return null;
   }
+
+  const isTrainJob = job.kind === "lora-train-attach" || job.kind === "lora-auto-train" || job.kind === "lora-train";
+
+  const stopTitle =
+    job.kind === "lora-train-attach"
+      ? "确认中止远端训练？"
+      : isTrainJob
+        ? "确认中止云端训练？"
+        : "确认停止当前任务？";
+
+  const stopDescription =
+    job.kind === "lora-train-attach"
+      ? "点击确认会向 Colab 上的训练进程发送 SIGTERM 并提前中止训练，随后将已保存的检查点同步回 Google Drive。\n\n如果只是想退出日志查看并让云端继续训练，请点击取消并直接关闭本软件。"
+      : isTrainJob
+        ? "点击确认会向 Colab 训练进程发送 SIGTERM 并提前中止训练，随后等待检查点同步至 Google Drive。\n\n若需保持云端继续训练，请点击取消；直接关闭本软件不会中断云端训练。"
+        : `确定要请求停止后台任务「${job.label}」吗？正在执行的操作可能不会立即回滚。`;
 
   const badgeVariant =
     job.status === "running"
@@ -55,16 +80,26 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
         </div>
         <div className="flex items-center gap-1.5">
           {onCopy && job.lines.length > 0 ? (
-            <Button size="sm" variant="ghost" onClick={() => onCopy(job.lines.join("\n"))}>
-              <Copy className="h-3 w-3" />
-              复制日志
-            </Button>
+            <ActionTip text="将当前完整任务日志复制到剪贴板">
+              <Button size="sm" variant="ghost" onClick={() => onCopy(job.lines.join("\n"))}>
+                <Copy className="h-3 w-3" />
+                复制日志
+              </Button>
+            </ActionTip>
           ) : null}
           {job.status === "running" && onCancel ? (
-            <Button size="sm" variant="destructive" onClick={() => onCancel(job.id)}>
-              <Square className="h-3 w-3" />
-              停止
-            </Button>
+            <ActionTip
+              text={
+                isTrainJob
+                  ? "向 Colab 训练进程发送 SIGTERM 并提前中止训练，等待现有检查点同步至 Drive。仅需后台继续运行请直接关闭软件。"
+                  : "请求取消当前正在执行的后台任务"
+              }
+            >
+              <Button size="sm" variant="destructive" onClick={() => setConfirmStopOpen(true)}>
+                <Square className="h-3 w-3" />
+                {isTrainJob ? "中止训练" : "停止"}
+              </Button>
+            </ActionTip>
           ) : null}
         </div>
       </CardHeader>
@@ -110,6 +145,17 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
           )}
         </div>
       </CardContent>
+      {onCancel ? (
+        <ConfirmDialog
+          open={confirmStopOpen}
+          onOpenChange={setConfirmStopOpen}
+          title={stopTitle}
+          description={stopDescription}
+          confirmLabel={isTrainJob ? "确认中止训练" : "确认停止"}
+          variant="destructive"
+          onConfirm={() => onCancel(job.id)}
+        />
+      ) : null}
     </Card>
   );
 }

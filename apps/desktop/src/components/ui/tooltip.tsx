@@ -42,3 +42,27 @@ export function InfoTip({ text, side = "top" }: { text: string; side?: "top" | "
     </Tooltip>
   );
 }
+
+export function ActionTip({
+  text,
+  children,
+  side = "top",
+  className,
+}: {
+  text: string;
+  children: React.ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+  className?: string;
+}) {
+  if (!text) {
+    return <>{children}</>;
+  }
+  return (
+    <Tooltip delayDuration={250}>
+      <TooltipTrigger asChild>
+        <span className={cn("inline-flex", className)}>{children}</span>
+      </TooltipTrigger>
+      <TooltipContent side={side}>{text}</TooltipContent>
+    </Tooltip>
+  );
+}
