@@ -1,0 +1,26 @@
+# Tracked lighting & atmosphere keywords for dataset lighting-balance reporting.
+sunlight
+backlighting
+dappled sunlight
+rim light
+sunbeam
+lens flare
+bright
+overexposed
+dark
+dim lighting
+night
+moonlight
+shadow
+dramatic shadow
+chiaroscuro
+warm lighting
+cool lighting
+indoors
+outdoors
+window
+sunset
+sunrise
+twilight
+glowing
+neon lights

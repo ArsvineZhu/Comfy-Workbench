@@ -24,6 +24,12 @@ dependencies = ["psutil>=7.0"]
 
 [project.optional-dependencies]
 cloud = ["google-colab-cli>=0.8,<0.9"]
+studio = [
+    "pillow>=10.4",
+    "numpy>=1.26,<3",
+    "onnxruntime-directml>=1.24; sys_platform == 'win32'",
+    "onnxruntime>=1.24; sys_platform != 'win32'",
+]
 
 [dependency-groups]
 dev = [
@@ -43,6 +49,9 @@ where = ["src"]
 [tool.setuptools.package-data]
 "comfy_kit" = ["py.typed"]
 "comfy_kit.cloud.remote" = ["*.py"]
+"comfy_studio" = ["py.typed"]
+"comfy_studio.lora.configs" = ["*.toml", "*.txt"]
+"comfy_studio.lora.remote" = ["*.py"]
 
 [tool.basedpyright]
 pythonVersion = "3.12"

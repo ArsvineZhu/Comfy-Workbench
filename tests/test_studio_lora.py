@@ -1,0 +1,199 @@
+"""Tests for LoRA data preparation, training plans, and Colab packaging."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+from comfy_kit.cloud.colab_runner import ColabCliError
+from comfy_studio.lora import colab_ops
+from comfy_studio.lora.audit import assign_sdxl_bucket, cluster_duplicates, compute_dhash, hamming_distance, run_audit
+from comfy_studio.lora.prepare import run_prepare
+from comfy_studio.lora.project import discover_raw_images, init_project, normalize_tag
+from comfy_studio.lora.train_builder import build_train_plan
+
+
+def gradient(size: tuple[int, int], *, alpha: bool = False) -> Image.Image:
+    image = Image.new("RGBA" if alpha else "RGB", size)
+    draw = ImageDraw.Draw(image)
+    w, h = size
+    for y in range(0, h, 8):
+        shade = int(200 * y / h)
+        color = (min(255, 40 + shade // 2), min(255, 80 + shade // 3), min(255, 140 + shade // 4))
+        draw.rectangle((0, y, w, min(h, y + 8)), fill=(*color, 180) if alpha else color)
+    draw.ellipse((w // 4, h // 4, w * 3 // 4, h * 3 // 4), fill=(140, 40, 80, 255) if alpha else (140, 40, 80))
+    return image
+
+
+def checker(size: tuple[int, int]) -> Image.Image:
+    image = Image.new("RGB", size, (250, 240, 220))
+    draw = ImageDraw.Draw(image)
+    w, h = size
+    for x in range(0, w, 64):
+        for y in range(0, h, 64):
+            if (x // 64 + y // 64) % 2 == 0:
+                draw.rectangle((x, y, min(w, x + 63), min(h, y + 63)), fill=(35, 75, 190))
+    return image
+
+
+class LoraPipelineTests(unittest.TestCase):
+    def test_normalize_tag(self) -> None:
+        self.assertEqual(normalize_tag("long_hair"), "long hair")
+        self.assertEqual(normalize_tag("watercolor_(medium)"), "watercolor (medium)")
+        for tag in ("^_^", "o_o", ">_<"):
+            self.assertEqual(normalize_tag(tag), tag)
+
+    def test_sdxl_bucket(self) -> None:
+        self.assertEqual(assign_sdxl_bucket(800, 1200), (768, 1152))
+        width, height = assign_sdxl_bucket(600, 900, no_upscale=True)
+        self.assertLessEqual(width * height, 600 * 900)
+        self.assertLessEqual(abs(width / height - 600 / 900), 0.1)
+
+    def test_audit_prepare_and_train_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "style_test"
+            paths = init_project(project, name="style_test", preset="locon")
+            first = paths.raw_dir / "char_alpha"
+            second = paths.raw_dir / "char_beta"
+            first.mkdir()
+            second.mkdir()
+            gradient((1600, 2400), alpha=True).save(first / "a1.png")
+            gradient((800, 1200)).save(first / "a1_variant.png")
+            checker((640, 960)).save(second / "b1.png")
+            checker((320, 480)).save(second / "b_small.png")
+            (second / "broken.png").write_bytes(b"NOT_A_VALID_PNG")
+            checker((900, 900)).save(second / "drop_me.png")
+            paths.exclude_file.write_text("char_beta/drop_me.png\n", encoding="utf-8")
+            categories = {
+                "general": {
+                    "1girl": 0.96,
+                    "long_hair": 0.88,
+                    "sunlight": 0.72,
+                    "cel_shading": 0.91,
+                    "masterpiece": 0.85,
+                    "signature": 0.44,
+                    "low_conf_noise": 0.14,
+                },
+                "character": {"char_alpha_tag": 0.78},
+                "style": {"anime_style": 0.65},
+            }
+            entries = {raw.sha256: {"categories": categories} for raw in discover_raw_images(project)}
+            paths.raw_tags_file.write_text(json.dumps({"images": entries}), encoding="utf-8")
+
+            prepared = run_prepare(project)
+            self.assertEqual((prepared.prepared_count, prepared.skipped_excluded, prepared.skipped_corrupt), (4, 1, 1))
+            self.assertEqual(prepared.downscaled_count, 1)
+            audits, report = run_audit(project)
+            self.assertEqual(len(cluster_duplicates(audits, 8)), 1)
+            self.assertIn("WARN 超配额", report.read_text(encoding="utf-8"))
+            self.assertIn("char_beta/broken.png", report.read_text(encoding="utf-8"))
+            self.assertIn("sunlight", report.read_text(encoding="utf-8"))
+            self.assertLessEqual(
+                hamming_distance(compute_dhash(gradient((100, 100))), compute_dhash(gradient((200, 200)))), 8
+            )
+
+            images = sorted(paths.dataset_subset_dir.glob("*.png"))
+            self.assertEqual(len(images), 4)
+            with Image.open(images[0]) as resized:
+                self.assertEqual(resized.mode, "RGB")
+                self.assertEqual(max(resized.size), 2048)
+            with Image.open(images[2]) as medium:
+                self.assertEqual(medium.size, (640, 960))
+            caption = images[0].with_suffix(".txt").read_text(encoding="utf-8")
+            for tag in ("1girl", "long hair", "sunlight"):
+                self.assertIn(tag, caption)
+            for tag in ("cel shading", "masterpiece", "signature", "low conf noise"):
+                self.assertNotIn(tag, caption)
+
+            paths.exclude_file.write_text("char_beta/drop_me.png\nchar_alpha/a1_variant.png\n", encoding="utf-8")
+            self.assertEqual(run_prepare(project).prepared_count, 3)
+            self.assertEqual(len(list(paths.dataset_subset_dir.glob("*.png"))), 3)
+
+            locon = build_train_plan(project, preset="locon", target_steps=2000)
+            train = tomllib.loads(locon.train_config_path.read_text(encoding="utf-8"))
+            dataset = tomllib.loads(locon.dataset_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(train["network_arguments"]["network_module"], "lycoris.kohya")
+            self.assertEqual(train["training_arguments"]["noise_offset"], 0.0)
+            self.assertFalse(train["model_arguments"]["v_parameterization"])
+            self.assertFalse(train["dataset_arguments"]["cache_text_encoder_outputs"])
+            self.assertTrue(dataset["general"]["shuffle_caption"])
+            self.assertTrue(dataset["general"]["bucket_no_upscale"])
+            lora = build_train_plan(project, preset="lora", image_count_override=120, target_steps=2000)
+            train = tomllib.loads(lora.train_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(train["network_arguments"]["network_module"], "networks.lora")
+            self.assertEqual(train["network_arguments"]["network_dim"], 32)
+            self.assertEqual(lora.steps_per_epoch, 30)
+
+    def test_toolchain_archive_is_self_contained(self) -> None:
+        archive = colab_ops.build_lora_toolchain_tar_gz()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                names = tar.getnames()
+                tar.extractall(root, filter="data")
+            self.assertIn("src/comfy_studio/__init__.py", names)
+            self.assertIn("src/comfy_studio/lora/train_builder.py", names)
+            self.assertIn("src/comfy_studio/lora/remote/run_train.py", names)
+            self.assertIn("src/comfy_studio/lora/configs/sdxl_locon_wai170.toml", names)
+            self.assertFalse(any("__pycache__" in name or name.endswith((".pyc", ".pyo")) for name in names))
+            self.assertFalse(any("/assets/" in name or "/vision/" in name for name in names))
+            script = (
+                f"import sys; sys.path.insert(0, {str(root / 'src')!r}); "
+                "from comfy_studio.lora.train_builder import build_train_plan; "
+                "import comfy_studio.lora.remote.run_train"
+            )
+            result = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_colab_sync_upload_and_remote_extraction(self) -> None:
+        with (
+            patch.object(colab_ops, "check_drive_mounted", return_value=True),
+            patch.object(colab_ops, "upload_file") as upload,
+            patch.object(colab_ops, "exec_script", return_value=(0, "synced")) as execute,
+        ):
+            self.assertEqual(colab_ops.colab_sync(session="test"), "synced")
+            upload.assert_called_once()
+            upload_session, tar_path, remote_target = upload.call_args.args
+            self.assertEqual(upload_session, "test")
+            self.assertEqual(remote_target, "content/_lora_toolchain.tar.gz")
+            self.assertFalse(tar_path.exists())
+            self.assertIn('tf.extractall(stage, filter="data")', execute.call_args.args[1])
+            upload.side_effect = ColabCliError("upload failed")
+            with self.assertRaisesRegex(ColabCliError, "upload failed"):
+                colab_ops.colab_sync(session="test")
+            self.assertEqual(execute.call_count, 1)
+
+    def test_colab_uses_shared_runner_and_reports_failures(self) -> None:
+        with (
+            patch.object(colab_ops, "check_drive_mounted", return_value=True) as mounted,
+            patch.object(colab_ops, "exec_script", return_value=(0, "LORA_INIT_OK")) as execute,
+        ):
+            self.assertEqual(colab_ops.colab_init(session="test", project="style"), "LORA_INIT_OK")
+            mounted.assert_called_once_with("test", colab_ops.DEFAULT_DRIVE_ROOT)
+            self.assertEqual(execute.call_count, 1)
+            args, kwargs = execute.call_args
+            self.assertEqual(args[0], "test")
+            self.assertIn("LORA_INIT_OK", args[1])
+            self.assertEqual(kwargs, {"timeout": 60.0, "stream": True})
+            execute.return_value = (7, "failure")
+            with self.assertRaisesRegex(ColabCliError, "exit 7"):
+                colab_ops.colab_setup(session="test")
+        with (
+            patch.object(colab_ops, "check_drive_mounted", return_value=False),
+            self.assertRaisesRegex(ColabCliError, "not mounted"),
+        ):
+            colab_ops.colab_init(session="test", project="style")
+
+
+if __name__ == "__main__":
+    unittest.main()
