@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Copy, Eye, EyeOff, Loader2, Palette, Search, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Copy, Eye, EyeOff, Filter, Loader2, Palette, RotateCcw, Search, Sparkles, X } from "lucide-react";
 import type { AssetDetail, AssetTag } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,12 @@ export function VisionResultsPanel({
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [tagQuery, setTagQuery] = useState("");
   const [showNsfw, setShowNsfw] = useState(false);
+  const [excludeMeta, setExcludeMeta] = useState(true);
+  const [omittedTags, setOmittedTags] = useState<string[]>([]);
+
+  useEffect(() => {
+    setOmittedTags([]);
+  }, [detail?.asset.sha256]);
 
   const categories = useMemo(() => {
     const present = new Set((detail?.tags ?? []).map((t) => t.category));
@@ -49,13 +55,16 @@ export function VisionResultsPanel({
 
   const filteredTags = useMemo<AssetTag[]>(() => {
     const query = tagQuery.trim().toLowerCase();
+    const omitted = new Set(omittedTags);
     return (detail?.tags ?? [])
       .filter((t) => t.score >= tagThreshold)
       .filter((t) => showNsfw || !t.isNsfw)
+      .filter((t) => !(excludeMeta && categoryFilter === "all" && (t.category === "meta" || t.category === "rating")))
+      .filter((t) => !omitted.has(t.tag))
       .filter((t) => categoryFilter === "all" || t.category === categoryFilter)
       .filter((t) => !query || t.tag.toLowerCase().includes(query) || t.chinese.toLowerCase().includes(query))
       .sort((a, b) => b.score - a.score);
-  }, [detail, tagThreshold, showNsfw, categoryFilter, tagQuery]);
+  }, [detail, tagThreshold, showNsfw, excludeMeta, omittedTags, categoryFilter, tagQuery]);
 
   return (
     <div className="space-y-4 min-w-0">
@@ -134,12 +143,27 @@ export function VisionResultsPanel({
             </div>
             <Button
               size="sm"
+              variant={excludeMeta ? "secondary" : "outline"}
+              title="在“全部”视图和复制全部时自动隐藏 meta（如 ai-generated）与 rating（如 rating:x）"
+              onClick={() => setExcludeMeta((v) => !v)}
+            >
+              <Filter className="h-3 w-3" />
+              隐藏元信息
+            </Button>
+            <Button
+              size="sm"
               variant={showNsfw ? "secondary" : "outline"}
               onClick={() => setShowNsfw((v) => !v)}
             >
               {showNsfw ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
               NSFW
             </Button>
+            {omittedTags.length > 0 ? (
+              <Button size="sm" variant="ghost" onClick={() => setOmittedTags([])}>
+                <RotateCcw className="h-3 w-3" />
+                恢复屏蔽 ({omittedTags.length})
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
@@ -183,23 +207,38 @@ export function VisionResultsPanel({
           ) : (
             <div className="flex flex-wrap gap-1.5 max-h-[250px] overflow-y-auto pr-1">
               {filteredTags.map((item) => (
-                <button
+                <div
                   key={`${item.category}-${item.tag}`}
-                  type="button"
-                  onClick={() => onCopy(item.tag.replaceAll("_", " "), `已复制 ${item.tag}`)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer hover:border-[var(--border-strong)]",
+                    "inline-flex items-center rounded-md border text-[11px] transition-colors hover:border-[var(--border-strong)]",
                     item.isNsfw
                       ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-app)]",
                   )}
                 >
-                  <span className="font-medium text-[var(--fg-primary)]">{item.tag}</span>
-                  {item.chinese ? <span className="text-[var(--fg-secondary)]">{item.chinese}</span> : null}
-                  <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
-                    {item.score.toFixed(2)}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onCopy(item.tag.replaceAll("_", " "), `已复制 ${item.tag}`)}
+                    className="inline-flex items-center gap-1.5 py-1 pl-2 pr-1.5 cursor-pointer"
+                  >
+                    <span className="font-medium text-[var(--fg-primary)]">{item.tag}</span>
+                    {item.chinese ? <span className="text-[var(--fg-secondary)]">{item.chinese}</span> : null}
+                    <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
+                      {item.score.toFixed(2)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`移除 ${item.tag}`}
+                    title="本次结果中屏蔽此标签"
+                    onClick={() =>
+                      setOmittedTags((prev) => (prev.includes(item.tag) ? prev : [...prev, item.tag]))
+                    }
+                    className="mr-1 rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
               ))}
             </div>
           )}

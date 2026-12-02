@@ -64,7 +64,7 @@ _HTTP_412_RE = re.compile(
     re.IGNORECASE,
 )
 
-_TRANSIENT_MARKERS: tuple[str, ...] = (
+_TRANSIENT_MARKERS = (
     "RuntimeError: Connection was lost.",
     "SSLError",
     "SSLEOFError",
@@ -73,8 +73,10 @@ _TRANSIENT_MARKERS: tuple[str, ...] = (
     "ConnectTimeout",
     "Read timed out",
     "ConnectionError",
+    "Connection aborted",
     "RemoteDisconnected",
     "ConnectionResetError",
+    "BrokenPipeError",
     "ProtocolError",
     "ChunkedEncodingError",
     "ProxyError",
@@ -239,12 +241,11 @@ def restart_kernel(name: str) -> None:
     _ = _run_colab_checked(["restart-kernel", "-s", name], label=f"restart-kernel -s {name}", retries=1, timeout=30.0)
 
 
-def upload_file(name: str, local_path: pathlib.Path, remote_path: str, *, max_retries: int = 2) -> None:
-    _ = _run_colab_checked(
-        ["upload", "-s", name, str(local_path), remote_path],
-        label=f"upload -s {name} -> {remote_path}",
-        retries=max_retries,
-    )
+def upload_file(
+    name: str, local_path: pathlib.Path, remote_path: str, *, max_retries: int = 2, timeout: float | None = 120.0
+) -> None:
+    cmd = ["upload", "-s", name, str(local_path), remote_path]
+    _ = _run_colab_checked(cmd, label=f"upload -s {name} -> {remote_path}", retries=max_retries, timeout=timeout)
 
 
 def check_drive_mounted(name: str, drive_root: str) -> bool:

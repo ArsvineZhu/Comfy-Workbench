@@ -22,8 +22,10 @@ import type {
 } from "@/api/types";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
+import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
 import { LoraRawGallery } from "@/components/LoraRawGallery";
+import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -77,6 +79,7 @@ export function LoraView({
   const [preset, setPreset] = useState<"lora" | "locon">("locon");
   const [targetSteps, setTargetSteps] = useState<number>(1600);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingSha, setEditingSha] = useState<string | null>(null);
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
@@ -157,6 +160,9 @@ export function LoraView({
     preset?: "lora" | "locon";
     baseModel?: string;
     predictionType?: "eps" | "v_prediction";
+    generalThreshold?: number;
+    extraBlacklist?: string[];
+    keepTags?: string[];
   }) => {
     if (!selectedName) {
       return;
@@ -166,6 +172,31 @@ export function LoraView({
       await selectProject(selectedName);
       onNotify("项目训练配置已更新");
     });
+  };
+
+  const handleSaveCaption = async (sha256: string, captionOverride: string | null) => {
+    if (!selectedName) {
+      return;
+    }
+    setBusyAction("caption");
+    try {
+      await api.updateLoraCaption(selectedName, { sha256, captionOverride });
+      await selectProject(selectedName);
+      onNotify(captionOverride === null ? "已恢复自动清洗标签" : "已保存单图标签");
+    } catch (err) {
+      onNotify(errorMessage(err), "error");
+      throw err;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddToBlacklist = async (tag: string) => {
+    const normalized = tag.trim().toLowerCase().replaceAll("_", " ");
+    const existing = detail?.project.extraBlacklist ?? [];
+    if (normalized && !existing.includes(normalized)) {
+      await handleConfigPatch({ extraBlacklist: [...existing, normalized] });
+    }
   };
 
   const handleBatchImport = async (fileList: FileList | null) => {
@@ -214,9 +245,7 @@ export function LoraView({
   };
 
   const openDir = async (dirPath: string | undefined) => {
-    if (!dirPath) {
-      return;
-    }
+    if (!dirPath) return;
     try {
       await openLocalPath(dirPath);
     } catch (err) {
@@ -225,6 +254,7 @@ export function LoraView({
   };
 
   const colabInstances = instances.filter((i) => i.kind === "colab");
+  const editingItem = detail?.items.find((i) => i.sha256 === editingSha) ?? null;
 
   return (
     <div className="space-y-4 pb-16">
@@ -234,20 +264,14 @@ export function LoraView({
         multiple
         accept="image/*"
         className="hidden"
-        onChange={(e) => {
-          void handleBatchImport(e.target.files);
-          e.target.value = "";
-        }}
+        onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
       />
       <input
         ref={folderInputRef}
         type="file"
         multiple
         className="hidden"
-        onChange={(e) => {
-          void handleBatchImport(e.target.files);
-          e.target.value = "";
-        }}
+        onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -473,6 +497,14 @@ export function LoraView({
             </CardContent>
           </Card>
 
+          <LoraTagFilterBar
+            generalThreshold={detail.project.generalThreshold ?? 0.26}
+            extraBlacklist={detail.project.extraBlacklist ?? []}
+            keepTags={detail.project.keepTags ?? []}
+            busy={busyAction !== null}
+            onUpdateConfig={handleConfigPatch}
+          />
+
           <LoraRawGallery
             items={detail.items}
             importGroup={importGroup}
@@ -486,6 +518,7 @@ export function LoraView({
                 await selectProject(selectedName);
               })
             }
+            onSelectItem={(item) => setEditingSha(item.sha256)}
           />
 
           <LoraAuditDashboard
@@ -537,11 +570,15 @@ export function LoraView({
         </>
       )}
 
-      <CreateLoraProjectDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        baseModels={baseModels}
-        onCreate={handleCreateProject}
+      <CreateLoraProjectDialog open={createOpen} onOpenChange={setCreateOpen} baseModels={baseModels} onCreate={handleCreateProject} />
+
+      <LoraCaptionEditorDialog
+        open={editingItem !== null}
+        item={editingItem}
+        busy={busyAction !== null}
+        onOpenChange={(open) => !open && setEditingSha(null)}
+        onSaveCaption={handleSaveCaption}
+        onAddToBlacklist={handleAddToBlacklist}
       />
     </div>
   );

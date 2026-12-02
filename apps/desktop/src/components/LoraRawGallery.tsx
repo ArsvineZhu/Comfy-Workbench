@@ -15,6 +15,7 @@ interface LoraRawGalleryProps {
   onPickFiles: () => void;
   onPickFolder: () => void;
   onToggleExclude: (relPath: string, excluded: boolean) => void;
+  onSelectItem: (item: LoraItem) => void;
 }
 
 export function LoraRawGallery({
@@ -25,6 +26,7 @@ export function LoraRawGallery({
   onPickFiles,
   onPickFolder,
   onToggleExclude,
+  onSelectItem,
 }: LoraRawGalleryProps) {
   return (
     <Card>
@@ -61,8 +63,17 @@ export function LoraRawGallery({
             {items.map((item) => (
               <div
                 key={item.sha256}
+                role="button"
+                tabIndex={0}
+                onClick={() => onSelectItem(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectItem(item);
+                  }
+                }}
                 className={cn(
-                  "group overflow-hidden rounded-md border bg-[var(--bg-app)] transition-colors",
+                  "group overflow-hidden rounded-md border bg-[var(--bg-app)] transition-colors cursor-pointer",
                   item.excluded
                     ? "border-[var(--geist-amber)]/45 opacity-60"
                     : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
@@ -77,7 +88,10 @@ export function LoraRawGallery({
                   {item.relPath ? (
                     <button
                       type="button"
-                      onClick={() => onToggleExclude(item.relPath, !item.excluded)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleExclude(item.relPath, !item.excluded);
+                      }}
                       className="absolute right-1.5 top-1.5 rounded bg-black/75 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer"
                       title={item.excluded ? "恢复使用" : "排除此图"}
                     >
@@ -95,7 +109,12 @@ export function LoraRawGallery({
                   </div>
                   <div className="flex items-center justify-between gap-1">
                     <Badge variant="outline">{item.groupFolder}</Badge>
-                    <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">{item.tagsPreview.length} 词</span>
+                    <div className="flex items-center gap-1">
+                      {item.captionOverride !== null ? <Badge variant="blue">手动</Badge> : null}
+                      <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
+                        {item.tagCount ?? item.tagsPreview.length} 词
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>

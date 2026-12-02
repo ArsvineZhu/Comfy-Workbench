@@ -7,21 +7,25 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image
 
+from comfy_kit.types import as_opt_table
 from comfy_studio.assets.models import AssetRecord, LoraProjectItem
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
-from comfy_studio.lora.audit import inspect_images, run_audit, write_audit_report
+from comfy_studio.lora.audit import cleaned_general_tags, inspect_images, run_audit, write_audit_report
 from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.project import (
     IMAGE_SUFFIXES,
     ProjectPaths,
     atomic_write_json,
     atomic_write_text,
+    build_blacklist,
     discover_raw_images,
     is_excluded,
     load_exclude_set,
@@ -30,7 +34,7 @@ from comfy_studio.lora.project import (
 )
 
 from .prompt_store import now
-from .routes_core import StudioContext
+from .routes_core import StudioContext, validate_sha
 
 _SAFE_FILE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -190,6 +194,108 @@ def toggle_exclude_rel_path(
     return {"auditReport": report_path.read_text(encoding="utf-8"), "auditData": data}
 
 
+def parse_caption_tags(caption: str) -> list[str]:
+    """Split a comma-separated caption string into trimmed non-empty tags."""
+    return [part.strip() for part in caption.split(",") if part.strip()]
+
+
+def build_project_item_views(ctx: StudioContext, name: str, root: Path) -> list[dict[str, Any]]:
+    """Build serialized LoRA item dicts with cleaned effective tags and full tag counts."""
+    cfg = load_project_config(root)
+    blacklist = build_blacklist(cfg)
+    rel_by_sha = {item.sha256: item.rel_path for item in discover_raw_images(root)}
+    raw_tags = load_raw_tags_cache(root)
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        items = store.list_lora_items(name)
+    output: list[dict[str, Any]] = []
+    for item in items:
+        if item.caption_override is not None:
+            effective = parse_caption_tags(item.caption_override)
+        else:
+            entry = as_opt_table(raw_tags.get(item.sha256)) or {}
+            categories = as_opt_table(entry.get("categories")) or {}
+            effective = cleaned_general_tags(categories, cfg, blacklist)
+        output.append(
+            {
+                "sha256": item.sha256,
+                "relPath": rel_by_sha.get(item.sha256, ""),
+                "groupFolder": item.group_folder,
+                "captionOverride": item.caption_override,
+                "excluded": item.excluded,
+                "imageUrl": ctx.image_url(item.sha256),
+                "tagsPreview": effective[:12],
+                "tags": effective,
+                "tagCount": len(effective),
+            }
+        )
+    return output
+
+
+def sync_prepared_captions(ctx: StudioContext, name: str, root: Path) -> int:
+    """Re-write already-prepared dataset .txt files to match current config and caption overrides."""
+    paths = ProjectPaths(root.resolve())
+    if not (paths.dataset_manifest_file.is_file() and paths.dataset_subset_dir.is_dir()):
+        return 0
+    manifest: object = json.loads(paths.dataset_manifest_file.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        return 0
+    raw_items = cast(dict[str, object], manifest).get("items")
+    if not isinstance(raw_items, list):
+        return 0
+    raw_tags = load_raw_tags_cache(root)
+    cfg = load_project_config(root)
+    blacklist = build_blacklist(cfg)
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        overrides = {
+            item.sha256: item.caption_override
+            for item in store.list_lora_items(name)
+            if item.caption_override is not None
+        }
+    subset_root = paths.dataset_subset_dir.resolve()
+    updated = 0
+    for raw_entry in cast(list[object], raw_items):
+        if not isinstance(raw_entry, dict):
+            continue
+        entry = cast(dict[str, object], raw_entry)
+        sha = str(entry.get("sha256") or "")
+        stem = slug(str(entry.get("dataset_stem") or ""))
+        target = (paths.dataset_subset_dir / f"{stem}.txt").resolve()
+        if target.parent != subset_root or not target.is_file():
+            continue
+        if sha in overrides:
+            text_val = overrides[sha].strip()
+            atomic_write_text(target, (text_val + "\n") if text_val else "")
+            updated += 1
+        elif sha in raw_tags:
+            cats = as_opt_table(raw_tags[sha].get("categories")) or {}
+            tags = cleaned_general_tags(cats, cfg, blacklist)
+            atomic_write_text(target, (", ".join(tags) + "\n") if tags else "")
+            updated += 1
+    return updated
+
+
+def update_item_caption(
+    ctx: StudioContext,
+    name: str,
+    root: Path,
+    sha_raw: str,
+    caption_override: str | None,
+) -> dict[str, Any]:
+    """Update or clear a single LoRA image's captionOverride and sync prepared dataset .txt if present."""
+    sha = validate_sha(sha_raw)
+    override = None if caption_override is None else ", ".join(parse_caption_tags(caption_override))
+    with ctx.lock:
+        with AssetStore(ctx.db_path) as store:
+            prev = next((item for item in store.list_lora_items(name) if item.sha256 == sha), None)
+            if prev is None:
+                raise FileNotFoundError("LoRA item not found")
+            store.upsert_lora_item(LoraProjectItem(name, sha, prev.group_folder, override, prev.excluded, now()))
+        with closing(sqlite3.connect(ctx.db_path)) as db, db:
+            db.execute("UPDATE lora_projects SET updated_at=? WHERE name=?", (now(), name))
+    sync_prepared_captions(ctx, name, root)
+    return {"ok": True, "sha256": sha, "captionOverride": override}
+
+
 def run_lora_colab_action(
     ctx: StudioContext, name: str, root: Path, action: str, body: dict[str, Any]
 ) -> dict[str, Any]:
@@ -199,11 +305,16 @@ def run_lora_colab_action(
     preset = str(body.get("preset") or "locon")
     if action == "push":
 
-        def _push(log: Any, _stop: Any) -> dict[str, Any]:
+        def _push(log: Any, stop_event: Any) -> dict[str, Any]:
             log("正在同步 LoRA 工具链…")
             colab_ops.colab_sync(session=session)
             colab_ops.colab_init(session=session, project=name, preset=preset)
-            out = colab_ops.colab_push_dataset(session=session, project=name, local_project_dir=root)
+            out = colab_ops.colab_push_dataset(
+                session=session,
+                project=name,
+                local_project_dir=root,
+                cancel_event=stop_event,
+            )
             return {"output": out}
 
         return {"job": ctx.jobs.start("lora-push", f"推送 {name} 数据集到 {session}", _push)}

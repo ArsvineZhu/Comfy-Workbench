@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from comfy_kit.cloud import colab_runner
 from comfy_kit.manifest import load_kit_config
@@ -22,9 +22,10 @@ from comfy_studio.lora.project import (
     discover_raw_images,
     infer_prediction_type,
     load_project_config,
+    normalize_tag,
 )
 
-from . import colab_auth
+from . import colab_auth, lora_workspace
 from .prompt_store import now
 from .routes_core import StudioContext
 
@@ -78,6 +79,21 @@ def _set_toml_key(lines: list[str], key: str, value_literal: str) -> list[str]:
     return updated
 
 
+def _parse_tag_list(raw: object, field: str) -> list[str]:
+    if not isinstance(raw, list):
+        raise ValueError(f"{field} must be a list of strings")
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in cast(list[object], raw):
+        if not isinstance(item, str):
+            raise ValueError(f"{field} entries must be strings")
+        tag = normalize_tag(item)
+        if tag and tag not in seen:
+            seen.add(tag)
+            cleaned.append(tag)
+    return cleaned
+
+
 def update_project_config(
     ctx: StudioContext,
     name: str,
@@ -86,7 +102,7 @@ def update_project_config(
     *,
     project_info_fn: Callable[[StudioContext, str], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Update preset, baseModel, predictionType, and triggerWord in project.toml and SQLite."""
+    """Update preset, baseModel, predictionType, triggerWord, and tag filter settings in project.toml and SQLite."""
     cfg = load_project_config(root)
     preset = str(body.get("preset") or cfg.preset)
     if preset not in {"lora", "locon"}:
@@ -105,6 +121,27 @@ def update_project_config(
         prediction_type = cfg.prediction_type
     trigger_word = str(body["triggerWord"]) if body.get("triggerWord") is not None else cfg.trigger_word
 
+    if "generalThreshold" in body and body["generalThreshold"] is not None:
+        raw_thresh = body["generalThreshold"]
+        if isinstance(raw_thresh, bool) or not isinstance(raw_thresh, int | float):
+            raise ValueError("generalThreshold must be a number between 0.05 and 0.95")
+        general_threshold = round(float(raw_thresh), 4)
+        if not 0.05 <= general_threshold <= 0.95:
+            raise ValueError("generalThreshold must be between 0.05 and 0.95")
+    else:
+        general_threshold = cfg.general_threshold
+
+    extra_blacklist = (
+        _parse_tag_list(body["extraBlacklist"], "extraBlacklist")
+        if "extraBlacklist" in body and body["extraBlacklist"] is not None
+        else list(cfg.extra_blacklist)
+    )
+    keep_tags = (
+        _parse_tag_list(body["keepTags"], "keepTags")
+        if "keepTags" in body and body["keepTags"] is not None
+        else list(cfg.keep_tags)
+    )
+
     paths = ProjectPaths(root)
     raw_lines = paths.config_file.read_text(encoding="utf-8").splitlines() if paths.config_file.is_file() else []
     for key, literal in (
@@ -112,6 +149,9 @@ def update_project_config(
         ("base_model", json.dumps(base_model, ensure_ascii=False)),
         ("prediction_type", json.dumps(prediction_type)),
         ("trigger_word", json.dumps(trigger_word, ensure_ascii=False)),
+        ("general_threshold", repr(general_threshold)),
+        ("extra_blacklist", json.dumps(extra_blacklist, ensure_ascii=False)),
+        ("keep_tags", json.dumps(keep_tags, ensure_ascii=False)),
     ):
         raw_lines = _set_toml_key(raw_lines, key, literal)
     atomic_write_text(paths.config_file, "\n".join(raw_lines) + "\n")
@@ -121,6 +161,8 @@ def update_project_config(
             "UPDATE lora_projects SET preset=?, base_model=?, trigger_word=?, updated_at=? WHERE name=?",
             (preset, base_model, trigger_word, now(), name),
         )
+    if any(k in body for k in ("extraBlacklist", "keepTags", "generalThreshold", "triggerWord")):
+        lora_workspace.sync_prepared_captions(ctx, name, root)
     return project_info_fn(ctx, name)
 
 
@@ -239,7 +281,13 @@ def start_auto_train_job(
         log("Syncing LoRA toolchain and pushing dataset to Colab...")
         colab_ops.colab_sync(session=chosen, drive_root=drive_root)
         colab_ops.colab_init(session=chosen, project=name, preset=preset, drive_root=drive_root)
-        colab_ops.colab_push_dataset(session=chosen, project=name, local_project_dir=root, drive_root=drive_root)
+        colab_ops.colab_push_dataset(
+            session=chosen,
+            project=name,
+            local_project_dir=root,
+            drive_root=drive_root,
+            cancel_event=stop_event,
+        )
 
         probe = probe_colab_training_readiness(session=chosen, base_model=proj_cfg.base_model, project=name)
         if not (probe.get("venvReady") and probe.get("sdScriptsReady")):

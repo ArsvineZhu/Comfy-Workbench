@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, cast
 
 from comfy_kit.cloud.colab_runner import ColabCliError
-from comfy_kit.types import as_opt_table
 from comfy_studio.assets.models import LoraProjectItem, LoraProjectRecord
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora.prepare import run_prepare
@@ -55,12 +54,16 @@ def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
         if row is None:
             raise FileNotFoundError("LoRA project not found")
         count = db.execute("SELECT count(*) FROM lora_project_items WHERE project_name=?", (name,)).fetchone()[0]
+    cfg = load_project_config(root)
     return {
         "name": row[0],
         "preset": row[1],
         "baseModel": row[2],
-        "predictionType": load_project_config(root).prediction_type,
+        "predictionType": cfg.prediction_type,
         "triggerWord": row[3],
+        "generalThreshold": cfg.general_threshold,
+        "extraBlacklist": list(cfg.extra_blacklist),
+        "keepTags": list(cfg.keep_tags),
         "itemCount": count,
         "updatedAt": row[4],
     }
@@ -96,18 +99,24 @@ def list_projects(ctx: StudioContext) -> list[dict[str, Any]]:
             "(SELECT count(*) FROM lora_project_items i WHERE i.project_name=p.name) "
             "FROM lora_projects p ORDER BY updated_at DESC,name"
         ).fetchall()
-    return [
-        {
-            "name": row[0],
-            "preset": row[1],
-            "baseModel": row[2],
-            "predictionType": load_project_config(project_path(ctx, str(row[0]))).prediction_type,
-            "triggerWord": row[3],
-            "updatedAt": row[4],
-            "itemCount": row[5],
-        }
-        for row in rows
-    ]
+    projects: list[dict[str, Any]] = []
+    for row in rows:
+        cfg = load_project_config(project_path(ctx, str(row[0])))
+        projects.append(
+            {
+                "name": row[0],
+                "preset": row[1],
+                "baseModel": row[2],
+                "predictionType": cfg.prediction_type,
+                "triggerWord": row[3],
+                "generalThreshold": cfg.general_threshold,
+                "extraBlacklist": list(cfg.extra_blacklist),
+                "keepTags": list(cfg.keep_tags),
+                "updatedAt": row[4],
+                "itemCount": row[5],
+            }
+        )
+    return projects
 
 
 def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
@@ -116,27 +125,7 @@ def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
     if paths.raw_dir.is_dir():
         ws.sync_raw_dir(ctx, name, root)
     info = project_info(ctx, name)
-    raw_images = discover_raw_images(root)
-    rel_by_sha = {item.sha256: item.rel_path for item in raw_images}
-    raw_tags = load_raw_tags_cache(root)
-    with ctx.lock, AssetStore(ctx.db_path) as store:
-        items = store.list_lora_items(name)
-    output: list[dict[str, Any]] = []
-    for item in items:
-        entry = as_opt_table(raw_tags.get(item.sha256)) or {}
-        categories = as_opt_table(entry.get("categories")) or {}
-        general = as_opt_table(categories.get("general")) or {}
-        output.append(
-            {
-                "sha256": item.sha256,
-                "relPath": rel_by_sha.get(item.sha256, ""),
-                "groupFolder": item.group_folder,
-                "captionOverride": item.caption_override,
-                "excluded": item.excluded,
-                "imageUrl": ctx.image_url(item.sha256),
-                "tagsPreview": list(general)[:12],
-            }
-        )
+    output = ws.build_project_item_views(ctx, name, root)
     report, audit_data = ws.load_cached_audit(root)
     summary = None
     config_file = paths.output_dir / "train_config.toml"
@@ -369,6 +358,11 @@ def _route(
     action = parts[4]
     if action == "config":
         return {"project": lora_auto_train.update_project_config(ctx, name, root, body, project_info_fn=project_info)}
+    if action == "caption":
+        raw_override = body.get("captionOverride")
+        if raw_override is not None and not isinstance(raw_override, str):
+            raise ValueError("captionOverride must be a string or null")
+        return ws.update_item_caption(ctx, name, root, str(body["sha256"]), raw_override)
     if action == "items":
         add_item(ctx, name, body)
         return {"ok": True}

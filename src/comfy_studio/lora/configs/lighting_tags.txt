@@ -24,3 +24,20 @@ sunrise
 twilight
 glowing
 neon lights
+shaded face
+light rays
+light particles
+bloom
+spotlight
+dark background
+golden hour
+evening
+dusk
+dawn
+morning
+day
+starry sky
+bokeh
+caustics
+blue sky
+cloudy sky

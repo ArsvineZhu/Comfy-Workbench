@@ -207,12 +207,28 @@ export const api = {
     request<{ project: LoraProject }>("/api/lora/projects", { method: "POST", body: JSON.stringify(payload) }),
   updateLoraConfig: (
     name: string,
-    payload: { preset?: "lora" | "locon"; baseModel?: string; predictionType?: "eps" | "v_prediction"; triggerWord?: string },
+    payload: {
+      preset?: "lora" | "locon";
+      baseModel?: string;
+      predictionType?: "eps" | "v_prediction";
+      triggerWord?: string;
+      generalThreshold?: number;
+      extraBlacklist?: string[];
+      keepTags?: string[];
+    },
   ) =>
     request<{ project: LoraProject }>(`/api/lora/projects/${encodeURIComponent(name)}/config`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateLoraCaption: (name: string, payload: { sha256: string; captionOverride: string | null }) =>
+    request<{ ok: boolean; sha256: string; captionOverride: string | null }>(
+      `/api/lora/projects/${encodeURIComponent(name)}/caption`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
   getLoraProject: (name: string) => request<LoraProjectDetail>(`/api/lora/projects/${encodeURIComponent(name)}`),
   addLoraItem: (name: string, payload: { sha256: string; groupFolder?: string; excluded?: boolean; captionOverride?: string | null }) =>
     request<{ ok: boolean }>(`/api/lora/projects/${encodeURIComponent(name)}/items`, {

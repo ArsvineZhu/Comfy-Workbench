@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import io
 import json
+import re
 import tarfile
 import tempfile
 import threading
@@ -13,8 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, upload_file
+from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, ssh_run, upload_file
 
+from .colab_dataset_sync import build_dataset_bundle_tar_gz, push_dataset_to_colab
 from .colab_train_ops import (
     poll_detached_colab_train,
     probe_colab_training_readiness,
@@ -22,13 +25,15 @@ from .colab_train_ops import (
     start_detached_colab_train,
     stream_existing_colab_train,
 )
-from .project import (
-    DEFAULT_DRIVE_ROOT,
-    DEFAULT_LORA_CLOUD_ROOT,
-    ProjectPaths,
-    atomic_write_text,
-    default_project_toml,
-)
+from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, atomic_write_text, default_project_toml
+
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_IPYTHON_TB_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
+
+
+def has_remote_traceback(output: str) -> bool:
+    """Return True when remote Colab output contains an uncaught IPython/Python traceback."""
+    return bool(_IPYTHON_TB_RE.search(_ANSI_RE.sub("", output)))
 
 
 def _require_drive(session: str, drive_root: str) -> None:
@@ -38,7 +43,7 @@ def _require_drive(session: str, drive_root: str) -> None:
 
 def _exec_checked(session: str, script: str, *, timeout: float = 120.0, stream: bool = True) -> str:
     rc, output = exec_script(session, script, timeout=timeout, stream=stream)
-    if rc != 0:
+    if rc != 0 or has_remote_traceback(output):
         raise ColabCliError(f"`colab exec -s {session}` failed (exit {rc}):\n{output}")
     return output
 
@@ -91,31 +96,44 @@ print("LORA_INIT_OK", proj)
 def colab_sync(*, session: str, lora_root: str = DEFAULT_LORA_CLOUD_ROOT, drive_root: str = DEFAULT_DRIVE_ROOT) -> str:
     _require_drive(session, drive_root)
     archive = build_lora_toolchain_tar_gz()
-    with tempfile.NamedTemporaryFile(suffix=".tar.gz", prefix="lora_tc_", delete=False) as temporary:
-        temporary.write(archive)
-        tar_file = Path(temporary.name)
-    try:
-        upload_file(session, tar_file, "content/_lora_toolchain.tar.gz")
-    finally:
-        tar_file.unlink(missing_ok=True)
-
+    archive_sha = hashlib.sha256(archive).hexdigest()
     script = f"""import pathlib, shutil, tarfile, tempfile
 root = pathlib.Path({lora_root!r})
 dst = root / "toolchain"
+stamp = dst / ".toolchain.sha256"
 tar_path = pathlib.Path("/content/_lora_toolchain.tar.gz")
+expected_sha = {archive_sha!r}
 root.mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix=".tc_stage_", dir="/content") as tmp:
-    stage = pathlib.Path(tmp) / "incoming"
-    stage.mkdir()
-    with tarfile.open(tar_path, "r:gz") as tf:
-        tf.extractall(stage, filter="data")
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(stage, dst)
-tar_path.unlink(missing_ok=True)
-print("LORA_TOOLCHAIN_SYNCED", dst, "bytes=", {len(archive)})
+if not tar_path.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == expected_sha:
+    print("LORA_TOOLCHAIN_SYNCED", dst, "bytes=", {len(archive)}, "(already applied)")
+else:
+    with tempfile.TemporaryDirectory(prefix=".tc_stage_", dir="/content") as tmp:
+        stage = pathlib.Path(tmp) / "incoming"
+        stage.mkdir()
+        with tarfile.open(tar_path, "r:gz") as tf:
+            tf.extractall(stage, filter="data")
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(stage, dst)
+    stamp.write_text(expected_sha, encoding="utf-8")
+    tar_path.unlink(missing_ok=True)
+    print("LORA_TOOLCHAIN_SYNCED", dst, "bytes=", {len(archive)})
 """
-    return _exec_checked(session, script, timeout=120.0)
+    for attempt in range(2):
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", prefix="lora_tc_", delete=False) as temporary:
+            temporary.write(archive)
+            tar_file = Path(temporary.name)
+        try:
+            upload_file(session, tar_file, "content/_lora_toolchain.tar.gz")
+        finally:
+            tar_file.unlink(missing_ok=True)
+        try:
+            return _exec_checked(session, script, timeout=120.0)
+        except ColabCliError as exc:
+            if attempt == 0 and "FileNotFoundError" in str(exc):
+                continue
+            raise
+    raise ColabCliError(f"Toolchain sync failed on session '{session}'.")
 
 
 def colab_run_module(
@@ -210,6 +228,7 @@ __all__ = [
     "colab_setup",
     "colab_sync",
     "colab_train",
+    "has_remote_traceback",
     "poll_detached_colab_train",
     "probe_colab_training_readiness",
     "resolve_base_model_download",
@@ -294,29 +313,6 @@ for dst_dir in (pathlib.Path({drive_root!r}) / "models" / "loras", pathlib.Path(
     return _exec_checked(session, script, timeout=60.0)
 
 
-def build_dataset_bundle_tar_gz(local_project_dir: Path) -> tuple[bytes, int]:
-    paths = ProjectPaths(local_project_dir.resolve())
-    if not paths.config_file.is_file():
-        raise FileNotFoundError(f"Missing project.toml in {paths.root}")
-    if not paths.dataset_subset_dir.is_dir():
-        raise FileNotFoundError(f"Prepared dataset directory not found: {paths.dataset_subset_dir}")
-    subset_files = [p for p in sorted(paths.dataset_subset_dir.iterdir()) if p.is_file() and not p.name.startswith(".")]
-    if not subset_files:
-        raise ValueError(f"No prepared dataset files found in {paths.dataset_subset_dir}. Run `prepare` first.")
-
-    buffer = io.BytesIO()
-    count = 0
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        archive.add(paths.config_file, arcname="project.toml", recursive=False)
-        for item in subset_files:
-            archive.add(item, arcname=f"02_dataset/1_style/{item.name}", recursive=False)
-            count += 1
-        for report_file in (paths.dataset_manifest_file, paths.exclude_file, paths.audit_report_file):
-            if report_file.is_file():
-                archive.add(report_file, arcname=f"03_reports/{report_file.name}", recursive=False)
-    return buffer.getvalue(), count
-
-
 def colab_push_dataset(
     *,
     session: str,
@@ -324,39 +320,17 @@ def colab_push_dataset(
     local_project_dir: Path,
     lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
     drive_root: str = DEFAULT_DRIVE_ROOT,
+    cancel_event: threading.Event | None = None,
 ) -> str:
-    _require_drive(session, drive_root)
-    archive, file_count = build_dataset_bundle_tar_gz(local_project_dir)
-    with tempfile.NamedTemporaryFile(suffix=".tar.gz", prefix="lora_ds_", delete=False) as temporary:
-        temporary.write(archive)
-        tar_file = Path(temporary.name)
-    try:
-        upload_file(session, tar_file, "content/_lora_dataset.tar.gz")
-    finally:
-        tar_file.unlink(missing_ok=True)
-
-    proj_dir = f"{lora_root}/projects/{project}"
-    script = f"""import pathlib, shutil, tarfile, tempfile
-proj = pathlib.Path({proj_dir!r})
-tar_path = pathlib.Path("/content/_lora_dataset.tar.gz")
-for rel in ("01_raw", "02_dataset/1_style", "03_reports", "04_output/checkpoints", "04_output/logs", "04_output/state"):
-    (proj / rel).mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix=".ds_stage_", dir="/content") as tmp:
-    stage = pathlib.Path(tmp) / "incoming"
-    stage.mkdir()
-    with tarfile.open(tar_path, "r:gz") as tf:
-        tf.extractall(stage, filter="data")
-    shutil.copy2(stage / "project.toml", proj / "project.toml")
-    dst_subset = proj / "02_dataset" / "1_style"
-    if dst_subset.exists():
-        shutil.rmtree(dst_subset)
-    shutil.copytree(stage / "02_dataset" / "1_style", dst_subset)
-    rep_src = stage / "03_reports"
-    if rep_src.is_dir():
-        for f in rep_src.iterdir():
-            if f.is_file():
-                shutil.copy2(f, proj / "03_reports" / f.name)
-tar_path.unlink(missing_ok=True)
-print("LORA_DATASET_PUSHED", proj, "files=", {file_count}, "bytes=", {len(archive)})
-"""
-    return _exec_checked(session, script, timeout=180.0)
+    return push_dataset_to_colab(
+        session=session,
+        project=project,
+        local_project_dir=local_project_dir,
+        lora_root=lora_root,
+        drive_root=drive_root,
+        cancel_event=cancel_event,
+        check_drive_fn=check_drive_mounted,
+        upload_fn=upload_file,
+        exec_fn=exec_script,
+        ssh_run_fn=ssh_run,
+    )

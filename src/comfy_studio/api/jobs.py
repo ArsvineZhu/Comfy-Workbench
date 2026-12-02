@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,13 @@ from datetime import UTC, datetime
 from typing import Any, TextIO, cast
 
 from comfy_kit.cloud import colab_runner
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI CSI/OSC escape sequences and stray ESC bytes from log text."""
+    return _ANSI_ESCAPE_RE.sub("", text).replace("\x1b", "")
 
 
 class _ThreadLogRouter:
@@ -87,18 +95,21 @@ class JobState:
         if not chunk:
             return
         text = self._partial + chunk.replace("\r\n", "\n").replace("\r", "\n")
-        parts = text.split("\n")
+        cleaned = _ANSI_ESCAPE_RE.sub("", text)
+        parts = cleaned.split("\n")
         self._partial = parts.pop()
         for line in parts:
-            if line:
-                self.logs.append(line)
+            clean_line = line.replace("\x1b", "")
+            if clean_line:
+                self.logs.append(clean_line)
         if len(self.logs) > 2000:
             del self.logs[: len(self.logs) - 2000]
 
     def flush_partial(self) -> None:
-        if self._partial:
-            self.logs.append(self._partial)
-            self._partial = ""
+        cleaned = strip_ansi(self._partial)
+        if cleaned:
+            self.logs.append(cleaned)
+        self._partial = ""
 
 
 class JobManager:
@@ -163,7 +174,7 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 - worker boundary surfaces all task errors to job state
                 with self._lock:
                     job.flush_partial()
-                    job.error = str(exc) or exc.__class__.__name__
+                    job.error = strip_ansi(str(exc) or exc.__class__.__name__)
                     job.append_chunk(f"[ERROR] {job.error}\n")
                     job.status = "cancelled" if job.cancel_event.is_set() else "failed"
                     job.finished_at = datetime.now(UTC).isoformat()

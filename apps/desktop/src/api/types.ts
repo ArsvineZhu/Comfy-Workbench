@@ -196,6 +196,9 @@ export interface LoraProject {
   baseModel: string;
   predictionType?: "eps" | "v_prediction";
   triggerWord: string;
+  generalThreshold?: number;
+  extraBlacklist?: string[];
+  keepTags?: string[];
   itemCount: number;
   updatedAt: string;
 }
@@ -216,6 +219,8 @@ export interface LoraItem {
   excluded: boolean;
   imageUrl: string;
   tagsPreview: string[];
+  tags?: string[];
+  tagCount?: number;
 }
 
 export interface LoraAuditSummary {

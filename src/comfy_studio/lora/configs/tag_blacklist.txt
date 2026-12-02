@@ -33,6 +33,12 @@ lowres
 bad anatomy
 official art
 official style
+ai-generated
+ai-assisted
+ai generated
+ai assisted
+ai-generated art (topic)
+content rating
 
 # Attribution, borders, & comics
 signature
