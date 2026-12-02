@@ -26,3 +26,12 @@
 | NVMe Stager（预热器） | `src/comfy_kit/cloud/remote/nvme_stager.py` 后台协程，按软链优先级将当前 Profile 模型预热至 Colab 本地 `/content/models_nvme`。 |
 | Stage Profile | `manifest.toml` 定义的预热模型范围：`cunnylite`、`cunnylite-min`、`noobai`、`all`、`none`。 |
 | Stage Source | 云端预热源路由策略：`auto` 优先 HuggingFace 直拉公开大模型、Drive/Release 补私有权重；也可固定 `drive` 或 `hf`。 |
+
+## ComfyStudio 与 LoRA 训练
+
+| 术语 | 定义 |
+| --- | --- |
+| `studio_data` | ComfyStudio 便携数据目录（可通过 `[studio].data_dir` 或环境变量覆盖），集中保存 `studio.sqlite3`、素材 Blob、本地模型与 `lora_projects/` 工程。 |
+| Detached Colab Training | 通过 `train.pid` / `train.log` / `train.exit` 脱离本地桌面进程在 Colab 后台独立运行训练，支持关闭软件后重连并通过「接管远端日志」继续追踪进度。 |
+| Chunked Incremental Sync | `colab_dataset_sync.py` 的 4 MiB 分块断点续传与增量清单比对，仅重传新增或变更的训练图片与标签，并保留未变图像的 `.npz` 缓存。 |
+| LoRA / LoCon | 两类 SDXL 微调预设；`lora` 仅作用于注意力线性层，`locon` 额外涵盖卷积层，均通过 `sdxl_train_network.py` 与 LyCORIS 运行。 |

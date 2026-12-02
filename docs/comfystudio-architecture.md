@@ -1,49 +1,39 @@
 # ComfyStudio 统一跨平台架构规格
 
-`ComfyStudio` 以当前仓库为唯一源码真相源，将实例运维、提示词工作台、图像打标、主体取色与 LoRA 审核训练收拢为统一软件架构，支持 Windows、macOS 与 Linux。
+`ComfyStudio` 以 `comfy-kit` 单一仓库为唯一源码真相源，将 ComfyUI 实例运维、Prompt IDE 与提示词历史、跨平台视觉打标与主体取色、以及 LoRA 数据集管理与 Colab 后台训练收拢在同一工程底座中，支持 Windows、macOS 与 Linux。
 
-## 1. 四仓库现状与收敛边界
+## 1. 仓库模块化职责
 
-| 原有工程 | 既有资产 | 收敛去向 |
-| --- | --- | --- |
-| `comfy-kit` | 本地与 Colab CLI、37 模型 SHA-256 清单、安全沙盒节点与仓库门禁 | 升级为唯一 Monorepo 底座并扩展 `src/comfy_studio/` 与 `apps/desktop/` |
-| `ComfyUI-Prompt-IDE` | Vue 3.5 + TypeScript AST 编译、双语词库、AX 协议与安全遮盖 | 前端编辑器组件直连桌面工作台，ComfyUI 节点画布内保持独立构建产物 |
-| `tagger-assist` | WinUI 3 + DirectML `pixai-tagger-v1.0` 离线打标与 30877 词表 | 推理逻辑迁入跨平台 `comfy_studio.vision`，WinUI 壳体随 Phase 3 完成退场 |
-| `abng` | `Chromatic.Core` U²-Net 主体抠图与 Oklab 加权色板聚类 | 数学与推理迁入 `comfy_studio.vision`，独立桌面程序随 Phase 3 完成退场 |
-| `lora-studio` | 增量打标缓存、无视觉审计、SDXL LoCon 配置与 Colab L4 训练 | 并入 `comfy_studio.lora` 并直连 `comfy_kit.cloud`，删除跨目录 CLI 查找 |
+| 模块 | 职责边界与实现 |
+| --- | --- |
+| `src/comfy_kit/` | 本地与 Google Colab CLI、37 模型 SHA-256 清单、安全节点同步、SSH 隧道与 NVMe 分级预热 |
+| `src/comfy_studio/` | 统一 Python 控制平面，包含内容寻址资产库、ONNX Runtime 视觉流水线、LoRA 工程与独立 Colab 训练编排及本地回环 HTTP API |
+| `apps/desktop/` | Tauri v2 原生桌面壳与 React 19 + TypeScript + Tailwind CSS v4 + Geist UI 四视图工作台 |
+| `custom_nodes/ComfyUI-Prompt-IDE/` | Vue 3 + TypeScript 节点前端、提示词 AST 编译、双语词库与 AX 协作协议，构建产物输出至 `web/` 并在本地及云端 ComfyUI 中独立运行 |
+| `custom_nodes/FineKnobs/` | 精度滑块与图像偏移辅助节点（`FineFloat`、`FineShiftImage`） |
 
-## 2. 三层跨平台架构
+## 2. 便携存储与内容寻址资产库
 
-### 第一层 统一内容寻址资产库
+- 数据目录默认为仓库根目录 `studio_data/`，可通过 `COMFY_STUDIO_DATA_DIR` 或 `local.toml` 中的 `[studio].data_dir` 重定向，不向用户系统盘写入业务资产。
+- 本地 SQLite 数据库 `studio.sqlite3` 启用 WAL 与外键约束，以图片内容 SHA-256 作为 `assets` 表主键完成媒体文件与缩略图去重存储。
+- PixAI 六头打标结果、U²-Net 主体掩码与 Oklab 主色板均按图像哈希缓存并支持复用于提示词工程与 LoRA 打标。
+- LoRA 工程目录、逐图人工覆写 `caption_override`、黑名单与阈值配置存入 `lora_projects`、`lora_project_items` 与各工程目录的 `project.toml`。
 
-- 本地 SQLite 数据库启用 WAL 与外键约束，以图片内容 `sha256` 作为 `assets` 表主键。
-- 单张素材的原始文件信息、PixAI 六头置信度映射 `>= 0.10`、U²-Net 掩码元信息与 Oklab 主体色板均按 `sha256` 去重落库。
-- LoRA 项目集、逐项目人工 `caption_override` 与排除标记存入 `lora_projects` 与 `lora_project_items`，ComfyUI 出图来源写入 `runs` 形成双向追溯。
+## 3. Tauri v2 与 React 桌面工作台
 
-### 第二层 Tauri v2 与 Vue 3 统一桌面工作台
+- `apps/desktop/src-tauri/` 负责拉起并看护后端守护进程、生成随机 Bearer 鉴权令牌、管理全局快捷键与原生截屏，以及打开本地文件或外部链接。
+- `apps/desktop/src/` 采用 React 19、TypeScript、Tailwind CSS v4 与 Radix UI / Geist 风格组件构建四个主视图：素材与视觉（`VisionView`）、提示词与历史（`PromptHistoryView`）、LoRA 工坊（`LoraView`）和云端算力（`ComputeView`）。
+- 桌面端与底层控制面解耦，长耗时作业通过 `jobs.py` 流式日志桥接与二次确认对话框执行交互。
 
-- `apps/desktop/src-tauri/` 仅承担窗口托盘、全局快捷键、平台原生区域截屏、剪贴板图像读取以及本地 `127.0.0.1` 守护进程拉起与鉴权令牌注入，不承载 AI 推理与业务逻辑。
-- `apps/desktop/src/` 直接复用 `ComfyUI-Prompt-IDE` 的 Vue 3.5、TypeScript、Apple HIG 样式变量与提示词文档核心，消除多层 WebView 嵌套与额外 Chromium 进程对 6 GB 本地显存的竞争。
-- 工作台统一划分四个主视图：素材与视觉实验室、提示词工作室、实例与出图运行台、LoRA 训练工坊。
+## 4. Python 控制平面与云端训练架构
 
-### 第三层 统一 Python 控制平面
+- `src/comfy_studio/vision/` 调度 ONNX Runtime 执行提供器：Windows 优先 `DmlExecutionProvider`，macOS 使用 `CoreMLExecutionProvider`，Linux 按环境选用 CUDA / ROCm 或回退 CPU，并在启用云端策略时批量调度 Colab 会话执行高吞吐打标。
+- `src/comfy_studio/lora/` 管理项目目录初始化、去黑名单清洗、健康审计与预处理，通过 `colab_dataset_sync.py` 进行 4 MiB 分块断点续传与增量差异同步（保留已缓存在远端的 `.npz` 特征缓存）。
+- `src/comfy_studio/lora/colab_train_ops.py` 与 `remote/run_train.py` 将 `sd-scripts` 训练进程作为脱离终端的独立后台进程启动（记录 `train.pid`、`train.log` 与 `train.exit`），支持桌面端关闭后继续云端训练、重新打开后接管日志流，以及显存不足时暂停并自动恢复 Colab ComfyUI。
+- `src/comfy_studio/api/` 暴露仅监听 `127.0.0.1` 的 HTTP 控制面，启动时以随机 Bearer 令牌校验每次本地调用。
 
-- `src/comfy_studio/assets/` 负责内容寻址 SQLite 仓储与缩略图缓存管理。
-- `src/comfy_studio/vision/` 封装跨平台 ONNX Runtime 执行提供器调度：Windows 优先 `DmlExecutionProvider`，macOS 使用 `CoreMLExecutionProvider`，Linux 使用 `CUDAExecutionProvider` 或 `ROCMExecutionProvider`，缺省回退 `CPUExecutionProvider`。
-- `src/comfy_studio/lora/` 承接原 `lora-studio` 的数据集清洗、无视觉审计报告与 SDXL LoCon 训练计划生成，远端同步直接调用同仓 `comfy_kit.cloud.colab_runner`。
-- `src/comfy_studio/api/` 暴露仅监听本机回环地址 `127.0.0.1` 的 HTTP 与 WebSocket 控制接口，每次启动生成随机 Bearer Token 校验请求来源。
+## 5. 工程门禁与架构边界
 
-## 3. 分阶段交付路线
-
-| 阶段 | 交付范围 | 验收标准 |
-| --- | --- | --- |
-| Phase 0 | 建立 `src/comfy_studio/assets` 与 `src/comfy_studio/vision` 核心模块，落地架构文档与 `studio` 可选依赖 | 通过全仓 `ruff`、`basedpyright strict` 与单测；实测 DirectML FP16 ONNX 与 PyTorch BF16 在 `pixai-tagger-v1.0` 上的标签一致性；实测 U²-Net 与 Oklab 聚类输出 |
-| Phase 1 | 完成 `src/comfy_studio/lora` 并入、`127.0.0.1` 守护服务 API 以及 Tauri v2 骨架搭建 | 本地接口完成资产入库、批量 PixAI 打标、主体取色、LoRA 审核与 Colab 训练调度 |
-| Phase 2 | 完成桌面端四视图合流、原生截屏取色流、DirectML 标签推送至 Prompt IDE 及本机/Colab 出图回写 | 一次截屏或拖图贯穿打标、取色、提示词生成、`CunnyLite-EX-V1.json` 出图与结果入库 |
-| Phase 3 | 完成桌面端 LoRA 人工修标、Colab L4 训练监控与指定权重一键部署对比试跑 | 同一批素材与同一份提示词跑通全链路闭环后，归档清理旧版独立仓库 |
-
-## 4. 工程门禁与架构边界
-
-- `comfy_kit` 与 `comfy_studio` 严禁反向导入 `custom_nodes/ComfyUI-Prompt-IDE/prompt_ide` 内部模块。
-- 所有 Python 代码须通过严格模式 `basedpyright` 校验，严禁使用 `# type: ignore` 或 `# pyright: ignore`。
-- 单文件行数须遵守 `.config/arsvine-skills/length.toml` 上限，新增 `.py` 模块控制在 400 行以内。
+- `comfy_kit` 与 `comfy_studio` 严禁导入 `custom_nodes/ComfyUI-Prompt-IDE/prompt_ide` 内部模块，边界由 `tests/test_architecture_boundaries.py` 强制校验。
+- 核心 Python 代码与单元测试均须通过严格模式 `basedpyright` 与 `ruff` 检查，不使用 `# type: ignore` 或 `# pyright: ignore` 绕过类型约束。
+- 文件行数限制配置于 `.config/arsvine-skills/length.toml`，统一由 `scripts/verify_repo.py` 联合 `ComfyUI-Prompt-IDE` 与 `apps/desktop` 校验并门禁。

@@ -23,6 +23,10 @@
 
 [colab]
 # Optional Colab overrides.
+# gpu = "L4"
+# session = "comfy-l4"
+# local_port = 8188
+# drive_root = "/content/drive/MyDrive/ComfyUI_Cloud"
 # staging_root = "C:/Path/To/ComfyUI_Cloud_Upload"
 # stage_profile = "cunnylite"  # cunnylite, cunnylite-min, noobai, all, none
 # stage_source = "auto"  # auto, drive, hf

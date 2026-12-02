@@ -94,7 +94,7 @@ def sha256_file(path: pathlib.Path) -> str:
 def main() -> int:
     cfg = _load_cfg()
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
-    tmp_dir = pathlib.Path("/content/_hf_tmp")
+    tmp_dir = pathlib.Path(_as_str(cfg.get("tmp_dir", "/content/_hf_tmp"), "tmp_dir"))
     verify_existing = (
         bool(cfg.get("verify_existing_sha256", False)) or os.environ.get("VERIFY_EXISTING_SHA256", "0") == "1"
     )

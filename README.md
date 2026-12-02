@@ -70,9 +70,10 @@ uv run --no-dev comfy-kit start --open
 | 区段 | 常用字段 |
 | --- | --- |
 | `[local]` | 模式 `mode`、后端 `backend`、启动地址 `listen`、端口 `port`、本机安装和模型路径 |
-| `[models]` | Hugging Face 下载端点 `hf_endpoint` |
+| `[models]` | Hugging Face 下载端点 `hf_endpoint` 与可选认证令牌 `hf_token` |
 | `[github]` | 私有 Release 访问令牌 `token` |
-| `[colab]` | `gpu`、会话名 `session`、本地转发端口 `local_port`、Drive 根目录 `drive_root`、本机暂存目录 `staging_root` 和 SSH 密钥路径 `ssh_key_path` |
+| `[colab]` | `gpu`、会话名 `session`、端口、`drive_root`、`staging_root`、`stage_profile`、`stage_source` 与 SSH 配置 |
+| `[studio]` | 便携资产存储目录 `data_dir`（默认为仓库下 `studio_data/`） |
 
 ## 在 Google Colab 运行
 
@@ -107,7 +108,7 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 ## ComfyStudio 桌面工作台
 
-ComfyStudio 在同仓库下提供桌面应用与 `comfy-studio` CLI，整合素材资产库、ONNX DirectML / CPU 跨平台打标（PixAI Tagger v1.0）与 U²-Net 主体色彩提取、提示词工作区、本地 / Colab 实例出图调度，以及 LoRA 数据集准备与训练计划生成。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
+ComfyStudio 在同仓库下提供 Tauri v2 + React 桌面应用与 `comfy-studio` CLI，所有素材库、标签缓存与 LoRA 工程保存在便携目录 `studio_data/`。功能涵盖 ONNX DirectML / CPU 与 Colab 云端打标（PixAI Tagger v1.0）、U²-Net 主体色彩提取、提示词工作区、Colab 算力运维与一键免检端到端 LoRA / LoCon 训练（支持分块增量同步数据集、离线独立后台训练与接管日志）。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
 
 ```sh
 .\studio.ps1       # Windows 启动桌面端（支持 .\studio.ps1 -Dev 热重载）

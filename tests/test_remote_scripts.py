@@ -199,6 +199,7 @@ class RemoteScriptsTests(unittest.TestCase):
                 (drive / "workflows/custom.json").write_text("{}", encoding="utf-8")
                 cfg: dict[str, object] = {
                     "drive_root": str(drive),
+                    "tmp_dir": str(pathlib.Path(tmp) / "hf_tmp"),
                     "hf_models": [
                         {
                             "id": "m1",

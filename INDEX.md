@@ -26,9 +26,9 @@
 
 - `src/comfy_studio/assets/` — SHA-256 去重 SQLite WAL 资产库（原图、标签、Oklab 色板、运行记录、提示词、LoRA 项目索引）。
 - `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配（DirectML / CoreML / CUDA / CPU）、PixAI Tagger v1.0、U²-Net 主体提取、Oklab 主色聚类与中英词典 / NSFW 标注。
-- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、增量打标、数据集审计、缩放预处理、训练计划生成与 Colab 训练调度。
-- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 本地环回 HTTP API 守护进程与 `comfy-studio` CLI。
-- [apps/desktop/](apps/desktop/) — Tauri v2 原生壳与 Vue 3 + TypeScript 前端，复用 Prompt IDE 设计令牌。
+- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、增量打标、数据集审计、预处理与标签编辑、训练计划生成、`colab_ops` / `colab_dataset_sync` / `colab_train_ops` 独立后台训练与分块断点同步。
+- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 本地回环 HTTP 控制面（`server.py`、`routes_core.py`、`routes_compute.py`、`routes_history.py`、`routes_lora.py`、`lora_workspace.py`、`lora_auto_train.py`、`jobs.py`、`colab_auth.py`）与 `comfy-studio` CLI。
+- [apps/desktop/](apps/desktop/) — Tauri v2 原生壳与 React 19 + TypeScript + Tailwind CSS v4 + Geist UI 前端工作台。
 
 ## 内置节点包
 

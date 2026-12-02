@@ -64,7 +64,7 @@ jobs:
         working-directory: custom_nodes/ComfyUI-Prompt-IDE
         run: |
           uv run --no-sync --project ../.. ruff check __init__.py prompt_ide services/semantic scripts tests
-          PYTHONPATH=. uv run --no-project --with-requirements requirements.txt --with aiohttp python -m unittest discover -s tests -v
+          PYTHONPATH=. uv run --no-project --index https://download.pytorch.org/whl/cpu --with-requirements requirements.txt --with aiohttp --with torch python -m unittest discover -s tests -v
           PYTHONPATH=. uv run --no-project --with-requirements requirements.txt --with aiohttp python -m unittest discover -s tests/integrations -v
           python3 scripts/build_tag_dictionary.py --check
       - name: Prompt IDE frontend checks, deadcode, and bundle invariants

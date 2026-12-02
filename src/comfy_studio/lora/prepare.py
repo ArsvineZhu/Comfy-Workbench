@@ -82,7 +82,7 @@ def run_prepare(
     if missing_tags and not allow_untagged:
         raise RuntimeError(
             f"{len(missing_tags)} active images have no raw tags yet (e.g. {missing_tags[0]}). "
-            "Run `lora-studio tag` first or pass `--allow-untagged`."
+            "Run `comfy-studio lora tag` first or pass `--allow-untagged`."
         )
 
     _clear_stale_dataset_files(paths.dataset_subset_dir)

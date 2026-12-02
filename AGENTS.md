@@ -9,6 +9,7 @@ comfy-kit 交付 ComfyUI 工作台。仓库结构导航见 [INDEX.md](INDEX.md)�
 - [src/comfy_kit/local_env.py](src/comfy_kit/local_env.py) 管理 `managed` 与 `existing` 本地环境。`--apply-existing` 与 `sync-to-local` 将内置节点和工作流安装到宿主目录。
 - [src/comfy_kit/cloud/](src/comfy_kit/cloud/) 负责 Colab 会话与 SDK 适配（`colab_runner.py`、`colab_sdk_adapter.py`）、Drive 同步与转发（`deploy.py`、`syncer.py`、`ssh_tunnel.py`）及远端脚本模板构建（`remote_scripts.py`）。运行在 Colab VM 的独立脚本位于 [src/comfy_kit/cloud/remote/](src/comfy_kit/cloud/remote/)（`setup.py`、`fetch_hf_models.py`、`nvme_stager.py`、`link_and_start.py`）。
 - [src/comfy_kit/model_manager.py](src/comfy_kit/model_manager.py) 管理本机权重下载、导入和校验。增删或替换模型时同步更新目标文件名、字节数和完整 SHA-256，并核对工作流实际引用的模型与 `README.md` 中的体积说明。
+- [src/comfy_studio/](src/comfy_studio/) 提供本地控制面 API、资产库、视觉打标与 LoRA 云端训练编排；桌面端前端与 Tauri 壳位于 [apps/desktop/](apps/desktop/)，二者均禁止反向导入 `ComfyUI-Prompt-IDE` 内部 Python 模块。
 
 ## 节点与工作流
 
@@ -20,17 +21,19 @@ comfy-kit 交付 ComfyUI 工作台。仓库结构导航见 [INDEX.md](INDEX.md)�
 从仓库根目录运行：
 
 ```sh
-uv sync --dev
+uv sync --extra studio --dev
 uv run ruff check src tests scripts custom_nodes/FineKnobs
 uv run ruff format --check src tests scripts custom_nodes/FineKnobs
 uv run basedpyright --project pyproject.toml
 uv run basedpyright scripts/verify_repo.py
 uv run basedpyright custom_nodes/FineKnobs
 uv run python -m unittest discover -s tests -v
+pnpm --dir apps/desktop run typecheck
+pnpm --dir apps/desktop run build
 uv run python scripts/verify_repo.py --comfy-root <path-to-ComfyUI>
 ```
 
 注意事项：
-- 本地文件长度上限定义在 [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml)，架构隔离检查位于 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)。
+- 本地文件长度上限定义在 [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml)（可使用 `repo-kit` `check/length.py` 校验），架构隔离检查位于 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)。
 - `.codegraph/` 为本地代码图谱索引缓存，已在 [.gitignore](.gitignore) 忽略；需要更新图谱时运行 `codegraph index`。
 - 安装与启动改动应通过对应平台的实际入口核对；严禁在无用户明确要求时执行真实 Colab 会话或线上传输命令。

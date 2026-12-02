@@ -244,7 +244,9 @@ class TestNvmeStager(unittest.TestCase):
                 }
                 fake_usage = types.SimpleNamespace(total=50 * gib, used=40 * gib, free=10 * gib)
                 entered = threading.Event()
+                low_disk_seen = threading.Event()
                 allow_exit = threading.Event()
+                orig_write_status = nvme_stager.write_status
 
                 def _slow_copy(src: pathlib.Path, part_path: pathlib.Path, expected_bytes: int = 0) -> int:
                     entered.set()
@@ -253,20 +255,29 @@ class TestNvmeStager(unittest.TestCase):
                     part_path.write_bytes(src.read_bytes())
                     return expected_bytes
 
+                def _wrapped_write_status(status_path: pathlib.Path, data: dict[str, object]) -> None:
+                    orig_write_status(status_path, data)
+                    skipped = data.get("skipped_low_disk")
+                    if isinstance(skipped, int) and skipped >= 1:
+                        low_disk_seen.set()
+
                 with (
                     mock.patch("shutil.disk_usage", return_value=fake_usage),
                     mock.patch.object(nvme_stager, "copy_from_drive", side_effect=_slow_copy),
+                    mock.patch.object(nvme_stager, "write_status", side_effect=_wrapped_write_status),
                 ):
                     t = threading.Thread(target=lambda: nvme_stager.stage_models(cfg_res))
                     t.start()
                     self.assertTrue(entered.wait(timeout=2.0))
-                    threading.Event().wait(timeout=0.05)
+                    self.assertTrue(low_disk_seen.wait(timeout=2.0))
                     allow_exit.set()
                     t.join(timeout=3.0)
 
                 low_status = json.loads((root / nvme_stager.STATUS_FILENAME).read_text(encoding="utf-8"))
                 self.assertEqual((low_status["skipped_low_disk"], low_status["promoted_drive"]), (1, 1))
-                self.assertTrue((nvme_res / "checkpoints/second.safetensors").is_symlink())
+                targets = (nvme_res / "checkpoints/first.safetensors", nvme_res / "checkpoints/second.safetensors")
+                self.assertEqual(sum(1 for p in targets if p.is_symlink()), 1)
+                self.assertEqual(sum(1 for p in targets if p.is_file() and not p.is_symlink()), 1)
         finally:
             stop_http_server(srv, thread)
 
