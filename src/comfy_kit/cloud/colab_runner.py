@@ -17,6 +17,7 @@ from comfy_kit.host_tools import child_session, find_tool, stop_child
 
 ColabCliError = colab_sdk_adapter.ColabCliError
 unassign_endpoint = colab_sdk_adapter.unassign_endpoint
+set_interactive_prompt_handler = colab_sdk_adapter.set_interactive_prompt_handler
 
 
 class GpuUnavailableError(ColabCliError):
@@ -166,11 +167,7 @@ def parse_usage(output: str) -> UsageInfo:
     a = _ASSIGN_RE.search(output)
     if not (b and r and a):
         raise ColabCliError(f"Unexpected `colab usage` output:\n{output}")
-    return UsageInfo(
-        balance=float(b.group(1)),
-        rate_hourly=float(r.group(1)),
-        active_assignments=int(a.group(1)),
-    )
+    return UsageInfo(balance=float(b.group(1)), rate_hourly=float(r.group(1)), active_assignments=int(a.group(1)))
 
 
 def list_sessions() -> list[SessionInfo]:
@@ -257,7 +254,7 @@ def check_drive_mounted(name: str, drive_root: str) -> bool:
         "print('DRIVE_MOUNTED_OK' if ok else 'DRIVE_MOUNTED_NO')\n"
         "if not ok: sys.exit(2)\n"
     )
-    rc, out = exec_script(name, probe, timeout=30, max_retries=0, stream=False)
+    rc, out = exec_script(name, probe, timeout=30, max_retries=1, stream=False)
     return rc == 0 and "DRIVE_MOUNTED_OK" in out
 
 
@@ -265,20 +262,19 @@ def mount_drive(name: str, drive_root: str) -> None:
     """Mount Google Drive interactively and auto-heal Colab's 120s DriveFS timeout pitfall."""
     exe = find_colab_exe()
     for attempt in range(2):
-        res = subprocess.run([exe, "drivemount", "-s", name], env=_base_env(), check=False)
+        handler = colab_sdk_adapter.get_interactive_prompt_handler()
+        if handler is not None:
+            rc = colab_sdk_adapter.run_drivemount_interactive(exe, name, handler, env=_base_env())
+        else:
+            rc = subprocess.run([exe, "drivemount", "-s", name], env=_base_env(), check=False).returncode
         if check_drive_mounted(name, drive_root):
             return
         if attempt == 0:
-            print(
-                "[comfy-cloud] Drive mount check failed after authorization (often caused by 120s DriveFS timeout); "
-                "retrying drivemount once...",
-                flush=True,
-            )
+            print("[comfy-cloud] Drive mount check failed; retrying drivemount once...", flush=True)
             time.sleep(1.0)
         else:
             raise ColabCliError(
-                f"Google Drive still not visible at {drive_root} on session '{name}' "
-                f"(last drivemount exit={res.returncode})."
+                f"Google Drive still not visible at {drive_root} on session '{name}' (last drivemount exit={rc})."
             )
 
 

@@ -64,6 +64,7 @@ def build_train_plan(
     *,
     preset: str | None = None,
     target_steps: int | None = None,
+    max_train_steps_override: int | None = None,
     base_model_path: str | None = None,
     runtime_subset_dir: str | None = None,
     runtime_output_dir: str | None = None,
@@ -131,8 +132,11 @@ def build_train_plan(
     )
     atomic_write_text(dataset_config_path, dataset_toml)
 
+    is_vpred = cfg.prediction_type == "v_prediction"
     model_sec = dict(base_sections.get("model_arguments", {}))
     model_sec["pretrained_model_name_or_path"] = model_str
+    model_sec["v_parameterization"] = is_vpred
+    model_sec["zero_terminal_snr"] = is_vpred
 
     dataset_sec: dict[str, object] = {
         "dataset_config": dataset_config_path.as_posix(),
@@ -143,11 +147,15 @@ def build_train_plan(
 
     net_sec = dict(base_sections.get("network_arguments", {}))
     opt_sec = dict(base_sections.get("optimizer_arguments", {}))
-    opt_sec["lr_warmup_steps"] = lr_warmup_steps
+    opt_sec["lr_warmup_steps"] = 1 if max_train_steps_override else lr_warmup_steps
 
     train_sec = dict(base_sections.get("training_arguments", {}))
     train_sec["gradient_accumulation_steps"] = grad_accum
-    train_sec["max_train_epochs"] = max_train_epochs
+    if max_train_steps_override is not None and max_train_steps_override > 0:
+        total_steps = max_train_steps_override
+        train_sec["max_train_steps"] = max_train_steps_override
+    else:
+        train_sec["max_train_epochs"] = max_train_epochs
 
     save_sec = dict(base_sections.get("saving_arguments", {}))
     save_sec["output_dir"] = output_dir_str

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TextIO, cast
 
+from comfy_kit.cloud import colab_runner
+
 
 class _ThreadLogRouter:
     def __init__(self, wrapped: TextIO) -> None:
@@ -73,7 +75,12 @@ class JobState:
     logs: list[str] = field(default_factory=list)
     result: dict[str, Any] | None = None
     error: str | None = None
+    waiting_input: bool = False
+    input_prompt: str | None = None
+    action_url: str | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    input_event: threading.Event = field(default_factory=threading.Event)
+    input_value: str = "\n"
     _partial: str = ""
 
     def append_chunk(self, chunk: str) -> None:
@@ -121,10 +128,31 @@ class JobManager:
             with self._lock:
                 job.append_chunk(text)
 
+        def handle_prompt(prompt_text: str, action_url: str | None) -> str:
+            with self._lock:
+                job.waiting_input = True
+                job.input_prompt = prompt_text
+                job.action_url = action_url
+                job.input_value = "\n"
+                job.input_event.clear()
+                job.flush_partial()
+            while not job.cancel_event.is_set():
+                if job.input_event.wait(timeout=0.5):
+                    break
+            with self._lock:
+                job.waiting_input = False
+                job.input_prompt = None
+                job.action_url = None
+                reply = job.input_value
+            if job.cancel_event.is_set():
+                raise RuntimeError("Job cancelled while waiting for authorization confirmation.")
+            return reply
+
         def worker() -> None:
             out_router, err_router = _ensure_routers()
             prev_out = out_router.set_sink(append)
             prev_err = err_router.set_sink(append)
+            prev_prompt = colab_runner.set_interactive_prompt_handler(handle_prompt)
             try:
                 res = fn(log_line, job.cancel_event)
                 with self._lock:
@@ -140,6 +168,7 @@ class JobManager:
                     job.status = "cancelled" if job.cancel_event.is_set() else "failed"
                     job.finished_at = datetime.now(UTC).isoformat()
             finally:
+                colab_runner.set_interactive_prompt_handler(prev_prompt)
                 out_router.set_sink(prev_out)
                 err_router.set_sink(prev_err)
 
@@ -164,6 +193,9 @@ class JobManager:
                 "nextOffset": len(job.logs),
                 "result": job.result,
                 "error": job.error,
+                "waitingInput": job.waiting_input,
+                "inputPrompt": job.input_prompt,
+                "actionUrl": job.action_url,
             }
 
     def list(self) -> list[dict[str, Any]]:
@@ -179,9 +211,23 @@ class JobManager:
                     "finishedAt": j.finished_at,
                     "lineCount": len(j.logs),
                     "error": j.error,
+                    "waitingInput": j.waiting_input,
                 }
                 for j in ordered
             ]
+
+    def submit_input(self, job_id: str, text: str = "\n") -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise FileNotFoundError(f"Job not found: {job_id}")
+            job.waiting_input = False
+            job.input_prompt = None
+            job.action_url = None
+            job.input_value = text
+            job.input_event.set()
+            job.append_chunk(f"[{time.strftime('%H:%M:%S')}] Interactive confirmation submitted.\n")
+        return self.snapshot(job_id)
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
@@ -189,5 +235,6 @@ class JobManager:
             if job is None:
                 raise FileNotFoundError(f"Job not found: {job_id}")
             job.cancel_event.set()
+            job.input_event.set()
             job.append_chunk(f"[{time.strftime('%H:%M:%S')}] Cancellation requested.\n")
         return self.snapshot(job_id)

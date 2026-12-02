@@ -8,11 +8,20 @@ import io
 import json
 import tarfile
 import tempfile
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
 from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, upload_file
 
+from .colab_train_ops import (
+    poll_detached_colab_train,
+    probe_colab_training_readiness,
+    resolve_base_model_download,
+    start_detached_colab_train,
+    stream_existing_colab_train,
+)
 from .project import (
     DEFAULT_DRIVE_ROOT,
     DEFAULT_LORA_CLOUD_ROOT,
@@ -153,9 +162,12 @@ def colab_setup(*, session: str, lora_root: str = DEFAULT_LORA_CLOUD_ROOT, drive
     setup_py = f"{lora_root}/toolchain/src/comfy_studio/lora/remote/setup_train_env.py"
     script = f"""import runpy, sys
 sys.argv = [{setup_py!r}]
-runpy.run_path({setup_py!r}, run_name="__main__")
+_ = runpy.run_path({setup_py!r}, run_name="__main__")
 """
-    return _exec_checked(session, script, timeout=0.0, stream=True)
+    output = _exec_checked(session, script, timeout=0.0, stream=True)
+    if "LORA_SETUP_OK" not in output:
+        raise ColabCliError(f"Remote setup did not complete cleanly on '{session}':\n{output}")
+    return output
 
 
 def colab_train(
@@ -165,23 +177,44 @@ def colab_train(
     preset: str | None = None,
     resume: bool = False,
     target_steps: int | None = None,
+    max_train_steps: int | None = None,
+    base_model: str | None = None,
     lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
     drive_root: str = DEFAULT_DRIVE_ROOT,
+    cancel_event: threading.Event | None = None,
+    log_fn: Callable[[str], None] | None = None,
 ) -> str:
-    _require_drive(session, drive_root)
-    run_py = f"{lora_root}/toolchain/src/comfy_studio/lora/remote/run_train.py"
-    argv = [run_py, "--project-dir", f"{lora_root}/projects/{project}", "--drive-root", drive_root]
-    if preset:
-        argv.extend(["--preset", preset])
-    if target_steps is not None:
-        argv.extend(["--target-steps", str(target_steps)])
-    if resume:
-        argv.append("--resume")
-    script = f"""import runpy, sys
-sys.argv = {argv!r}
-runpy.run_path({run_py!r}, run_name="__main__")
-"""
-    return _exec_checked(session, script, timeout=0.0, stream=True)
+    return start_detached_colab_train(
+        session=session,
+        project=project,
+        preset=preset,
+        resume=resume,
+        target_steps=target_steps,
+        max_train_steps=max_train_steps,
+        base_model=base_model,
+        lora_root=lora_root,
+        drive_root=drive_root,
+        cancel_event=cancel_event,
+        log_fn=log_fn,
+    )
+
+
+__all__ = [
+    "build_dataset_bundle_tar_gz",
+    "build_lora_toolchain_tar_gz",
+    "colab_deploy_lora",
+    "colab_init",
+    "colab_pull_reports",
+    "colab_push_dataset",
+    "colab_run_module",
+    "colab_setup",
+    "colab_sync",
+    "colab_train",
+    "poll_detached_colab_train",
+    "probe_colab_training_readiness",
+    "resolve_base_model_download",
+    "stream_existing_colab_train",
+]
 
 
 def colab_pull_reports(

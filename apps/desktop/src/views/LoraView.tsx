@@ -1,37 +1,45 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Ban,
-  CheckCircle2,
   ClipboardCheck,
   FileSliders,
-  FolderInput,
   FolderOpen,
   FolderSync,
-  ImagePlus,
   Layers,
   Loader2,
   Plus,
   Sparkles,
 } from "lucide-react";
-import { api, openLocalPath, resolveBackendUrl, writeClipboardText } from "@/api/client";
-import type { ComfyInstance, JobSnapshot, LoraProject, LoraProjectDetail, VisionComputeMode } from "@/api/types";
+import { api, openLocalPath, writeClipboardText } from "@/api/client";
+import type {
+  ComfyInstance,
+  GpuPreset,
+  JobSnapshot,
+  LoraBaseModelOption,
+  LoraColabReadiness,
+  LoraProject,
+  LoraProjectDetail,
+  VisionComputeMode,
+} from "@/api/types";
+import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
+import { LoraRawGallery } from "@/components/LoraRawGallery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
-import { cn, errorMessage } from "@/lib/utils";
+import { errorMessage } from "@/lib/utils";
 
 interface LoraViewProps {
   instances: ComfyInstance[];
   visionCompute: VisionComputeMode;
+  defaultGpu: GpuPreset;
   activeJob: JobSnapshot | null;
   onStartJob: (job: JobSnapshot) => void;
   onCancelJob: (jobId: string) => void;
+  onSubmitJobInput?: (jobId: string, text?: string) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
@@ -47,9 +55,11 @@ function readAsDataUrl(file: File): Promise<string> {
 export function LoraView({
   instances,
   visionCompute,
+  defaultGpu,
   activeJob,
   onStartJob,
   onCancelJob,
+  onSubmitJobInput,
   onNotify,
 }: LoraViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
@@ -58,21 +68,36 @@ export function LoraView({
   const [projects, setProjects] = useState<LoraProject[]>([]);
   const [selectedName, setSelectedName] = useState<string>("");
   const [detail, setDetail] = useState<LoraProjectDetail | null>(null);
+  const [baseModels, setBaseModels] = useState<LoraBaseModelOption[]>([]);
+  const [readiness, setReadiness] = useState<LoraColabReadiness | null>(null);
+  const [readinessLoading, setReadinessLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [importGroup, setImportGroup] = useState("default");
 
   const [preset, setPreset] = useState<"lora" | "locon">("locon");
   const [targetSteps, setTargetSteps] = useState<number>(1600);
-
   const [createOpen, setCreateOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newPreset, setNewPreset] = useState<"lora" | "locon">("locon");
-  const [newTrigger, setNewTrigger] = useState("");
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
     folderInputRef.current?.setAttribute("directory", "");
   }, []);
+
+  const loadReadiness = async (name: string) => {
+    if (!name) {
+      setReadiness(null);
+      return;
+    }
+    setReadinessLoading(true);
+    try {
+      const res = await api.getLoraColabReadiness(name);
+      setReadiness(res);
+    } catch {
+      setReadiness(null);
+    } finally {
+      setReadinessLoading(false);
+    }
+  };
 
   const loadProjects = async (preferName?: string) => {
     try {
@@ -84,8 +109,10 @@ export function LoraView({
         const loaded = await api.getLoraProject(next);
         setDetail(loaded);
         setPreset(loaded.project.preset);
+        void loadReadiness(next);
       } else {
         setDetail(null);
+        setReadiness(null);
       }
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -93,6 +120,7 @@ export function LoraView({
   };
 
   useEffect(() => {
+    void api.listLoraBaseModels().then((res) => setBaseModels(res.models)).catch(() => undefined);
     void loadProjects();
   }, []);
 
@@ -102,29 +130,42 @@ export function LoraView({
       const loaded = await api.getLoraProject(name);
       setDetail(loaded);
       setPreset(loaded.project.preset);
+      void loadReadiness(name);
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
   };
 
-  const handleCreateProject = async () => {
-    if (!newName.trim()) {
-      return;
-    }
+  const handleCreateProject = async (payload: {
+    name: string;
+    preset: "lora" | "locon";
+    triggerWord: string;
+    baseModel: string;
+    predictionType: "eps" | "v_prediction";
+  }) => {
     try {
-      const { project } = await api.createLoraProject({
-        name: newName.trim(),
-        preset: newPreset,
-        triggerWord: newTrigger.trim(),
-      });
-      setCreateOpen(false);
-      setNewName("");
-      setNewTrigger("");
+      const { project } = await api.createLoraProject(payload);
       await loadProjects(project.name);
       onNotify(`已创建 LoRA 项目 ${project.name}`);
     } catch (err) {
       onNotify(errorMessage(err), "error");
+      throw err;
     }
+  };
+
+  const handleConfigPatch = async (patch: {
+    preset?: "lora" | "locon";
+    baseModel?: string;
+    predictionType?: "eps" | "v_prediction";
+  }) => {
+    if (!selectedName) {
+      return;
+    }
+    await runAction("config", async () => {
+      await api.updateLoraConfig(selectedName, patch);
+      await selectProject(selectedName);
+      onNotify("项目训练配置已更新");
+    });
   };
 
   const handleBatchImport = async (fileList: FileList | null) => {
@@ -234,6 +275,7 @@ export function LoraView({
           {detail ? (
             <div className="flex items-center gap-1.5">
               <Badge variant="blue">{detail.project.preset.toUpperCase()}</Badge>
+              <Badge variant="outline">{detail.project.predictionType === "v_prediction" ? "v-pred" : "eps"}</Badge>
               <Badge variant="outline">{detail.items.length} 张</Badge>
             </div>
           ) : null}
@@ -345,6 +387,52 @@ export function LoraView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="w-44">
+                    <Select
+                      value={detail.project.baseModel}
+                      disabled={busyAction !== null}
+                      onValueChange={(v) => void handleConfigPatch({ baseModel: v })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="选择底模" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(baseModels.some((m) => m.filename === detail.project.baseModel)
+                          ? baseModels
+                          : [
+                              {
+                                id: detail.project.baseModel,
+                                filename: detail.project.baseModel,
+                                group: "custom",
+                                predictionType: detail.project.predictionType ?? "eps",
+                                sizeHint: "",
+                                url: "",
+                              },
+                              ...baseModels,
+                            ]
+                        ).map((m) => (
+                          <SelectItem key={m.filename} value={m.filename}>
+                            {m.filename}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="w-28">
+                    <Select
+                      value={detail.project.predictionType ?? "eps"}
+                      disabled={busyAction !== null}
+                      onValueChange={(v) => void handleConfigPatch({ predictionType: v as "eps" | "v_prediction" })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="eps">EPS</SelectItem>
+                        <SelectItem value="v_prediction">v-pred</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                   <div className="w-24">
                     <Select value={preset} onValueChange={(v) => setPreset(v as "lora" | "locon")}>
                       <SelectTrigger>
@@ -385,90 +473,20 @@ export function LoraView({
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap">
-              <div className="flex items-center gap-2">
-                <CardTitle>原始样本库</CardTitle>
-                <Badge variant="outline">{detail.items.length} 张</Badge>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Input
-                  value={importGroup}
-                  onChange={(e) => setImportGroup(e.target.value)}
-                  placeholder="默认分组"
-                  className="h-7 w-28 text-[11px]"
-                />
-                <Button size="sm" variant="secondary" disabled={busyAction !== null} onClick={() => filesInputRef.current?.click()}>
-                  <ImagePlus className="h-3.5 w-3.5" />
-                  导入图片
-                </Button>
-                <Button size="sm" variant="secondary" disabled={busyAction !== null} onClick={() => folderInputRef.current?.click()}>
-                  <FolderInput className="h-3.5 w-3.5" />
-                  导入文件夹
-                </Button>
-              </div>
-            </CardHeader>
-
-            <CardContent className="pt-3">
-              {detail.items.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--fg-muted)]">
-                  01_raw 目录为空，可点击右上角批量导入图片或直接放入磁盘文件夹后点击“扫描磁盘”
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 max-h-[340px] overflow-y-auto pr-1">
-                  {detail.items.map((item) => (
-                    <div
-                      key={item.sha256}
-                      className={cn(
-                        "group overflow-hidden rounded-md border bg-[var(--bg-app)] transition-colors",
-                        item.excluded
-                          ? "border-[var(--geist-amber)]/45 opacity-60"
-                          : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
-                      )}
-                    >
-                      <div className="relative h-28 w-full bg-[var(--bg-surface)]">
-                        <img
-                          src={resolveBackendUrl(item.imageUrl)}
-                          alt={item.relPath}
-                          className="h-full w-full object-cover"
-                        />
-                        {item.relPath ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runAction("exclude", async () => {
-                                await api.excludeLoraRelPath(selectedName, item.relPath, !item.excluded);
-                                await selectProject(selectedName);
-                              })
-                            }
-                            className="absolute right-1.5 top-1.5 rounded bg-black/75 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer"
-                            title={item.excluded ? "恢复使用" : "排除此图"}
-                          >
-                            {item.excluded ? (
-                              <CheckCircle2 className="h-3 w-3 text-[var(--geist-green)]" />
-                            ) : (
-                              <Ban className="h-3 w-3 text-[var(--geist-amber)]" />
-                            )}
-                          </button>
-                        ) : null}
-                      </div>
-                      <div className="space-y-1 p-1.5">
-                        <div className="truncate text-[10px] font-medium text-[var(--fg-primary)]">
-                          {item.relPath || item.sha256.slice(0, 8)}
-                        </div>
-                        <div className="flex items-center justify-between gap-1">
-                          <Badge variant="outline">{item.groupFolder}</Badge>
-                          <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
-                            {item.tagsPreview.length} 词
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <LoraRawGallery
+            items={detail.items}
+            importGroup={importGroup}
+            busy={busyAction !== null}
+            onChangeImportGroup={setImportGroup}
+            onPickFiles={() => filesInputRef.current?.click()}
+            onPickFolder={() => folderInputRef.current?.click()}
+            onToggleExclude={(relPath, excluded) =>
+              void runAction("exclude", async () => {
+                await api.excludeLoraRelPath(selectedName, relPath, excluded);
+                await selectProject(selectedName);
+              })
+            }
+          />
 
           <LoraAuditDashboard
             auditData={detail.auditData}
@@ -487,9 +505,25 @@ export function LoraView({
             projectName={selectedName}
             preset={preset}
             targetSteps={targetSteps}
+            gpu={defaultGpu}
             planSummary={detail.planSummary}
             colabInstances={colabInstances}
+            readiness={readiness}
+            readinessLoading={readinessLoading}
             activeJob={activeJob}
+            onAutoTrain={(payload) =>
+              void runAction("colab-auto-train", async () => {
+                const { job } = await api.startLoraAutoTrain(selectedName, payload);
+                onStartJob(job);
+              })
+            }
+            onAttachTrain={(sess) =>
+              void runAction("colab-attach", async () => {
+                const { job } = await api.attachLoraTrain(selectedName, { session: sess });
+                onStartJob(job);
+              })
+            }
+            onRefreshReadiness={() => void loadReadiness(selectedName)}
             onTriggerAction={(action, payload) =>
               void runAction(`colab-${action}`, async () => {
                 const { job } = await api.loraColabAction(selectedName, action, payload);
@@ -497,46 +531,18 @@ export function LoraView({
               })
             }
             onCancelJob={onCancelJob}
+            onSubmitInput={onSubmitJobInput}
             onCopyLog={(text) => void writeClipboardText(text).then(() => onNotify("日志已复制到剪贴板"))}
           />
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-sm space-y-3">
-          <DialogTitle>新建 LoRA 训练项目</DialogTitle>
-          <div className="space-y-2.5 text-xs">
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">项目名称</label>
-              <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="例如 AnimeStyleV2" />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">训练预设</label>
-              <Select value={newPreset} onValueChange={(v) => setNewPreset(v as "lora" | "locon")}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="locon">LoCon (LyCORIS)</SelectItem>
-                  <SelectItem value="lora">标准 LoRA</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">触发词</label>
-              <Input value={newTrigger} onChange={(e) => setNewTrigger(e.target.value)} placeholder="可选，多词用逗号分隔" />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" disabled={!newName.trim()} onClick={handleCreateProject}>
-              创建项目
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <CreateLoraProjectDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        baseModels={baseModels}
+        onCreate={handleCreateProject}
+      />
     </div>
   );
 }

@@ -159,6 +159,16 @@ export function App() {
     }
   };
 
+  const handleSubmitJobInput = async (jobId: string, text = "\n") => {
+    try {
+      const snap = await api.sendJobInput(jobId, text);
+      setActiveJob((prev) => (prev && prev.id === snap.id ? { ...snap, lines: prev.lines } : snap));
+      notify("已提交授权确认，继续执行");
+    } catch (err) {
+      notify(errorMessage(err), "error");
+    }
+  };
+
   const handleOpenDataDir = async () => {
     if (!systemInfo?.dataDir) {
       return;
@@ -252,9 +262,11 @@ export function App() {
               <LoraView
                 instances={computeStatus?.instances ?? []}
                 visionCompute={systemInfo.settings.visionCompute}
+                defaultGpu={systemInfo.settings.defaultGpu}
                 activeJob={activeJob}
                 onStartJob={(job) => setActiveJob(job)}
                 onCancelJob={(id) => void handleCancelJob(id)}
+                onSubmitJobInput={(id, text) => void handleSubmitJobInput(id, text)}
                 onNotify={notify}
               />
             ) : null}
@@ -266,6 +278,7 @@ export function App() {
                 onUpdateSettings={handleUpdateSettings}
                 onStartJob={(job) => setActiveJob(job)}
                 onCancelJob={(id) => void handleCancelJob(id)}
+                onSubmitJobInput={(id, text) => void handleSubmitJobInput(id, text)}
                 onNotify={notify}
               />
             ) : null}

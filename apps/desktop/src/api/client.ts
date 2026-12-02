@@ -4,11 +4,14 @@ import type {
   AssetSummary,
   ArchivedRun,
   BackendConfig,
+  ComputePreflight,
   ComputeReceipt,
   ComputeStatus,
   JobSnapshot,
   JobSummary,
   LoraAuditData,
+  LoraBaseModelOption,
+  LoraColabReadiness,
   LoraPlan,
   LoraProject,
   LoraProjectDetail,
@@ -106,6 +109,11 @@ export const api = {
 
   listJobs: () => request<{ jobs: JobSummary[] }>("/api/jobs"),
   getJob: (jobId: string, offset = 0) => request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}?offset=${offset}`),
+  sendJobInput: (jobId: string, text = "\n") =>
+    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/input`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
   cancelJob: (jobId: string) =>
     request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: "{}" }),
 
@@ -154,6 +162,20 @@ export const api = {
     request<{ ok: boolean }>(`/api/prompt-hub/runs/${encodeURIComponent(submissionId)}`, { method: "DELETE" }),
 
   getComputeStatus: () => request<ComputeStatus>("/api/compute/status"),
+  getComputePreflight: () => request<ComputePreflight>("/api/compute/preflight"),
+  authStart: () => request<{ flowId: string; authUrl: string }>("/api/compute/auth/start", { method: "POST", body: "{}" }),
+  authComplete: (flowId: string, code: string) =>
+    request<{ ok: boolean }>("/api/compute/auth/complete", {
+      method: "POST",
+      body: JSON.stringify({ flowId, code }),
+    }),
+  authLogout: () => request<{ ok: boolean }>("/api/compute/auth/logout", { method: "POST", body: "{}" }),
+  createSshKey: () => request<{ ok: boolean; path: string; ready: boolean }>("/api/compute/ssh-key", { method: "POST", body: "{}" }),
+  colabFetchModels: (payload: { session?: string; verify?: boolean } = {}) =>
+    request<{ job: JobSnapshot }>("/api/compute/colab/fetch-models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   colabUp: (payload: { gpu?: string; session?: string; profile?: string; ephemeral?: boolean }) =>
     request<{ job: JobSnapshot }>("/api/compute/colab/up", { method: "POST", body: JSON.stringify(payload) }),
   colabTunnel: (payload: { session?: string; port?: number } = {}) =>
@@ -173,9 +195,24 @@ export const api = {
   localStart: () => request<{ ok: boolean; url: string; online: boolean; alreadyRunning?: boolean }>("/api/compute/local/start", { method: "POST", body: "{}" }),
   localSync: () => request<{ job: JobSnapshot }>("/api/compute/local/sync", { method: "POST", body: "{}" }),
 
+  listLoraBaseModels: () => request<{ models: LoraBaseModelOption[] }>("/api/lora/base-models"),
   listLoraProjects: () => request<{ projects: LoraProject[] }>("/api/lora/projects"),
-  createLoraProject: (payload: { name: string; preset: "lora" | "locon"; triggerWord: string }) =>
+  createLoraProject: (payload: {
+    name: string;
+    preset: "lora" | "locon";
+    triggerWord: string;
+    baseModel?: string;
+    predictionType?: "eps" | "v_prediction";
+  }) =>
     request<{ project: LoraProject }>("/api/lora/projects", { method: "POST", body: JSON.stringify(payload) }),
+  updateLoraConfig: (
+    name: string,
+    payload: { preset?: "lora" | "locon"; baseModel?: string; predictionType?: "eps" | "v_prediction"; triggerWord?: string },
+  ) =>
+    request<{ project: LoraProject }>(`/api/lora/projects/${encodeURIComponent(name)}/config`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getLoraProject: (name: string) => request<LoraProjectDetail>(`/api/lora/projects/${encodeURIComponent(name)}`),
   addLoraItem: (name: string, payload: { sha256: string; groupFolder?: string; excluded?: boolean; captionOverride?: string | null }) =>
     request<{ ok: boolean }>(`/api/lora/projects/${encodeURIComponent(name)}/items`, {
@@ -227,6 +264,23 @@ export const api = {
     payload: { session: string; preset?: string; targetSteps?: number | null; resume?: boolean; checkpointName?: string },
   ) =>
     request<{ job: JobSnapshot }>(`/api/lora/projects/${encodeURIComponent(name)}/colab/${action}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getLoraColabReadiness: (name: string, session?: string) =>
+    request<LoraColabReadiness>(
+      `/api/lora/projects/${encodeURIComponent(name)}/colab/readiness${session ? `?session=${encodeURIComponent(session)}` : ""}`,
+    ),
+  startLoraAutoTrain: (
+    name: string,
+    payload: { gpu?: string; session?: string; preset?: string; targetSteps?: number | null; resume?: boolean; autoDeploy?: boolean } = {},
+  ) =>
+    request<{ job: JobSnapshot }>(`/api/lora/projects/${encodeURIComponent(name)}/colab/auto-train`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  attachLoraTrain: (name: string, payload: { session: string }) =>
+    request<{ job: JobSnapshot }>(`/api/lora/projects/${encodeURIComponent(name)}/colab/attach`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),

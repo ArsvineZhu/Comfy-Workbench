@@ -34,6 +34,7 @@ class ProjectConfig:
     name: str
     preset: str = "locon"
     base_model: str = "waiIllustriousSDXL_v170.safetensors"
+    prediction_type: str = "eps"
     general_threshold: float = 0.26
     raw_threshold: float = 0.10
     max_long_side: int = 2048
@@ -130,11 +131,28 @@ def atomic_write_json(path: Path, payload: object, *, indent: int | None = None)
     atomic_write_text(path, dumped)
 
 
-def default_project_toml(name: str, *, preset: str = "locon") -> str:
+def infer_prediction_type(base_model: str, explicit: str | None = None) -> str:
+    if explicit is not None and explicit.strip():
+        norm = explicit.strip().lower()
+        if norm not in {"eps", "v_prediction"}:
+            raise ValueError("prediction_type must be 'eps' or 'v_prediction'")
+        return norm
+    return "v_prediction" if "vpred" in base_model.casefold() else "eps"
+
+
+def default_project_toml(
+    name: str,
+    *,
+    preset: str = "locon",
+    base_model: str = "waiIllustriousSDXL_v170.safetensors",
+    prediction_type: str | None = None,
+) -> str:
+    pred = infer_prediction_type(base_model, prediction_type)
     return (
         f'name = "{name}"\n'
         f'preset = "{preset}"\n'
-        'base_model = "waiIllustriousSDXL_v170.safetensors"\n'
+        f"base_model = {json.dumps(base_model, ensure_ascii=False)}\n"
+        f'prediction_type = "{pred}"\n'
         "general_threshold = 0.26\n"
         "raw_threshold = 0.10\n"
         "max_long_side = 2048\n"
@@ -164,11 +182,21 @@ def ensure_project_dirs(project_dir: Path) -> ProjectPaths:
     return paths
 
 
-def init_project(project_dir: Path, *, name: str | None = None, preset: str = "locon") -> ProjectPaths:
+def init_project(
+    project_dir: Path,
+    *,
+    name: str | None = None,
+    preset: str = "locon",
+    base_model: str = "waiIllustriousSDXL_v170.safetensors",
+    prediction_type: str | None = None,
+) -> ProjectPaths:
     paths = ensure_project_dirs(project_dir)
     proj_name = name or paths.root.name
     if not paths.config_file.is_file():
-        atomic_write_text(paths.config_file, default_project_toml(proj_name, preset=preset))
+        atomic_write_text(
+            paths.config_file,
+            default_project_toml(proj_name, preset=preset, base_model=base_model, prediction_type=prediction_type),
+        )
     if not paths.exclude_file.is_file():
         atomic_write_text(paths.exclude_file, _DEFAULT_EXCLUDE_HEADER)
     return paths
@@ -179,10 +207,14 @@ def load_project_config(project_dir: Path) -> ProjectConfig:
     if not paths.config_file.is_file():
         return ProjectConfig(name=paths.root.name)
     raw = tomllib.loads(paths.config_file.read_text(encoding="utf-8"))
+    base_model = str(raw.get("base_model", "waiIllustriousSDXL_v170.safetensors"))
+    pred_raw = raw.get("prediction_type")
+    prediction_type = infer_prediction_type(base_model, str(pred_raw) if pred_raw is not None else None)
     return ProjectConfig(
         name=str(raw.get("name", paths.root.name)),
         preset=str(raw.get("preset", "locon")),
-        base_model=str(raw.get("base_model", "waiIllustriousSDXL_v170.safetensors")),
+        base_model=base_model,
+        prediction_type=prediction_type,
         general_threshold=float(raw.get("general_threshold", 0.26)),
         raw_threshold=float(raw.get("raw_threshold", 0.10)),
         max_long_side=int(raw.get("max_long_side", 2048)),

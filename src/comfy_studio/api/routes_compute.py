@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import threading
 import time
 import urllib.parse
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any, cast
 
-from comfy_kit.cloud import colab_runner
+from comfy_kit.cloud import colab_runner, remote_scripts
 from comfy_kit.cloud.deploy import deploy_and_tunnel
 from comfy_kit.cloud.share import start_share_tunnel
-from comfy_kit.cloud.ssh_tunnel import run_tunnel, stop_local_tunnels
+from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live
 from comfy_kit.gpu import installed_torch_backend
 from comfy_kit.host_tools import is_port_open
@@ -22,7 +24,7 @@ from comfy_kit.manifest import load_kit_config
 from comfy_kit.types import KitConfig
 from comfy_kit.verifier import endpoint_url, probe_endpoint, probe_host
 
-from . import runtime_bridge
+from . import colab_auth, runtime_bridge
 from .routes_core import StudioContext
 
 _TUNNEL_THREADS: dict[str, threading.Thread] = {}
@@ -229,9 +231,71 @@ def _sync_local_task(cfg: KitConfig) -> dict[str, Any]:
     return {"installedNodes": sync_to_local(cfg)}
 
 
+def _create_ssh_key() -> dict[str, Any]:
+    cfg = _safe_kit_config()
+    key_path = cfg.colab.ssh_key_path if cfg else (Path.home() / ".ssh" / "colab_ed25519").resolve()
+    created = ensure_ssh_key(key_path)
+    return {"ok": True, "path": str(created), "ready": True}
+
+
+def _colab_fetch_models(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_kit_config()
+    requested = str(body.get("session") or "").strip()
+    verify = bool(body.get("verify", False))
+
+    def _task(log: Any, _stop: threading.Event) -> dict[str, Any]:
+        sessions = {s.name: s for s in colab_runner.list_sessions()}
+        created_session = False
+        if requested:
+            if requested not in sessions:
+                raise FileNotFoundError(f"Colab session not found: {requested}")
+            session = requested
+        elif "fetch" in sessions:
+            session = "fetch"
+        else:
+            session = "fetch"
+            log("Creating free CPU session 'fetch' for Google Drive model sync...")
+            colab_runner.create_session(session, gpu=None)
+            created_session = True
+        try:
+            log(f"Mounting Google Drive at {cfg.colab.drive_root} on {session}...")
+            colab_runner.mount_drive(session, cfg.colab.drive_root)
+            payload = remote_scripts.build_fetch_models_payload(cfg, verify_existing_sha256=verify)
+            script = remote_scripts.render_remote_script("fetch_hf_models.py", payload)
+            rc, out = colab_runner.exec_script(
+                session,
+                script,
+                timeout=0,
+                env=remote_scripts.resolve_hf_env(cfg),
+                stream=True,
+            )
+            if rc != 0:
+                raise RuntimeError(f"fetch-models failed (exit {rc}): {out[-500:]}")
+            return {"session": session, "modelCount": len(payload["hf_models"])}
+        finally:
+            if created_session:
+                log("Releasing temporary 'fetch' CPU session...")
+                with contextlib.suppress(colab_runner.ColabCliError, OSError):
+                    colab_runner.stop_session(session)
+
+    return {"job": ctx.jobs.start("colab-fetch-models", "拉取云端底模到 Google Drive", _task)}
+
+
 def route(ctx: StudioContext, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
     if path == "/api/compute/status" and method == "GET":
         return _compute_status(ctx)
+    if path == "/api/compute/preflight" and method == "GET":
+        return colab_auth.build_compute_preflight()
+    if path == "/api/compute/auth/start" and method == "POST":
+        return colab_auth.start_google_oauth()
+    if path == "/api/compute/auth/complete" and method == "POST":
+        return colab_auth.complete_google_oauth(str(body.get("flowId") or ""), str(body.get("code") or ""))
+    if path == "/api/compute/auth/logout" and method == "POST":
+        return colab_auth.logout_google_oauth()
+    if path == "/api/compute/ssh-key" and method == "POST":
+        return _create_ssh_key()
+    if path == "/api/compute/colab/fetch-models" and method == "POST":
+        return _colab_fetch_models(ctx, body)
     if path == "/api/compute/colab/up" and method == "POST":
         return _colab_up(ctx, body)
     if path == "/api/compute/colab/tunnel" and method == "POST":

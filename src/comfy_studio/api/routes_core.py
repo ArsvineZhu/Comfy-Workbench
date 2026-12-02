@@ -343,6 +343,8 @@ def route(
             return ctx.jobs.snapshot(parts[2], offset=int(query.get("offset", ["0"])[0]))
         if len(parts) == 4 and parts[3] == "cancel" and method == "POST":
             return ctx.jobs.cancel(parts[2])
+        if len(parts) == 4 and parts[3] == "input" and method == "POST":
+            return ctx.jobs.submit_input(parts[2], str(body.get("text", "\n")))
     if path == "/api/models/status" and method == "GET":
         return {"models": [camel(asdict(item)) for item in ctx.model_store.status_all()]}
     if path == "/api/models/download" and method == "POST":

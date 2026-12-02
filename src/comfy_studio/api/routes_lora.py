@@ -29,15 +29,9 @@ from comfy_studio.lora.tagger import run_lora_tagging
 from comfy_studio.lora.train_builder import build_train_plan
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
 
-from .lora_workspace import (
-    import_batch_files,
-    load_cached_audit,
-    run_and_cache_audit,
-    run_lora_colab_action,
-    slug,
-    sync_raw_dir,
-    toggle_exclude_rel_path,
-)
+from . import lora_auto_train
+from . import lora_workspace as ws
+from .lora_workspace import slug
 from .prompt_store import now
 from .routes_core import StudioContext, camel, validate_sha
 
@@ -53,7 +47,7 @@ def project_path(ctx: StudioContext, name: str) -> Path:
 
 
 def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
-    project_path(ctx, name)
+    root = project_path(ctx, name)
     with ctx.lock, closing(sqlite3.connect(ctx.db_path)) as db:
         row = db.execute(
             "SELECT name,preset,base_model,trigger_word,updated_at FROM lora_projects WHERE name=?", (name,)
@@ -65,6 +59,7 @@ def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
         "name": row[0],
         "preset": row[1],
         "baseModel": row[2],
+        "predictionType": load_project_config(root).prediction_type,
         "triggerWord": row[3],
         "itemCount": count,
         "updatedAt": row[4],
@@ -76,12 +71,15 @@ def create_project(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
     preset = str(body.get("preset", "locon"))
     if preset not in {"lora", "locon"}:
         raise ValueError("Preset must be lora or locon")
+    base_model = str(body.get("baseModel") or "waiIllustriousSDXL_v170.safetensors").strip()
+    pred_raw = body.get("predictionType")
+    prediction_type = str(pred_raw).strip() if pred_raw is not None else None
     trigger = str(body.get("triggerWord", ""))
     root = project_path(ctx, name)
     with ctx.lock, AssetStore(ctx.db_path) as store:
         if root.exists():
             raise FileExistsError("LoRA project already exists")
-        paths = init_project(root, name=name, preset=preset)
+        paths = init_project(root, name=name, preset=preset, base_model=base_model, prediction_type=prediction_type)
         config = paths.config_file.read_text(encoding="utf-8")
         config = config.replace('trigger_word = ""', f"trigger_word = {json.dumps(trigger, ensure_ascii=False)}")
         paths.config_file.write_text(config, encoding="utf-8", newline="\n")
@@ -103,6 +101,7 @@ def list_projects(ctx: StudioContext) -> list[dict[str, Any]]:
             "name": row[0],
             "preset": row[1],
             "baseModel": row[2],
+            "predictionType": load_project_config(project_path(ctx, str(row[0]))).prediction_type,
             "triggerWord": row[3],
             "updatedAt": row[4],
             "itemCount": row[5],
@@ -115,7 +114,7 @@ def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
     root = project_path(ctx, name)
     paths = ProjectPaths(root)
     if paths.raw_dir.is_dir():
-        sync_raw_dir(ctx, name, root)
+        ws.sync_raw_dir(ctx, name, root)
     info = project_info(ctx, name)
     raw_images = discover_raw_images(root)
     rel_by_sha = {item.sha256: item.rel_path for item in raw_images}
@@ -138,7 +137,7 @@ def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
                 "tagsPreview": list(general)[:12],
             }
         )
-    report, audit_data = load_cached_audit(root)
+    report, audit_data = ws.load_cached_audit(root)
     summary = None
     config_file = paths.output_dir / "train_config.toml"
     dataset_file = paths.output_dir / "dataset.toml"
@@ -184,7 +183,7 @@ def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
 def add_item(ctx: StudioContext, name: str, body: dict[str, Any]) -> None:
     project_info(ctx, name)
     sha = validate_sha(str(body["sha256"]))
-    group = slug(str(body.get("groupFolder") or "default"))
+    group = ws.slug(str(body.get("groupFolder") or "default"))
     root = project_path(ctx, name)
     paths = ProjectPaths(root)
     folder = (paths.raw_dir / group).resolve()
@@ -243,12 +242,12 @@ def prepare(ctx: StudioContext, name: str) -> dict[str, Any]:
     manifest = json.loads(summary.manifest_path.read_text(encoding="utf-8"))
     for item in manifest["items"]:
         if item["sha256"] in overrides:
-            stem = slug(str(item["dataset_stem"]))
+            stem = ws.slug(str(item["dataset_stem"]))
             target = (summary.dataset_dir / f"{stem}.txt").resolve()
             if target.parent != summary.dataset_dir.resolve():
                 raise ValueError("Caption path escapes dataset")
             target.write_text(overrides[item["sha256"]] + "\n", encoding="utf-8", newline="\n")
-    report_text, audit_data = run_and_cache_audit(root)
+    report_text, audit_data = ws.run_and_cache_audit(root)
     return {
         "preparedCount": summary.prepared_count,
         "downscaledCount": summary.downscaled_count,
@@ -260,7 +259,7 @@ def prepare(ctx: StudioContext, name: str) -> dict[str, Any]:
 
 
 def _tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any]) -> dict[str, Any]:
-    sync_raw_dir(ctx, name, root)
+    ws.sync_raw_dir(ctx, name, root)
     cfg = load_project_config(root)
     force = bool(body.get("force", False))
     vision_mode = str(body.get("visionCompute") or ctx.get_settings()["visionCompute"])
@@ -323,41 +322,67 @@ def _tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any]
     }
 
 
-def route(ctx: StudioContext, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+def route(
+    ctx: StudioContext,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+    query: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
     with ctx.project_lock:
-        return _route(ctx, method, path, body)
+        return _route(ctx, method, path, body, query or {})
 
 
-def _route(ctx: StudioContext, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+def _route(
+    ctx: StudioContext,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+    query: dict[str, list[str]],
+) -> dict[str, Any]:
     parts = path.strip("/").split("/")
+    if path == "/api/lora/base-models" and method == "GET":
+        return {"models": lora_auto_train.list_base_models_catalog()}
     if path == "/api/lora/projects":
         return {"projects": list_projects(ctx)} if method == "GET" else {"project": create_project(ctx, body)}
     if len(parts) < 4 or parts[:3] != ["api", "lora", "projects"]:
         raise NotImplementedError("Route not found")
-    name = slug(parts[3])
+    name = ws.slug(parts[3])
     project_info(ctx, name)
     root = project_path(ctx, name)
     if len(parts) == 4 and method == "GET":
         return detail(ctx, name)
-    if len(parts) == 6 and parts[4] == "colab" and method == "POST":
-        return run_lora_colab_action(ctx, name, root, parts[5], body)
+    if len(parts) == 6 and parts[4] == "colab":
+        if parts[5] == "readiness" and method == "GET":
+            sess = query.get("session", [""])[0].strip() or None
+            return lora_auto_train.get_lora_colab_readiness(name, root, session=sess)
+        if method == "POST":
+            if parts[5] == "auto-train":
+                return lora_auto_train.start_auto_train_job(
+                    ctx, name, root, body, prepare_fn=lambda: prepare(ctx, name)
+                )
+            if parts[5] == "attach":
+                return lora_auto_train.start_attach_train_job(ctx, name, body)
+            return ws.run_lora_colab_action(ctx, name, root, parts[5], body)
     if len(parts) != 5 or method != "POST":
         raise NotImplementedError("Route not found")
     action = parts[4]
+    if action == "config":
+        return {"project": lora_auto_train.update_project_config(ctx, name, root, body, project_info_fn=project_info)}
     if action == "items":
         add_item(ctx, name, body)
         return {"ok": True}
     if action == "sync-raw":
-        return {"count": sync_raw_dir(ctx, name, root)}
+        return {"count": ws.sync_raw_dir(ctx, name, root)}
     if action == "import-batch":
         files = cast(list[dict[str, Any]], body.get("files", []))
-        return {"importedCount": import_batch_files(ctx, name, root, files)}
+        return {"importedCount": ws.import_batch_files(ctx, name, root, files)}
     if action == "exclude":
-        return toggle_exclude_rel_path(ctx, name, root, str(body["relPath"]), bool(body.get("excluded", True)))
+        return ws.toggle_exclude_rel_path(ctx, name, root, str(body["relPath"]), bool(body.get("excluded", True)))
     if action == "tag":
         return _tag_project(ctx, name, root, body)
     if action == "audit":
-        report_text, audit_data = run_and_cache_audit(root)
+        report_text, audit_data = ws.run_and_cache_audit(root)
         return {"auditReport": report_text, "auditData": audit_data}
     if action == "prepare":
         return prepare(ctx, name)

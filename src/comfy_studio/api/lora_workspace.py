@@ -218,17 +218,21 @@ def run_lora_colab_action(
     if action == "train":
         steps = int(body["targetSteps"]) if body.get("targetSteps") is not None else None
         resume = bool(body.get("resume", False))
+        proj_cfg = load_project_config(root)
         return {
             "job": ctx.jobs.start(
                 "lora-train",
                 f"Colab 训练 {name} ({session})",
-                lambda _log, _stop: {
+                lambda _log, stop_event: {
                     "output": colab_ops.colab_train(
                         session=session,
                         project=name,
                         preset=cast(str | None, body.get("preset")),
                         resume=resume,
                         target_steps=steps,
+                        base_model=proj_cfg.base_model,
+                        cancel_event=stop_event,
+                        log_fn=None,
                     )
                 },
             )

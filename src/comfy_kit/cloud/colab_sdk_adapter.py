@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import codecs
+import os
 import pathlib
+import re
+import subprocess
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from importlib import import_module
 from operator import attrgetter
 from typing import Protocol, cast
 from urllib.parse import urljoin
+
+from comfy_kit.host_tools import child_session, stop_child
 
 
 class ColabCliError(RuntimeError):
@@ -168,3 +175,74 @@ def unassign_endpoint(endpoint: str) -> None:
         issue_request(url, method="POST", headers=headers, data=b"{}")
     except Exception as exc:
         raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
+
+
+InteractivePromptHandler = Callable[[str, str | None], str]
+_PROMPT_HANDLER_LOCAL = threading.local()
+_URL_RE = re.compile(r"https://[^\s\"'<>]+")
+
+
+def set_interactive_prompt_handler(handler: InteractivePromptHandler | None) -> InteractivePromptHandler | None:
+    prev = cast(InteractivePromptHandler | None, getattr(_PROMPT_HANDLER_LOCAL, "handler", None))
+    _PROMPT_HANDLER_LOCAL.handler = handler
+    return prev
+
+
+def get_interactive_prompt_handler() -> InteractivePromptHandler | None:
+    return cast(InteractivePromptHandler | None, getattr(_PROMPT_HANDLER_LOCAL, "handler", None))
+
+
+def run_drivemount_interactive(
+    exe: str,
+    session: str,
+    handler: InteractivePromptHandler,
+    *,
+    env: dict[str, str] | None = None,
+) -> int:
+    """Run `colab drivemount` streaming output and forwarding interactive confirmation replies."""
+    import sys
+
+    proc = subprocess.Popen(
+        [exe, "drivemount", "-s", session],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+        **child_session(),
+    )
+    if proc.stdout is None or proc.stdin is None:
+        stop_child(proc)
+        raise ColabCliError("Failed to open pipes for interactive drivemount.")
+
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    tail = ""
+    last_url: str | None = None
+    fd = proc.stdout.fileno()
+    try:
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            text = decoder.decode(chunk, final=False)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                tail = (tail + text)[-4096:]
+                urls = _URL_RE.findall(tail)
+                if urls:
+                    last_url = urls[-1]
+                if "Press Enter" in tail:
+                    tail = ""
+                    reply = handler("Google Drive access confirmation needed.", last_url)
+                    payload = (reply.rstrip("\r\n") + "\n").encode("utf-8")
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+        rem = decoder.decode(b"", final=True)
+        if rem:
+            sys.stdout.write(rem)
+            sys.stdout.flush()
+        return proc.wait(timeout=30.0)
+    except Exception:
+        stop_child(proc)
+        raise

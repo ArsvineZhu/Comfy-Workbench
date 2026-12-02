@@ -44,6 +44,9 @@ export interface JobSnapshot {
   finishedAt: string | null;
   lines: string[];
   nextOffset: number;
+  waitingInput?: boolean;
+  inputPrompt?: string | null;
+  actionUrl?: string | null;
   result: Record<string, unknown> | null;
   error: string | null;
 }
@@ -191,6 +194,7 @@ export interface LoraProject {
   name: string;
   preset: "lora" | "locon";
   baseModel: string;
+  predictionType?: "eps" | "v_prediction";
   triggerWord: string;
   itemCount: number;
   updatedAt: string;
@@ -277,4 +281,55 @@ export interface LoraProjectDetail {
   auditReport: string | null;
   auditData: LoraAuditData | null;
   planSummary: LoraPlan | null;
+}
+
+export interface ComputePreflight {
+  colabCli: { ready: boolean; path: string; error: string };
+  sshClient: { ready: boolean; path: string };
+  sshKey: { ready: boolean; path: string };
+  googleAuth: { authenticated: boolean; source: string; detail: string };
+  hfTokenConfigured: boolean;
+  manifestReady: boolean;
+}
+
+export interface LoraBaseModelOption {
+  id: string;
+  filename: string;
+  group: string;
+  predictionType: "eps" | "v_prediction";
+  sizeHint: string;
+  url: string;
+}
+
+export interface LoraColabRemoteReadiness {
+  sessionOnline: boolean;
+  driveMounted: boolean;
+  venvReady: boolean;
+  sdScriptsReady: boolean;
+  baseModelReady: boolean;
+  baseModelPath: string;
+  gpuName: string;
+  vramUsedMiB: number;
+  vramFreeMiB: number;
+  vramTotalMiB: number;
+  comfyRunning: boolean;
+  comfyQueueRunning: number;
+  trainRunning: boolean;
+  trainPid: number | null;
+  remoteCheckpoints: string[];
+}
+
+export interface LoraColabReadiness {
+  local: {
+    rawCount: number;
+    preparedCount: number;
+    preset: "lora" | "locon";
+    baseModel: string;
+    predictionType: "eps" | "v_prediction";
+  };
+  preflight: ComputePreflight;
+  session: string | null;
+  sessions: string[];
+  remote: LoraColabRemoteReadiness | null;
+  probeError: string;
 }

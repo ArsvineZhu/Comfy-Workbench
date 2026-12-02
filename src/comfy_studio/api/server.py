@@ -89,7 +89,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             payload = cast(dict[str, Any], raw_body)
             if path.startswith("/api/lora/"):
                 result: dict[str, Any] | tuple[bytes, str] = routes_lora.route(
-                    self.studio_server.context, method, path, payload
+                    self.studio_server.context, method, path, payload, query=query
                 )
             elif path.startswith("/api/compute/"):
                 result = routes_compute.route(self.studio_server.context, method, path, payload)

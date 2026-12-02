@@ -14,7 +14,23 @@ SD_SCRIPTS_REPO = "https://github.com/kohya-ss/sd-scripts.git"
 
 def _run(cmd: list[str], *, cwd: pathlib.Path | None = None) -> None:
     print("+", " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.stdout is None:
+        raise RuntimeError("Missing subprocess stdout pipe.")
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
 
 
 def main() -> None:
@@ -32,19 +48,28 @@ def main() -> None:
             _run([sys.executable, "-m", "venv", "--system-site-packages", str(VENV_DIR)])
 
     packages = [
-        "numpy<2",
-        "accelerate>=0.34",
-        "transformers>=4.46,<5",
-        "diffusers>=0.30",
-        "safetensors>=0.4.5",
-        "bitsandbytes>=0.43",
-        "lycoris-lora>=2.3",
+        "accelerate>=1.0",
+        "transformers>=4.46",
+        "diffusers>=0.32",
+        "ftfy>=6.2",
+        "opencv-python-headless",
         "einops",
-        "voluptuous",
-        "imagesize",
+        "bitsandbytes>=0.43",
+        "lion-pytorch",
+        "schedulefree",
+        "pytorch-optimizer",
+        "prodigy-plus-schedule-free",
+        "prodigyopt",
+        "tensorboard",
+        "safetensors>=0.4.5",
         "toml",
-        "pillow",
+        "voluptuous",
         "huggingface-hub>=0.25",
+        "imagesize",
+        "pillow",
+        "rich",
+        "sentencepiece",
+        "lycoris-lora>=2.3",
     ]
     if uv:
         _run([uv, "pip", "install", "--python", str(venv_py), *packages])
@@ -57,8 +82,8 @@ def main() -> None:
         [
             str(venv_py),
             "-c",
-            "import torch, lycoris.kohya, bitsandbytes; "
-            "print('OK torch=', torch.__version__, 'cuda=', torch.cuda.is_available())",
+            "import torch, numpy, accelerate, transformers, diffusers, ftfy, safetensors, bitsandbytes, lycoris.kohya; "
+            "print('OK torch=', torch.__version__, 'numpy=', numpy.__version__, 'cuda=', torch.cuda.is_available())",
         ]
     )
     _run([str(venv_py), str(SD_SCRIPTS_DIR / "sdxl_train_network.py"), "--help"])

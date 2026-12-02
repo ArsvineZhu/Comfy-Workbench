@@ -3,8 +3,10 @@ import {
   ChevronDown,
   Cloud,
   Copy,
+  Download,
   ExternalLink,
   FolderSync,
+  KeyRound,
   Link2,
   Loader2,
   Play,
@@ -12,9 +14,11 @@ import {
   RefreshCw,
   Server,
   Share2,
+  ShieldCheck,
 } from "lucide-react";
 import { api, openExternalUrl, writeClipboardText } from "@/api/client";
-import type { ComputeStatus, ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/types";
+import type { ComputePreflight, ComputeStatus, ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/types";
+import { GoogleAuthDialog } from "@/components/GoogleAuthDialog";
 import { JobLogPanel } from "@/components/JobLogPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +36,7 @@ interface ComputeViewProps {
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
   onStartJob: (job: JobSnapshot) => void;
   onCancelJob: (jobId: string) => void;
+  onSubmitJobInput?: (jobId: string, text?: string) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
@@ -42,6 +47,7 @@ export function ComputeView({
   onUpdateSettings,
   onStartJob,
   onCancelJob,
+  onSubmitJobInput,
   onNotify,
 }: ComputeViewProps) {
   const [gpu, setGpu] = useState<GpuPreset>(status?.defaultGpu ?? "L4");
@@ -50,6 +56,19 @@ export function ComputeView({
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [localExpanded, setLocalExpanded] = useState(false);
+  const [preflight, setPreflight] = useState<ComputePreflight | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+
+  const loadPreflight = () => {
+    void api
+      .getComputePreflight()
+      .then((res) => setPreflight(res))
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    loadPreflight();
+  }, []);
 
   useEffect(() => {
     if (status) {
@@ -72,6 +91,7 @@ export function ComputeView({
     try {
       await fn();
       await onRefreshStatus();
+      loadPreflight();
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
@@ -115,6 +135,107 @@ export function ComputeView({
           </Button>
         </div>
       </div>
+
+      <Card>
+        <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+            <CardTitle>环境就绪检查</CardTitle>
+            <InfoTip text="新电脑或切换 Google 账号时，依次确认 Google 授权、SSH 密钥、云端会话与底模缓存，全部操作均可在桌面端内完成。" />
+          </div>
+          <Badge variant={preflight?.googleAuth.authenticated && preflight.sshKey.ready ? "green" : "amber"}>
+            {preflight === null
+              ? "检测中"
+              : preflight.googleAuth.authenticated && preflight.sshKey.ready
+                ? "本地环境已就绪"
+                : "待完成初始化"}
+          </Badge>
+        </CardHeader>
+        <CardContent className="pt-3">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[11px] text-[var(--fg-secondary)]">Google 账号</div>
+                <Badge variant={preflight?.googleAuth.authenticated ? "green" : "amber"}>
+                  {preflight?.googleAuth.authenticated ? "已授权" : "未登录"}
+                </Badge>
+              </div>
+              <Button
+                size="sm"
+                variant={preflight?.googleAuth.authenticated ? "ghost" : "primary"}
+                disabled={busy !== null}
+                onClick={() => {
+                  if (preflight?.googleAuth.authenticated) {
+                    void runAction("auth-logout", async () => {
+                      await api.authLogout();
+                      setAuthOpen(true);
+                    });
+                  } else {
+                    setAuthOpen(true);
+                  }
+                }}
+              >
+                <KeyRound className="h-3 w-3" />
+                {preflight?.googleAuth.authenticated ? "切换" : "登录"}
+              </Button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[11px] text-[var(--fg-secondary)]">SSH 密钥</div>
+                <Badge variant={preflight?.sshKey.ready ? "green" : "amber"}>
+                  {preflight?.sshKey.ready ? "已就绪" : "未生成"}
+                </Badge>
+              </div>
+              {!preflight?.sshKey.ready ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction("ssh-key", async () => {
+                      await api.createSshKey();
+                      onNotify("已生成 Ed25519 SSH 密钥");
+                    })
+                  }
+                >
+                  生成密钥
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[11px] text-[var(--fg-secondary)]">Colab 运行时</div>
+                <Badge variant={colabInstances.length > 0 ? "green" : "outline"}>
+                  {colabInstances.length > 0 ? `${colabInstances.length} 个在线` : "按需启动"}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-[11px] text-[var(--fg-secondary)]">云端底模库</span>
+                <InfoTip text="创建临时免费 CPU 会话或复用现有会话，将预设 Checkpoint 下载到 Google Drive" />
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy !== null || isJobRunning || !preflight?.googleAuth.authenticated}
+                onClick={() =>
+                  void runAction("fetch-models", async () => {
+                    const { job } = await api.colabFetchModels({});
+                    onStartJob(job);
+                  })
+                }
+              >
+                <Download className="h-3 w-3" />
+                拉取底模
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap">
@@ -388,9 +509,20 @@ export function ComputeView({
         <JobLogPanel
           job={activeJob}
           onCancel={onCancelJob}
+          onSubmitInput={onSubmitJobInput}
           onCopy={(text) => void writeClipboardText(text).then(() => onNotify("日志已复制到剪贴板"))}
         />
       ) : null}
+
+      <GoogleAuthDialog
+        open={authOpen}
+        onOpenChange={setAuthOpen}
+        onAuthenticated={() => {
+          loadPreflight();
+          void onRefreshStatus();
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 }
