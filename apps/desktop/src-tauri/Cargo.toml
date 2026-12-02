@@ -18,3 +18,5 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 rand = "0.8"
+xcap = "0.9.11"
+open = "5"

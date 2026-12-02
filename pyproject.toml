@@ -42,6 +42,7 @@ dev = [
 [project.scripts]
 comfy-kit = "comfy_kit.cli:main"
 comfy-cloud = "comfy_kit.cli:main_cloud"
+comfy-studio = "comfy_studio.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

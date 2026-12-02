@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dev dependencies
-        run: uv sync --locked --dev
+        run: uv sync --locked --extra studio --dev
       - name: Ruff lint
         run: uv run --no-sync ruff check src tests scripts custom_nodes/FineKnobs
       - name: Ruff format check
@@ -38,8 +38,10 @@ jobs:
         run: |
           ./bootstrap.sh --help
           ./start.sh --help
-      - name: Check cloud command on native host
-        run: uv run --locked --extra cloud comfy-cloud tunnel --help
+      - name: Check cloud and studio commands on native host
+        run: |
+          uv run --locked --extra cloud comfy-cloud tunnel --help
+          uv run --no-sync comfy-studio --help
 
   prompt-ide:
     runs-on: ubuntu-latest
@@ -81,3 +83,22 @@ jobs:
           assert list((web / "assets").glob("*.mjs"))
           assert list((web / "assets").glob("*.css"))
           '
+
+  studio-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Studio desktop typecheck and build
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build

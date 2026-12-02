@@ -105,6 +105,24 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 如果唯一的活跃实例是在浏览器里启动的，`tunnel` 会先把它登记到本机 CLI，再连接现有 ComfyUI。有多台实例时，可传入 `status` 列出的实例端点，例如 `tunnel -s <endpoint>`。
 
+## ComfyStudio 桌面工作台
+
+ComfyStudio 在同仓库下提供桌面应用与 `comfy-studio` CLI，整合素材资产库、ONNX DirectML / CPU 跨平台打标（PixAI Tagger v1.0）与 U²-Net 主体色彩提取、提示词工作区、本地 / Colab 实例出图调度，以及 LoRA 数据集准备与训练计划生成。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
+
+```sh
+.\studio.ps1       # Windows 启动桌面端（支持 .\studio.ps1 -Dev 热重载）
+./studio.sh        # Linux / macOS 启动桌面端（支持 ./studio.sh --dev 热重载）
+```
+
+也可直接调用 Python 控制面 CLI：
+
+```sh
+uv run --no-dev --extra cloud --extra studio comfy-studio models status
+uv run --no-dev --extra cloud --extra studio comfy-studio analyze path/to/image.png
+uv run --no-dev --extra cloud --extra studio comfy-studio lora init my_style --trigger-word "my_style"
+uv run --no-dev --extra cloud --extra studio comfy-studio serve --port 8765
+```
+
 ## 维护
 
 有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。全仓库静态检查与前后端测试可执行 `uv run python scripts/verify_repo.py`。仓库架构索引、术语与修改规范请参阅 [INDEX.md](INDEX.md)、[GLOSSARY.md](GLOSSARY.md) 和 [仓库维护指南](AGENTS.md)。

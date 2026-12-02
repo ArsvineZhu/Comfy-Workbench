@@ -176,6 +176,7 @@ def main() -> int:
             PROMPT_IDE_DIR,
         ),
         ("prompt_ide_deadcode", [pnpm_bin, "--dir", str(PROMPT_IDE_DIR / "frontend"), "run", "deadcode"], ROOT),
+        ("studio_desktop_typecheck", [pnpm_bin, "--dir", str(ROOT / "apps" / "desktop"), "run", "typecheck"], ROOT),
     ]
 
     for name, cmd, cwd in checks:

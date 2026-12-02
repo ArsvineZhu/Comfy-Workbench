@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { invoke } from '@tauri-apps/api/core'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { loadBackendConfig, StudioApiClient } from './api/client'
+import { studio } from './state/studio'
 import AssetsView from './views/AssetsView.vue'
 import PromptsView from './views/PromptsView.vue'
 import InstancesView from './views/InstancesView.vue'
@@ -13,13 +13,11 @@ const sections = [
   { label: '实例与出图', icon: '◫', component: InstancesView },
   { label: 'LoRA 工坊', icon: '◇', component: LoraView },
 ] as const
-const active = ref(0)
 const theme = ref(document.documentElement.dataset.pieTheme === 'dark' ? 'dark' : 'light')
-const connected = ref(false)
 const systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
-let timer: ReturnType<typeof setInterval> | undefined
-let client: StudioApiClient | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
 let checking = false
+let disposed = false
 
 function toggleTheme() {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
@@ -28,39 +26,35 @@ function toggleTheme() {
   if (theme.value === preferred) localStorage.removeItem('comfy-studio-theme')
   else localStorage.setItem('comfy-studio-theme', theme.value)
 }
-
 function followSystemTheme(event: MediaQueryListEvent) {
   if (localStorage.getItem('comfy-studio-theme')) return
   theme.value = event.matches ? 'dark' : 'light'
   document.documentElement.dataset.pieTheme = theme.value
 }
-
 async function checkConnection() {
-  if (checking) return
+  if (checking || !studio.client || disposed) return
   checking = true
-  try {
-    if (window.__TAURI_INTERNALS__) connected.value = await invoke<boolean>('ping_backend')
-    else if (client) connected.value = (await client.ping()).ok
-  } catch {
-    connected.value = false
-  } finally {
-    checking = false
-  }
+  try { studio.connected = (await studio.client.ping()).ok }
+  catch { studio.connected = false }
+  finally { checking = false }
 }
-
+function scheduleCheck() {
+  if (disposed) return
+  timer = setTimeout(async () => {
+    await checkConnection()
+    scheduleCheck()
+  }, studio.connected ? 5000 : 400)
+}
 onMounted(async () => {
   systemTheme.addEventListener('change', followSystemTheme)
-  try {
-    client = new StudioApiClient(await loadBackendConfig())
-  } catch {
-    connected.value = false
-  }
+  try { studio.client = new StudioApiClient(await loadBackendConfig()) } catch { studio.connected = false }
   await checkConnection()
-  timer = setInterval(checkConnection, 5000)
+  scheduleCheck()
 })
 onUnmounted(() => {
+  disposed = true
   systemTheme.removeEventListener('change', followSystemTheme)
-  if (timer) clearInterval(timer)
+  if (timer) clearTimeout(timer)
 })
 </script>
 
@@ -70,21 +64,20 @@ onUnmounted(() => {
       <div class="brand"><span class="brand-mark" aria-hidden="true">✦</span> ComfyStudio</div>
       <nav aria-label="主导航" class="navigation">
         <button v-for="(section, index) in sections" :key="section.label" type="button"
-          class="nav-item" :class="{ selected: active === index }"
-          :aria-current="active === index ? 'page' : undefined" @click="active = index">
+          class="nav-item" :class="{ selected: studio.activeTab === index }"
+          :aria-current="studio.activeTab === index ? 'page' : undefined" @click="studio.activeTab = index">
           <span class="nav-icon" aria-hidden="true">{{ section.icon }}</span>{{ section.label }}
         </button>
       </nav>
       <div class="sidebar-footer">
         <button type="button" class="theme-button" @click="toggleTheme">
-          <span aria-hidden="true">{{ theme === 'dark' ? '☾' : '☼' }}</span>
-          {{ theme === 'dark' ? '深色' : '浅色' }}
+          <span aria-hidden="true">{{ theme === 'dark' ? '☾' : '☼' }}</span>{{ theme === 'dark' ? '深色' : '浅色' }}
         </button>
-        <div class="connection"><span class="connection-dot" :class="{ connected }" aria-hidden="true"></span>
-          {{ connected ? '本地服务已连接' : '等待本地服务' }}
+        <div class="connection"><span class="connection-dot" :class="{ connected: studio.connected }" aria-hidden="true"></span>
+          {{ studio.connected ? '本地服务已连接' : '等待本地服务' }}
         </div>
       </div>
     </aside>
-    <main class="content"><KeepAlive><component :is="sections[active].component" /></KeepAlive></main>
+    <main class="content"><KeepAlive><component :is="sections[studio.activeTab].component" /></KeepAlive></main>
   </div>
 </template>
