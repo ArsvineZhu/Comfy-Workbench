@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($Dev -or ($Arguments.Count -eq 1 -and $Arguments[0] -eq "--dev")) {
+    if (-not $env:CARGO_HTTP_MULTIPLEXING) { $env:CARGO_HTTP_MULTIPLEXING = "false" }
     $pnpm = Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $pnpm) {
         throw "pnpm is required to run the ComfyStudio desktop shell in dev mode."
@@ -22,6 +23,7 @@ if ($Arguments.Count -eq 0) {
         Start-Process -FilePath $releaseExe -WorkingDirectory $PSScriptRoot
         exit 0
     }
+    if (-not $env:CARGO_HTTP_MULTIPLEXING) { $env:CARGO_HTTP_MULTIPLEXING = "false" }
     $pnpm = Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $pnpm) {
         throw "Built binary not found and pnpm is missing. Build apps/desktop or install pnpm first."

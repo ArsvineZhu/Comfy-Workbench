@@ -142,7 +142,21 @@ pub fn run() {
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Ok(mut child) = handle.state::<BackendProcess>().0.lock() {
-                if let Some(mut process) = child.take() { let _ = process.kill(); let _ = process.wait(); }
+                if let Some(mut process) = child.take() {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let _ = Command::new("taskkill")
+                            .args(["/PID", &process.id().to_string(), "/T", "/F"])
+                            .creation_flags(0x08000000)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                    let _ = process.kill();
+                    let _ = process.wait();
+                }
             }
         }
     });

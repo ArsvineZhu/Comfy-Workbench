@@ -6,6 +6,7 @@
     "dev": "vite --host 127.0.0.1 --port 5175",
     "typecheck": "node -e \"require('vue-tsc').run(require.resolve('typescript-for-vue/lib/tsc'))\" vue-tsc --noEmit",
     "build": "vite build",
+    "build:desktop": "tauri build --no-bundle",
     "tauri": "tauri"
   },
   "dependencies": {
