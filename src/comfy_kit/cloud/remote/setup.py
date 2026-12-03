@@ -134,6 +134,10 @@ def _sync_git_repo(
     recursive: bool,
 ) -> str:
     if not (repo_dir / ".git").exists():
+        if repo_dir.is_symlink():
+            repo_dir.unlink()
+        elif repo_dir.exists():
+            shutil.rmtree(repo_dir)
         cmd = ["git", "clone", "-q", "--filter=blob:none"]
         if recursive:
             cmd.append("--recursive")

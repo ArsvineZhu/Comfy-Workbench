@@ -161,11 +161,14 @@ if wf_src.is_dir():
             shutil.copy2(item, wf_dst / item.name)
 
 if not workflows_only:
+    dst_parents = [drive_root / "local_custom_nodes"]
+    if (comfy_root / ".git").exists() or (comfy_root / "main.py").is_file():
+        dst_parents.append(comfy_root / "custom_nodes")
     for node_name in ("FineKnobs", "ComfyUI-Prompt-IDE"):
         src_node = tmp_dir / "local_custom_nodes" / node_name
         if not src_node.is_dir():
             continue
-        for dst_parent in (drive_root / "local_custom_nodes", comfy_root / "custom_nodes"):
+        for dst_parent in dst_parents:
             dst_node = dst_parent / node_name
             dst_parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".comfy-node-", dir=dst_parent.parent) as staging:

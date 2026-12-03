@@ -92,6 +92,58 @@ class RemoteScriptsTests(unittest.TestCase):
             self.assertIn(["git", "-C", str(comfy), "fetch", "-q", "--tags"], recorded_runs)
             self.assertIn(["git", "-C", str(comfy), "checkout", "-q", "abc123"], recorded_runs)
 
+    def test_remote_setup_clears_stale_non_git_comfy_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drive = root / "drive"
+            comfy = root / "ComfyUI"
+            (drive / "models").mkdir(parents=True)
+            (drive / "local_custom_nodes/FineKnobs").mkdir(parents=True)
+            (drive / "local_custom_nodes/FineKnobs/__init__.py").write_text("# fk-from-drive", encoding="utf-8")
+            (drive / "local_custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
+            (drive / "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# ide", encoding="utf-8")
+
+            # Simulate prior live sync writing into /content/ComfyUI before git clone ever ran.
+            (comfy / "custom_nodes/FineKnobs").mkdir(parents=True)
+            (comfy / "custom_nodes/FineKnobs/__init__.py").write_text("# stale", encoding="utf-8")
+
+            def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                _ = kwargs
+                if cmd[:2] == ["git", "clone"]:
+                    target = pathlib.Path(cmd[-1])
+                    if target.exists() and any(target.iterdir()):
+                        raise subprocess.CalledProcessError(128, cmd)
+                    (target / ".git").mkdir(parents=True, exist_ok=True)
+                    if target == comfy:
+                        (target / "requirements.txt").write_text("torch\n", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            cfg: dict[str, object] = {
+                "drive_root": str(drive),
+                "remote_comfy_root": str(comfy),
+                "remote_nvme_models": str(root / "models_nvme"),
+                "pin_commits": True,
+                "comfyui_repo": "https://example.com/ComfyUI.git",
+                "comfyui_commit": "abc123",
+                "custom_nodes": [],
+                "node_pip_deps": [],
+                "fineknobs_fallback": "",
+                "stager_script": "",
+            }
+            with (
+                mock.patch.object(remote_setup, "_load_cfg", return_value=cfg),
+                mock.patch.object(remote_setup.subprocess, "run", side_effect=_fake_run),
+                mock.patch.object(remote_setup.subprocess, "check_output", return_value="deadbeef\n"),
+                mock.patch.object(remote_setup.shutil, "which", return_value="/usr/local/bin/uv"),
+            ):
+                self.assertEqual(remote_setup.main(), 0)
+            self.assertTrue((comfy / ".git").is_dir())
+            self.assertEqual(
+                (comfy / "custom_nodes/FineKnobs/__init__.py").read_text(encoding="utf-8"),
+                "# fk-from-drive",
+            )
+            self.assertTrue((comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file())
+
     def test_link_and_start_wait_loop_and_stager_lock_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

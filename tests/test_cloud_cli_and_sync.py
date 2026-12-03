@@ -8,6 +8,7 @@ import io
 import json
 import pathlib
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -290,6 +291,69 @@ class TestCloudCliAndSync(unittest.TestCase):
                 packed = member.read().decode("utf-8")
             self.assertNotIn("top-secret-prompt", packed)
             self.assertNotIn("private_face.png", packed)
+
+    def test_remote_extract_skips_uninstalled_comfy_root(self) -> None:
+        def _make_tar(marker: str) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+                for rel in ("FineKnobs/__init__.py", "ComfyUI-Prompt-IDE/__init__.py"):
+                    data = marker.encode("utf-8")
+                    info = tarfile.TarInfo(name=f"local_custom_nodes/{rel}")
+                    info.size = len(data)
+                    info.mode = 0o644
+                    archive.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
+
+        base_cfg = load_default_cfg()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drive = root / "drive"
+            comfy = root / "ComfyUI"
+            tar_copy = root / "uploaded.tar.gz"
+            drive.mkdir()
+            scfg = dataclasses.replace(
+                base_cfg,
+                colab=dataclasses.replace(base_cfg.colab, drive_root=str(drive), remote_comfy_root=str(comfy)),
+            )
+            fake_stats: LiveSyncResult = {
+                "archive_mb": 0.01,
+                "workflows": [],
+                "prompt_ide_files": 1,
+                "fineknobs": True,
+                "transport": "",
+                "restarted": False,
+            }
+
+            def _fake_upload(_session: str, local_path: pathlib.Path, _remote: str, **_kw: object) -> None:
+                tar_copy.write_bytes(local_path.read_bytes())
+
+            def _fake_exec(_session: str, script: str, **_kw: object) -> tuple[int, str]:
+                patched = script.replace("/content/_comfy_sync.tar.gz", tar_copy.as_posix())
+                proc = subprocess.run([sys.executable, "-I", "-c", patched], capture_output=True, text=True, check=True)
+                return proc.returncode, proc.stdout
+
+            with (
+                mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=_fake_upload),
+                mock.patch("comfy_kit.cloud.syncer.exec_script", side_effect=_fake_exec),
+            ):
+                with mock.patch(
+                    "comfy_kit.cloud.syncer.build_sync_tar_gz",
+                    return_value=(_make_tar("# sync-1"), fake_stats.copy()),
+                ):
+                    syncer.sync_live(scfg, "comfy-l4")
+                drive_fk = drive / "local_custom_nodes/FineKnobs/__init__.py"
+                self.assertEqual(drive_fk.read_text(encoding="utf-8"), "# sync-1")
+                self.assertFalse(comfy.exists())
+
+                (comfy / ".git").mkdir(parents=True)
+                with mock.patch(
+                    "comfy_kit.cloud.syncer.build_sync_tar_gz",
+                    return_value=(_make_tar("# sync-2"), fake_stats.copy()),
+                ):
+                    syncer.sync_live(scfg, "comfy-l4")
+                self.assertEqual(drive_fk.read_text(encoding="utf-8"), "# sync-2")
+                self.assertEqual((comfy / "custom_nodes/FineKnobs/__init__.py").read_text(encoding="utf-8"), "# sync-2")
+                self.assertTrue((comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file())
 
 
 if __name__ == "__main__":
