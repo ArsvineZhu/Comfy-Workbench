@@ -4,65 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
-import threading
 import tomllib
 import unittest
-import urllib.error
-import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
 
 from PIL import Image
 
-from comfy_studio.api.server import StudioServer
+from _studio_test_helpers import StudioTestCase
 from comfy_studio.lora.project import ProjectPaths
 
 
-class LoraTagManagementTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.server = StudioServer(0, data_dir=Path(self.tmp.name), token="secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self._stop, self.server, self.thread)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    @staticmethod
-    def _stop(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-    def call(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
-        req = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            return cast(dict[str, Any], json.loads(resp.read()))
-
-    def call_status(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> int:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
-        req = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code
-
+class LoraTagManagementTests(StudioTestCase):
     def test_cleaned_tag_counts_filtering_and_caption_overrides(self) -> None:
         self.call("/api/lora/projects", {"name": "tag_mgr", "preset": "locon", "triggerWord": ""}, method="POST")
         root = Path(self.tmp.name) / "lora_projects" / "tag_mgr"

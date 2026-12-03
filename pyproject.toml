@@ -35,7 +35,6 @@ studio = [
 dev = [
     "basedpyright>=1.29",
     "ruff>=0.11",
-    "pytest>=8.3",
     "types-psutil>=7.0",
 ]
 
@@ -58,14 +57,14 @@ where = ["src"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 include = ["src", "tests"]
-exclude = ["custom_nodes", "runtime", "notebooks"]
+exclude = ["custom_nodes", "runtime"]
 extraPaths = ["src"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
 src = ["src", "tests"]
-extend-exclude = ["custom_nodes", "runtime", "notebooks"]
+extend-exclude = ["custom_nodes", "runtime"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID"]
@@ -78,7 +77,3 @@ ignore = ["S603", "S607", "S310"]
 quote-style = "double"
 indent-style = "space"
 line-ending = "lf"
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]

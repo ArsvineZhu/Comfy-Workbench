@@ -31,7 +31,8 @@
 
 | 术语 | 定义 |
 | --- | --- |
-| `studio_data` | ComfyStudio 便携数据目录（可通过 `[studio].data_dir` 或环境变量覆盖），集中保存 `studio.sqlite3`、素材 Blob、本地模型与 `lora_projects/` 工程。 |
-| Detached Colab Training | 通过 `train.pid` / `train.log` / `train.exit` 脱离本地桌面进程在 Colab 后台独立运行训练，支持关闭软件后重连并通过「接管远端日志」继续追踪进度。 |
+| `studio_data` | ComfyStudio 便携数据目录（可通过 `[studio].data_dir` 或环境变量覆盖），集中保存 `studio.sqlite3`、素材 Blob、U²-Net 蒙版缓存（`assets/masks/`）、本地模型、`lora_projects/` 工程与 `backend-stderr.log`。 |
+| Detached Colab Training | 通过 `train.pid` / `train.log` / `train.exit` 脱离本地桌面进程在 Colab 后台独立运行训练，由服务端 `train_progress.py` 解析结构化进度并在悬浮 `TerminalTray` 中实时追踪。 |
+| Subject Mask Cache | `studio_data/assets/masks/{sha}.png` 保存的 8 位灰度 U²-Net 显著性蒙版；支持前端 `VisionSubjectCanvas` 实时阈值抠图与 `paletteOnly` 快速重算色板。 |
 | Chunked Incremental Sync | `colab_dataset_sync.py` 的 4 MiB 分块断点续传与增量清单比对，仅重传新增或变更的训练图片与标签，并保留未变图像的 `.npz` 缓存。 |
 | LoRA / LoCon | 两类 SDXL 微调预设；`lora` 仅作用于注意力线性层，`locon` 额外涵盖卷积层，均通过 `sdxl_train_network.py` 与 LyCORIS 运行。 |

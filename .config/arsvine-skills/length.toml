@@ -31,7 +31,6 @@ exclude = [
   "**/.codegraph/**",
   "uv.lock",
   "**/workflows/**",
-  "**/notebooks/**",
   "**/runtime/**",
   "**/.github/**",
 ]

@@ -4,25 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
-import tempfile
 import threading
 import tomllib
 import unittest
-import urllib.error
-import urllib.request
 from contextlib import ExitStack
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
 from PIL import Image
 
+from _studio_test_helpers import StudioTestCase
 from comfy_kit.cloud import colab_runner
 from comfy_studio.api import lora_workspace as ws
-from comfy_studio.api.server import StudioServer
 from comfy_studio.assets.models import AssetRecord
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
@@ -35,51 +30,7 @@ def _rgba_pixel(img: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int, i
     return cast(tuple[int, int, int, int], img.getpixel(xy))
 
 
-class LoraWorkbenchTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.server = StudioServer(0, data_dir=Path(self.tmp.name), token="secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self._stop, self.server, self.thread)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    @staticmethod
-    def _stop(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-    def call(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
-        req = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            return cast(dict[str, Any], json.loads(resp.read()))
-
-    def call_raw(
-        self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None
-    ) -> tuple[int, bytes]:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
-        req = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status, resp.read()
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code, err.read()
-
+class LoraWorkbenchTests(StudioTestCase):
     def test_sync_repairs_stale_source_path_handles_missing_raw_dir_and_tag_cleanup(self) -> None:
         self.call("/api/lora/projects", {"name": "sync_fix", "preset": "locon", "triggerWord": ""}, method="POST")
         root = Path(self.tmp.name) / "lora_projects" / "sync_fix"
@@ -343,7 +294,6 @@ class LoraWorkbenchTests(unittest.TestCase):
                 snap = self.call(f"/api/jobs/{job['id']}?offset=0")
                 if snap.get("status") != "running":
                     break
-                os.sync() if hasattr(os, "sync") else None
                 threading.Event().wait(0.05)
 
         self.assertEqual(snap.get("status"), "succeeded", snap.get("error"))

@@ -108,7 +108,7 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 ## ComfyStudio 桌面工作台
 
-ComfyStudio 在同仓库下提供 Tauri v2 + React 桌面应用与 `comfy-studio` CLI，所有素材库、标签缓存与 LoRA 工程保存在便携目录 `studio_data/`。功能涵盖 ONNX DirectML / CPU 与 Colab 云端打标（PixAI Tagger v1.0）、U²-Net 主体色彩提取、提示词工作区、Colab 算力运维与一键免检端到端 LoRA / LoCon 训练（支持分块增量同步数据集、离线独立后台训练与接管日志）。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
+ComfyStudio 在同仓库下提供 Tauri v2 + React 桌面应用与 `comfy-studio` CLI，所有素材库、U²-Net 主体蒙版缓存、标签与 LoRA 工程保存在便携目录 `studio_data/`。功能涵盖中英双语界面与字体/主题定制、ONNX / Colab 主体抠图与 Oklab 取色、Prompt Hub 跨实例工作区、悬浮可锁滚任务终端、Colab 算力运维与端到端 LoRA / LoCon 训练。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
 
 ```sh
 .\studio.ps1       # Windows 启动桌面端（支持 .\studio.ps1 -Dev 热重载）

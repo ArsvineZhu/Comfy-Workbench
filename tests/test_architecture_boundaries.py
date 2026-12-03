@@ -48,9 +48,72 @@ def _imported_targets(path: Path, package_root: Path) -> set[str]:
 class ArchitectureBoundaryTests(unittest.TestCase):
     def test_comfy_kit_never_imports_prompt_ide(self) -> None:
         violations: list[str] = []
-        for path in _iter_python_files(ROOT / "src" / "comfy_kit"):
+        for path in _iter_python_files(ROOT / "src" / "comfy_kit", ROOT / "src" / "comfy_studio"):
             for target in _imported_targets(path, ROOT / "src"):
                 if target == "prompt_ide" or target.startswith("prompt_ide."):
+                    violations.append(f"{path.relative_to(ROOT)} -> {target}")
+        self.assertEqual(violations, [])
+
+    def test_colab_cli_isolated_to_sdk_adapter(self) -> None:
+        violations: list[str] = []
+        allowed = (ROOT / "src" / "comfy_kit" / "cloud" / "colab_sdk_adapter.py").resolve()
+        for path in _iter_python_files(ROOT / "src"):
+            if path.resolve() == allowed:
+                continue
+            for target in _imported_targets(path, ROOT / "src"):
+                if target == "colab_cli" or target.startswith("colab_cli."):
+                    violations.append(f"{path.relative_to(ROOT)} -> {target}")
+        self.assertEqual(violations, [])
+
+    def test_sqlite3_isolated_to_stores_and_error_boundary(self) -> None:
+        violations: list[str] = []
+        allowed_stores = {
+            (ROOT / "src" / "comfy_studio" / "assets" / "store.py").resolve(),
+            (ROOT / "src" / "comfy_studio" / "api" / "prompt_store.py").resolve(),
+        }
+        allowed_imports = allowed_stores | {(ROOT / "src" / "comfy_studio" / "api" / "server.py").resolve()}
+        for path in _iter_python_files(ROOT / "src"):
+            resolved = path.resolve()
+            targets = _imported_targets(path, ROOT / "src")
+            if resolved not in allowed_imports and any(t == "sqlite3" or t.startswith("sqlite3.") for t in targets):
+                violations.append(f"{path.relative_to(ROOT)} imports sqlite3")
+            if resolved not in allowed_stores:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id == "sqlite3"
+                        and node.attr == "connect"
+                    ) or (
+                        isinstance(node, ast.ImportFrom)
+                        and node.module == "sqlite3"
+                        and any(alias.name == "connect" for alias in node.names)
+                    ):
+                        violations.append(f"{path.relative_to(ROOT)} calls sqlite3.connect")
+        self.assertEqual(violations, [])
+
+    def test_pure_lora_modules_never_import_api_assets_or_comfy_kit(self) -> None:
+        lora_dir = ROOT / "src" / "comfy_studio" / "lora"
+        pure_files = [
+            lora_dir / name
+            for name in (
+                "audit.py",
+                "audit_data.py",
+                "masks.py",
+                "prepare.py",
+                "project.py",
+                "train_builder.py",
+                "train_progress.py",
+            )
+        ]
+        violations: list[str] = []
+        for path in _iter_python_files(*pure_files):
+            for target in _imported_targets(path, ROOT / "src"):
+                if any(
+                    target == prefix or target.startswith(f"{prefix}.")
+                    for prefix in ("comfy_kit", "comfy_studio.api", "comfy_studio.assets")
+                ):
                     violations.append(f"{path.relative_to(ROOT)} -> {target}")
         self.assertEqual(violations, [])
 

@@ -3,126 +3,20 @@
 from __future__ import annotations
 
 import base64
-import io
 import json
-import tempfile
-import threading
 import unittest
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
-from email.message import Message
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar, cast
 from unittest.mock import patch
 
 import numpy as np
-from PIL import Image
 
-from comfy_studio.api.server import StudioServer
+from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
 from comfy_studio.cli import parser
 
 
-def png_bytes() -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", (32, 24), (220, 40, 70)).save(out, format="PNG")
-    return out.getvalue()
-
-
-class FakeComfy(BaseHTTPRequestHandler):
-    graph: ClassVar[dict[str, Any]] = {}
-    imports: ClassVar[list[dict[str, Any]]] = []
-
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-    def reply(self, value: object) -> None:
-        data = json.dumps(value).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_POST(self) -> None:
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/prompt":
-            type(self).graph = body["prompt"]
-            self.reply({"prompt_id": "run-1"})
-        else:
-            type(self).imports.append(body)
-            self.reply({"ok": True, "workId": "work-1"})
-
-    def do_GET(self) -> None:
-        if self.path.startswith("/history/"):
-            self.reply({"run-1": {"outputs": {"8": {"images": [{"filename": "out.png", "type": "output"}]}}}})
-        elif self.path.startswith("/view?"):
-            data = png_bytes()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        else:
-            self.reply({})
-
-
-class ApiTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.server = StudioServer(0, data_dir=Path(self.tmp.name), token="secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self.stop, self.server, self.thread)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    @staticmethod
-    def stop(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-    def request(
-        self,
-        path: str,
-        data: dict[str, Any] | None = None,
-        *,
-        method: str | None = None,
-        auth: bool = True,
-        origin: str | None = None,
-    ) -> tuple[int, bytes, Message[str, str]]:
-        headers = {"Content-Type": "application/json"}
-        if auth:
-            headers["Authorization"] = "Bearer secret"
-        if origin:
-            headers["Origin"] = origin
-        request = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=5) as response:
-                return response.status, response.read(), response.headers
-        except urllib.error.HTTPError as error:
-            with error:
-                return error.code, error.read(), error.headers
-
-    def call(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
-        status, raw, _ = self.request(path, data, method=method)
-        self.assertEqual(status, 200, raw.decode(errors="replace"))
-        return cast(dict[str, Any], json.loads(raw))
-
-    def import_image(self) -> dict[str, Any]:
-        return cast(
-            dict[str, Any],
-            self.call(
-                "/api/assets/import", {"imageBase64": base64.b64encode(png_bytes()).decode(), "filename": "sample.png"}
-            )["asset"],
-        )
-
+class ApiTests(StudioTestCase):
     def test_desktop_launch_arguments_and_models(self) -> None:
         args = parser().parse_args(
             ["serve", "--host", "127.0.0.1", "--port", "8765", "--token-env", "COMFY_STUDIO_TOKEN"]
@@ -149,12 +43,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((updated["visionCompute"], updated["defaultGpu"]), ("local", "A100"))
         self.assertEqual(self.request("/api/system/settings", {"visionCompute": "invalid"})[0], 400)
         self.call("/api/system/settings", {"visionCompute": "auto", "defaultGpu": "L4"})
-        asset = self.import_image()
+        asset = self.import_sample_image()
         sha = asset["sha256"]
         self.assertEqual((asset["width"], asset["height"], asset["mimeType"]), (32, 24, "image/png"))
         self.assertTrue(asset["sourcePath"].startswith("assets/blobs/"))
         self.assertEqual(self.call("/api/assets")["assets"][0]["sha256"], sha)
-        self.assertEqual(self.request(asset["imageUrl"], auth=False)[1], png_bytes())
+        self.assertEqual(self.request(asset["imageUrl"], auth=False)[1], sample_png_bytes())
         self.assertEqual(self.request(f"/api/assets/{sha}/image?token=bad", auth=False)[0], 401)
         self.assertEqual(self.request("/api/assets/not-a-hash")[0], 400)
         self.assertTrue(self.call(f"/api/assets/{sha}", method="DELETE")["ok"])
@@ -162,7 +56,7 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(Path(asset["resolvedPath"]).exists())
 
     def test_vision_and_search(self) -> None:
-        asset = self.import_image()
+        asset = self.import_sample_image()
 
         @dataclass
         class Hit:
@@ -224,11 +118,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(cloud["compute"]["session"], "comfy-l4")
 
     def test_prompt_crud_and_push(self) -> None:
-        comfy = ThreadingHTTPServer(("127.0.0.1", 0), FakeComfy)
-        thread = threading.Thread(target=comfy.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.stop, comfy, thread)
-        url = f"http://127.0.0.1:{comfy.server_port}"
+        url = self.start_http_server(FakeComfyServer)
         work = self.call(
             "/api/prompt-hub/works",
             {"title": "First", "positive": "sun", "negative": "rain", "notes": "note", "linkedAssets": []},
@@ -238,8 +128,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.call("/api/prompt-hub/works")["works"][0]["title"], "Updated")
         pushed = self.call("/api/prompt-hub/push", {"instanceUrl": url, "positive": "sun", "negative": "rain"})
         self.assertTrue(pushed["ok"])
-        self.assertEqual(FakeComfy.imports[-1]["mode"], "new")
-        self.assertIn("groups:", FakeComfy.imports[-1]["yaml"])
+        self.assertEqual(FakeComfyServer.imports[-1]["mode"], "new")
+        self.assertIn("groups:", FakeComfyServer.imports[-1]["yaml"])
         self.call(f"/api/prompt-hub/works/{work['id']}", method="DELETE")
         self.assertEqual(self.call("/api/prompt-hub/works")["works"], [])
 
@@ -269,7 +159,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(colab["loras"], ["style.safetensors"])
 
     def test_lora_project_prepare_and_plan(self) -> None:
-        asset = self.import_image()
+        asset = self.import_sample_image()
         sha = asset["sha256"]
         project = self.call("/api/lora/projects", {"name": "style", "preset": "locon", "triggerWord": "my style"})
         self.assertEqual(project["project"]["triggerWord"], "my style")
@@ -290,7 +180,7 @@ class ApiTests(unittest.TestCase):
                     {
                         "filename": "extra.png",
                         "groupFolder": "people",
-                        "imageBase64": base64.b64encode(png_bytes()).decode(),
+                        "imageBase64": base64.b64encode(sample_png_bytes()).decode(),
                     }
                 ]
             },

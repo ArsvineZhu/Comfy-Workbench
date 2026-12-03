@@ -133,7 +133,7 @@ def run_cmd(name: str, cmd: list[str], cwd: Path, env: dict[str, str]) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify entire comfy-kit repository.")
     parser.add_argument("--comfy-root", type=Path, default=None, help="ComfyUI host directory containing main.py")
-    parser.add_argument("--skip-build", action="store_true", help="Skip vite build inside Prompt IDE verify.py")
+    parser.add_argument("--skip-build", action="store_true", help="Skip vite builds in Prompt IDE and Studio desktop")
     parser.add_argument("--length-only", action="store_true", help="Run only file-length governance check")
     args = parser.parse_args()
 
@@ -178,6 +178,10 @@ def main() -> int:
         ("prompt_ide_deadcode", [pnpm_bin, "--dir", str(PROMPT_IDE_DIR / "frontend"), "run", "deadcode"], ROOT),
         ("studio_desktop_typecheck", [pnpm_bin, "--dir", str(ROOT / "apps" / "desktop"), "run", "typecheck"], ROOT),
     ]
+    if not bool(args.skip_build):
+        checks.append(
+            ("studio_desktop_build", [pnpm_bin, "--dir", str(ROOT / "apps" / "desktop"), "run", "build"], ROOT)
+        )
 
     for name, cmd, cwd in checks:
         if not run_cmd(name, cmd, cwd, env):

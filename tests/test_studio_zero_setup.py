@@ -14,16 +14,15 @@ import time
 import unittest
 import urllib.request
 from contextlib import ExitStack
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
 from PIL import Image
 
+from _studio_test_helpers import StudioTestCase
 from comfy_kit.cloud import colab_runner, colab_sdk_adapter
 from comfy_studio.api import colab_auth
-from comfy_studio.api.server import StudioServer
 from comfy_studio.lora import colab_ops, colab_remote_scripts
 from comfy_studio.lora.project import infer_prediction_type, init_project, persist_project_target_steps
 from comfy_studio.lora.remote import run_train
@@ -146,34 +145,7 @@ class ZeroSetupUnitTests(unittest.TestCase):
         self.assertIn("GOT:ok", buf.getvalue())
 
 
-class ZeroSetupApiTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.server = StudioServer(0, data_dir=Path(self.tmp.name), token="secret")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self._stop, self.server, self.thread)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    @staticmethod
-    def _stop(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-    def call(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
-        req = urllib.request.Request(
-            self.url + path,
-            data=json.dumps(data).encode() if data is not None else None,
-            headers=headers,
-            method=method,
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            return cast(dict[str, Any], json.loads(resp.read()))
-
+class ZeroSetupApiTests(StudioTestCase):
     def test_job_interactive_input_bridge(self) -> None:
         prompts_seen: list[tuple[str, str | None]] = []
 
