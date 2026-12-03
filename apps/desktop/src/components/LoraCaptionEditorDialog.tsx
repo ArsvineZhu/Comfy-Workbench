@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/i18n";
 import { splitTags } from "@/lib/tags";
 
 const LIGHTING_QUICK_TAGS = [
@@ -78,6 +79,7 @@ export function LoraCaptionEditorDialog({
   onDeleteItem,
   onAddToBlacklist,
 }: LoraCaptionEditorDialogProps) {
+  const { t } = useI18n();
   const [draftText, setDraftText] = useState("");
   const [draftMasks, setDraftMasks] = useState<LoraMaskRect[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
@@ -97,10 +99,10 @@ export function LoraCaptionEditorDialog({
   }, [open, item?.sha256, item?.captionOverride, savedMasksKey]);
 
   const draftTags = useMemo(() => splitTags(draftText), [draftText]);
-  const tagSet = useMemo(() => new Set(draftTags.map((t) => t.toLowerCase())), [draftTags]);
+  const tagSet = useMemo(() => new Set(draftTags.map((tag) => tag.toLowerCase())), [draftTags]);
   const captionDirty = useMemo(() => {
     const base = splitTags(savedCaptionList.join(", "));
-    return draftTags.length !== base.length || draftTags.some((t, idx) => t !== base[idx]);
+    return draftTags.length !== base.length || draftTags.some((tag, idx) => tag !== base[idx]);
   }, [draftTags, savedCaptionList]);
   const maskDirty = useMemo(() => !masksEqual(draftMasks, savedMasks), [draftMasks, savedMasks]);
   const anyDirty = captionDirty || maskDirty;
@@ -199,7 +201,7 @@ export function LoraCaptionEditorDialog({
 
   const appendTags = (tagsToAdd: string[]) => {
     const next = [...draftTags];
-    const seen = new Set(draftTags.map((t) => t.toLowerCase()));
+    const seen = new Set(draftTags.map((tag) => tag.toLowerCase()));
     for (const raw of tagsToAdd) {
       const cleaned = raw.trim().replaceAll("_", " ");
       if (cleaned && !seen.has(cleaned.toLowerCase())) {
@@ -221,7 +223,7 @@ export function LoraCaptionEditorDialog({
 
   const toggleQuickTag = (tag: string) => {
     if (tagSet.has(tag.toLowerCase())) {
-      setDraftText(draftTags.filter((t) => t.toLowerCase() !== tag.toLowerCase()).join(", "));
+      setDraftText(draftTags.filter((itemTag) => itemTag.toLowerCase() !== tag.toLowerCase()).join(", "));
     } else {
       appendTags([tag]);
     }
@@ -231,9 +233,6 @@ export function LoraCaptionEditorDialog({
     setSaving(true);
     try {
       await onSaveCaption(item.sha256, null);
-      if (maskDirty) {
-        await onSaveMasks(item.sha256, draftMasks);
-      }
     } finally {
       setSaving(false);
     }
@@ -244,17 +243,15 @@ export function LoraCaptionEditorDialog({
       <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
           <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle>精细打标与角标水印遮罩</DialogTitle>
+            <DialogTitle>{t("lora.editor.title")}</DialogTitle>
             {itemIndex >= 0 && totalCount > 0 ? (
               <Badge variant="outline" className="tabular-mono">
-                第 {itemIndex + 1} / {totalCount} 张
+                {t("lora.editor.indexBadge", { index: itemIndex + 1, total: totalCount })}
               </Badge>
             ) : null}
-            {anyDirty ? <Badge variant="amber">未保存修改</Badge> : null}
+            {anyDirty ? <Badge variant="amber">{t("lora.editor.dirtyBadge")}</Badge> : null}
           </div>
-          <div className="text-[11px] text-[var(--fg-muted)]">
-            Ctrl+S 保存当前 / Alt+←→ 切换并自动保存
-          </div>
+          <div className="text-[11px] text-[var(--fg-muted)]">{t("lora.editor.shortcut")}</div>
         </div>
 
         <div className="grid gap-4 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
@@ -266,9 +263,9 @@ export function LoraCaptionEditorDialog({
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <Badge variant="outline">{item.groupFolder}</Badge>
                 <Badge variant={item.captionOverride !== null ? "blue" : "default"}>
-                  {item.captionOverride !== null ? "手动覆盖" : "自动清洗"}
+                  {item.captionOverride !== null ? t("lora.editor.manualTag") : t("lora.editor.autoTag")}
                 </Badge>
-                {item.excluded ? <Badge variant="amber">已排除</Badge> : null}
+                {item.excluded ? <Badge variant="amber">{t("lora.editor.excludedTag")}</Badge> : null}
               </div>
             </div>
 
@@ -282,14 +279,9 @@ export function LoraCaptionEditorDialog({
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={disabled || itemIndex <= 0}
-                  onClick={() => void handleStep(-1)}
-                >
+                <Button size="sm" variant="outline" disabled={disabled || itemIndex <= 0} onClick={() => void handleStep(-1)}>
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  上一张
+                  {t("lora.editor.prev")}
                 </Button>
                 <Button
                   size="sm"
@@ -297,7 +289,7 @@ export function LoraCaptionEditorDialog({
                   disabled={disabled || itemIndex + 1 >= totalCount}
                   onClick={() => void handleStep(1)}
                 >
-                  下一张
+                  {t("lora.editor.next")}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -312,24 +304,19 @@ export function LoraCaptionEditorDialog({
                     {item.excluded ? (
                       <>
                         <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-                        恢复使用
+                        {t("lora.gallery.restore")}
                       </>
                     ) : (
                       <>
                         <Ban className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-                        排除此图
+                        {t("lora.gallery.exclude")}
                       </>
                     )}
                   </Button>
                 ) : null}
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={disabled}
-                  onClick={() => setConfirmDeleteOpen(true)}
-                >
+                <Button size="sm" variant="destructive" disabled={disabled} onClick={() => setConfirmDeleteOpen(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
-                  移除图片
+                  {t("lora.editor.removeImg")}
                 </Button>
               </div>
             </div>
@@ -339,14 +326,14 @@ export function LoraCaptionEditorDialog({
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-medium text-[var(--fg-secondary)]">
-                  <span>当前训练标签（点 × 从本图移除，屏蔽按钮加入全项目黑名单）</span>
+                  <span>{t("lora.editor.tagsLabel")}</span>
                   <Badge variant="outline" className="tabular-mono">
-                    {draftTags.length} 词
+                    {t("lora.gallery.wordsCount", { count: draftTags.length })}
                   </Badge>
                 </div>
                 <div className="max-h-44 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
                   {draftTags.length === 0 ? (
-                    <div className="py-3 text-center text-[11px] text-[var(--fg-muted)]">暂无标签</div>
+                    <div className="py-3 text-center text-[11px] text-[var(--fg-muted)]">{t("lora.editor.noTags")}</div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {draftTags.map((tag, idx) => (
@@ -358,8 +345,8 @@ export function LoraCaptionEditorDialog({
                           <button
                             type="button"
                             disabled={disabled}
-                            title="仅从此图移除"
-                            aria-label={`从此图移除 ${tag}`}
+                            title={t("lora.editor.removeTagTip")}
+                            aria-label={tag}
                             onClick={() => removeSingleTag(idx)}
                             className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
                           >
@@ -368,8 +355,8 @@ export function LoraCaptionEditorDialog({
                           <button
                             type="button"
                             disabled={disabled}
-                            title="加入项目黑名单并全项目移除"
-                            aria-label={`将 ${tag} 加入黑名单`}
+                            title={t("lora.editor.blacklistTagTip")}
+                            aria-label={`blacklist ${tag}`}
                             onClick={() => handleBlacklistTag(tag, idx)}
                             className="rounded p-0.5 text-[var(--geist-amber)] hover:bg-[var(--geist-amber-soft)] cursor-pointer"
                           >
@@ -394,7 +381,7 @@ export function LoraCaptionEditorDialog({
                         handleAddInput();
                       }
                     }}
-                    placeholder="输入新标签，逗号分隔"
+                    placeholder={t("lora.editor.addPlaceholder")}
                     className="h-8 text-xs"
                   />
                   <Button
@@ -404,12 +391,12 @@ export function LoraCaptionEditorDialog({
                     onClick={handleAddInput}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    添加
+                    {t("common.add")}
                   </Button>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] text-[var(--fg-muted)]">光影补词</span>
+                  <span className="mr-1 text-[11px] text-[var(--fg-muted)]">{t("lora.editor.lightingTags")}</span>
                   {LIGHTING_QUICK_TAGS.map((tag) => {
                     const active = tagSet.has(tag.toLowerCase());
                     return (
@@ -433,7 +420,7 @@ export function LoraCaptionEditorDialog({
 
               <div className="space-y-1">
                 <label className="text-[11px] text-[var(--fg-secondary)]" htmlFor="lora-caption-textarea">
-                  完整 Caption 文本（逗号分隔，支持直接增删或调整词序）
+                  {t("lora.editor.fullCaptionLabel")}
                 </label>
                 <textarea
                   id="lora-caption-textarea"
@@ -454,11 +441,11 @@ export function LoraCaptionEditorDialog({
                 onClick={() => void handleRevert()}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                恢复自动清洗
+                {t("lora.editor.revertAuto")}
               </Button>
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
-                  关闭
+                  {t("common.close")}
                 </Button>
                 <Button
                   size="sm"
@@ -467,11 +454,11 @@ export function LoraCaptionEditorDialog({
                   onClick={() => void handleSaveCurrent()}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  保存当前
+                  {t("lora.editor.saveCurrent")}
                 </Button>
                 <Button size="sm" variant="primary" disabled={disabled} onClick={() => void handleSaveAndNext()}>
                   <Save className="h-3.5 w-3.5" />
-                  {itemIndex + 1 < totalCount ? "保存并下一张" : "保存并关闭"}
+                  {itemIndex + 1 < totalCount ? t("lora.editor.saveNext") : t("lora.editor.saveClose")}
                 </Button>
               </div>
             </div>
@@ -481,9 +468,9 @@ export function LoraCaptionEditorDialog({
         <ConfirmDialog
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
-          title="确认移除原始样本图片？"
-          description={`将从磁盘 01_raw 目录删除「${item.relPath || item.sha256.slice(0, 12)}」并同步清理排除与水印蒙版记录。该操作不可撤销。`}
-          confirmLabel="确认移除"
+          title={t("lora.editor.deleteTitle")}
+          description={t("lora.editor.deleteDesc", { name: item.relPath || item.sha256.slice(0, 12) })}
+          confirmLabel={t("lora.gallery.confirmRemove")}
           onConfirm={() => void onDeleteItem(item)}
         />
       </DialogContent>

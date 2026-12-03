@@ -3,10 +3,8 @@ import {
   ChevronDown,
   Cloud,
   Copy,
-  Download,
   ExternalLink,
   FolderSync,
-  KeyRound,
   Link2,
   Loader2,
   Play,
@@ -14,12 +12,13 @@ import {
   RefreshCw,
   Server,
   Share2,
-  ShieldCheck,
+  Terminal,
 } from "lucide-react";
 import { api, openExternalUrl } from "@/api/client";
 import type { ComputePreflight, ComputeStatus, ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/types";
+import { ComputeOverviewCard } from "@/components/ComputeOverviewCard";
 import { GoogleAuthDialog } from "@/components/GoogleAuthDialog";
-import { JobLogPanel } from "@/components/JobLogPanel";
+import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { type MessageKey, useI18n } from "@/i18n";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn, errorMessage } from "@/lib/utils";
 
@@ -38,14 +38,13 @@ interface ComputeViewProps {
   onRefreshStatus: () => Promise<void>;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
   onStartJob: (job: JobSnapshot) => void;
-  onCancelJob: (jobId: string) => void;
-  onSubmitJobInput?: (jobId: string, text?: string) => void;
+  onOpenConsole: () => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-const TARGET_OPTIONS: Array<{ value: ComputeTarget; label: string }> = [
-  { value: "cloud", label: "优先云端" },
-  { value: "local", label: "优先本机" },
+const TARGET_OPTIONS: Array<{ value: ComputeTarget; labelKey: MessageKey }> = [
+  { value: "cloud", labelKey: "compute.target.cloud" },
+  { value: "local", labelKey: "compute.target.local" },
 ];
 
 export function ComputeView({
@@ -54,10 +53,10 @@ export function ComputeView({
   onRefreshStatus,
   onUpdateSettings,
   onStartJob,
-  onCancelJob,
-  onSubmitJobInput,
+  onOpenConsole,
   onNotify,
 }: ComputeViewProps) {
+  const { t } = useI18n();
   const [gpu, setGpu] = useState<GpuPreset>(status?.defaultGpu ?? "L4");
   const [profile, setProfile] = useState(status?.defaultStageProfile ?? "cunnylite");
   const [sessionName, setSessionName] = useState("");
@@ -119,8 +118,8 @@ export function ComputeView({
     <div className="flex h-full flex-col overflow-hidden">
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
         <div className="flex items-center gap-2">
-          <h1 className="text-sm font-semibold tracking-tight">云端算力</h1>
-          <InfoTip text="ComfyStudio 优先使用 Colab GPU 运行 ComfyUI 与重型推理；无云端会话时可展开本机备用节点。" />
+          <h1 className="text-sm font-semibold tracking-tight">{t("compute.title")}</h1>
+          <InfoTip text={t("compute.tip")} />
         </div>
 
         <div className="flex items-center gap-2">
@@ -139,7 +138,7 @@ export function ComputeView({
                       : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                   )}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               );
             })}
@@ -147,116 +146,33 @@ export function ComputeView({
 
           <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => void runAction("refresh", onRefreshStatus)}>
             <RefreshCw className={`h-3.5 w-3.5 ${busy === "refresh" ? "animate-spin" : ""}`} />
-            刷新状态
+            {t("common.refresh")}
           </Button>
         </div>
       </header>
 
       <div className="flex-1 overflow-y-auto p-4">
         <div className="mx-auto max-w-[1160px] space-y-4">
-          <Card>
-            <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                <CardTitle>环境与配额概览</CardTitle>
-              </div>
-              <Badge variant={preflight?.googleAuth.authenticated && preflight.sshKey.ready ? "green" : "amber"}>
-                {preflight === null
-                  ? "检测中"
-                  : preflight.googleAuth.authenticated && preflight.sshKey.ready
-                    ? "环境已就绪"
-                    : "待初始化"}
-              </Badge>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
-                <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] text-[var(--fg-secondary)]">Google 账号</div>
-                    <Badge variant={preflight?.googleAuth.authenticated ? "green" : "amber"}>
-                      {preflight?.googleAuth.authenticated ? "已授权" : "未登录"}
-                    </Badge>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant={preflight?.googleAuth.authenticated ? "ghost" : "primary"}
-                    disabled={isBusy}
-                    onClick={() => (preflight?.googleAuth.authenticated ? setConfirmAction("logout") : setAuthOpen(true))}
-                  >
-                    <KeyRound className="h-3 w-3" />
-                    {preflight?.googleAuth.authenticated ? "切换" : "登录"}
-                  </Button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] text-[var(--fg-secondary)]">SSH 密钥</div>
-                    <Badge variant={preflight?.sshKey.ready ? "green" : "amber"}>
-                      {preflight?.sshKey.ready ? "Ed25519 已就绪" : "未生成"}
-                    </Badge>
-                  </div>
-                  {!preflight?.sshKey.ready ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void runAction("ssh-key", async () => {
-                          await api.createSshKey();
-                          onNotify("已生成 Ed25519 SSH 密钥");
-                        })
-                      }
-                    >
-                      生成密钥
-                    </Button>
-                  ) : null}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-[11px] text-[var(--fg-secondary)]">Colab 运行与配额</div>
-                    <div className="flex flex-wrap items-center gap-1 tabular-mono">
-                      <Badge variant={colabInstances.length > 0 ? "green" : "outline"}>
-                        {colabInstances.length > 0 ? `${colabInstances.length} 在线` : "待启动"}
-                      </Badge>
-                      {status?.usage ? (
-                        <Badge variant="outline">{status.usage.balance.toFixed(1)} CU</Badge>
-                      ) : null}
-                      {status?.usage?.estimatedHours !== null && status?.usage?.estimatedHours !== undefined ? (
-                        <Badge variant="blue">{status.usage.estimatedHours} h</Badge>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-1 text-[11px] text-[var(--fg-secondary)]">
-                      <span>云端底模库</span>
-                      <InfoTip text="创建临时免费 CPU 会话或复用现有会话，将预设 Checkpoint 下载到 Google Drive" />
-                    </div>
-                    <span className="block text-[11px] text-[var(--fg-muted)]">
-                      {status?.usage ? `${status.usage.rateHourly.toFixed(2)} CU/h · 分配 ${status.usage.activeAssignments}` : "Drive 缓存"}
-                    </span>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={isBusy || isJobRunning || !preflight?.googleAuth.authenticated}
-                    onClick={() =>
-                      void runAction("fetch-models", async () => {
-                        const { job } = await api.colabFetchModels({});
-                        onStartJob(job);
-                      })
-                    }
-                  >
-                    <Download className="h-3 w-3" />
-                    拉取底模
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <ComputeOverviewCard
+            preflight={preflight}
+            status={status}
+            colabCount={colabInstances.length}
+            busy={isBusy}
+            jobRunning={isJobRunning}
+            onAuthAction={(authOk) => (authOk ? setConfirmAction("logout") : setAuthOpen(true))}
+            onCreateSshKey={() =>
+              void runAction("ssh-key", async () => {
+                await api.createSshKey();
+                onNotify(t("compute.sshCreated"));
+              })
+            }
+            onFetchModels={() =>
+              void runAction("fetch-models", async () => {
+                const { job } = await api.colabFetchModels({});
+                onStartJob(job);
+              })
+            }
+          />
 
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] items-start">
             <div className="space-y-4 min-w-0">
@@ -264,10 +180,14 @@ export function ComputeView({
                 <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
                   <div className="flex items-center gap-2">
                     <Cloud className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-                    <CardTitle>Colab 控制面</CardTitle>
+                    <CardTitle>{t("compute.panelTitle")}</CardTitle>
                   </div>
                   <Badge variant={status === null ? "outline" : status.colabAvailable ? "green" : "amber"}>
-                    {status === null ? "检测中" : status.colabAvailable ? "配额已就绪" : "未检测到 Colab 凭据"}
+                    {status === null
+                      ? t("common.checking")
+                      : status.colabAvailable
+                        ? t("compute.quotaReady")
+                        : t("compute.quotaMissing")}
                   </Badge>
                 </CardHeader>
 
@@ -280,7 +200,7 @@ export function ComputeView({
 
                   <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
                     <div className="flex items-center justify-between gap-4 px-3 py-2">
-                      <span className="text-xs text-[var(--fg-secondary)]">GPU 规格</span>
+                      <span className="text-xs text-[var(--fg-secondary)]">{t("compute.gpuSpec")}</span>
                       <div className="w-44">
                         <Select
                           value={gpu}
@@ -314,7 +234,7 @@ export function ComputeView({
                     </div>
 
                     <div className="flex items-center justify-between gap-4 px-3 py-2">
-                      <span className="text-xs text-[var(--fg-secondary)]">目标会话名</span>
+                      <span className="text-xs text-[var(--fg-secondary)]">{t("compute.sessionName")}</span>
                       <Input
                         value={sessionName}
                         onChange={(e) => {
@@ -328,7 +248,7 @@ export function ComputeView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <ActionTip text="按需申请 Colab GPU，自动部署并启动 ComfyUI、同步插件与模型并建立本地隧道">
+                    <ActionTip text={t("compute.startColabTip")}>
                       <Button
                         size="sm"
                         variant="primary"
@@ -345,11 +265,11 @@ export function ComputeView({
                         }
                       >
                         {busy === "up" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                        启动或部署云端
+                        {t("compute.startColab")}
                       </Button>
                     </ActionTip>
 
-                    <ActionTip text="重新建立或修复本机到指定 Colab 会话的 SSH 端口转发隧道">
+                    <ActionTip text={t("compute.reconnectTunnelTip")}>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -357,16 +277,20 @@ export function ComputeView({
                         onClick={() =>
                           void runAction("tunnel", async () => {
                             const res = await api.colabTunnel({ session: effectiveSession });
-                            onNotify(res.online ? `隧道已连接 (${res.url})` : `隧道已建立 (${res.url})，等待响应`);
+                            onNotify(
+                              res.online
+                                ? t("compute.tunnelOnline", { url: res.url })
+                                : t("compute.tunnelPending", { url: res.url }),
+                            );
                           })
                         }
                       >
                         <Link2 className="h-3.5 w-3.5" />
-                        重连隧道
+                        {t("compute.reconnectTunnel")}
                       </Button>
                     </ActionTip>
 
-                    <ActionTip text="将本机修改的 PromptIDE、FineKnobs 节点与工作流增量同步到云端实例">
+                    <ActionTip text={t("compute.hotSyncTip")}>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -379,11 +303,11 @@ export function ComputeView({
                         }
                       >
                         <FolderSync className="h-3.5 w-3.5" />
-                        热同步 PromptIDE
+                        {t("compute.hotSync")}
                       </Button>
                     </ActionTip>
 
-                    <ActionTip text="通过 trycloudflare 为当前云端 ComfyUI 创建临时公网访问链接">
+                    <ActionTip text={t("compute.shareLinkTip")}>
                       <Button
                         size="sm"
                         variant="outline"
@@ -392,12 +316,12 @@ export function ComputeView({
                           void runAction("share", async () => {
                             const res = await api.colabShare({ session: effectiveSession });
                             setShareUrl(res.url);
-                            onNotify("已生成公网分享隧道");
+                            onNotify(t("compute.shareCreated"));
                           })
                         }
                       >
                         <Share2 className="h-3.5 w-3.5" />
-                        分享链接
+                        {t("compute.shareLink")}
                       </Button>
                     </ActionTip>
 
@@ -409,7 +333,7 @@ export function ComputeView({
                       onClick={() => setConfirmAction("down")}
                     >
                       <PowerOff className="h-3.5 w-3.5" />
-                      释放会话
+                      {t("compute.releaseSession")}
                     </Button>
                   </div>
 
@@ -417,13 +341,17 @@ export function ComputeView({
                     <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--geist-blue)]/35 bg-[var(--geist-blue-soft)] px-3 py-2 text-xs">
                       <code className="truncate tabular-mono text-[var(--fg-primary)]">{shareUrl}</code>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <Button size="sm" variant="secondary" onClick={() => void copyToClipboard(shareUrl).then(() => onNotify("链接已复制"))}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void copyToClipboard(shareUrl).then(() => onNotify(t("compute.linkCopied")))}
+                        >
                           <Copy className="h-3 w-3" />
-                          复制
+                          {t("common.copy")}
                         </Button>
                         <Button size="sm" variant="primary" onClick={() => void openUrl(shareUrl)}>
                           <ExternalLink className="h-3 w-3" />
-                          打开
+                          {t("common.open")}
                         </Button>
                       </div>
                     </div>
@@ -432,24 +360,35 @@ export function ComputeView({
               </Card>
 
               {activeJob && !activeJob.kind.startsWith("lora-") ? (
-                <JobLogPanel
-                  job={activeJob}
-                  onCancel={onCancelJob}
-                  onSubmitInput={onSubmitJobInput}
-                  onCopy={(text) => void copyToClipboard(text).then(() => onNotify("日志已复制到剪贴板"))}
-                />
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {activeJob.status === "running" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--geist-blue)] shrink-0" />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
+                    )}
+                    <span className="truncate font-medium text-[var(--fg-primary)]">{activeJob.label}</span>
+                    <JobStatusBadge status={activeJob.status} />
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={onOpenConsole}>
+                    <Terminal className="h-3 w-3" />
+                    {t("job.openConsole")}
+                  </Button>
+                </div>
               ) : null}
             </div>
 
             <div className="space-y-4 min-w-0">
               <Card>
                 <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-                  <CardTitle>ComfyUI 运行实例</CardTitle>
-                  <Badge variant="outline">{(status?.instances ?? []).length} 节点</Badge>
+                  <CardTitle>{t("compute.instancesTitle")}</CardTitle>
+                  <Badge variant="outline">
+                    {t("compute.instancesCount", { count: (status?.instances ?? []).length })}
+                  </Badge>
                 </CardHeader>
                 <CardContent className="pt-3 space-y-2">
                   {(status?.instances ?? []).length === 0 ? (
-                    <div className="py-6 text-center text-xs text-[var(--fg-muted)]">暂未发现运行中的 ComfyUI 实例</div>
+                    <div className="py-6 text-center text-xs text-[var(--fg-muted)]">{t("compute.noInstances")}</div>
                   ) : (
                     [...colabInstances, ...localInstances].map((inst) => (
                       <div
@@ -464,17 +403,19 @@ export function ComputeView({
                             />
                             <span className="truncate text-xs font-semibold text-[var(--fg-primary)]">{inst.name}</span>
                             <Badge variant={inst.kind === "colab" ? "blue" : "default"}>
-                              {inst.kind === "colab" ? "Colab" : "本机"}
+                              {inst.kind === "colab" ? t("compute.cloudBadge") : t("compute.localBadge")}
                             </Badge>
                           </div>
                           <Button size="sm" variant="secondary" disabled={!inst.url} onClick={() => inst.url && void openUrl(inst.url)}>
                             <ExternalLink className="h-3 w-3" />
-                            打开
+                            {t("compute.openComfy")}
                           </Button>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <Badge variant={inst.online ? "green" : "outline"}>{inst.online ? "在线" : "离线"}</Badge>
+                          <Badge variant={inst.online ? "green" : "outline"}>
+                            {inst.online ? t("compute.online") : t("compute.offline")}
+                          </Badge>
                           {inst.online ? (
                             <>
                               <Badge variant="outline">Checkpoint {inst.checkpoints.length}</Badge>
@@ -498,9 +439,13 @@ export function ComputeView({
                     >
                       <div className="flex items-center gap-2">
                         <Server className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                        <span>本机 ComfyUI 备用节点</span>
+                        <span>{t("compute.localFallbackTitle")}</span>
                         <Badge variant={status?.localConfig?.installed ? "default" : "outline"}>
-                          {status === null ? "检测中" : status.localConfig?.installed ? `${status.localConfig.port}` : "未配置"}
+                          {status === null
+                            ? t("common.checking")
+                            : status.localConfig?.installed
+                              ? `${status.localConfig.port}`
+                              : t("compute.unconfigured")}
                         </Badge>
                       </div>
                       <ChevronDown className={`h-4 w-4 text-[var(--fg-muted)] transition-transform ${localExpanded ? "rotate-180" : ""}`} />
@@ -521,12 +466,16 @@ export function ComputeView({
                           onClick={() =>
                             void runAction("local-start", async () => {
                               const res = await api.localStart();
-                              onNotify(res.alreadyRunning ? `本机实例已运行 (${res.url})` : `已启动本机实例 (${res.url})`);
+                              onNotify(
+                                res.alreadyRunning
+                                  ? t("compute.localRunning", { url: res.url })
+                                  : t("compute.localStarted", { url: res.url }),
+                              );
                             })
                           }
                         >
                           <Play className="h-3.5 w-3.5" />
-                          启动本机
+                          {t("compute.startLocal")}
                         </Button>
                         <Button
                           size="sm"
@@ -540,7 +489,7 @@ export function ComputeView({
                           }
                         >
                           <FolderSync className="h-3.5 w-3.5" />
-                          同步 PromptIDE
+                          {t("compute.syncLocal")}
                         </Button>
                       </div>
                     </CardContent>
@@ -565,18 +514,22 @@ export function ComputeView({
       <ConfirmDialog
         open={confirmAction !== null}
         onOpenChange={(open) => !open && setConfirmAction(null)}
-        title={confirmAction === "down" ? "确认释放 Colab 会话？" : "确认切换 Google 账号？"}
+        title={confirmAction === "down" ? t("compute.confirmDownTitle") : t("compute.confirmLogoutTitle")}
         description={
           confirmAction === "down"
-            ? `将立即销毁会话 ${effectiveSession} 的 Colab 虚拟机并停止 CU 计费。\n\n正在进行的 LoRA 训练或 ComfyUI 生成会被强制中断，尚未同步到 Google Drive 的临时文件将会丢失。`
-            : "该操作会注销当前本机保存的 Google Colab 登录凭据，随后打开新的授权页面重新绑定账号。"
+            ? t("compute.confirmDownDesc", { session: effectiveSession })
+            : t("compute.confirmLogoutDesc")
         }
-        confirmLabel={confirmAction === "down" ? "确认释放" : "确认切换"}
+        confirmLabel={confirmAction === "down" ? t("compute.confirmDownBtn") : t("compute.confirmLogoutBtn")}
         onConfirm={() => {
           if (confirmAction === "down") {
             void runAction("down", async () => {
               const res = await api.colabDown({ session: effectiveSession });
-              onNotify(res.stopped.length > 0 ? `已释放 ${res.stopped.join(", ")}` : "当前无活跃会话");
+              onNotify(
+                res.stopped.length > 0
+                  ? t("compute.downStopped", { sessions: res.stopped.join(", ") })
+                  : t("compute.downNone"),
+              );
             });
           } else if (confirmAction === "logout") {
             void runAction("auth-logout", async () => {

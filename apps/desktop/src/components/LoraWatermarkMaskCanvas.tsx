@@ -3,6 +3,7 @@ import { Eraser, ImageOff, Undo2, X } from "lucide-react";
 import type { LoraMaskRect } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/i18n";
 
 interface LoraWatermarkMaskCanvasProps {
   imageUrl: string;
@@ -39,6 +40,7 @@ export function LoraWatermarkMaskCanvas({
   disabled,
   onChange,
 }: LoraWatermarkMaskCanvasProps) {
+  const { t } = useI18n();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragDraft | null>(null);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
@@ -108,7 +110,7 @@ export function LoraWatermarkMaskCanvas({
         {imgFailed ? (
           <div className="flex flex-col items-center gap-1.5 py-10 text-xs text-[var(--fg-muted)]">
             <ImageOff className="h-6 w-6" />
-            <span>无法加载原图，请刷新扫描磁盘或移除该条目</span>
+            <span>{t("lora.mask.loadFailed")}</span>
           </div>
         ) : (
           <div
@@ -141,8 +143,7 @@ export function LoraWatermarkMaskCanvas({
                 <button
                   type="button"
                   disabled={disabled}
-                  title="删除此蒙版框"
-                  aria-label={`删除蒙版框 ${idx + 1}`}
+                  aria-label={`remove mask ${idx + 1}`}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -171,30 +172,20 @@ export function LoraWatermarkMaskCanvas({
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-1.5 text-[var(--fg-muted)]">
-          <span>左键拖拽框选角标水印区域，训练时自动屏蔽该区域损失</span>
+          <span>{t("lora.mask.hint")}</span>
           {imgSize ? <Badge variant="outline" className="tabular-mono">{imgSize.w}x{imgSize.h}</Badge> : null}
           <Badge variant={rects.length > 0 ? "red" : "outline"} className="tabular-mono">
-            已框选 {rects.length} 处
+            {t("lora.mask.countBadge", { count: rects.length })}
           </Badge>
         </div>
         <div className="flex items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled || rects.length === 0}
-            onClick={() => onChange(rects.slice(0, -1))}
-          >
+          <Button size="sm" variant="outline" disabled={disabled || rects.length === 0} onClick={() => onChange(rects.slice(0, -1))}>
             <Undo2 className="h-3 w-3" />
-            撤销
+            {t("lora.mask.undo")}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled || rects.length === 0}
-            onClick={() => onChange([])}
-          >
+          <Button size="sm" variant="outline" disabled={disabled || rects.length === 0} onClick={() => onChange([])}>
             <Eraser className="h-3 w-3" />
-            清空蒙版
+            {t("lora.mask.clear")}
           </Button>
         </div>
       </div>

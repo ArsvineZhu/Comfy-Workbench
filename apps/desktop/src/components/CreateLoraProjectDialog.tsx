@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useI18n } from "@/i18n";
 
 interface CreateLoraProjectDialogProps {
   open: boolean;
@@ -24,6 +25,7 @@ export function CreateLoraProjectDialog({
   baseModels,
   onCreate,
 }: CreateLoraProjectDialogProps) {
+  const { t } = useI18n();
   const defaultModel = baseModels[0]?.filename ?? "waiIllustriousSDXL_v170.safetensors";
   const [name, setName] = useState("");
   const [preset, setPreset] = useState<"lora" | "locon">("locon");
@@ -70,40 +72,40 @@ export function CreateLoraProjectDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-sm space-y-3">
-        <DialogTitle>新建 LoRA 训练项目</DialogTitle>
+        <DialogTitle>{t("lora.create.title")}</DialogTitle>
         <div className="space-y-2.5 text-xs">
           <div className="space-y-1">
-            <label className="text-[11px] text-[var(--fg-secondary)]">项目名称</label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如 AnimeStyleV2" />
+            <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.name")}</label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("lora.create.namePlaceholder")} />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">训练预设</label>
+              <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.preset")}</label>
               <Select value={preset} onValueChange={(v) => setPreset(v as "lora" | "locon")}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="locon">LoCon (LyCORIS)</SelectItem>
-                  <SelectItem value="lora">标准 LoRA</SelectItem>
+                  <SelectItem value="locon">{t("lora.create.presetLocon")}</SelectItem>
+                  <SelectItem value="lora">{t("lora.create.presetLora")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">预测类型</label>
+              <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.predType")}</label>
               <Select value={predictionType} onValueChange={(v) => setPredictionType(v as "eps" | "v_prediction")}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="eps">EPS 标准</SelectItem>
-                  <SelectItem value="v_prediction">v-prediction</SelectItem>
+                  <SelectItem value="eps">{t("lora.create.predEps")}</SelectItem>
+                  <SelectItem value="v_prediction">{t("lora.create.predVpred")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] text-[var(--fg-secondary)]">目标底模</label>
+            <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.baseModel")}</label>
             <Select value={baseModel} onValueChange={handleModelChange}>
               <SelectTrigger>
                 <SelectValue />
@@ -118,16 +120,20 @@ export function CreateLoraProjectDialog({
             </Select>
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] text-[var(--fg-secondary)]">触发词</label>
-            <Input value={triggerWord} onChange={(e) => setTriggerWord(e.target.value)} placeholder="可选，多词用逗号分隔" />
+            <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.trigger")}</label>
+            <Input
+              value={triggerWord}
+              onChange={(e) => setTriggerWord(e.target.value)}
+              placeholder={t("lora.create.triggerPlaceholder")}
+            />
           </div>
         </div>
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            取消
+            {t("common.cancel")}
           </Button>
           <Button variant="primary" disabled={submitting || !name.trim()} onClick={() => void handleSubmit()}>
-            创建项目
+            {t("lora.create.submit")}
           </Button>
         </div>
       </DialogContent>

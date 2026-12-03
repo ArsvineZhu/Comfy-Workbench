@@ -17,12 +17,32 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "visionCompute": "auto",
     "defaultGpu": "L4",
     "defaultStageProfile": "cunnylite",
+    "locale": "zh-CN",
+    "appearance": "dark",
+    "palette": "graphite",
+    "accent": "blue",
+    "uiFont": "system",
+    "uiFontCustom": "",
+    "monoFont": "system",
+    "monoFontCustom": "",
+    "uiFontSize": "normal",
+    "monoFontSize": "12",
 }
+
+_ALLOW_EMPTY = {"uiFontCustom", "monoFontCustom"}
 
 _ALLOWED: dict[str, set[str]] = {
     "computeTarget": {"cloud", "local"},
     "visionCompute": {"auto", "cloud", "local"},
     "defaultGpu": {"L4", "A100", "T4"},
+    "locale": {"zh-CN", "en-US"},
+    "appearance": {"dark", "light", "system"},
+    "palette": {"graphite", "slate", "warm", "oled"},
+    "accent": {"blue", "indigo", "emerald", "amber", "rose"},
+    "uiFont": {"system", "inter", "noto", "serif", "custom"},
+    "monoFont": {"system", "jetbrains", "cascadia", "fira", "sarasa", "custom"},
+    "uiFontSize": {"compact", "normal", "comfortable"},
+    "monoFontSize": {"11", "12", "13", "14"},
 }
 
 
@@ -34,7 +54,7 @@ def read_settings(settings_path: Path) -> dict[str, str]:
             if isinstance(loaded, dict):
                 for key in DEFAULT_SETTINGS:
                     val = cast(dict[str, object], loaded).get(key)
-                    if isinstance(val, str) and val:
+                    if isinstance(val, str) and (val or key in _ALLOW_EMPTY):
                         result[key] = val
         except (OSError, ValueError):
             pass
@@ -46,10 +66,10 @@ def write_settings(settings_path: Path, patch: dict[str, Any]) -> dict[str, str]
     for key, value in patch.items():
         if key not in DEFAULT_SETTINGS:
             continue
-        val_str = str(value).strip()
+        val_str = ("" if value is None else str(value)).strip()
         if key in _ALLOWED and val_str not in _ALLOWED[key]:
             raise ValueError(f"Invalid setting {key}={val_str}")
-        if val_str:
+        if val_str or key in _ALLOW_EMPTY:
             current[key] = val_str
     tmp = settings_path.with_name(f".settings.tmp.{os.getpid()}.{threading.get_ident()}")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

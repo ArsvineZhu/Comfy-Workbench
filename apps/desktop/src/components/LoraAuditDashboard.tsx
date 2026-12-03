@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 interface LoraAuditDashboardProps {
@@ -22,11 +23,13 @@ export function LoraAuditDashboard({
   items,
   onToggleExclude,
 }: LoraAuditDashboardProps) {
+  const { t } = useI18n();
+
   if (!auditData && !auditReport) {
     return (
       <Card>
         <CardContent className="py-8 text-center text-xs text-[var(--fg-muted)]">
-          尚未生成数据集审计报告
+          {t("lora.audit.empty")}
         </CardContent>
       </Card>
     );
@@ -37,29 +40,33 @@ export function LoraAuditDashboard({
   return (
     <Tabs defaultValue={auditData ? "structured" : "markdown"}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-[var(--fg-primary)]">数据集健康审计</span>
+        <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("lora.audit.sectionTitle")}</span>
         <TabsList>
-          {auditData ? <TabsTrigger value="structured">结构化看板</TabsTrigger> : null}
-          {auditReport ? <TabsTrigger value="markdown">Markdown 报告</TabsTrigger> : null}
+          {auditData ? <TabsTrigger value="structured">{t("lora.audit.tabStructured")}</TabsTrigger> : null}
+          {auditReport ? <TabsTrigger value="markdown">{t("lora.audit.tabMarkdown")}</TabsTrigger> : null}
         </TabsList>
       </div>
 
       {auditData ? (
         <TabsContent value="structured" className="space-y-3">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <KpiCard label="有效样本" value={auditData.summary.activeCount} target="100-150" />
             <KpiCard
-              label="黄金分辨率"
+              label={t("lora.audit.kpiActive")}
+              value={auditData.summary.activeCount}
+              target={t("lora.audit.kpiTarget", { target: "100-150" })}
+            />
+            <KpiCard
+              label={t("lora.audit.kpiGold")}
               value={auditData.summary.goldResCount}
               tone={auditData.summary.goldResCount > 0 ? "green" : "default"}
             />
             <KpiCard
-              label="低分辨率告警"
+              label={t("lora.audit.kpiLowRes")}
               value={auditData.summary.lowResCount + auditData.summary.corruptCount}
               tone={auditData.summary.lowResCount + auditData.summary.corruptCount > 0 ? "amber" : "green"}
             />
             <KpiCard
-              label="疑似重复簇"
+              label={t("lora.audit.kpiDup")}
               value={auditData.summary.duplicateClusterCount}
               tone={auditData.summary.duplicateClusterCount > 0 ? "amber" : "green"}
             />
@@ -68,25 +75,34 @@ export function LoraAuditDashboard({
           <div className="grid gap-3 md:grid-cols-2">
             <Card>
               <CardHeader className="py-2.5">
-                <CardTitle>分辨率分布</CardTitle>
-                <Badge variant="outline">阈值 {auditData.summary.minShortSideWarn}px</Badge>
+                <CardTitle>{t("lora.audit.resTitle")}</CardTitle>
+                <Badge variant="outline">
+                  {t("lora.audit.resThreshold", { px: auditData.summary.minShortSideWarn })}
+                </Badge>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
-                <BarRow label="短边 >= 768" count={auditData.summary.goldResCount} total={auditData.summary.activeCount} tone="green" />
-                <BarRow label="512 至 767" count={auditData.summary.mediumResCount} total={auditData.summary.activeCount} tone="blue" />
-                <BarRow label="低于 512" count={auditData.summary.lowResCount} total={auditData.summary.activeCount} tone="amber" />
-                <BarRow label={`需缩放 > ${auditData.summary.maxLongSide}`} count={auditData.summary.downscaleCount} total={auditData.summary.activeCount} tone="default" />
+                <BarRow label={t("lora.audit.resGold")} count={auditData.summary.goldResCount} total={auditData.summary.activeCount} tone="green" />
+                <BarRow label={t("lora.audit.resMid")} count={auditData.summary.mediumResCount} total={auditData.summary.activeCount} tone="blue" />
+                <BarRow label={t("lora.audit.resLow")} count={auditData.summary.lowResCount} total={auditData.summary.activeCount} tone="amber" />
+                <BarRow
+                  label={t("lora.audit.resDownscale", { px: auditData.summary.maxLongSide })}
+                  count={auditData.summary.downscaleCount}
+                  total={auditData.summary.activeCount}
+                  tone="default"
+                />
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader className="py-2.5">
-                <CardTitle>分组与目录配额</CardTitle>
-                <Badge variant="outline">上限 {auditData.summary.charQuotaWarnPct}%</Badge>
+                <CardTitle>{t("lora.audit.folderTitle")}</CardTitle>
+                <Badge variant="outline">
+                  {t("lora.audit.folderLimit", { pct: auditData.summary.charQuotaWarnPct })}
+                </Badge>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
                 {auditData.folders.length === 0 ? (
-                  <div className="text-[var(--fg-muted)]">暂无分组数据</div>
+                  <div className="text-[var(--fg-muted)]">{t("lora.audit.folderEmpty")}</div>
                 ) : (
                   auditData.folders.slice(0, 6).map((folder) => (
                     <div key={folder.folder} className="space-y-1">
@@ -114,9 +130,9 @@ export function LoraAuditDashboard({
               <CardHeader className="py-2.5">
                 <div className="flex items-center gap-2">
                   <Layers className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-                  <CardTitle>疑似重复簇</CardTitle>
+                  <CardTitle>{t("lora.audit.dupTitle")}</CardTitle>
                 </div>
-                <Badge variant="amber">dHash 距离 &lt;= {auditData.summary.dhashMaxDistance}</Badge>
+                <Badge variant="amber">dHash &lt;= {auditData.summary.dhashMaxDistance}</Badge>
               </CardHeader>
               <CardContent className="space-y-3">
                 {auditData.duplicateClusters.slice(0, 8).map((cluster) => (
@@ -125,7 +141,7 @@ export function LoraAuditDashboard({
                     className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5"
                   >
                     <div className="mb-2 text-[11px] font-medium text-[var(--fg-secondary)]">
-                      簇 #{cluster.index} ({cluster.members.length} 张)
+                      {t("lora.audit.dupCluster", { index: cluster.index, count: cluster.members.length })}
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                       {cluster.members.map((member) => {
@@ -157,12 +173,12 @@ export function LoraAuditDashboard({
                               {excluded ? (
                                 <>
                                   <CheckCircle2 className="h-3 w-3 text-[var(--geist-green)]" />
-                                  恢复
+                                  {t("lora.gallery.restore")}
                                 </>
                               ) : (
                                 <>
                                   <Ban className="h-3 w-3 text-[var(--geist-amber)]" />
-                                  排除
+                                  {t("lora.gallery.exclude")}
                                 </>
                               )}
                             </Button>
@@ -178,8 +194,8 @@ export function LoraAuditDashboard({
 
           <div className="grid gap-3 md:grid-cols-3">
             <BucketCard buckets={auditData.buckets} />
-            <TopTagsCard title="高频角色标签" items={auditData.characters} warnPct={auditData.summary.charQuotaWarnPct} />
-            <TopTagsCard title="光影词覆盖" items={auditData.lighting} />
+            <TopTagsCard title={t("lora.audit.topChars")} items={auditData.characters} warnPct={auditData.summary.charQuotaWarnPct} />
+            <TopTagsCard title={t("lora.audit.topLighting")} items={auditData.lighting} />
           </div>
 
           {auditData.lowResFiles.length > 0 || auditData.corruptFiles.length > 0 ? (
@@ -187,7 +203,7 @@ export function LoraAuditDashboard({
               <CardHeader className="py-2.5">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-                  <CardTitle>需人工复核图像</CardTitle>
+                  <CardTitle>{t("lora.audit.reviewTitle")}</CardTitle>
                 </div>
               </CardHeader>
               <CardContent className="space-y-1.5">
@@ -197,7 +213,7 @@ export function LoraAuditDashboard({
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="tabular-mono text-[var(--fg-muted)]">{f.width}x{f.height}</span>
                       <Button size="sm" variant="outline" onClick={() => onToggleExclude(f.relPath, true)}>
-                        排除
+                        {t("lora.gallery.exclude")}
                       </Button>
                     </div>
                   </div>
@@ -220,7 +236,7 @@ export function LoraAuditDashboard({
             <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
               <div className="flex items-center gap-2">
                 <FileText className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                <CardTitle>Markdown 审计原文</CardTitle>
+                <CardTitle>{t("lora.audit.markdownTitle")}</CardTitle>
               </div>
             </CardHeader>
             <CardContent className="pt-3 max-h-[460px] overflow-y-auto geist-prose">
@@ -260,7 +276,7 @@ function KpiCard({
         >
           {value}
         </span>
-        {target ? <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">目标 {target}</span> : null}
+        {target ? <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">{target}</span> : null}
       </div>
     </div>
   );
@@ -302,14 +318,15 @@ function BarRow({
 }
 
 function BucketCard({ buckets }: { buckets: LoraAuditData["buckets"] }) {
+  const { t } = useI18n();
   return (
     <Card>
       <CardHeader className="py-2.5">
-        <CardTitle>分桶尺寸</CardTitle>
+        <CardTitle>{t("lora.audit.bucketsTitle")}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-1.5 text-[11px]">
         {buckets.length === 0 ? (
-          <div className="text-[var(--fg-muted)]">暂无分桶</div>
+          <div className="text-[var(--fg-muted)]">{t("lora.audit.noBuckets")}</div>
         ) : (
           buckets.slice(0, 6).map((b) => (
             <div key={b.label} className="flex items-center justify-between">
@@ -334,15 +351,16 @@ function TopTagsCard({
   items: Array<{ name: string; count: number; percent: number; warn?: boolean }>;
   warnPct?: number;
 }) {
+  const { t } = useI18n();
   return (
     <Card>
       <CardHeader className="py-2.5">
         <CardTitle>{title}</CardTitle>
-        {warnPct ? <Badge variant="outline">&gt;{warnPct}% 过曝</Badge> : null}
+        {warnPct ? <Badge variant="outline">{t("lora.audit.overExposed", { pct: warnPct })}</Badge> : null}
       </CardHeader>
       <CardContent className="space-y-1.5 text-[11px]">
         {items.length === 0 ? (
-          <div className="text-[var(--fg-muted)]">暂无数据，请先执行打标</div>
+          <div className="text-[var(--fg-muted)]">{t("lora.audit.noTagData")}</div>
         ) : (
           items.slice(0, 6).map((entry) => (
             <div key={entry.name} className="flex items-center justify-between gap-2">

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
-
+import { useI18n } from "@/i18n";
 import { mergeUniqueTags, splitTags } from "@/lib/tags";
 
 const QUICK_BLACKLIST_TAGS = ["censored", "uncensored", "mosaic censoring", "bar censor"];
@@ -29,6 +29,7 @@ export function LoraTagFilterBar({
   busy,
   onUpdateConfig,
 }: LoraTagFilterBarProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [blacklistInput, setBlacklistInput] = useState("");
   const [keepInput, setKeepInput] = useState("");
@@ -100,13 +101,17 @@ export function LoraTagFilterBar({
           >
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Filter className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
-              <span className="text-xs font-semibold text-[var(--fg-primary)]">标签过滤与黑名单</span>
+              <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("lora.filter.title")}</span>
               <Badge variant="outline" className="tabular-mono">
-                阈值 {generalThreshold.toFixed(2)}
+                {t("lora.filter.threshold", { val: generalThreshold.toFixed(2) })}
               </Badge>
-              <Badge variant={extraBlacklist.length > 0 ? "blue" : "outline"}>排除 {extraBlacklist.length} 词</Badge>
-              <Badge variant={keepTags.length > 0 ? "green" : "outline"}>保留 {keepTags.length} 词</Badge>
-              <Badge variant="outline">自动跳过 meta 与 rating</Badge>
+              <Badge variant={extraBlacklist.length > 0 ? "blue" : "outline"}>
+                {t("lora.filter.excludeCount", { count: extraBlacklist.length })}
+              </Badge>
+              <Badge variant={keepTags.length > 0 ? "green" : "outline"}>
+                {t("lora.filter.keepCount", { count: keepTags.length })}
+              </Badge>
+              <Badge variant="outline">{t("lora.filter.autoSkip")}</Badge>
             </div>
             <ChevronDown className={`h-4 w-4 text-[var(--fg-muted)] transition-transform ${open ? "rotate-180" : ""}`} />
           </button>
@@ -117,7 +122,9 @@ export function LoraTagFilterBar({
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-medium text-[var(--fg-secondary)]">全项目排除词</span>
+                  <span className="text-[11px] font-medium text-[var(--fg-secondary)]">
+                    {t("lora.filter.blacklistTitle")}
+                  </span>
                   <div className="flex flex-wrap gap-1">
                     {QUICK_BLACKLIST_TAGS.map((tag) => {
                       const added = extraBlacklist.includes(tag);
@@ -147,18 +154,18 @@ export function LoraTagFilterBar({
                         handleAddBlacklistInput();
                       }
                     }}
-                    placeholder="输入全项目排除词，逗号分隔，回车添加"
+                    placeholder={t("lora.filter.blacklistPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Button size="sm" variant="secondary" disabled={busy || !blacklistInput.trim()} onClick={handleAddBlacklistInput}>
                     <Plus className="h-3 w-3" />
-                    添加
+                    {t("common.add")}
                   </Button>
                 </div>
 
                 <div className="flex flex-wrap gap-1">
                   {extraBlacklist.length === 0 ? (
-                    <span className="text-[11px] text-[var(--fg-muted)]">暂无项目额外排除词</span>
+                    <span className="text-[11px] text-[var(--fg-muted)]">{t("lora.filter.blacklistEmpty")}</span>
                   ) : (
                     extraBlacklist.map((tag) => (
                       <span
@@ -169,9 +176,9 @@ export function LoraTagFilterBar({
                         <button
                           type="button"
                           disabled={busy}
-                          aria-label={`移除排除词 ${tag}`}
+                          aria-label={tag}
                           onClick={() =>
-                            void onUpdateConfig({ extraBlacklist: extraBlacklist.filter((t) => t !== tag) })
+                            void onUpdateConfig({ extraBlacklist: extraBlacklist.filter((item) => item !== tag) })
                           }
                           className="text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                         >
@@ -184,7 +191,9 @@ export function LoraTagFilterBar({
               </div>
 
               <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
-                <span className="block text-[11px] font-medium text-[var(--fg-secondary)]">强制保留词</span>
+                <span className="block text-[11px] font-medium text-[var(--fg-secondary)]">
+                  {t("lora.filter.keepTitle")}
+                </span>
                 <div className="flex max-w-md gap-1.5">
                   <Input
                     value={keepInput}
@@ -196,18 +205,18 @@ export function LoraTagFilterBar({
                         handleAddKeepInput();
                       }
                     }}
-                    placeholder="输入强制保留词，可覆盖全局黑名单"
+                    placeholder={t("lora.filter.keepPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Button size="sm" variant="secondary" disabled={busy || !keepInput.trim()} onClick={handleAddKeepInput}>
                     <Plus className="h-3 w-3" />
-                    添加
+                    {t("common.add")}
                   </Button>
                 </div>
 
                 <div className="flex flex-wrap gap-1">
                   {keepTags.length === 0 ? (
-                    <span className="text-[11px] text-[var(--fg-muted)]">暂无强制保留词</span>
+                    <span className="text-[11px] text-[var(--fg-muted)]">{t("lora.filter.keepEmpty")}</span>
                   ) : (
                     keepTags.map((tag) => (
                       <span
@@ -218,8 +227,8 @@ export function LoraTagFilterBar({
                         <button
                           type="button"
                           disabled={busy}
-                          aria-label={`移除保留词 ${tag}`}
-                          onClick={() => void onUpdateConfig({ keepTags: keepTags.filter((t) => t !== tag) })}
+                          aria-label={tag}
+                          onClick={() => void onUpdateConfig({ keepTags: keepTags.filter((item) => item !== tag) })}
                           className="hover:text-[var(--fg-primary)] cursor-pointer"
                         >
                           <X className="h-2.5 w-2.5" />
@@ -234,7 +243,7 @@ export function LoraTagFilterBar({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="text-[11px] text-[var(--fg-secondary)]" htmlFor="lora-general-threshold">
-                  通用词置信度阈值
+                  {t("lora.filter.confidenceLabel")}
                 </label>
                 <Input
                   id="lora-general-threshold"
@@ -247,7 +256,7 @@ export function LoraTagFilterBar({
                   onChange={(e) => setThresholdDraft(e.target.value)}
                   className="h-7 w-24 tabular-mono text-[11px]"
                 />
-                <span className="text-[11px] text-[var(--fg-muted)]">默认 0.26，调低至 0.20 可增加光影词检出</span>
+                <span className="text-[11px] text-[var(--fg-muted)]">{t("lora.filter.confidenceHint")}</span>
               </div>
 
               <Button
@@ -257,7 +266,7 @@ export function LoraTagFilterBar({
                 onClick={handleSaveRules}
               >
                 <Save className="h-3.5 w-3.5" />
-                保存过滤规则
+                {t("lora.filter.saveRules")}
               </Button>
             </div>
           </CardContent>

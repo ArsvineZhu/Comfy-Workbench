@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
+import { useI18n } from "@/i18n";
 import { splitTags } from "@/lib/tags";
 import { cn, errorMessage, formatTime } from "@/lib/utils";
 
@@ -21,12 +22,13 @@ function computeTokenDiff(current: string, previous: string): { added: string[];
   const curSet = new Set(splitTags(current));
   const prevSet = new Set(splitTags(previous));
   return {
-    added: Array.from(curSet).filter((t) => !prevSet.has(t)),
-    removed: Array.from(prevSet).filter((t) => !curSet.has(t)),
+    added: Array.from(curSet).filter((tag) => !prevSet.has(tag)),
+    removed: Array.from(prevSet).filter((tag) => !curSet.has(tag)),
   };
 }
 
 export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<"runs" | "works">("runs");
   const [works, setWorks] = useState<PromptWork[]>([]);
   const [runs, setRuns] = useState<ArchivedRun[]>([]);
@@ -94,7 +96,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
   const createNewWork = () => {
     setSelectedWorkId(null);
-    setDraftTitle("未命名作品");
+    setDraftTitle(t("prompts.unnamedWork"));
     setDraftPositive("");
     setDraftNegative("");
     setDraftNotes("");
@@ -109,7 +111,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
         inst ? { instanceUrl: inst.url, instanceKind: inst.kind, instanceName: inst.name } : {},
       );
       await loadAll();
-      onNotify(`已同步 ${res.syncedWorks} 份作品，${res.syncedRuns} 条运行，缓存 ${res.cachedImages} 张图片`);
+      onNotify(t("prompts.toast.synced", { works: res.syncedWorks, runs: res.syncedRuns, images: res.cachedImages }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
@@ -122,7 +124,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
     try {
       const { work } = await api.saveWork({
         id: selectedWorkId ?? undefined,
-        title: draftTitle.trim() || "未命名作品",
+        title: draftTitle.trim() || t("prompts.unnamedWork"),
         positive: draftPositive,
         negative: draftNegative,
         notes: draftNotes,
@@ -130,7 +132,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
       });
       await loadAll();
       selectWork(work);
-      onNotify("作品已保存");
+      onNotify(t("prompts.toast.workSaved"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
@@ -140,16 +142,16 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
   const handlePush = async (positive: string, negative: string, title: string) => {
     if (!targetUrl) {
-      onNotify("没有在线的 ComfyUI 实例", "error");
+      onNotify(t("prompts.toast.noOnlinePush"), "error");
       return;
     }
     try {
       const res = await api.pushPrompt({ instanceUrl: targetUrl, positive, negative, title, mode: "new" });
       if (!res.ok) {
-        onNotify(res.detail || "推送失败", "error");
+        onNotify(res.detail || t("prompts.toast.pushFailed"), "error");
         return;
       }
-      onNotify("已推送到 PromptIDE");
+      onNotify(t("prompts.toast.pushed"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
@@ -158,16 +160,16 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
   const handleArchiveRunAsWork = async (run: ArchivedRun) => {
     try {
       const { work } = await api.saveWork({
-        title: run.title || "运行归档作品",
+        title: run.title || t("prompts.archivedWorkDefaultTitle"),
         positive: run.positive,
         negative: run.negative,
-        notes: `来自 ${run.instanceName} (${run.submissionId})`,
+        notes: t("prompts.fromRunNote", { instance: run.instanceName, id: run.submissionId }),
         linkedAssets: [],
       });
       await loadAll();
       selectWork(work);
       setSubTab("works");
-      onNotify("已保存为本地作品");
+      onNotify(t("prompts.toast.archivedAsWork"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
@@ -179,14 +181,14 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
         await api.deleteRun(target.id);
         setSelectedRunId(null);
         await loadAll();
-        onNotify("运行归档已删除");
+        onNotify(t("prompts.toast.runDeleted"));
       } else {
         await api.deleteWork(target.id);
         if (selectedWorkId === target.id) {
           setSelectedWorkId(null);
         }
         await loadAll();
-        onNotify("作品已删除");
+        onNotify(t("prompts.toast.workDeleted"));
       }
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -232,8 +234,8 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
-            <h1 className="text-sm font-semibold tracking-tight">提示词与历史</h1>
-            <InfoTip text="跨实例归档 PromptIDE 生成记录、离线缓存出图，并将提示词作品推送至在线 ComfyUI。" />
+            <h1 className="text-sm font-semibold tracking-tight">{t("prompts.title")}</h1>
+            <InfoTip text={t("prompts.tip")} />
           </div>
 
           <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
@@ -248,7 +250,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
               )}
             >
               <Archive className="h-3 w-3" />
-              运行历史 ({runs.length})
+              {t("prompts.tab.runs", { count: runs.length })}
             </button>
             <button
               type="button"
@@ -261,7 +263,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
               )}
             >
               <BookmarkPlus className="h-3 w-3" />
-              本地作品 ({works.length})
+              {t("prompts.tab.works", { count: works.length })}
             </button>
           </div>
         </div>
@@ -271,28 +273,28 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
             <div className="w-44">
               <Select value={targetUrl} onValueChange={setTargetUrl}>
                 <SelectTrigger>
-                  <SelectValue placeholder="选择在线实例" />
+                  <SelectValue placeholder={t("prompts.selectInstance")} />
                 </SelectTrigger>
                 <SelectContent>
                   {onlineInstances.map((inst) => (
                     <SelectItem key={inst.url} value={inst.url}>
-                      {inst.name} ({inst.kind === "colab" ? "云端" : "本机"})
+                      {inst.name} ({inst.kind === "colab" ? t("prompts.instanceCloud") : t("prompts.instanceLocal")})
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
           ) : (
-            <Badge variant="outline">无在线实例</Badge>
+            <Badge variant="outline">{t("prompts.noOnlineInstance")}</Badge>
           )}
 
           <Button size="sm" variant="primary" disabled={syncing || onlineInstances.length === 0} onClick={handleSync}>
             {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            同步记录
+            {t("prompts.sync")}
           </Button>
           <Button size="sm" variant="secondary" onClick={createNewWork}>
             <Plus className="h-3.5 w-3.5" />
-            新建作品
+            {t("prompts.newWork")}
           </Button>
         </div>
       </header>
@@ -302,7 +304,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
           <div className="flex flex-1 items-center justify-center p-6">
             <Card className="w-full max-w-md border-dashed">
               <CardContent className="py-10 text-center text-xs text-[var(--fg-muted)]">
-                尚无归档运行记录，连接 ComfyUI 后点击右上角「同步记录」即可保存出图与提示词对照
+                {t("prompts.emptyRuns")}
               </CardContent>
             </Card>
           </div>
@@ -324,11 +326,11 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                     )}
                   >
                     <div className="truncate text-xs font-medium text-[var(--fg-primary)]">
-                      {run.title || run.workflowId || "未命名运行"}
+                      {run.title || run.workflowId || t("prompts.unnamedRun")}
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant={run.instanceKind === "colab" ? "blue" : "default"}>
-                        {run.instanceKind === "colab" ? "云端" : "本机"}
+                        {run.instanceKind === "colab" ? t("prompts.instanceCloud") : t("prompts.instanceLocal")}
                       </Badge>
                       {run.state ? (
                         <Badge variant={run.state === "succeeded" ? "green" : run.state === "failed" ? "red" : "outline"}>
@@ -348,13 +350,13 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                   <Card>
                     <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <CardTitle className="truncate">{selectedRun.title || "未命名运行"}</CardTitle>
+                        <CardTitle className="truncate">{selectedRun.title || t("prompts.unnamedRun")}</CardTitle>
                         <Badge variant="outline">{selectedRun.instanceName}</Badge>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Button size="sm" variant="secondary" onClick={() => void handleArchiveRunAsWork(selectedRun)}>
                           <BookmarkPlus className="h-3.5 w-3.5" />
-                          存为作品
+                          {t("prompts.saveAsWork")}
                         </Button>
                         <Button
                           size="sm"
@@ -363,7 +365,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                           onClick={() => void handlePush(selectedRun.positive, selectedRun.negative, selectedRun.title)}
                         >
                           <Send className="h-3.5 w-3.5" />
-                          推送到 ComfyUI
+                          {t("prompts.pushToComfy")}
                         </Button>
                         <Button
                           size="icon-sm"
@@ -375,7 +377,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                               label: selectedRun.title || selectedRun.submissionId,
                             })
                           }
-                          aria-label="删除运行记录"
+                          aria-label={t("prompts.delete.runTitle")}
                         >
                           <Trash2 className="h-3.5 w-3.5 text-[var(--geist-red)]" />
                         </Button>
@@ -404,22 +406,22 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
                       <div className="grid gap-3 md:grid-cols-2">
                         <div className="space-y-1">
-                          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">正向提示词</span>
+                          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.positiveLabel")}</span>
                           <div className="max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 text-xs leading-relaxed whitespace-pre-wrap">
-                            {selectedRun.positive || "空"}
+                            {selectedRun.positive || t("prompts.emptyValue")}
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">负向提示词</span>
+                          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.negativeLabel")}</span>
                           <div className="max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 text-xs leading-relaxed whitespace-pre-wrap">
-                            {selectedRun.negative || "空"}
+                            {selectedRun.negative || t("prompts.emptyValue")}
                           </div>
                         </div>
                       </div>
 
                       {posDiff && (posDiff.added.length > 0 || posDiff.removed.length > 0) ? (
                         <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
-                          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">相比上一次运行变化</div>
+                          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.diffTitle")}</div>
                           <div className="flex flex-wrap gap-1.5">
                             {posDiff.added.map((token) => (
                               <Badge key={`add-${token}`} variant="green">
@@ -445,7 +447,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
         <div className="flex-1 min-h-0 grid lg:grid-cols-[276px_minmax(0,1fr)] overflow-hidden">
           <aside className="overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/40 p-2 space-y-1">
             {works.length === 0 ? (
-              <div className="py-8 text-center text-xs text-[var(--fg-muted)]">暂无保存的作品</div>
+              <div className="py-8 text-center text-xs text-[var(--fg-muted)]">{t("prompts.emptyWorks")}</div>
             ) : (
               works.map((work) => (
                 <button
@@ -459,7 +461,9 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                       : "border-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)]",
                   )}
                 >
-                  <div className="truncate text-xs font-medium text-[var(--fg-primary)]">{work.title || "未命名作品"}</div>
+                  <div className="truncate text-xs font-medium text-[var(--fg-primary)]">
+                    {work.title || t("prompts.unnamedWork")}
+                  </div>
                   <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">{formatTime(work.updatedAt)}</div>
                 </button>
               ))
@@ -470,11 +474,11 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
             <div className="mx-auto max-w-[820px]">
               <Card>
                 <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-                  <CardTitle>{selectedWorkId ? "编辑作品" : "创建新作品"}</CardTitle>
+                  <CardTitle>{selectedWorkId ? t("prompts.editWork") : t("prompts.createWork")}</CardTitle>
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" variant="primary" disabled={saving} onClick={handleSaveWork}>
                       <Save className="h-3.5 w-3.5" />
-                      保存
+                      {t("common.save")}
                     </Button>
                     <Button
                       size="sm"
@@ -483,13 +487,13 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                       onClick={() => void handlePush(draftPositive, draftNegative, draftTitle)}
                     >
                       <Send className="h-3.5 w-3.5" />
-                      推送
+                      {t("prompts.pushButton")}
                     </Button>
                     {selectedWorkId ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        aria-label="删除作品"
+                        aria-label={t("prompts.delete.workTitle")}
                         onClick={() =>
                           setConfirmDelete({ kind: "work", id: selectedWorkId, label: draftTitle || selectedWorkId })
                         }
@@ -502,39 +506,39 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
                 <CardContent className="pt-3 space-y-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--fg-secondary)]">标题</label>
+                    <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.field.title")}</label>
                     <Input
                       value={draftTitle}
                       onChange={(e) => setDraftTitle(e.target.value)}
-                      placeholder="作品名称"
+                      placeholder={t("prompts.field.titlePlaceholder")}
                       className="max-w-sm"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--fg-secondary)]">正向提示词</label>
+                    <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.positiveLabel")}</label>
                     <Textarea
                       rows={4}
                       value={draftPositive}
                       onChange={(e) => setDraftPositive(e.target.value)}
-                      placeholder="描述画面主体、构图与光影"
+                      placeholder={t("prompts.field.positivePlaceholder")}
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--fg-secondary)]">负向提示词</label>
+                    <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.negativeLabel")}</label>
                     <Textarea
                       rows={3}
                       value={draftNegative}
                       onChange={(e) => setDraftNegative(e.target.value)}
-                      placeholder="要排除的画面元素"
+                      placeholder={t("prompts.field.negativePlaceholder")}
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--fg-secondary)]">备注</label>
+                    <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.field.notes")}</label>
                     <Textarea
                       rows={2}
                       value={draftNotes}
                       onChange={(e) => setDraftNotes(e.target.value)}
-                      placeholder="记录采样器或参数备注"
+                      placeholder={t("prompts.field.notesPlaceholder")}
                     />
                   </div>
 
@@ -544,7 +548,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                       <Input
                         value={tagSearchQuery}
                         onChange={(e) => handleTagSearchChange(e.target.value)}
-                        placeholder="检索中英文标签并点击追加到正向提示词"
+                        placeholder={t("prompts.searchPlaceholder")}
                         className="pl-8"
                       />
                     </div>
@@ -577,13 +581,9 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
       <ConfirmDialog
         open={confirmDelete !== null}
         onOpenChange={(open) => !open && setConfirmDelete(null)}
-        title={confirmDelete?.kind === "run" ? "确认删除运行记录？" : "确认删除本地作品？"}
-        description={
-          confirmDelete
-            ? `将从本地数据库永久删除「${confirmDelete.label}」，该操作无法撤销。`
-            : ""
-        }
-        confirmLabel="确认删除"
+        title={confirmDelete?.kind === "run" ? t("prompts.delete.runTitle") : t("prompts.delete.workTitle")}
+        description={confirmDelete ? t("prompts.delete.desc", { label: confirmDelete.label }) : ""}
+        confirmLabel={t("common.delete")}
         variant="destructive"
         onConfirm={() => {
           if (confirmDelete) {

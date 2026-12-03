@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Cloud, FileText, FolderOpen, Layers, Loader2, Moon, Palette, Sun } from "lucide-react";
+import { Cloud, FileText, FolderOpen, Layers, Loader2, Palette, Sliders, Terminal } from "lucide-react";
 import { api, getBackendConfig, openLocalPath, pingBackend } from "@/api/client";
 import type {
   ComputeStatus,
@@ -11,24 +11,62 @@ import type {
   SystemInfo,
   VisionComputeMode,
 } from "@/api/types";
+import { AppPreferencesDialog } from "@/components/AppPreferencesDialog";
 import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
+import { TerminalTray, type TerminalTrayMode } from "@/components/TerminalTray";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { I18nProvider, type MessageKey, useI18n } from "@/i18n";
+import {
+  type AppearanceSettings,
+  applyAppearance,
+  extractAppearance,
+  loadCachedAppearance,
+  saveCachedAppearance,
+} from "@/lib/appearance";
+import { copyToClipboard } from "@/lib/clipboard";
 import { cn, errorMessage } from "@/lib/utils";
 import { ComputeView } from "@/views/ComputeView";
 import { LoraView } from "@/views/LoraView";
 import { PromptHistoryView } from "@/views/PromptHistoryView";
 import { VisionView } from "@/views/VisionView";
 
-const NAV_TABS: Array<{ id: StudioTab; label: string; icon: typeof Palette }> = [
-  { id: "vision", label: "素材与视觉", icon: Palette },
-  { id: "prompts", label: "提示词与历史", icon: FileText },
-  { id: "lora", label: "LoRA 工坊", icon: Layers },
-  { id: "compute", label: "云端算力", icon: Cloud },
+const NAV_TABS: Array<{ id: StudioTab; labelKey: MessageKey; icon: typeof Palette }> = [
+  { id: "vision", labelKey: "nav.vision", icon: Palette },
+  { id: "prompts", labelKey: "nav.prompts", icon: FileText },
+  { id: "lora", labelKey: "nav.lora", icon: Layers },
+  { id: "compute", labelKey: "nav.compute", icon: Cloud },
 ];
 
 export function App() {
+  const [prefs, setPrefs] = useState<AppearanceSettings>(() => loadCachedAppearance());
+
+  useEffect(() => {
+    applyAppearance(prefs);
+    if (prefs.appearance !== "system") {
+      return;
+    }
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => applyAppearance(prefs);
+    media.addEventListener("change", listener);
+    return () => media.removeEventListener("change", listener);
+  }, [prefs]);
+
+  return (
+    <I18nProvider locale={prefs.locale}>
+      <StudioShell prefs={prefs} onUpdatePrefsState={setPrefs} />
+    </I18nProvider>
+  );
+}
+
+function StudioShell({
+  prefs,
+  onUpdatePrefsState,
+}: {
+  prefs: AppearanceSettings;
+  onUpdatePrefsState: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
+}) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<StudioTab>("vision");
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [online, setOnline] = useState(false);
   const [spawnError, setSpawnError] = useState<string | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
@@ -36,15 +74,14 @@ export function App() {
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [computeStatus, setComputeStatus] = useState<ComputeStatus | null>(null);
   const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
+  const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: "default" | "error" } | null>(null);
 
   const toastTimer = useRef<number | null>(null);
   const jobOffsetRef = useRef(0);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-  }, [theme]);
+  const syncedSettingsRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -92,6 +129,12 @@ export function App() {
       setOnline(true);
       setSpawnError(null);
       setSystemInfo(sysRes);
+      if (!syncedSettingsRef.current) {
+        syncedSettingsRef.current = true;
+        const loaded = extractAppearance(sysRes.settings);
+        onUpdatePrefsState(loaded);
+        saveCachedAppearance(loaded);
+      }
       setModels(mdlRes.models);
       setJobs(jobRes.jobs);
       void api
@@ -101,7 +144,7 @@ export function App() {
     } catch {
       setOnline(false);
     }
-  }, []);
+  }, [onUpdatePrefsState]);
 
   useEffect(() => {
     void refreshEnvironment();
@@ -130,7 +173,9 @@ export function App() {
         if (delta.status !== "running") {
           void refreshEnvironment();
           notify(
-            delta.status === "succeeded" ? `${delta.label} 已完成` : delta.error || `${delta.label} 已结束`,
+            delta.status === "succeeded"
+              ? t("job.completed", { label: delta.label })
+              : delta.error || t("job.ended", { label: delta.label }),
             delta.status === "succeeded" ? "default" : "error",
           );
         }
@@ -143,9 +188,9 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeJob?.id, activeJob?.status, notify, refreshEnvironment, updateActiveJob]);
+  }, [activeJob?.id, activeJob?.status, notify, refreshEnvironment, t, updateActiveJob]);
 
-  const handleUpdateSettings = async (patch: Partial<StudioSettings>) => {
+  const handleUpdateSettings = async (patch: Partial<StudioSettings>, silent = false) => {
     try {
       const { settings } = await api.updateSettings(patch);
       setSystemInfo((prev) => (prev ? { ...prev, settings } : prev));
@@ -159,7 +204,35 @@ export function App() {
             }
           : prev,
       );
-      notify("设置已保存");
+      if (!silent) {
+        notify(t("status.settingsSaved"));
+      }
+    } catch (err) {
+      notify(errorMessage(err), "error");
+    }
+  };
+
+  const handleChangePrefs = (patch: Partial<AppearanceSettings>) => {
+    onUpdatePrefsState((prev) => {
+      const next = { ...prev, ...patch };
+      saveCachedAppearance(next);
+      return next;
+    });
+    void handleUpdateSettings(patch, true);
+  };
+
+  const handleStartJob = useCallback(
+    (job: JobSnapshot) => {
+      updateActiveJob(job);
+      setTerminalMode((prev) => (prev === "expanded" ? "expanded" : "floating"));
+    },
+    [updateActiveJob],
+  );
+
+  const handleSelectTerminalJob = async (jobId: string) => {
+    try {
+      const snap = await api.getJob(jobId, 0);
+      updateActiveJob(snap);
     } catch (err) {
       notify(errorMessage(err), "error");
     }
@@ -170,7 +243,7 @@ export function App() {
     try {
       await api.downloadModel(id);
       await refreshEnvironment();
-      notify("模型下载完成");
+      notify(t("env.modelsDone"));
     } catch (err) {
       notify(errorMessage(err), "error");
     } finally {
@@ -182,7 +255,7 @@ export function App() {
     try {
       const snap = await api.cancelJob(jobId);
       updateActiveJob(snap);
-      notify("已发送取消请求");
+      notify(t("job.cancelSent"));
     } catch (err) {
       notify(errorMessage(err), "error");
     }
@@ -192,7 +265,7 @@ export function App() {
     try {
       const snap = await api.sendJobInput(jobId, text);
       updateActiveJob((prev) => (prev && prev.id === snap.id ? { ...snap, lines: prev.lines } : snap));
-      notify("已提交授权确认，继续执行");
+      notify(t("job.inputSubmitted"));
     } catch (err) {
       notify(errorMessage(err), "error");
     }
@@ -209,6 +282,7 @@ export function App() {
     }
   };
 
+  const openConsole = () => setTerminalMode((m) => (m === "expanded" ? "expanded" : "floating"));
   const runningCount = jobs.filter((job) => job.status === "running").length;
 
   return (
@@ -220,14 +294,14 @@ export function App() {
               <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--cta-bg)] text-[10px] font-bold text-[var(--cta-fg)]">
                 CS
               </div>
-              <span className="truncate text-xs font-semibold tracking-tight">ComfyStudio</span>
+              <span className="truncate text-xs font-semibold tracking-tight">{t("app.name")}</span>
             </div>
             <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">v0.3</span>
           </div>
 
-          <nav className="flex-1 space-y-1 p-2.5" aria-label="主导航">
+          <nav className="flex-1 space-y-1 p-2.5" aria-label={t("app.workspace")}>
             <div className="px-2 pb-1 text-[10px] font-medium tracking-wider text-[var(--fg-muted)]">
-              工作区
+              {t("app.workspace")}
             </div>
             {NAV_TABS.map((item) => {
               const Icon = item.icon;
@@ -248,7 +322,7 @@ export function App() {
                     className={cn("h-4 w-4 shrink-0", active ? "text-[var(--geist-blue)]" : "text-[var(--fg-muted)]")}
                     strokeWidth={1.7}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{t(item.labelKey)}</span>
                 </button>
               );
             })}
@@ -269,11 +343,11 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+              onClick={() => setPrefsOpen(true)}
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
             >
-              {theme === "dark" ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />}
-              <span className="font-medium">{theme === "dark" ? "切换浅色外观" : "切换深色外观"}</span>
+              <Sliders className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-medium truncate">{t("status.prefsButton")}</span>
             </button>
           </div>
         </aside>
@@ -284,7 +358,7 @@ export function App() {
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
                 <div className="flex items-center gap-2 text-xs text-[var(--fg-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>正在连接便携工作区</span>
+                  <span>{t("status.connecting")}</span>
                 </div>
                 {spawnError ? (
                   <div className="max-w-md rounded-md border border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] px-3 py-2 text-xs text-[var(--geist-red)]">
@@ -306,9 +380,8 @@ export function App() {
                     visionCompute={systemInfo.settings.visionCompute}
                     defaultGpu={systemInfo.settings.defaultGpu}
                     activeJob={activeJob}
-                    onStartJob={(job) => updateActiveJob(job)}
-                    onCancelJob={(id) => void handleCancelJob(id)}
-                    onSubmitJobInput={(id, text) => void handleSubmitJobInput(id, text)}
+                    onStartJob={handleStartJob}
+                    onOpenConsole={openConsole}
                     onNotify={notify}
                   />
                 </div>
@@ -317,10 +390,9 @@ export function App() {
                     status={computeStatus}
                     activeJob={activeJob}
                     onRefreshStatus={refreshEnvironment}
-                    onUpdateSettings={handleUpdateSettings}
-                    onStartJob={(job) => updateActiveJob(job)}
-                    onCancelJob={(id) => void handleCancelJob(id)}
-                    onSubmitJobInput={(id, text) => void handleSubmitJobInput(id, text)}
+                    onUpdateSettings={(patch) => handleUpdateSettings(patch)}
+                    onStartJob={handleStartJob}
+                    onOpenConsole={openConsole}
                     onNotify={notify}
                   />
                 </div>
@@ -338,28 +410,34 @@ export function App() {
                     online ? "bg-[var(--geist-green)]" : spawnError ? "bg-[var(--geist-red)]" : "bg-[var(--geist-amber)]",
                   )}
                 />
-                <span>{online ? "本地服务在线" : spawnError ? "后端启动失败" : "连接中"}</span>
+                <span>{online ? t("status.online") : spawnError ? t("status.spawnFailed") : t("status.offline")}</span>
               </span>
 
-              {activeJob?.status === "running" ? (
-                <button
-                  type="button"
-                  onClick={() => setTab(activeJob.kind.startsWith("lora-") ? "lora" : "compute")}
-                  className="inline-flex items-center gap-1.5 border-l border-[var(--border-hairline)] pl-3 text-[var(--geist-blue)] hover:underline truncate cursor-pointer"
-                >
-                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                  <span className="truncate">
-                    {activeJob.label}
-                    {activeJob.trainProgress?.totalSteps
-                      ? ` · ${activeJob.trainProgress.cumulativeStep}/${activeJob.trainProgress.totalSteps}`
-                      : ""}
-                  </span>
-                </button>
-              ) : runningCount > 0 ? (
-                <span className="border-l border-[var(--border-hairline)] pl-3 tabular-mono text-[var(--geist-blue)]">
-                  后台任务 {runningCount}
+              <button
+                type="button"
+                onClick={() => setTerminalMode((m) => (m === "closed" ? "floating" : "closed"))}
+                className={cn(
+                  "inline-flex items-center gap-1.5 border-l border-[var(--border-hairline)] pl-3 hover:text-[var(--fg-primary)] transition-colors truncate cursor-pointer",
+                  terminalMode !== "closed" && "text-[var(--geist-blue)]",
+                )}
+              >
+                {activeJob?.status === "running" ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-[var(--geist-blue)] shrink-0" />
+                ) : (
+                  <Terminal className="h-3 w-3 shrink-0" />
+                )}
+                <span className="truncate">
+                  {activeJob?.status === "running"
+                    ? `${activeJob.label}${
+                        activeJob.trainProgress?.totalSteps
+                          ? ` · ${activeJob.trainProgress.cumulativeStep}/${activeJob.trainProgress.totalSteps}`
+                          : ""
+                      }`
+                    : runningCount > 0
+                      ? t("status.bgJobs", { count: runningCount })
+                      : t("terminal.toggle")}
                 </span>
-              ) : null}
+              </button>
             </div>
 
             <div className="flex items-center gap-3 min-w-0">
@@ -383,12 +461,30 @@ export function App() {
                   title={systemInfo.dataDir}
                 >
                   <FolderOpen className="h-3 w-3" />
-                  <span>工作区目录</span>
+                  <span>{t("status.workspaceDir")}</span>
                 </button>
               ) : null}
             </div>
           </footer>
         </div>
+
+        <TerminalTray
+          mode={terminalMode}
+          job={activeJob}
+          jobs={jobs}
+          onModeChange={setTerminalMode}
+          onSelectJob={(id) => void handleSelectTerminalJob(id)}
+          onCancel={(id) => void handleCancelJob(id)}
+          onCopy={(text) => void copyToClipboard(text).then(() => notify(t("terminal.logCopied")))}
+          onSubmitInput={(id, text) => void handleSubmitJobInput(id, text)}
+        />
+
+        <AppPreferencesDialog
+          open={prefsOpen}
+          onOpenChange={setPrefsOpen}
+          prefs={prefs}
+          onChangePrefs={handleChangePrefs}
+        />
       </div>
     </TooltipProvider>
   );

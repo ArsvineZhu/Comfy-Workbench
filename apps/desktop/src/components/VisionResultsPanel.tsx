@@ -5,18 +5,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 const CATEGORY_ORDER = ["character", "copyright", "artist", "style", "general", "meta", "rating"];
-const CATEGORY_LABELS: Record<string, string> = {
-  all: "全部",
-  character: "角色",
-  copyright: "作品",
-  artist: "画师",
-  style: "风格",
-  general: "通用",
-  meta: "规格",
-  rating: "分级",
+const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
+  all: "vision.cat.all",
+  character: "vision.cat.character",
+  copyright: "vision.cat.copyright",
+  artist: "vision.cat.artist",
+  style: "vision.cat.style",
+  general: "vision.cat.general",
+  meta: "vision.cat.meta",
+  rating: "vision.cat.rating",
 };
 
 interface VisionResultsPanelProps {
@@ -34,6 +35,7 @@ export function VisionResultsPanel({
   onAnalyze,
   onCopy,
 }: VisionResultsPanelProps) {
+  const { t } = useI18n();
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [tagQuery, setTagQuery] = useState("");
   const [showNsfw, setShowNsfw] = useState(false);
@@ -45,7 +47,7 @@ export function VisionResultsPanel({
   }, [detail?.asset.sha256]);
 
   const categories = useMemo(() => {
-    const present = new Set((detail?.tags ?? []).map((t) => t.category));
+    const present = new Set((detail?.tags ?? []).map((tag) => tag.category));
     return [
       "all",
       ...CATEGORY_ORDER.filter((c) => present.has(c)),
@@ -57,12 +59,12 @@ export function VisionResultsPanel({
     const query = tagQuery.trim().toLowerCase();
     const omitted = new Set(omittedTags);
     return (detail?.tags ?? [])
-      .filter((t) => t.score >= tagThreshold)
-      .filter((t) => showNsfw || !t.isNsfw)
-      .filter((t) => !(excludeMeta && categoryFilter === "all" && (t.category === "meta" || t.category === "rating")))
-      .filter((t) => !omitted.has(t.tag))
-      .filter((t) => categoryFilter === "all" || t.category === categoryFilter)
-      .filter((t) => !query || t.tag.toLowerCase().includes(query) || t.chinese.toLowerCase().includes(query))
+      .filter((tag) => tag.score >= tagThreshold)
+      .filter((tag) => showNsfw || !tag.isNsfw)
+      .filter((tag) => !(excludeMeta && categoryFilter === "all" && (tag.category === "meta" || tag.category === "rating")))
+      .filter((tag) => !omitted.has(tag.tag))
+      .filter((tag) => categoryFilter === "all" || tag.category === categoryFilter)
+      .filter((tag) => !query || tag.tag.toLowerCase().includes(query) || tag.chinese.toLowerCase().includes(query))
       .sort((a, b) => b.score - a.score);
   }, [detail, tagThreshold, showNsfw, excludeMeta, omittedTags, categoryFilter, tagQuery]);
 
@@ -72,19 +74,19 @@ export function VisionResultsPanel({
         <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2">
             <Palette className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-            <CardTitle>Oklab 主体色板</CardTitle>
+            <CardTitle>{t("vision.results.paletteTitle")}</CardTitle>
             {detail?.palette ? (
               <Badge variant={detail.palette.isSubject ? "blue" : "default"}>
                 {detail.palette.isSubject
-                  ? `主体占比 ${Math.round(detail.palette.coverage * 100)}%`
-                  : "全图采样"}
+                  ? t("vision.results.subjectCoverage", { pct: Math.round(detail.palette.coverage * 100) })
+                  : t("vision.results.fullImageSample")}
               </Badge>
             ) : null}
           </div>
           {detail?.palette ? (
             <button
               type="button"
-              onClick={() => onCopy(detail.palette?.selectedAverageHex ?? "", "已复制主体均色")}
+              onClick={() => onCopy(detail.palette?.selectedAverageHex ?? "", t("vision.toast.copiedAvg"))}
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 text-[11px] tabular-mono hover:border-[var(--border-strong)] cursor-pointer"
             >
               <span
@@ -102,7 +104,7 @@ export function VisionResultsPanel({
                 <button
                   key={`${swatch.hex}-${idx}`}
                   type="button"
-                  onClick={() => onCopy(swatch.hex, `已复制色值 ${swatch.hex}`)}
+                  onClick={() => onCopy(swatch.hex, t("vision.toast.copiedHex", { hex: swatch.hex }))}
                   className="group flex flex-col overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
                 >
                   <div className="h-10 w-full" style={{ backgroundColor: swatch.hex }} />
@@ -115,10 +117,10 @@ export function VisionResultsPanel({
             </div>
           ) : (
             <div className="flex items-center justify-between gap-3 py-3 text-xs text-[var(--fg-muted)]">
-              <span>当前素材尚未提取色板</span>
+              <span>{t("vision.results.noPalette")}</span>
               <Button size="sm" variant="primary" disabled={analyzing} onClick={onAnalyze}>
                 {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                立即分析
+                {t("vision.results.analyzeNow")}
               </Button>
             </div>
           )}
@@ -128,7 +130,7 @@ export function VisionResultsPanel({
       <Card>
         <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <CardTitle>双语视觉标签</CardTitle>
+            <CardTitle>{t("vision.results.tagsTitle")}</CardTitle>
             <Badge variant="outline">{filteredTags.length}</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -137,18 +139,18 @@ export function VisionResultsPanel({
               <Input
                 value={tagQuery}
                 onChange={(e) => setTagQuery(e.target.value)}
-                placeholder="筛选标签"
+                placeholder={t("vision.results.filterPlaceholder")}
                 className="h-7 pl-7 text-[11px]"
               />
             </div>
             <Button
               size="sm"
               variant={excludeMeta ? "secondary" : "outline"}
-              title="在全部视图和复制全部时自动隐藏 meta 与 rating 标签"
+              title={t("vision.results.hideMetaTip")}
               onClick={() => setExcludeMeta((v) => !v)}
             >
               <Filter className="h-3 w-3" />
-              隐藏元信息
+              {t("vision.results.hideMeta")}
             </Button>
             <Button
               size="sm"
@@ -161,7 +163,7 @@ export function VisionResultsPanel({
             {omittedTags.length > 0 ? (
               <Button size="sm" variant="ghost" onClick={() => setOmittedTags([])}>
                 <RotateCcw className="h-3 w-3" />
-                恢复 ({omittedTags.length})
+                {t("vision.results.restoreOmitted", { count: omittedTags.length })}
               </Button>
             ) : null}
             <Button
@@ -170,39 +172,42 @@ export function VisionResultsPanel({
               disabled={filteredTags.length === 0}
               onClick={() =>
                 onCopy(
-                  filteredTags.map((t) => t.tag.replaceAll("_", " ")).join(", "),
-                  `已复制 ${filteredTags.length} 个标签`,
+                  filteredTags.map((tag) => tag.tag.replaceAll("_", " ")).join(", "),
+                  t("vision.toast.copiedAllTags", { count: filteredTags.length }),
                 )
               }
             >
               <Copy className="h-3 w-3" />
-              复制全部
+              {t("vision.results.copyAll")}
             </Button>
           </div>
         </CardHeader>
 
         <CardContent className="pt-3 space-y-2.5">
           <div className="flex flex-wrap gap-1">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer",
-                  categoryFilter === cat
-                    ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
-                    : "border-[var(--border-hairline)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                )}
-              >
-                {CATEGORY_LABELS[cat] ?? cat}
-              </button>
-            ))}
+            {categories.map((cat) => {
+              const catKey = CATEGORY_KEY_MAP[cat];
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer",
+                    categoryFilter === cat
+                      ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
+                      : "border-[var(--border-hairline)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                  )}
+                >
+                  {catKey ? t(catKey) : cat}
+                </button>
+              );
+            })}
           </div>
 
           {filteredTags.length === 0 ? (
             <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
-              {detail?.tags.length ? "当前阈值或过滤条件下无匹配标签" : "点击右侧「分析图像」提取标签与主体抠图"}
+              {detail?.tags.length ? t("vision.results.noMatchingTags") : t("vision.results.noTagsYet")}
             </div>
           ) : (
             <div className="flex flex-wrap gap-1.5 max-h-[260px] overflow-y-auto pr-1">
@@ -218,7 +223,7 @@ export function VisionResultsPanel({
                 >
                   <button
                     type="button"
-                    onClick={() => onCopy(item.tag.replaceAll("_", " "), `已复制 ${item.tag}`)}
+                    onClick={() => onCopy(item.tag.replaceAll("_", " "), t("vision.toast.copiedTag", { tag: item.tag }))}
                     className="inline-flex items-center gap-1.5 py-1 pl-2 pr-1.5 cursor-pointer"
                   >
                     <span className="font-medium text-[var(--fg-primary)]">{item.tag}</span>
@@ -229,8 +234,8 @@ export function VisionResultsPanel({
                   </button>
                   <button
                     type="button"
-                    aria-label={`移除 ${item.tag}`}
-                    title="本次结果中屏蔽此标签"
+                    aria-label={item.tag}
+                    title={t("vision.results.omitTagTip")}
                     onClick={() =>
                       setOmittedTags((prev) => (prev.includes(item.tag) ? prev : [...prev, item.tag]))
                     }

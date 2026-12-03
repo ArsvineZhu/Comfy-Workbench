@@ -3,6 +3,14 @@ export type StudioTab = "vision" | "prompts" | "lora" | "compute";
 export type ComputeTarget = "cloud" | "local";
 export type VisionComputeMode = "auto" | "cloud" | "local";
 export type GpuPreset = "L4" | "A100" | "T4";
+export type Locale = "zh-CN" | "en-US";
+export type AppearanceMode = "dark" | "light" | "system";
+export type PalettePreset = "graphite" | "slate" | "warm" | "oled";
+export type AccentPreset = "blue" | "indigo" | "emerald" | "amber" | "rose";
+export type UiFontPreset = "system" | "inter" | "noto" | "serif" | "custom";
+export type MonoFontPreset = "system" | "jetbrains" | "cascadia" | "fira" | "sarasa" | "custom";
+export type UiFontSize = "compact" | "normal" | "comfortable";
+export type MonoFontSize = "11" | "12" | "13" | "14";
 
 export interface BackendConfig {
   baseUrl: string;
@@ -15,6 +23,16 @@ export interface StudioSettings {
   visionCompute: VisionComputeMode;
   defaultGpu: GpuPreset;
   defaultStageProfile: string;
+  locale: Locale;
+  appearance: AppearanceMode;
+  palette: PalettePreset;
+  accent: AccentPreset;
+  uiFont: UiFontPreset;
+  uiFontCustom: string;
+  monoFont: MonoFontPreset;
+  monoFontCustom: string;
+  uiFontSize: UiFontSize;
+  monoFontSize: MonoFontSize;
 }
 
 export interface SystemInfo {

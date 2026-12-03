@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { InfoTip } from "@/components/ui/tooltip";
+import { useI18n } from "@/i18n";
+import type { MessageKey } from "@/i18n";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface StudioEnvironmentPopoverProps {
@@ -20,10 +22,10 @@ interface StudioEnvironmentPopoverProps {
   onRefresh: () => void;
 }
 
-const VISION_MODES: Array<{ value: VisionComputeMode; label: string }> = [
-  { value: "auto", label: "优先云端" },
-  { value: "cloud", label: "仅云端" },
-  { value: "local", label: "仅本机" },
+const VISION_MODES: Array<{ value: VisionComputeMode; labelKey: MessageKey }> = [
+  { value: "auto", labelKey: "env.visionMode.auto" },
+  { value: "cloud", labelKey: "env.visionMode.cloud" },
+  { value: "local", labelKey: "env.visionMode.local" },
 ];
 
 export function StudioEnvironmentPopover({
@@ -37,6 +39,7 @@ export function StudioEnvironmentPopover({
   onDownloadModel,
   onRefresh,
 }: StudioEnvironmentPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const missingModels = models.filter((m) => !m.installed).length;
   const currentMode = systemInfo?.settings.visionCompute ?? "auto";
@@ -55,7 +58,7 @@ export function StudioEnvironmentPopover({
         >
           <span className="flex items-center gap-2 min-w-0">
             <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate font-medium">环境与模型</span>
+            <span className="truncate font-medium">{t("env.popoverBtn")}</span>
           </span>
           {missingModels > 0 ? (
             <Badge variant="amber">{missingModels}</Badge>
@@ -75,11 +78,11 @@ export function StudioEnvironmentPopover({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <HardDrive className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-            <span className="text-xs font-semibold">运行环境与便携存储</span>
+            <span className="text-xs font-semibold">{t("env.title")}</span>
           </div>
           <div className="flex items-center gap-1">
-            <Badge variant={online ? "green" : "red"}>{online ? "在线" : "离线"}</Badge>
-            <Button size="icon-sm" variant="ghost" onClick={onRefresh} aria-label="刷新环境状态">
+            <Badge variant={online ? "green" : "red"}>{online ? t("env.online") : t("env.offline")}</Badge>
+            <Button size="icon-sm" variant="ghost" onClick={onRefresh} aria-label={t("common.refresh")}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -87,8 +90,8 @@ export function StudioEnvironmentPopover({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">便携数据目录</span>
-            <InfoTip text="模型、SQLite 数据库、素材缓存与 LoRA 工程均存放在此目录，不写入系统盘。" />
+            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.dataDir")}</span>
+            <InfoTip text={t("env.dataDirTip")} />
           </div>
           <div className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
             <code className="flex-1 truncate tabular-mono text-[11px] text-[var(--fg-secondary)]">
@@ -96,15 +99,15 @@ export function StudioEnvironmentPopover({
             </code>
             <Button size="sm" variant="secondary" onClick={onOpenDataDir}>
               <FolderOpen className="h-3.5 w-3.5" />
-              打开
+              {t("common.open")}
             </Button>
           </div>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">视觉打标默认算力</span>
-            <InfoTip text="自动模式优先调度已启动的 Colab GPU，无云端会话时自动使用本机 DirectML 或 CPU。" />
+            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.visionCompute")}</span>
+            <InfoTip text={t("env.visionComputeTip")} />
           </div>
           <div className="grid grid-cols-3 gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-1">
             {VISION_MODES.map((item) => {
@@ -121,7 +124,7 @@ export function StudioEnvironmentPopover({
                       : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                   )}
                 >
-                  {item.label}
+                  {t(item.labelKey)}
                 </button>
               );
             })}
@@ -129,10 +132,10 @@ export function StudioEnvironmentPopover({
         </div>
 
         <div className="space-y-1.5">
-          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">本地模型</span>
+          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.localModels")}</span>
           <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
             {models.length === 0 ? (
-              <div className="py-2 text-center text-[11px] text-[var(--fg-muted)]">暂无模型状态</div>
+              <div className="py-2 text-center text-[11px] text-[var(--fg-muted)]">{t("env.noModels")}</div>
             ) : (
               models.map((model) => (
                 <div key={model.id} className="flex items-center justify-between gap-2 text-[11px]">
@@ -142,12 +145,12 @@ export function StudioEnvironmentPopover({
                       {model.installed
                         ? formatBytes(model.sizeBytes)
                         : model.expectedBytes
-                          ? `需 ${formatBytes(model.expectedBytes)}`
-                          : "待下载"}
+                          ? t("env.modelNeedSize", { size: formatBytes(model.expectedBytes) })
+                          : t("env.modelPending")}
                     </div>
                   </div>
                   {model.installed ? (
-                    <Badge variant="green">已就绪</Badge>
+                    <Badge variant="green">{t("env.modelInstalled")}</Badge>
                   ) : (
                     <Button
                       size="sm"
@@ -156,7 +159,7 @@ export function StudioEnvironmentPopover({
                       onClick={() => onDownloadModel(model.id)}
                     >
                       <Download className="h-3 w-3" />
-                      {downloadingModelId === model.id ? "下载中" : "下载"}
+                      {downloadingModelId === model.id ? t("env.modelDownloading") : t("env.modelDownload")}
                     </Button>
                   )}
                 </div>
@@ -167,7 +170,7 @@ export function StudioEnvironmentPopover({
 
         {jobs.length > 0 ? (
           <div className="space-y-1.5">
-            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">最近后台任务</span>
+            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.recentJobs")}</span>
             <div className="max-h-28 space-y-1 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
               {jobs.slice(0, 5).map((job) => (
                 <div key={job.id} className="flex items-center justify-between gap-2 text-[11px]">

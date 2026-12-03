@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export type SubjectPreviewMode = "original" | "cutout" | "overlay";
@@ -31,7 +32,7 @@ function loadCorsImage(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`图像加载失败: ${url}`));
+    img.onerror = () => reject(new Error(`Image load failed: ${url}`));
     img.src = url;
   });
 }
@@ -41,9 +42,10 @@ export function VisionSubjectCanvas({
   maskUrl,
   mode,
   threshold,
-  alt = "视觉素材预览",
+  alt,
   className,
 }: VisionSubjectCanvasProps) {
+  const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceCacheRef = useRef<SourceCache | null>(null);
   const maskCacheRef = useRef<MaskCache | null>(null);
@@ -83,7 +85,7 @@ export function VisionSubjectCanvas({
           off.height = height;
           const offCtx = off.getContext("2d");
           if (!offCtx) {
-            throw new Error("无法创建画布上下文");
+            throw new Error("Canvas 2D context unavailable");
           }
           offCtx.drawImage(img, 0, 0, width, height);
           src = {
@@ -125,7 +127,7 @@ export function VisionSubjectCanvas({
       } catch (err) {
         if (!cancelled) {
           setLoading(false);
-          setError(err instanceof Error ? err.message : "预览加载失败");
+          setError(err instanceof Error ? err.message : "Failed to load preview");
         }
       }
     };
@@ -152,9 +154,13 @@ export function VisionSubjectCanvas({
       canvas.height = src.height;
     }
 
-    const activeMask = maskUrl && maskCacheRef.current?.url === maskUrl && maskCacheRef.current.width === src.width && maskCacheRef.current.height === src.height
-      ? maskCacheRef.current
-      : null;
+    const activeMask =
+      maskUrl &&
+      maskCacheRef.current?.url === maskUrl &&
+      maskCacheRef.current.width === src.width &&
+      maskCacheRef.current.height === src.height
+        ? maskCacheRef.current
+        : null;
 
     if (mode === "original" || !activeMask) {
       ctx.putImageData(src.pixels, 0, 0);
@@ -182,8 +188,8 @@ export function VisionSubjectCanvas({
       if (m <= low) {
         fg = 0;
       } else if (m < high) {
-        const t = (m - low) / span;
-        fg = t * t * (3 - 2 * t);
+        const ratio = (m - low) / span;
+        fg = ratio * ratio * (3 - 2 * ratio);
       }
 
       const px = i * 4;
@@ -218,10 +224,10 @@ export function VisionSubjectCanvas({
         className,
       )}
     >
-      <canvas ref={canvasRef} aria-label={alt} className="max-h-full max-w-full w-auto h-auto object-contain" />
+      <canvas ref={canvasRef} aria-label={alt ?? t("vision.canvas.alt")} className="max-h-full max-w-full w-auto h-auto object-contain" />
       {loading ? (
         <span className="absolute rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 px-2.5 py-1 text-[11px] text-[var(--fg-secondary)]">
-          正在渲染预览...
+          {t("vision.canvas.rendering")}
         </span>
       ) : null}
       {error ? (
@@ -231,7 +237,7 @@ export function VisionSubjectCanvas({
       ) : null}
       {!loading && !error && mode !== "original" && !maskUrl ? (
         <span className="absolute bottom-2.5 left-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 px-2 py-0.5 text-[11px] text-[var(--fg-secondary)]">
-          尚未生成 U2Net 蒙版，请先点击「分析图像」
+          {t("vision.canvas.noMaskHint")}
         </span>
       ) : null}
     </div>

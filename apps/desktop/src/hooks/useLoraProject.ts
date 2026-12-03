@@ -9,6 +9,7 @@ import type {
   LoraProjectDetail,
 } from "@/api/types";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { useI18n } from "@/i18n";
 import { isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
 import { normalizeTag } from "@/lib/tags";
 import { errorMessage } from "@/lib/utils";
@@ -20,6 +21,7 @@ export function useLoraProject({
   editingPaused: boolean;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }) {
+  const { t } = useI18n();
   const lastFocusSyncRef = useRef(0);
   const [projects, setProjects] = useState<LoraProject[]>([]);
   const [selectedName, setSelectedName] = useState("");
@@ -123,7 +125,7 @@ export function useLoraProject({
     try {
       const { project } = await api.createLoraProject(payload);
       await loadProjects(project.name);
-      onNotify(`已创建 LoRA 项目 ${project.name}`);
+      onNotify(t("lora.toast.created", { name: project.name }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
       throw err;
@@ -150,7 +152,7 @@ export function useLoraProject({
     await run("config", async () => {
       await api.updateLoraConfig(selectedName, patch);
       await reloadDetailOnly(selectedName, true);
-      onNotify("项目训练配置已更新");
+      onNotify(t("lora.toast.configUpdated"));
     });
   };
 
@@ -162,7 +164,7 @@ export function useLoraProject({
     try {
       await api.updateLoraCaption(selectedName, { sha256, captionOverride });
       await reloadDetailOnly(selectedName, false);
-      onNotify(captionOverride === null ? "已恢复自动清洗标签" : "已保存单图标签");
+      onNotify(captionOverride === null ? t("lora.toast.captionReverted") : t("lora.toast.captionSaved"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
       throw err;
@@ -183,7 +185,11 @@ export function useLoraProject({
           ? { ...prev, items: prev.items.map((it) => (it.sha256 === sha256 ? { ...it, maskRects: res.maskRects } : it)) }
           : prev,
       );
-      onNotify(res.maskRects.length > 0 ? `已保存 ${res.maskRects.length} 处角标水印遮罩` : "已清空该图水印遮罩");
+      onNotify(
+        res.maskRects.length > 0
+          ? t("lora.toast.masksSaved", { count: res.maskRects.length })
+          : t("lora.toast.masksCleared"),
+      );
     } catch (err) {
       onNotify(errorMessage(err), "error");
       throw err;
@@ -198,12 +204,12 @@ export function useLoraProject({
     }
     await run("delete-items", async () => {
       const res = await api.deleteLoraItems(selectedName, {
-        relPaths: targets.map((t) => t.relPath).filter(Boolean),
-        sha256s: targets.map((t) => t.sha256),
+        relPaths: targets.map((item) => item.relPath).filter(Boolean),
+        sha256s: targets.map((item) => item.sha256),
       });
       onRemoved?.();
       await reloadDetailOnly(selectedName, false);
-      onNotify(`已移除 ${res.deletedCount} 张图片，剩余 ${res.remainingCount} 张`);
+      onNotify(t("lora.toast.itemsDeleted", { deleted: res.deletedCount, remaining: res.remainingCount }));
     });
   };
 
@@ -212,7 +218,7 @@ export function useLoraProject({
       await api.excludeLoraRelPath(selectedName, relPath, excluded);
       await reloadDetailOnly(selectedName, false);
       if (announce) {
-        onNotify(excluded ? `已排除 ${relPath}` : `已恢复 ${relPath}`);
+        onNotify(excluded ? t("lora.toast.itemExcluded", { relPath }) : t("lora.toast.itemRestored", { relPath }));
       }
     });
 
@@ -230,7 +236,7 @@ export function useLoraProject({
     }
     const imageFiles = Array.from(fileList).filter(isSupportedImageFile);
     if (imageFiles.length === 0) {
-      onNotify("未发现受支持的图片文件", "error");
+      onNotify(t("lora.toast.noSupportedFiles"), "error");
       return;
     }
     await run("import", async () => {
@@ -248,7 +254,7 @@ export function useLoraProject({
       const res = await api.importLoraBatch(selectedName, batch);
       await reloadDetailOnly(selectedName, false);
       void loadReadiness(selectedName);
-      onNotify(`已批量导入 ${res.importedCount} 张图像到 01_raw`);
+      onNotify(t("lora.toast.batchImported", { count: res.importedCount }));
     });
   };
 

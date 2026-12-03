@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export type GalleryFilter = "all" | "auto" | "masked" | "excluded";
@@ -48,6 +49,7 @@ export function LoraRawGallery({
   onDeleteItems,
   onSelectItem,
 }: LoraRawGalleryProps) {
+  const { t } = useI18n();
   const [selectMode, setSelectMode] = useState(false);
   const [selectedShas, setSelectedShas] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<LoraItem[] | null>(null);
@@ -90,18 +92,18 @@ export function LoraRawGallery({
   };
 
   const filterOptions: Array<{ id: GalleryFilter; label: string; count: number }> = [
-    { id: "all", label: "全部", count: counts.all },
-    { id: "auto", label: "待核对", count: counts.auto },
-    { id: "masked", label: "已遮罩", count: counts.masked },
-    { id: "excluded", label: "已排除", count: counts.excluded },
+    { id: "all", label: t("lora.gallery.all"), count: counts.all },
+    { id: "auto", label: t("lora.gallery.auto"), count: counts.auto },
+    { id: "masked", label: t("lora.gallery.masked"), count: counts.masked },
+    { id: "excluded", label: t("lora.gallery.excluded"), count: counts.excluded },
   ];
 
   return (
     <Card>
       <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle>原始样本库</CardTitle>
-          <Badge variant="outline">{items.length} 张</Badge>
+          <CardTitle>{t("lora.gallery.title")}</CardTitle>
+          <Badge variant="outline">{t("lora.itemCount", { count: items.length })}</Badge>
           <div className="flex flex-wrap items-center gap-1">
             {filterOptions.map((opt) => (
               <button
@@ -130,7 +132,7 @@ export function LoraRawGallery({
                 disabled={busy || visibleItems.length === 0}
                 onClick={() => setSelectedShas(visibleItems.map((i) => i.sha256))}
               >
-                全选当前
+                {t("lora.gallery.selectAll")}
               </Button>
               <Button
                 size="sm"
@@ -138,7 +140,7 @@ export function LoraRawGallery({
                 disabled={busy || selectedShas.length === 0}
                 onClick={() => setSelectedShas([])}
               >
-                取消选择
+                {t("lora.gallery.clearSelect")}
               </Button>
               <Button
                 size="sm"
@@ -147,7 +149,7 @@ export function LoraRawGallery({
                 onClick={() => setPendingDelete(selectedItems)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                移除所选 ({selectedItems.length})
+                {t("lora.gallery.removeSelected", { count: selectedItems.length })}
               </Button>
               <Button
                 size="sm"
@@ -158,7 +160,7 @@ export function LoraRawGallery({
                   setSelectedShas([]);
                 }}
               >
-                完成
+                {t("lora.gallery.doneSelect")}
               </Button>
             </>
           ) : (
@@ -170,21 +172,21 @@ export function LoraRawGallery({
                 onClick={() => setSelectMode(true)}
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                批量管理
+                {t("lora.gallery.batchManage")}
               </Button>
               <Input
                 value={importGroup}
                 onChange={(e) => onChangeImportGroup(e.target.value)}
-                placeholder="默认分组"
+                placeholder={t("lora.gallery.groupPlaceholder")}
                 className="h-7 w-28 text-[11px]"
               />
               <Button size="sm" variant="secondary" disabled={busy} onClick={onPickFiles}>
                 <ImagePlus className="h-3.5 w-3.5" />
-                导入图片
+                {t("lora.gallery.importFiles")}
               </Button>
               <Button size="sm" variant="secondary" disabled={busy} onClick={onPickFolder}>
                 <FolderInput className="h-3.5 w-3.5" />
-                导入文件夹
+                {t("lora.gallery.importFolder")}
               </Button>
             </>
           )}
@@ -194,9 +196,7 @@ export function LoraRawGallery({
       <CardContent className="pt-3">
         {visibleItems.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--fg-muted)]">
-            {items.length === 0
-              ? "01_raw 目录为空，可点击右上角批量导入图片或直接放入磁盘文件夹后点击「扫描磁盘」"
-              : "当前筛选条件下没有匹配样本"}
+            {items.length === 0 ? t("lora.gallery.emptyDir") : t("lora.gallery.emptyFilter")}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 max-h-[380px] overflow-y-auto pr-1">
@@ -233,7 +233,7 @@ export function LoraRawGallery({
                     {imgFailed ? (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[10px] text-[var(--fg-muted)]">
                         <ImageOff className="h-5 w-5" />
-                        <span>图像缺失</span>
+                        <span>{t("lora.gallery.missingImg")}</span>
                       </div>
                     ) : (
                       <img
@@ -268,7 +268,7 @@ export function LoraRawGallery({
                               onToggleExclude(item.relPath, !item.excluded);
                             }}
                             className="rounded bg-black/75 p-1 text-white cursor-pointer"
-                            title={item.excluded ? "恢复使用" : "排除此图"}
+                            title={item.excluded ? t("lora.gallery.restore") : t("lora.gallery.exclude")}
                           >
                             {item.excluded ? (
                               <CheckCircle2 className="h-3 w-3 text-[var(--geist-green)]" />
@@ -285,7 +285,7 @@ export function LoraRawGallery({
                             setPendingDelete([item]);
                           }}
                           className="rounded bg-black/75 p-1 text-white hover:text-[var(--geist-red)] cursor-pointer"
-                          title="从项目和磁盘移除"
+                          title={t("lora.gallery.removeTip")}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -299,10 +299,14 @@ export function LoraRawGallery({
                     <div className="flex items-center justify-between gap-1">
                       <Badge variant="outline">{item.groupFolder}</Badge>
                       <div className="flex items-center gap-1">
-                        {maskCount > 0 ? <Badge variant="red">遮罩 {maskCount}</Badge> : null}
-                        {item.captionOverride !== null ? <Badge variant="blue">手动</Badge> : null}
+                        {maskCount > 0 ? (
+                          <Badge variant="red">{t("lora.gallery.maskBadge", { count: maskCount })}</Badge>
+                        ) : null}
+                        {item.captionOverride !== null ? (
+                          <Badge variant="blue">{t("lora.gallery.manualBadge")}</Badge>
+                        ) : null}
                         <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
-                          {item.tagCount ?? item.tagsPreview.length} 词
+                          {t("lora.gallery.wordsCount", { count: item.tagCount ?? item.tagsPreview.length })}
                         </span>
                       </div>
                     </div>
@@ -321,16 +325,16 @@ export function LoraRawGallery({
             setPendingDelete(null);
           }
         }}
-        title="确认移除选中样本图片？"
+        title={t("lora.gallery.deleteTitle")}
         description={(() => {
           const single = pendingDelete?.length === 1 ? pendingDelete[0] : undefined;
           if (single) {
-            return `将从磁盘 01_raw 目录永久删除「${single.relPath || single.sha256.slice(0, 12)}」并同步清理相关排除与水印蒙版记录。`;
+            return t("lora.gallery.deleteSingleDesc", { name: single.relPath || single.sha256.slice(0, 12) });
           }
-          const preview = pendingDelete?.slice(0, 3).map((i) => i.relPath || i.sha256.slice(0, 8)).join("、") ?? "";
-          return `将从磁盘 01_raw 目录永久删除选中的 ${pendingDelete?.length ?? 0} 张图片（如 ${preview}），该操作不可撤销。`;
+          const preview = pendingDelete?.slice(0, 3).map((i) => i.relPath || i.sha256.slice(0, 8)).join(", ") ?? "";
+          return t("lora.gallery.deleteBatchDesc", { count: pendingDelete?.length ?? 0, preview });
         })()}
-        confirmLabel="确认移除"
+        confirmLabel={t("lora.gallery.confirmRemove")}
         busy={busy}
         onConfirm={() => {
           if (pendingDelete && pendingDelete.length > 0) {

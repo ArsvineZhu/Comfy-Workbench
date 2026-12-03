@@ -3,6 +3,7 @@ import type { LoraColabReadiness } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";
+import { useI18n } from "@/i18n";
 import { formatEta } from "@/lib/trainProgress";
 
 interface LoraReadinessBarProps {
@@ -20,6 +21,7 @@ export function LoraReadinessBar({
   onRefresh,
   onAttachTrain,
 }: LoraReadinessBarProps) {
+  const { t } = useI18n();
   const remote = readiness?.remote;
   const authOk = readiness?.preflight.googleAuth.authenticated ?? false;
   const localPrepared = readiness?.local.preparedCount ?? 0;
@@ -30,65 +32,79 @@ export function LoraReadinessBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           {readiness === null ? (
-            <Badge variant="outline">环境检测中...</Badge>
+            <Badge variant="outline">{t("loraReadiness.checking")}</Badge>
           ) : (
             <>
-              <Badge variant={authOk ? "green" : "amber"}>{authOk ? "Google 已授权" : "未登录 Google"}</Badge>
+              <Badge variant={authOk ? "green" : "amber"}>
+                {authOk ? t("loraReadiness.authOk") : t("loraReadiness.authMissing")}
+              </Badge>
               <Badge variant={localPrepared > 0 ? "green" : localRaw > 0 ? "outline" : "amber"}>
                 {localPrepared > 0
-                  ? `训练集 ${localPrepared} 张`
+                  ? t("loraReadiness.preparedCount", { count: localPrepared })
                   : localRaw > 0
-                    ? `原始图 ${localRaw} 张(自动准备)`
-                    : "待导入图片"}
+                    ? t("loraReadiness.rawCount", { count: localRaw })
+                    : t("loraReadiness.needImages")}
               </Badge>
             </>
           )}
           {remote ? (
             <>
               <Badge variant={remote.driveMounted ? "green" : "amber"}>
-                {remote.driveMounted ? "Drive 已挂载" : "Drive 待挂载"}
+                {remote.driveMounted ? t("loraReadiness.driveMounted") : t("loraReadiness.drivePending")}
               </Badge>
               <Badge variant={remote.venvReady && remote.sdScriptsReady ? "green" : "outline"}>
-                {remote.venvReady && remote.sdScriptsReady ? "训练环境就绪" : "首次自动安装环境"}
+                {remote.venvReady && remote.sdScriptsReady ? t("loraReadiness.envReady") : t("loraReadiness.envPending")}
               </Badge>
               <Badge variant={remote.baseModelReady ? "green" : "outline"}>
-                {remote.baseModelReady ? "底模已缓存" : "首次自动下载底模"}
+                {remote.baseModelReady ? t("loraReadiness.modelCached") : t("loraReadiness.modelAuto")}
               </Badge>
               {remote.gpuName ? (
                 <Badge variant="outline">
-                  {remote.gpuName} {(remote.vramFreeMiB / 1024).toFixed(1)}G 空闲
+                  {t("loraReadiness.vramFree", { gpu: remote.gpuName, gb: (remote.vramFreeMiB / 1024).toFixed(1) })}
                 </Badge>
               ) : null}
-              {remote.comfyRunning ? (
-                <Badge variant="outline">ComfyUI 运行中 (训练时自动让出显存)</Badge>
-              ) : null}
+              {remote.comfyRunning ? <Badge variant="outline">{t("loraReadiness.comfyYield")}</Badge> : null}
               {remote.trainRunning ? (
                 <Badge variant="blue">
                   {remote.trainProgress
-                    ? `云端训练中${remote.trainProgress.currentEpoch !== null ? ` · Epoch ${remote.trainProgress.currentEpoch}${remote.trainProgress.totalEpochs ? `/${remote.trainProgress.totalEpochs}` : ""}` : ""}${remote.trainProgress.totalSteps > 0 ? ` · ${remote.trainProgress.cumulativeStep}/${remote.trainProgress.totalSteps} 步` : ""}`
-                    : "云端训练运行中"}
+                    ? `Epoch ${remote.trainProgress.currentEpoch ?? "?"}${
+                        remote.trainProgress.totalEpochs ? `/${remote.trainProgress.totalEpochs}` : ""
+                      }${
+                        remote.trainProgress.totalSteps > 0
+                          ? ` · ${remote.trainProgress.cumulativeStep}/${remote.trainProgress.totalSteps}`
+                          : ""
+                      }`
+                    : t("loraReadiness.remoteTraining")}
                 </Badge>
               ) : null}
-              {remote.trainRunning && remote.trainProgress?.etaSeconds !== null && remote.trainProgress?.etaSeconds !== undefined ? (
-                <Badge variant="outline">剩余 {formatEta(remote.trainProgress.etaSeconds)}</Badge>
+              {remote.trainRunning &&
+              remote.trainProgress?.etaSeconds !== null &&
+              remote.trainProgress?.etaSeconds !== undefined ? (
+                <Badge variant="outline">
+                  {t("loraReadiness.eta", { eta: formatEta(remote.trainProgress.etaSeconds) })}
+                </Badge>
               ) : null}
               {remote.trainTargetEpochs ? (
                 <Badge variant="outline">
-                  远端目标 {remote.trainTargetSteps ? `${remote.trainTargetSteps} 步 / ` : ""}
-                  {remote.trainTargetEpochs} 轮
+                  {t("loraReadiness.targetPlan", {
+                    steps: remote.trainTargetSteps ? `${remote.trainTargetSteps} / ` : "",
+                    epochs: remote.trainTargetEpochs,
+                  })}
                 </Badge>
               ) : null}
             </>
           ) : (
             <Badge variant="outline">
-              {readiness?.session ? `会话 ${readiness.session}` : "启动时自动分配 GPU"}
+              {readiness?.session
+                ? t("loraReadiness.sessionLabel", { session: readiness.session })
+                : t("loraReadiness.autoGpu")}
             </Badge>
           )}
         </div>
 
         <div className="flex items-center gap-1.5">
           {remote?.trainRunning && readiness?.session ? (
-            <ActionTip text="重新连接正在运行的 Colab 后台训练并续看实时进度。训练完成后请展开下方分步控制，手动点击「部署权重到 ComfyUI」。">
+            <ActionTip text={t("loraReadiness.attachTrainTip")}>
               <Button
                 size="sm"
                 variant="primary"
@@ -96,22 +112,20 @@ export function LoraReadinessBar({
                 onClick={() => readiness.session && onAttachTrain(readiness.session)}
               >
                 <TerminalSquare className="h-3 w-3" />
-                接管远端日志
+                {t("loraReadiness.attachTrain")}
               </Button>
             </ActionTip>
           ) : null}
-          <ActionTip text="重新检测 Colab 会话、显存占用、Drive 挂载和远端训练进程状态">
+          <ActionTip text={t("loraReadiness.refreshTip")}>
             <Button size="sm" variant="ghost" disabled={loading} onClick={onRefresh}>
               <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-              刷新状态
+              {t("common.refresh")}
             </Button>
           </ActionTip>
         </div>
       </div>
 
-      {readiness?.probeError ? (
-        <div className="text-[11px] text-[var(--fg-muted)]">{readiness.probeError}</div>
-      ) : null}
+      {readiness?.probeError ? <div className="text-[11px] text-[var(--fg-muted)]">{readiness.probeError}</div> : null}
     </div>
   );
 }

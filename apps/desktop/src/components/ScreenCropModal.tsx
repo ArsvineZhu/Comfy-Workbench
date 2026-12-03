@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Crop } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useI18n } from "@/i18n";
 
 interface ScreenCropModalProps {
   open: boolean;
@@ -18,6 +19,7 @@ interface CropRect {
 }
 
 export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: ScreenCropModalProps) {
+  const { t } = useI18n();
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [startPt, setStartPt] = useState<{ x: number; y: number } | null>(null);
@@ -96,9 +98,9 @@ export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: Scr
         <div className="flex items-center justify-between gap-3 pr-8 pb-3 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2">
             <Crop className="h-4 w-4 text-[var(--fg-secondary)]" />
-            <DialogTitle>框选屏幕区域</DialogTitle>
+            <DialogTitle>{t("crop.title")}</DialogTitle>
           </div>
-          <span className="text-[11px] text-[var(--fg-muted)]">拖拽选区后确认导入，未框选则导入全屏</span>
+          <span className="text-[11px] text-[var(--fg-muted)]">{t("crop.hint")}</span>
         </div>
 
         <div className="mt-3 flex max-h-[70vh] items-center justify-center overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
@@ -113,7 +115,7 @@ export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: Scr
               <img
                 ref={imgRef}
                 src={imageDataUrl}
-                alt="屏幕截图"
+                alt={t("crop.title")}
                 draggable={false}
                 className="block max-h-[64vh] max-w-full object-contain"
               />
@@ -134,10 +136,10 @@ export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: Scr
 
         <div className="mt-3 flex justify-end gap-2">
           <Button variant="ghost" onClick={onCancel}>
-            取消
+            {t("common.cancel")}
           </Button>
           <Button variant="primary" onClick={confirmCrop}>
-            确认导入
+            {t("crop.confirm")}
           </Button>
         </div>
       </DialogContent>

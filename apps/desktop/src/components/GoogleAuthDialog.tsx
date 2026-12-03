@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Loader2 } from "lucide-react";
-import { api, openExternalUrl, writeClipboardText } from "@/api/client";
+import { api, openExternalUrl } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/i18n";
+import { copyToClipboard } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/utils";
 
 interface GoogleAuthDialogProps {
@@ -14,6 +16,7 @@ interface GoogleAuthDialogProps {
 }
 
 export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify }: GoogleAuthDialogProps) {
+  const { t } = useI18n();
   const [flowId, setFlowId] = useState("");
   const [authUrl, setAuthUrl] = useState("");
   const [code, setCode] = useState("");
@@ -59,7 +62,7 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
     setSubmitting(true);
     try {
       await api.authComplete(flowId, code.trim());
-      onNotify("Google 账号授权成功");
+      onNotify(t("auth.success"));
       onOpenChange(false);
       onAuthenticated();
     } catch (err) {
@@ -74,34 +77,34 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
       <DialogContent className="max-w-md space-y-3">
         <DialogTitle className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-[var(--fg-secondary)]" />
-          <span>连接 Google Colab 账号</span>
+          <span>{t("auth.title")}</span>
         </DialogTitle>
 
         {loading ? (
           <div className="flex items-center gap-2 py-6 text-xs text-[var(--fg-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>正在生成授权链接...</span>
+            <span>{t("auth.generating")}</span>
           </div>
         ) : (
           <div className="space-y-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="primary" disabled={!authUrl} onClick={() => authUrl && void openExternalUrl(authUrl)}>
                 <ExternalLink className="h-3.5 w-3.5" />
-                打开 Google 登录页
+                {t("auth.openLogin")}
               </Button>
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={!authUrl}
-                onClick={() => authUrl && void writeClipboardText(authUrl).then(() => onNotify("授权链接已复制"))}
+                onClick={() => authUrl && void copyToClipboard(authUrl).then(() => onNotify(t("auth.linkCopied")))}
               >
                 <Copy className="h-3.5 w-3.5" />
-                复制链接
+                {t("auth.copyLink")}
               </Button>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">完成登录后粘贴授权码</label>
+              <label className="text-[11px] text-[var(--fg-secondary)]">{t("auth.codeLabel")}</label>
               <Input
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
@@ -112,11 +115,11 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
 
             <div className="flex justify-end gap-2 pt-1">
               <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                取消
+                {t("common.cancel")}
               </Button>
               <Button variant="primary" disabled={submitting || !flowId || !code.trim()} onClick={() => void handleComplete()}>
                 {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                提交授权码
+                {t("auth.submitCode")}
               </Button>
             </div>
           </div>

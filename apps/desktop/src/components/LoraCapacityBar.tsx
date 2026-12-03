@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/i18n";
 
 interface LoraCapacityBarProps {
   project: LoraProject;
@@ -21,6 +22,7 @@ interface LoraCapacityBarProps {
 }
 
 export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }: LoraCapacityBarProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const defaultDim = 32;
   const defaultAlpha = 16;
@@ -116,13 +118,15 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
           >
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
-              <span className="text-xs font-semibold text-[var(--fg-primary)]">网络容量与学习率</span>
+              <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("lora.capacity.title")}</span>
               <Badge variant="outline" className="tabular-mono">Dim {effDim} / Alpha {effAlpha}</Badge>
               {activePreset === "locon" ? (
                 <Badge variant="outline" className="tabular-mono">Conv {effConvDim} / {effConvAlpha}</Badge>
               ) : null}
-              <Badge variant="outline" className="tabular-mono">UNet LR {effLr}</Badge>
-              <Badge variant={hasCustom ? "blue" : "default"}>{hasCustom ? "项目自定义" : "预设默认"}</Badge>
+              <Badge variant="outline" className="tabular-mono">LR {effLr}</Badge>
+              <Badge variant={hasCustom ? "blue" : "default"}>
+                {hasCustom ? t("lora.capacity.customBadge") : t("lora.capacity.defaultBadge")}
+              </Badge>
             </div>
             <ChevronDown className={`h-4 w-4 text-[var(--fg-muted)] transition-transform ${open ? "rotate-180" : ""}`} />
           </button>
@@ -188,7 +192,7 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                 </>
               ) : null}
               <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--fg-secondary)]">UNet 学习率</span>
+                <span className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</span>
                 <Input
                   type="number"
                   min={0.000001}
@@ -202,18 +206,16 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--fg-muted)]">
-                LoCon 预设默认已提升至 Dim 32 / Alpha 16 / Conv 16 / ConvAlpha 8 / UNet LR 0.0002
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="space-y-2">
+              <span className="block text-[11px] text-[var(--fg-muted)]">{t("lora.capacity.hint")}</span>
+              <div className="flex items-center justify-end gap-2">
                 <Button size="sm" variant="outline" disabled={busy || !hasCustom} onClick={handleReset}>
                   <RotateCcw className="h-3 w-3" />
-                  恢复预设默认
+                  {t("lora.capacity.reset")}
                 </Button>
                 <Button size="sm" variant={dirty ? "primary" : "secondary"} disabled={busy || !dirty || !valid} onClick={handleSave}>
                   <Save className="h-3.5 w-3.5" />
-                  保存容量配置
+                  {t("lora.capacity.save")}
                 </Button>
               </div>
             </div>

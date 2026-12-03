@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { useI18n } from "@/i18n";
 
 interface VisionInspectorProps {
   selectedSha: string | null;
@@ -44,13 +45,17 @@ export function VisionInspector({
   onOpenLoraDialog,
   onRequestDelete,
 }: VisionInspectorProps) {
+  const { t } = useI18n();
+
   return (
     <aside className="w-[276px] shrink-0 overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3.5 space-y-4">
       <div className="space-y-3">
-        <div className="text-[11px] font-semibold tracking-tight text-[var(--fg-primary)]">显示与色板参数</div>
+        <div className="text-[11px] font-semibold tracking-tight text-[var(--fg-primary)]">
+          {t("vision.inspector.displayGroup")}
+        </div>
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[var(--fg-secondary)]">标签显示阈值</span>
+            <span className="text-[var(--fg-secondary)]">{t("vision.inspector.tagThreshold")}</span>
             <span className="tabular-mono">{tagThreshold.toFixed(2)}</span>
           </div>
           <Slider
@@ -64,7 +69,7 @@ export function VisionInspector({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[var(--fg-secondary)]">色彩数量</span>
+            <span className="text-[var(--fg-secondary)]">{t("vision.inspector.colorCount")}</span>
             <span className="tabular-mono">{colorCount}</span>
           </div>
           <Slider
@@ -79,7 +84,7 @@ export function VisionInspector({
 
       <div className="space-y-3 border-t border-[var(--border-hairline)] pt-3.5">
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-semibold text-[var(--fg-primary)]">U2Net 主体分割</span>
+          <span className="font-semibold text-[var(--fg-primary)]">{t("vision.inspector.u2netGroup")}</span>
           <Switch checked={useMask} onCheckedChange={onUseMaskChange} />
         </div>
 
@@ -87,7 +92,7 @@ export function VisionInspector({
           <div className="space-y-2.5">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[var(--fg-secondary)]">主体阈值</span>
+                <span className="text-[var(--fg-secondary)]">{t("vision.inspector.subjectThreshold")}</span>
                 <span className="tabular-mono">{threshold.toFixed(2)}</span>
               </div>
               <Slider
@@ -108,7 +113,7 @@ export function VisionInspector({
                 onClick={() => onAnalyze(true)}
               >
                 <RefreshCw className="h-3 w-3" />
-                按当前阈值仅更新色板
+                {t("vision.inspector.repaletteOnly")}
               </Button>
             ) : null}
           </div>
@@ -117,15 +122,15 @@ export function VisionInspector({
 
       <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
         <div className="space-y-1">
-          <span className="text-[11px] text-[var(--fg-secondary)]">本次推理位置</span>
+          <span className="text-[11px] text-[var(--fg-secondary)]">{t("vision.inspector.computeLocation")}</span>
           <Select value={visionCompute} onValueChange={(v) => onVisionComputeChange(v as VisionComputeMode)}>
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="auto">自动优先云端</SelectItem>
-              <SelectItem value="cloud">强制云端 Colab</SelectItem>
-              <SelectItem value="local">强制本机推理</SelectItem>
+              <SelectItem value="auto">{t("vision.inspector.computeAuto")}</SelectItem>
+              <SelectItem value="cloud">{t("vision.inspector.computeCloud")}</SelectItem>
+              <SelectItem value="local">{t("vision.inspector.computeLocal")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -137,7 +142,7 @@ export function VisionInspector({
           onClick={() => onAnalyze(false)}
         >
           {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-          {analyzing ? "分析中..." : "分析图像"}
+          {analyzing ? t("vision.inspector.analyzing") : t("vision.inspector.analyze")}
         </Button>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -148,7 +153,7 @@ export function VisionInspector({
             onClick={onOpenLoraDialog}
           >
             <FolderPlus className="h-3 w-3" />
-            加入 LoRA
+            {t("vision.inspector.addToLora")}
           </Button>
           <Button
             size="sm"
@@ -157,7 +162,7 @@ export function VisionInspector({
             onClick={onRequestDelete}
           >
             <Trash2 className="h-3 w-3" />
-            删除素材
+            {t("vision.inspector.deleteAsset")}
           </Button>
         </div>
       </div>

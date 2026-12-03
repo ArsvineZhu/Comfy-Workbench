@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useI18n } from "@/i18n";
 
 interface LoraProjectToolbarProps {
   project: LoraProject;
@@ -28,6 +29,7 @@ export function LoraProjectToolbar({
   onPlan,
   onPatchConfig,
 }: LoraProjectToolbarProps) {
+  const { t } = useI18n();
   const busy = busyAction !== null;
   const modelOptions = baseModels.some((m) => m.filename === project.baseModel)
     ? baseModels
@@ -48,16 +50,16 @@ export function LoraProjectToolbar({
       <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
         <div className="flex items-center gap-2">
           <FileSliders className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-          <CardTitle>训练参数配置</CardTitle>
+          <CardTitle>{t("lora.config.title")}</CardTitle>
         </div>
       </CardHeader>
 
       <CardContent className="pt-3 space-y-3 text-xs">
         <div className="space-y-1">
-          <label className="block text-[11px] text-[var(--fg-secondary)]">底模权重</label>
+          <label className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.config.baseModel")}</label>
           <Select value={project.baseModel} disabled={busy} onValueChange={(v) => onPatchConfig({ baseModel: v })}>
             <SelectTrigger>
-              <SelectValue placeholder="选择底模" />
+              <SelectValue placeholder={t("lora.config.pickBaseModel")} />
             </SelectTrigger>
             <SelectContent>
               {modelOptions.map((m) => (
@@ -71,7 +73,7 @@ export function LoraProjectToolbar({
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--fg-secondary)]">预测类型</label>
+            <label className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.config.predType")}</label>
             <Select
               value={project.predictionType ?? "eps"}
               disabled={busy}
@@ -88,7 +90,7 @@ export function LoraProjectToolbar({
           </div>
 
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--fg-secondary)]">训练结构</label>
+            <label className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.config.structure")}</label>
             <Select value={preset} onValueChange={(v) => onPresetChange(v as "lora" | "locon")}>
               <SelectTrigger>
                 <SelectValue />
@@ -104,7 +106,7 @@ export function LoraProjectToolbar({
         <div className="flex items-end justify-between gap-2 pt-0.5">
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--fg-secondary)]" htmlFor="lora-target-steps">
-              目标总步数
+              {t("lora.config.targetSteps")}
             </label>
             <Input
               id="lora-target-steps"
@@ -119,7 +121,7 @@ export function LoraProjectToolbar({
 
           <Button size="sm" variant="primary" disabled={busy} onClick={onPlan}>
             <FileSliders className="h-3.5 w-3.5" />
-            生成训练配置
+            {t("lora.config.generatePlan")}
           </Button>
         </div>
       </CardContent>

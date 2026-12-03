@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, Clipboard, ImagePlus, ZoomIn } from "lucide-react";
 import { api, captureScreenPng, readClipboardImagePng, resolveBackendUrl } from "@/api/client";
-import type { AssetDetail, AssetSummary, ComputeReceipt, LoraProject, VisionComputeMode } from "@/api/types";
+import type { AssetDetail, AssetSummary, LoraProject, VisionComputeMode } from "@/api/types";
 import { ScreenCropModal } from "@/components/ScreenCropModal";
 import { VisionInspector } from "@/components/VisionInspector";
 import { VisionResultsPanel } from "@/components/VisionResultsPanel";
@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
+import { type MessageKey, useI18n } from "@/i18n";
 import { copyToClipboard } from "@/lib/clipboard";
 import { ensurePngDataUrl, isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
 import { cn, errorMessage, formatBytes } from "@/lib/utils";
@@ -23,23 +24,14 @@ interface VisionViewProps {
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; label: string }> = [
-  { id: "original", label: "原图" },
-  { id: "cutout", label: "主体抠图" },
-  { id: "overlay", label: "蒙版叠加" },
+const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; labelKey: MessageKey }> = [
+  { id: "original", labelKey: "vision.mode.original" },
+  { id: "cutout", labelKey: "vision.mode.cutout" },
+  { id: "overlay", labelKey: "vision.mode.overlay" },
 ];
 
-function formatComputeReceipt(compute: ComputeReceipt): { label: string; variant: "blue" | "green" | "default" } {
-  if (compute.backend === "cloud") {
-    return { label: `云端 ${compute.session ?? ""}`.trim(), variant: "blue" };
-  }
-  if (compute.backend === "cached") {
-    return { label: "蒙版缓存复用", variant: "green" };
-  }
-  return { label: "本机推理", variant: "default" };
-}
-
 export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) {
+  const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [assets, setAssets] = useState<AssetSummary[]>([]);
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
@@ -114,7 +106,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     try {
       const { asset } = await api.importAssetBase64(dataUrl, filename);
       await loadAssets(asset.sha256);
-      onNotify("素材已导入");
+      onNotify(t("vision.toast.imported"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
@@ -150,7 +142,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     try {
       const raw = await readClipboardImagePng();
       if (!raw) {
-        onNotify("剪贴板中未检测到图片", "error");
+        onNotify(t("vision.toast.clipboardEmpty"), "error");
         return;
       }
       await importDataUrl(ensurePngDataUrl(raw), "clipboard.png");
@@ -163,7 +155,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     try {
       const raw = await captureScreenPng();
       if (!raw) {
-        onNotify("未获取到屏幕截图", "error");
+        onNotify(t("vision.toast.captureEmpty"), "error");
         return;
       }
       setCropSrc(ensurePngDataUrl(raw));
@@ -178,7 +170,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     }
     const list = Array.from(files).filter(isSupportedImageFile);
     if (list.length === 0) {
-      onNotify("请选择受支持的图片文件", "error");
+      onNotify(t("vision.toast.unsupportedFile"), "error");
       return;
     }
     setImporting(true);
@@ -190,12 +182,22 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         lastSha = asset.sha256;
       }
       await loadAssets(lastSha);
-      onNotify(`已导入 ${list.length} 张素材`);
+      onNotify(t("vision.toast.batchImported", { count: list.length }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
       setImporting(false);
     }
+  };
+
+  const formatReceipt = (backend: "cloud" | "local" | "cached", session: string | null) => {
+    if (backend === "cloud") {
+      return { label: t("vision.receipt.cloud", { session: session ?? "" }).trim(), variant: "blue" as const };
+    }
+    if (backend === "cached") {
+      return { label: t("vision.receipt.cached"), variant: "green" as const };
+    }
+    return { label: t("vision.receipt.local"), variant: "default" as const };
   };
 
   const runAnalyze = async (paletteOnly = false) => {
@@ -217,10 +219,14 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         setPreviewMode("overlay");
       }
       if (res.compute) {
-        const receipt = formatComputeReceipt(res.compute);
-        onNotify(res.compute.fallbackReason ? `分析完成 (${receipt.label}, 已回退)` : `分析完成 (${receipt.label})`);
+        const receipt = formatReceipt(res.compute.backend, res.compute.session);
+        onNotify(
+          res.compute.fallbackReason
+            ? t("vision.receipt.analyzeFallback", { backend: receipt.label })
+            : t("vision.receipt.analyzeOk", { backend: receipt.label }),
+        );
       } else {
-        onNotify(paletteOnly ? "已基于缓存蒙版更新色板" : "分析完成");
+        onNotify(paletteOnly ? t("vision.toast.paletteUpdated") : t("vision.toast.analyzeDone"));
       }
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -237,7 +243,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       await api.deleteAsset(selectedSha);
       setSelectedSha(null);
       await loadAssets();
-      onNotify("素材已删除");
+      onNotify(t("vision.toast.deleted"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
@@ -253,7 +259,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         groupFolder: targetGroup.trim() || "default",
       });
       setLoraDialogOpen(false);
-      onNotify(`已加入 LoRA 项目 ${targetProject}`);
+      onNotify(t("vision.toast.addedToLora", { project: targetProject }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
@@ -267,7 +273,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   const activeAsset = detail?.asset ?? assets.find((a) => a.sha256 === selectedSha) ?? null;
   const resolvedMaskUrl = activeAsset?.maskUrl ? resolveBackendUrl(activeAsset.maskUrl) : null;
   const effectivePreviewMode: SubjectPreviewMode = resolvedMaskUrl ? previewMode : "original";
-  const receiptBadge = detail?.compute ? formatComputeReceipt(detail.compute) : null;
+  const receiptBadge = detail?.compute ? formatReceipt(detail.compute.backend, detail.compute.session) : null;
 
   return (
     <div
@@ -300,23 +306,23 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
 
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
         <div className="flex items-center gap-2 min-w-0">
-          <h1 className="text-sm font-semibold tracking-tight">素材与视觉</h1>
-          <InfoTip text="拖入图片、截图或按 Ctrl+V 粘贴后执行分析，提取 U2Net 主体蒙版、Oklab 色板与 PixAI 双语标签。" />
+          <h1 className="text-sm font-semibold tracking-tight">{t("vision.title")}</h1>
+          <InfoTip text={t("vision.tip")} />
           {receiptBadge ? <Badge variant={receiptBadge.variant}>{receiptBadge.label}</Badge> : null}
         </div>
 
         <div className="flex items-center gap-1.5">
           <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
             <ImagePlus className="h-3.5 w-3.5" />
-            选择图片
+            {t("vision.pickImages")}
           </Button>
           <Button size="sm" variant="secondary" disabled={importing} onClick={handleClipboardButton}>
             <Clipboard className="h-3.5 w-3.5" />
-            剪贴板
+            {t("vision.clipboard")}
           </Button>
           <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
             <Camera className="h-3.5 w-3.5" />
-            屏幕截图
+            {t("vision.captureScreen")}
           </Button>
         </div>
       </header>
@@ -326,13 +332,13 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
           <Card className="w-full max-w-md border-dashed">
             <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
               <ImagePlus className="h-7 w-7 text-[var(--fg-muted)]" strokeWidth={1.4} />
-              <div className="text-xs font-medium text-[var(--fg-primary)]">暂无视觉素材</div>
+              <div className="text-xs font-medium text-[var(--fg-primary)]">{t("vision.emptyTitle")}</div>
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="primary" onClick={() => fileInputRef.current?.click()}>
-                  导入图片
+                  {t("vision.emptyImport")}
                 </Button>
                 <Button size="sm" variant="secondary" onClick={handleClipboardButton}>
-                  读取剪贴板
+                  {t("vision.emptyClipboard")}
                 </Button>
               </div>
             </CardContent>
@@ -362,7 +368,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                   />
                   {asset.maskUrl ? (
                     <span
-                      title="已缓存主体蒙版"
+                      title={t("vision.maskCachedHint")}
                       className="absolute right-1 bottom-1 h-2 w-2 rounded-full bg-[var(--geist-blue)] ring-1 ring-black/40"
                     />
                   ) : null}
@@ -384,7 +390,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                           key={item.id}
                           type="button"
                           disabled={disabled}
-                          title={disabled ? "需先执行含 U2Net 主体抠图的分析" : undefined}
+                          title={disabled ? t("vision.mode.disabledHint") : undefined}
                           onClick={() => setPreviewMode(item.id)}
                           className={cn(
                             "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
@@ -393,7 +399,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                               : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                           )}
                         >
-                          {item.label}
+                          {t(item.labelKey)}
                         </button>
                       );
                     })}
@@ -407,7 +413,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                       size="icon-sm"
                       variant="outline"
                       onClick={() => setPreviewZoomOpen(true)}
-                      aria-label="放大预览"
+                      aria-label={t("vision.zoomPreview")}
                     >
                       <ZoomIn className="h-3.5 w-3.5" />
                     </Button>
@@ -470,7 +476,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       <Dialog open={previewZoomOpen} onOpenChange={setPreviewZoomOpen}>
         <DialogContent className="max-w-5xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
-            <DialogTitle>素材大图预览</DialogTitle>
+            <DialogTitle>{t("vision.zoomTitle")}</DialogTitle>
             {resolvedMaskUrl ? (
               <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
                 {PREVIEW_MODES.map((item) => (
@@ -485,7 +491,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                         : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                     )}
                   >
-                    {item.label}
+                    {t(item.labelKey)}
                   </button>
                 ))}
               </div>
@@ -507,13 +513,13 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
 
       <Dialog open={loraDialogOpen} onOpenChange={setLoraDialogOpen}>
         <DialogContent className="max-w-sm space-y-3">
-          <DialogTitle>添加到 LoRA 项目</DialogTitle>
+          <DialogTitle>{t("vision.loraDialog.title")}</DialogTitle>
           <div className="space-y-2 text-xs">
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">目标项目</label>
+              <label className="text-[11px] text-[var(--fg-secondary)]">{t("vision.loraDialog.project")}</label>
               <Select value={targetProject} onValueChange={setTargetProject}>
                 <SelectTrigger>
-                  <SelectValue placeholder="选择 LoRA 项目" />
+                  <SelectValue placeholder={t("vision.loraDialog.projectPlaceholder")} />
                 </SelectTrigger>
                 <SelectContent>
                   {projects.map((p) => (
@@ -525,16 +531,16 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
               </Select>
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">概念或分组目录</label>
+              <label className="text-[11px] text-[var(--fg-secondary)]">{t("vision.loraDialog.group")}</label>
               <Input value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder="default" />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={() => setLoraDialogOpen(false)}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button variant="primary" disabled={!targetProject} onClick={handleAddToLora}>
-              确认添加
+              {t("vision.loraDialog.confirmAdd")}
             </Button>
           </div>
         </DialogContent>
@@ -543,9 +549,9 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       <ConfirmDialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
-        title="确认删除该视觉素材？"
-        description="将从本地素材库与缓存中移除原图、主体蒙版、色板与标签记录。"
-        confirmLabel="确认删除"
+        title={t("vision.deleteConfirm.title")}
+        description={t("vision.deleteConfirm.desc")}
+        confirmLabel={t("common.delete")}
         variant="destructive"
         onConfirm={() => void handleDelete()}
       />

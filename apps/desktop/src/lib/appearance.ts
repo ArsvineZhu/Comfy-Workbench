@@ -1,0 +1,154 @@
+import type {
+  AccentPreset,
+  AppearanceMode,
+  Locale,
+  MonoFontPreset,
+  PalettePreset,
+  StudioSettings,
+  UiFontPreset,
+  UiFontSize,
+} from "@/api/types";
+
+export type AppearanceSettings = Pick<
+  StudioSettings,
+  | "locale"
+  | "appearance"
+  | "palette"
+  | "accent"
+  | "uiFont"
+  | "uiFontCustom"
+  | "monoFont"
+  | "monoFontCustom"
+  | "uiFontSize"
+  | "monoFontSize"
+>;
+
+const DEFAULT_APPEARANCE: AppearanceSettings = {
+  locale: "zh-CN",
+  appearance: "dark",
+  palette: "graphite",
+  accent: "blue",
+  uiFont: "system",
+  uiFontCustom: "",
+  monoFont: "system",
+  monoFontCustom: "",
+  uiFontSize: "normal",
+  monoFontSize: "12",
+};
+
+const STORAGE_KEY = "comfystudio.appearance.v1";
+
+const UI_FONT_STACKS: Record<Exclude<UiFontPreset, "custom">, string> = {
+  system: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  inter: '"Inter", "Geist", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  noto: '"Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", sans-serif',
+  serif: '"Noto Serif SC", "Source Han Serif SC", Georgia, "Times New Roman", serif',
+};
+
+const MONO_FONT_STACKS: Record<Exclude<MonoFontPreset, "custom">, string> = {
+  system: '"SF Mono", "Geist Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace',
+  jetbrains: '"JetBrains Mono", "Cascadia Mono", ui-monospace, monospace',
+  cascadia: '"Cascadia Code", "Cascadia Mono", ui-monospace, monospace',
+  fira: '"Fira Code", "JetBrains Mono", ui-monospace, monospace',
+  sarasa: '"Sarasa Mono SC", "Sarasa Term SC", "Cascadia Mono", ui-monospace, monospace',
+};
+
+const UI_ROOT_SIZES: Record<UiFontSize, string> = {
+  compact: "15px",
+  normal: "16px",
+  comfortable: "17px",
+};
+
+export const PALETTE_SWATCHES: Array<{ id: PalettePreset; app: string; sidebar: string; surface: string }> = [
+  { id: "graphite", app: "#111113", sidebar: "#161618", surface: "#18181b" },
+  { id: "slate", app: "#0f1219", sidebar: "#141822", surface: "#181d29" },
+  { id: "warm", app: "#141311", sidebar: "#1a1816", surface: "#201d1a" },
+  { id: "oled", app: "#080809", sidebar: "#0e0e10", surface: "#131316" },
+];
+
+export const ACCENT_SWATCHES: Array<{ id: AccentPreset; hex: string }> = [
+  { id: "blue", hex: "#0a84ff" },
+  { id: "indigo", hex: "#7d7aff" },
+  { id: "emerald", hex: "#34d399" },
+  { id: "amber", hex: "#fbbf24" },
+  { id: "rose", hex: "#fb7185" },
+];
+
+function quoteCustomFont(raw: string): string {
+  const cleaned = raw.trim().replaceAll('"', "");
+  if (!cleaned) {
+    return "";
+  }
+  return cleaned.includes(",") ? cleaned : `"${cleaned}"`;
+}
+
+function resolveEffectiveDark(mode: AppearanceMode): boolean {
+  if (mode === "dark") {
+    return true;
+  }
+  if (mode === "light") {
+    return false;
+  }
+  return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+export function applyAppearance(prefs: AppearanceSettings): void {
+  const root = document.documentElement;
+  const isDark = resolveEffectiveDark(prefs.appearance);
+  root.classList.toggle("dark", isDark);
+  root.dataset.palette = prefs.palette;
+  root.dataset.accent = prefs.accent;
+  root.lang = prefs.locale;
+
+  const uiStack =
+    prefs.uiFont === "custom" && quoteCustomFont(prefs.uiFontCustom)
+      ? `${quoteCustomFont(prefs.uiFontCustom)}, ${UI_FONT_STACKS.system}`
+      : UI_FONT_STACKS[prefs.uiFont === "custom" ? "system" : prefs.uiFont];
+
+  const monoStack =
+    prefs.monoFont === "custom" && quoteCustomFont(prefs.monoFontCustom)
+      ? `${quoteCustomFont(prefs.monoFontCustom)}, ${MONO_FONT_STACKS.system}`
+      : MONO_FONT_STACKS[prefs.monoFont === "custom" ? "system" : prefs.monoFont];
+
+  root.style.setProperty("--font-ui", uiStack);
+  root.style.setProperty("--font-mono", monoStack);
+  root.style.setProperty("--root-font-size", UI_ROOT_SIZES[prefs.uiFontSize]);
+  root.style.setProperty("--font-mono-size", `${prefs.monoFontSize}px`);
+}
+
+export function extractAppearance(settings: StudioSettings): AppearanceSettings {
+  return {
+    locale: settings.locale,
+    appearance: settings.appearance,
+    palette: settings.palette,
+    accent: settings.accent,
+    uiFont: settings.uiFont,
+    uiFontCustom: settings.uiFontCustom,
+    monoFont: settings.monoFont,
+    monoFontCustom: settings.monoFontCustom,
+    uiFontSize: settings.uiFontSize,
+    monoFontSize: settings.monoFontSize,
+  };
+}
+
+export function loadCachedAppearance(): AppearanceSettings {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_APPEARANCE;
+    }
+    const parsed = JSON.parse(raw) as Partial<AppearanceSettings>;
+    const locale: Locale = parsed.locale === "en-US" ? "en-US" : "zh-CN";
+    return { ...DEFAULT_APPEARANCE, ...parsed, locale };
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+}
+
+export function saveCachedAppearance(prefs: AppearanceSettings): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota/sandbox errors.
+  }
+}

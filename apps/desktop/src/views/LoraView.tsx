@@ -16,15 +16,15 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
 import { useLoraProject } from "@/hooks/useLoraProject";
-import { copyToClipboard } from "@/lib/clipboard";
+import { type MessageKey, useI18n } from "@/i18n";
 import { cn, errorMessage } from "@/lib/utils";
 
 type LoraSection = "samples" | "audit" | "train";
 
-const LORA_SECTIONS: Array<{ id: LoraSection; label: string }> = [
-  { id: "samples", label: "样本与标注" },
-  { id: "audit", label: "审计与质检" },
-  { id: "train", label: "云端训练" },
+const LORA_SECTIONS: Array<{ id: LoraSection; labelKey: MessageKey }> = [
+  { id: "samples", labelKey: "lora.section.samples" },
+  { id: "audit", labelKey: "lora.section.audit" },
+  { id: "train", labelKey: "lora.section.train" },
 ];
 
 interface LoraViewProps {
@@ -33,8 +33,7 @@ interface LoraViewProps {
   defaultGpu: GpuPreset;
   activeJob: JobSnapshot | null;
   onStartJob: (job: JobSnapshot) => void;
-  onCancelJob: (jobId: string) => void;
-  onSubmitJobInput?: (jobId: string, text?: string) => void;
+  onOpenConsole: () => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
@@ -44,10 +43,10 @@ export function LoraView({
   defaultGpu,
   activeJob,
   onStartJob,
-  onCancelJob,
-  onSubmitJobInput,
+  onOpenConsole,
   onNotify,
 }: LoraViewProps) {
+  const { t } = useI18n();
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -86,7 +85,7 @@ export function LoraView({
   };
 
   const handleDeleteItems = async (targets: LoraItem[]) => {
-    const removedSet = new Set(targets.map((t) => t.sha256));
+    const removedSet = new Set(targets.map((item) => item.sha256));
     let nextSha: string | null = editingSha;
     if (editingSha && removedSet.has(editingSha)) {
       const curIdx = activeOrder.indexOf(editingSha);
@@ -139,15 +138,15 @@ export function LoraView({
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
-            <h1 className="text-sm font-semibold tracking-tight">LoRA 工坊</h1>
-            <InfoTip text="按流程分三段完成数据集标注与遮罩、健康审计与质检、以及 Colab 云端训练部署。" />
+            <h1 className="text-sm font-semibold tracking-tight">{t("lora.title")}</h1>
+            <InfoTip text={t("lora.tip")} />
           </div>
 
           {lora.projects.length > 0 ? (
             <div className="w-40 shrink-0">
               <Select value={selectedName} onValueChange={(v) => void lora.selectProject(v)}>
                 <SelectTrigger>
-                  <SelectValue placeholder="选择项目" />
+                  <SelectValue placeholder={t("lora.selectProject")} />
                 </SelectTrigger>
                 <SelectContent>
                   {lora.projects.map((p) => (
@@ -163,7 +162,7 @@ export function LoraView({
           {detail ? (
             <div className="hidden xl:flex items-center gap-1 shrink-0">
               <Badge variant="blue">{detail.project.preset.toUpperCase()}</Badge>
-              <Badge variant="outline">{detail.items.length} 张</Badge>
+              <Badge variant="outline">{t("lora.itemCount", { count: detail.items.length })}</Badge>
             </div>
           ) : null}
 
@@ -181,7 +180,7 @@ export function LoraView({
                       : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                   )}
                 >
-                  {item.label}
+                  {t(item.labelKey)}
                 </button>
               ))}
             </div>
@@ -193,9 +192,9 @@ export function LoraView({
             <>
               {(
                 [
-                  ["01_raw", detail.paths.rawDir],
-                  ["训练集", detail.paths.datasetDir],
-                  ["输出", detail.paths.outputDir],
+                  [t("lora.dir.raw"), detail.paths.rawDir],
+                  [t("lora.dir.dataset"), detail.paths.datasetDir],
+                  [t("lora.dir.output"), detail.paths.outputDir],
                 ] as const
               ).map(([label, dir]) => (
                 <Button key={label} size="sm" variant="outline" onClick={() => void openDir(dir)}>
@@ -207,7 +206,7 @@ export function LoraView({
           ) : null}
           <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
-            新建项目
+            {t("lora.newProject")}
           </Button>
         </div>
       </header>
@@ -217,9 +216,9 @@ export function LoraView({
           <Card className="w-full max-w-md border-dashed">
             <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
               <Layers className="h-7 w-7 text-[var(--fg-muted)]" strokeWidth={1.4} />
-              <div className="text-xs font-medium text-[var(--fg-primary)]">尚无 LoRA 训练项目</div>
+              <div className="text-xs font-medium text-[var(--fg-primary)]">{t("lora.emptyProjects")}</div>
               <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-                新建项目
+                {t("lora.newProject")}
               </Button>
             </CardContent>
           </Card>
@@ -239,13 +238,13 @@ export function LoraView({
                         void lora.run("tag", async () => {
                           const res = await api.tagLoraProject(selectedName, { visionCompute });
                           await lora.reloadDetailOnly(selectedName, false);
-                          const backendTag = res.compute?.backend === "cloud" ? "云端" : "本机";
-                          onNotify(`打标完成 (${backendTag})：新增 ${res.newlyTagged}，命中缓存 ${res.cachedHits}`);
+                          const backendTag = res.compute?.backend === "cloud" ? t("prompts.instanceCloud") : t("prompts.instanceLocal");
+                          onNotify(t("lora.toast.tagged", { backend: backendTag, added: res.newlyTagged, cached: res.cachedHits }));
                         })
                       }
                     >
                       {effectiveBusy === "tag" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                      增量打标
+                      {t("lora.samples.tagIncremental")}
                     </Button>
 
                     <Button
@@ -257,12 +256,12 @@ export function LoraView({
                           const res = await api.prepareLoraProject(selectedName);
                           await lora.reloadDetailOnly(selectedName, false);
                           void lora.loadReadiness(selectedName);
-                          onNotify(`已准备 ${res.preparedCount} 张训练图像，跳过排除 ${res.skippedExcluded} 张`);
+                          onNotify(t("lora.toast.prepared", { prepared: res.preparedCount, skipped: res.skippedExcluded }));
                         })
                       }
                     >
                       <Layers className="h-3.5 w-3.5" />
-                      准备训练集
+                      {t("lora.samples.prepare")}
                     </Button>
 
                     <Button
@@ -274,20 +273,20 @@ export function LoraView({
                           const res = await api.syncLoraRaw(selectedName);
                           await lora.reloadDetailOnly(selectedName, false);
                           void lora.loadReadiness(selectedName);
-                          onNotify(`已扫描同步 01_raw，当前 ${res.count} 张图像`);
+                          onNotify(t("lora.toast.syncedRaw", { count: res.count }));
                         })
                       }
                     >
                       <FolderSync className="h-3.5 w-3.5" />
-                      扫描磁盘
+                      {t("lora.samples.scanDisk")}
                     </Button>
                   </div>
 
                   <div className="flex items-center gap-2 text-[11px] text-[var(--fg-secondary)]">
-                    <span>点击样本卡片精细打标与框选角标遮罩</span>
+                    <span>{t("lora.samples.hint")}</span>
                     <Button size="sm" variant="ghost" onClick={() => setSection("train")}>
                       <Rocket className="h-3.5 w-3.5" />
-                      前往云端训练
+                      {t("lora.samples.goTrain")}
                     </Button>
                   </div>
                 </CardContent>
@@ -324,9 +323,7 @@ export function LoraView({
             <div className="mx-auto max-w-[1280px] space-y-3">
               <Card>
                 <CardContent className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-[var(--fg-secondary)]">
-                    检查训练集分辨率分布、目录配额与疑似重复图，并支持一键排除异常样本。
-                  </span>
+                  <span className="text-xs text-[var(--fg-secondary)]">{t("lora.audit.hint")}</span>
                   <Button
                     size="sm"
                     variant="primary"
@@ -335,12 +332,12 @@ export function LoraView({
                       void lora.run("audit", async () => {
                         await api.auditLoraProject(selectedName);
                         await lora.reloadDetailOnly(selectedName, false);
-                        onNotify("数据集审计已更新");
+                        onNotify(t("lora.toast.audited"));
                       })
                     }
                   >
                     <ClipboardCheck className="h-3.5 w-3.5" />
-                    生成审计
+                    {t("lora.audit.generate")}
                   </Button>
                 </CardContent>
               </Card>
@@ -365,6 +362,7 @@ export function LoraView({
                 readiness={lora.readiness}
                 readinessLoading={lora.readinessLoading}
                 activeJob={activeJob}
+                onOpenConsole={onOpenConsole}
                 onAutoTrain={(payload) =>
                   void lora.run("colab-auto-train", async () => {
                     const { job } = await api.startLoraAutoTrain(selectedName, payload);
@@ -384,9 +382,6 @@ export function LoraView({
                     onStartJob(job);
                   })
                 }
-                onCancelJob={onCancelJob}
-                onSubmitInput={onSubmitJobInput}
-                onCopyLog={(text) => void copyToClipboard(text).then(() => onNotify("日志已复制到剪贴板"))}
               />
 
               <div className="space-y-4">
@@ -405,7 +400,7 @@ export function LoraView({
                       }
                       const { plan } = await api.planLoraProject(selectedName, { preset, targetSteps });
                       await lora.reloadDetailOnly(selectedName, true);
-                      onNotify(`已生成配置：共 ${plan.totalSteps} 步`);
+                      onNotify(t("lora.toast.planned", { steps: plan.totalSteps }));
                     })
                   }
                   onPatchConfig={(patch) => void lora.patchConfig(patch)}
