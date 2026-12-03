@@ -199,6 +199,14 @@ def _drain_stderr(stream: object, tail: deque[str]) -> None:
             sys.stderr.flush()
 
 
+def _wait_stop(stop_event: threading.Event | None, delay: float = 0.0) -> bool:
+    if stop_event is not None:
+        return stop_event.wait(delay) if delay > 0 else stop_event.is_set()
+    if delay > 0:
+        time.sleep(delay)
+    return False
+
+
 def run_tunnel(
     session: str,
     key_path: pathlib.Path,
@@ -210,6 +218,7 @@ def run_tunnel(
     reconnect: bool = False,
     max_startup_retries: int = 5,
     on_ready: Callable[[int], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> int:
     colab_exe = find_colab_exe()
     ensure_ssh_key(key_path)
@@ -222,7 +231,7 @@ def run_tunnel(
 
     consecutive_failures = 0
     stale_429_clears = 0
-    while True:
+    while not _wait_stop(stop_event):
         if is_port_open(local_port):
             print(f"[comfy-cloud] ERROR: Local port {local_port} is already in use.", file=sys.stderr)
             return 1
@@ -251,12 +260,15 @@ def run_tunnel(
             deadline = time.monotonic() + startup_timeout
             ready = False
             while time.monotonic() < deadline:
+                if _wait_stop(stop_event):
+                    return 0
                 if proc.poll() is not None:
                     break
                 if is_port_open(local_port):
                     ready = True
                     break
-                time.sleep(0.4)
+                if _wait_stop(stop_event, 0.4):
+                    return 0
 
             if not ready:
                 not_ready = True
@@ -269,7 +281,8 @@ def run_tunnel(
                 print("[comfy-cloud] Tunnel active. Press Ctrl+C to close.", flush=True)
                 # An unbounded subprocess wait on Windows delays Python's Ctrl+C handler.
                 while (rc := proc.poll()) is None:
-                    time.sleep(0.25)
+                    if _wait_stop(stop_event, 0.25):
+                        return 0
                 if rc == 0 and not reconnect:
                     return 0
                 if not reconnect:
@@ -282,6 +295,9 @@ def run_tunnel(
             stop_child(proc)
             if err_thread is not None:
                 err_thread.join(timeout=1.0)
+
+        if _wait_stop(stop_event):
+            return 0
 
         if not_ready:
             err_text = "".join(stderr_tail)
@@ -297,7 +313,8 @@ def run_tunnel(
                 except (ColabCliError, OSError) as exc:
                     print(f"[comfy-cloud] Failed clearing stale remote sshd session: {exc}", file=sys.stderr)
                 stale_429_clears += 1
-                time.sleep(1.5)
+                if _wait_stop(stop_event, 1.5):
+                    return 0
                 continue
             if timed_out_rc is None:
                 print(
@@ -313,6 +330,8 @@ def run_tunnel(
             if not reconnect or consecutive_failures >= max_startup_retries:
                 return 1
 
+        if _wait_stop(stop_event, 3.0):
+            return 0
         try:
             active = {s.name for s in list_sessions()}
             if session not in active:
@@ -320,4 +339,4 @@ def run_tunnel(
                 return 1
         except (ColabCliError, OSError) as exc:
             print(f"[comfy-cloud] Could not verify active sessions ({exc}); retrying tunnel...", file=sys.stderr)
-        time.sleep(3.0)
+    return 0

@@ -7,6 +7,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ from PIL import Image
 from comfy_kit.cloud import ssh_tunnel
 from comfy_kit.cloud.colab_runner import SessionInfo, UsageInfo
 from comfy_studio.api.server import StudioServer
+from helpers import load_default_cfg
 
 
 def _sample_png() -> bytes:
@@ -236,6 +238,59 @@ class ComputeAndPromptHubTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(popen_mock.call_count, 2)
         clear_mock.assert_called_once_with("comfy-l4")
+
+    def test_tunnel_stop_event_and_colab_up_replaces_cpu_session(self) -> None:
+        stop_ev = threading.Event()
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.stderr = io.StringIO("")
+        with (
+            patch.object(ssh_tunnel, "find_colab_exe", return_value="colab"),
+            patch.object(ssh_tunnel, "ensure_ssh_key"),
+            patch.object(ssh_tunnel, "check_ssh_key_unencrypted", return_value=True),
+            patch.object(ssh_tunnel, "is_port_open", side_effect=[False, True]),
+            patch.object(ssh_tunnel.subprocess, "Popen", return_value=proc) as popen_mock,
+            patch.object(ssh_tunnel, "stop_child"),
+            patch.object(ssh_tunnel, "list_sessions") as list_mock,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rc = ssh_tunnel.run_tunnel(
+                "comfy-l4",
+                Path("key"),
+                8194,
+                8188,
+                connect_timeout=30,
+                startup_timeout=60,
+                reconnect=True,
+                on_ready=lambda _port: stop_ev.set(),
+                stop_event=stop_ev,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(popen_mock.call_count, 1)
+        list_mock.assert_not_called()
+
+        cpu_sess = SessionInfo("comfy-l4", "m-cpu", "CPU", "Standard", "DEFAULT")
+        with (
+            patch("comfy_studio.api.routes_compute.load_kit_config", return_value=load_default_cfg()),
+            patch("comfy_studio.api.routes_compute.colab_runner.list_sessions", return_value=[cpu_sess]),
+            patch("comfy_studio.api.routes_compute.colab_runner.stop_session_info") as stop_mock,
+            patch("comfy_studio.api.routes_compute.stop_local_tunnels"),
+            patch("comfy_studio.api.routes_compute.colab_runner.create_session") as create_mock,
+            patch("comfy_studio.api.routes_compute.deploy_and_tunnel", return_value=0) as deploy_mock,
+            patch("comfy_studio.api.routes_compute._start_tunnel_background"),
+            patch("comfy_studio.api.routes_compute.probe_endpoint", return_value=(True, 200)),
+        ):
+            job_id = str(self._call("/api/compute/colab/up", {"gpu": "L4", "session": "comfy-l4"})["job"]["id"])
+            snap: dict[str, Any] = {}
+            for _ in range(60):
+                snap = self._call(f"/api/jobs/{job_id}?offset=0")
+                if snap.get("status") != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(snap.get("status"), "succeeded")
+        stop_mock.assert_called_once_with(cpu_sess)
+        create_mock.assert_called_once_with("comfy-l4", gpu="L4")
+        deploy_mock.assert_called_once()
 
 
 if __name__ == "__main__":

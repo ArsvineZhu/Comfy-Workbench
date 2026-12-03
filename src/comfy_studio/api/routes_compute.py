@@ -28,7 +28,17 @@ from . import colab_auth, runtime_bridge
 from .routes_core import StudioContext
 
 _TUNNEL_THREADS: dict[str, threading.Thread] = {}
+_TUNNEL_STOPS: dict[str, threading.Event] = {}
 _TUNNEL_LOCK = threading.Lock()
+
+
+def _stop_tunnel_manager(session_name: str | None = None) -> None:
+    with _TUNNEL_LOCK:
+        keys = list(_TUNNEL_STOPS) if session_name is None else [session_name]
+        for key in keys:
+            if (ev := _TUNNEL_STOPS.pop(key, None)) is not None:
+                ev.set()
+            _TUNNEL_THREADS.pop(key, None)
 
 
 def _safe_kit_config() -> KitConfig | None:
@@ -46,9 +56,12 @@ def _start_tunnel_background(cfg: KitConfig, session_name: str, local_port: int,
     if session_info is None:
         raise RuntimeError(f"未找到活跃 Colab 会话: {session_name}")
     tracked = colab_runner.track_session(session_info)
+    _stop_tunnel_manager(tracked)
     stop_local_tunnels(port=local_port)
     stop_local_tunnels(session=tracked)
     time.sleep(0.3)
+
+    stop_ev = threading.Event()
 
     def _run() -> None:
         run_tunnel(
@@ -59,11 +72,13 @@ def _start_tunnel_background(cfg: KitConfig, session_name: str, local_port: int,
             reconnect=True,
             connect_timeout=cfg.colab.ssh_connect_timeout,
             startup_timeout=cfg.colab.ssh_startup_timeout,
+            stop_event=stop_ev,
         )
 
     with _TUNNEL_LOCK:
         thread = threading.Thread(target=_run, daemon=True, name=f"colab-tunnel-{tracked}")
         _TUNNEL_THREADS[tracked] = thread
+        _TUNNEL_STOPS[tracked] = stop_ev
         thread.start()
 
     deadline = time.monotonic() + 40.0
@@ -136,9 +151,18 @@ def _colab_up(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
 
     def _task(log: Any, _stop: threading.Event) -> dict[str, Any]:
         active = {s.name: s for s in colab_runner.list_sessions()}
-        if session in active:
-            log(f"复用已有 Colab 会话 {session} ({active[session].hardware})")
+        existing = active.get(session)
+        if existing is not None and (gpu == "CPU" or existing.hardware.upper() == gpu):
+            log(f"复用已有 Colab 会话 {session} ({existing.hardware})")
         else:
+            if existing is not None:
+                log(f"检测到已有会话 {session} ({existing.hardware}) 与目标 {gpu} 不匹配, 正在释放并重建…")
+                _stop_tunnel_manager(existing.name)
+                if existing.endpoint != existing.name:
+                    _stop_tunnel_manager(existing.endpoint)
+                if existing.is_tracked:
+                    stop_local_tunnels(session=existing.name)
+                colab_runner.stop_session_info(existing)
             log(f"正在申请 {gpu} 会话 {session}…")
             colab_runner.create_session(session, gpu=gpu)
         rc = deploy_and_tunnel(
@@ -177,6 +201,9 @@ def _colab_down(body: dict[str, Any]) -> dict[str, Any]:
 
     stopped: list[str] = []
     for s in targets:
+        _stop_tunnel_manager(s.name)
+        if s.endpoint != s.name:
+            _stop_tunnel_manager(s.endpoint)
         if s.is_tracked:
             stop_local_tunnels(session=s.name)
         colab_runner.stop_session_info(s)

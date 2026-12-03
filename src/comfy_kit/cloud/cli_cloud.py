@@ -77,9 +77,15 @@ def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
         return 1
 
     active = {s.name: s for s in colab_runner.list_sessions()}
-    if session in active:
-        print(f"[comfy-cloud] Reusing existing session '{session}' ({active[session].hardware}).", flush=True)
+    existing = active.get(session)
+    if existing is not None and (gpu == "CPU" or existing.hardware.upper() == gpu):
+        print(f"[comfy-cloud] Reusing existing session '{session}' ({existing.hardware}).", flush=True)
     else:
+        if existing is not None:
+            print(f"[comfy-cloud] Replacing {existing.hardware} session '{session}' with {gpu}...", flush=True)
+            if existing.is_tracked:
+                stop_local_tunnels(session=existing.name)
+            colab_runner.stop_session_info(existing)
         print(f"[comfy-cloud] Provisioning {gpu} session '{session}'...", flush=True)
         try:
             colab_runner.create_session(session, gpu=gpu)

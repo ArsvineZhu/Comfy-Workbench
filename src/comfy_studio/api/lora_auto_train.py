@@ -259,13 +259,18 @@ def start_auto_train_job(
         drive_root = kit_cfg.colab.drive_root
         sessions = colab_runner.list_sessions()
         active_names = {s.name: s for s in sessions}
-        if requested_session and requested_session in active_names:
+        gpu_sessions = [s for s in sessions if s.hardware.upper() != "CPU"]
+        existing = active_names.get(requested_session) if requested_session else None
+        if existing is not None and (gpu == "CPU" or existing.hardware.upper() != "CPU"):
             chosen = requested_session
-            if not active_names[chosen].is_tracked:
-                chosen = colab_runner.track_session(active_names[chosen])
-        elif not requested_session and sessions:
-            chosen = colab_runner.track_session(sessions[0])
+            if not existing.is_tracked:
+                chosen = colab_runner.track_session(existing)
+        elif not requested_session and (gpu_sessions if gpu != "CPU" else sessions):
+            chosen = colab_runner.track_session((gpu_sessions if gpu != "CPU" else sessions)[0])
         else:
+            if existing is not None and gpu != "CPU":
+                log(f"Releasing incompatible {existing.hardware} session '{existing.name}' before requesting {gpu}...")
+                colab_runner.stop_session_info(existing)
             chosen = requested_session or f"comfy-{gpu.lower()}"
             log(f"Provisioning Colab {gpu} session '{chosen}'...")
             colab_runner.create_session(chosen, gpu=gpu)
