@@ -247,8 +247,10 @@ def read_resume_progress(state_dir: pathlib.Path, steps_per_epoch: int = 1) -> t
             if isinstance(raw_st, int) and not isinstance(raw_st, bool):
                 json_step = max(0, raw_st)
     sched_step = _read_scheduler_step(state_dir / "scheduler.bin")
-    completed_step = max(sched_step, json_step, json_epoch * steps_per_epoch, name_epoch * steps_per_epoch)
-    completed_epoch = max(json_epoch, name_epoch, completed_step // steps_per_epoch if steps_per_epoch > 0 else 0)
+    recorded_epoch = max(json_epoch, name_epoch)
+    completed_step = max(sched_step, json_step, recorded_epoch * steps_per_epoch)
+    step_epoch = completed_step // steps_per_epoch if steps_per_epoch > 0 else 0
+    completed_epoch = recorded_epoch if recorded_epoch > 0 else step_epoch
     return completed_epoch, completed_step
 
 

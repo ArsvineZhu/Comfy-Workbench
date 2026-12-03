@@ -297,6 +297,7 @@ class LoraPipelineTests(unittest.TestCase):
 
             with patch.object(run_train, "_read_scheduler_step", return_value=1023):
                 self.assertEqual(run_train.read_resume_progress(s33, steps_per_epoch=31), (33, 1023))
+                self.assertEqual(run_train.read_resume_progress(s33, steps_per_epoch=30), (33, 1023))
                 self.assertEqual(run_train.find_latest_resume_state(ckpts, state_dir, steps_per_epoch=31), s33)
 
     def test_run_train_sync_latent_caches_copies_only_npz(self) -> None:
