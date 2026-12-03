@@ -33,6 +33,18 @@ class StudioV3FeatureTests(StudioTestCase):
 
         asset = self.import_sample_image(filename="subject.png", size=(4, 4), color=(180, 90, 60))
         sha = str(asset["sha256"])
+        img_status_no_origin, _, img_headers_no_origin = self.request(str(asset["imageUrl"]), auth=False)
+        self.assertEqual(img_status_no_origin, 200)
+        self.assertEqual(img_headers_no_origin.get("Vary"), "Origin")
+        self.assertIsNone(img_headers_no_origin.get("Access-Control-Allow-Origin"))
+
+        img_status_cors, _, img_headers_cors = self.request(
+            str(asset["imageUrl"]), auth=False, origin="http://tauri.localhost"
+        )
+        self.assertEqual(img_status_cors, 200)
+        self.assertEqual(img_headers_cors.get("Vary"), "Origin")
+        self.assertEqual(img_headers_cors.get("Access-Control-Allow-Origin"), "http://tauri.localhost")
+
         self.assertIsNone(asset["maskUrl"])
         self.assertEqual(self.request(f"/api/assets/{sha}/mask")[0], 404)
 

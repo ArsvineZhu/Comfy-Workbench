@@ -363,6 +363,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                 >
                   <img
                     src={resolveBackendUrl(asset.imageUrl)}
+                    crossOrigin="anonymous"
                     alt={asset.sha256}
                     className="h-full w-full object-cover"
                   />

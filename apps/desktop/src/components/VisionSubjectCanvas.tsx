@@ -27,14 +27,13 @@ interface MaskCache {
   alpha: Uint8Array;
 }
 
-function loadCorsImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Image load failed: ${url}`));
-    img.src = url;
-  });
+async function loadImageBitmap(url: string, signal: AbortSignal): Promise<ImageBitmap> {
+  const resp = await fetch(url, { mode: "cors", signal });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}: ${url}`);
+  }
+  const blob = await resp.blob();
+  return createImageBitmap(blob);
 }
 
 export function VisionSubjectCanvas({
@@ -57,6 +56,7 @@ export function VisionSubjectCanvas({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setError(null);
 
     const srcReady = sourceCacheRef.current?.url === imageUrl;
@@ -74,47 +74,55 @@ export function VisionSubjectCanvas({
       try {
         let src = sourceCacheRef.current;
         if (!src || src.url !== imageUrl) {
-          const img = await loadCorsImage(imageUrl);
-          if (cancelled) {
-            return;
+          const bitmap = await loadImageBitmap(imageUrl, controller.signal);
+          try {
+            if (cancelled) {
+              return;
+            }
+            const width = Math.max(1, bitmap.width);
+            const height = Math.max(1, bitmap.height);
+            const off = document.createElement("canvas");
+            off.width = width;
+            off.height = height;
+            const offCtx = off.getContext("2d");
+            if (!offCtx) {
+              throw new Error("Canvas 2D context unavailable");
+            }
+            offCtx.drawImage(bitmap, 0, 0, width, height);
+            src = {
+              url: imageUrl,
+              width,
+              height,
+              pixels: offCtx.getImageData(0, 0, width, height),
+            };
+            sourceCacheRef.current = src;
+          } finally {
+            bitmap.close();
           }
-          const width = Math.max(1, img.naturalWidth || img.width);
-          const height = Math.max(1, img.naturalHeight || img.height);
-          const off = document.createElement("canvas");
-          off.width = width;
-          off.height = height;
-          const offCtx = off.getContext("2d");
-          if (!offCtx) {
-            throw new Error("Canvas 2D context unavailable");
-          }
-          offCtx.drawImage(img, 0, 0, width, height);
-          src = {
-            url: imageUrl,
-            width,
-            height,
-            pixels: offCtx.getImageData(0, 0, width, height),
-          };
-          sourceCacheRef.current = src;
         }
 
         if (maskUrl && maskCacheRef.current?.url !== maskUrl) {
-          const maskImg = await loadCorsImage(maskUrl);
-          if (cancelled) {
-            return;
-          }
-          const maskOff = document.createElement("canvas");
-          maskOff.width = src.width;
-          maskOff.height = src.height;
-          const maskCtx = maskOff.getContext("2d");
-          if (maskCtx) {
-            maskCtx.drawImage(maskImg, 0, 0, src.width, src.height);
-            const rawMask = maskCtx.getImageData(0, 0, src.width, src.height).data;
-            const total = src.width * src.height;
-            const alpha = new Uint8Array(total);
-            for (let i = 0; i < total; i += 1) {
-              alpha[i] = rawMask[i * 4] ?? 0;
+          const maskBitmap = await loadImageBitmap(maskUrl, controller.signal);
+          try {
+            if (cancelled) {
+              return;
             }
-            maskCacheRef.current = { url: maskUrl, width: src.width, height: src.height, alpha };
+            const maskOff = document.createElement("canvas");
+            maskOff.width = src.width;
+            maskOff.height = src.height;
+            const maskCtx = maskOff.getContext("2d");
+            if (maskCtx) {
+              maskCtx.drawImage(maskBitmap, 0, 0, src.width, src.height);
+              const rawMask = maskCtx.getImageData(0, 0, src.width, src.height).data;
+              const total = src.width * src.height;
+              const alpha = new Uint8Array(total);
+              for (let i = 0; i < total; i += 1) {
+                alpha[i] = rawMask[i * 4] ?? 0;
+              }
+              maskCacheRef.current = { url: maskUrl, width: src.width, height: src.height, alpha };
+            }
+          } finally {
+            maskBitmap.close();
           }
         } else if (!maskUrl) {
           maskCacheRef.current = null;
@@ -125,7 +133,15 @@ export function VisionSubjectCanvas({
           setRenderTick((n) => n + 1);
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
         if (!cancelled) {
+          const canvas = canvasRef.current;
+          const ctx = canvas?.getContext("2d");
+          if (canvas && ctx) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          }
           setLoading(false);
           setError(err instanceof Error ? err.message : "Failed to load preview");
         }
@@ -135,6 +151,7 @@ export function VisionSubjectCanvas({
     void load();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [imageUrl, maskUrl]);
 

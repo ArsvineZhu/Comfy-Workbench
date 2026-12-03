@@ -46,10 +46,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(size))
         if cache_control:
             self.send_header("Cache-Control", cache_control)
+        self.send_header("Vary", "Origin")
         origin = self.headers.get("Origin", "")
         if origin in _ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.end_headers()
