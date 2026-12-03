@@ -45,6 +45,13 @@ interface LoraColabPanelProps {
   ) => void;
 }
 
+const GPU_OPTIONS: GpuPreset[] = ["L4", "A100", "T4"];
+
+function matchesInstanceGpu(inst: ComfyInstance, gpu: GpuPreset): boolean {
+  const needle = gpu.toLowerCase();
+  return inst.name.toLowerCase().includes(needle) || String(inst.hardware ?? "").toLowerCase().includes(needle);
+}
+
 export function LoraColabPanel({
   preset,
   targetSteps,
@@ -61,7 +68,8 @@ export function LoraColabPanel({
   onTriggerAction,
 }: LoraColabPanelProps) {
   const { t } = useI18n();
-  const [session, setSession] = useState("comfy-l4");
+  const [selectedGpu, setSelectedGpu] = useState<GpuPreset>(gpu);
+  const [session, setSession] = useState(`comfy-${gpu.toLowerCase()}`);
   const [customSession, setCustomSession] = useState(false);
   const [resume, setResume] = useState(false);
   const [checkpointName, setCheckpointName] = useState("");
@@ -69,17 +77,35 @@ export function LoraColabPanel({
   const [confirmMode, setConfirmMode] = useState<"auto" | "train" | null>(null);
 
   useEffect(() => {
-    const first = readiness?.session ?? colabInstances[0]?.name;
+    setSelectedGpu(gpu);
+  }, [gpu]);
+
+  const matchedInstanceName = colabInstances.find((c) => matchesInstanceGpu(c, selectedGpu))?.name;
+  const matchedReadinessName =
+    readiness?.session && readiness.session.toLowerCase().includes(selectedGpu.toLowerCase())
+      ? readiness.session
+      : undefined;
+
+  useEffect(() => {
+    const first = matchedReadinessName ?? matchedInstanceName;
     if (first && !customSession && !colabInstances.some((i) => i.name === session)) {
       setSession(first);
     }
-  }, [colabInstances, customSession, readiness?.session, session]);
+  }, [colabInstances, customSession, matchedInstanceName, matchedReadinessName, session]);
+
+  const handleGpuChange = (nextGpu: GpuPreset) => {
+    setSelectedGpu(nextGpu);
+    if (!customSession) {
+      const match = colabInstances.find((c) => matchesInstanceGpu(c, nextGpu));
+      setSession(match ? match.name : `comfy-${nextGpu.toLowerCase()}`);
+    }
+  };
 
   const trimmedSession = session.trim();
   const jobRunning = activeJob?.status === "running";
   const remoteTrainRunning = Boolean(readiness?.remote?.trainRunning);
   const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : null;
-  const sessionLabel = trimmedSession || readiness?.session || `comfy-${gpu.toLowerCase()}`;
+  const sessionLabel = trimmedSession || readiness?.session || `comfy-${selectedGpu.toLowerCase()}`;
   const resumeMode = resume ? t("loraColab.resumeOn") : t("loraColab.resumeOff");
 
   return (
@@ -98,6 +124,11 @@ export function LoraColabPanel({
             {planSummary.networkDim != null && planSummary.networkAlpha != null ? (
               <Badge variant="outline">
                 Dim {planSummary.networkDim}/{planSummary.networkAlpha}
+              </Badge>
+            ) : null}
+            {planSummary.preset === "locon" && planSummary.convDim != null && planSummary.convAlpha != null ? (
+              <Badge variant="outline">
+                Conv {planSummary.convDim}/{planSummary.convAlpha}
               </Badge>
             ) : null}
             {planSummary.maskedLoss ? <Badge variant="amber">{t("loraColab.planMask")}</Badge> : null}
@@ -133,6 +164,18 @@ export function LoraColabPanel({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <Select value={selectedGpu} disabled={jobRunning} onValueChange={(v) => handleGpuChange(v as GpuPreset)}>
+              <SelectTrigger className="w-24 tabular-mono">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {GPU_OPTIONS.map((opt) => (
+                  <SelectItem key={opt} value={opt}>
+                    {opt}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {colabInstances.length > 0 ? (
               <Select
                 value={!customSession && colabInstances.some((c) => c.name === session) ? session : "__custom__"}
@@ -159,7 +202,12 @@ export function LoraColabPanel({
               </Select>
             ) : null}
             {colabInstances.length === 0 || customSession ? (
-              <Input value={session} onChange={(e) => setSession(e.target.value)} placeholder="comfy-l4" className="w-32" />
+              <Input
+                value={session}
+                onChange={(e) => setSession(e.target.value)}
+                placeholder={`comfy-${selectedGpu.toLowerCase()}`}
+                className="w-32"
+              />
             ) : null}
           </div>
         </div>
@@ -279,7 +327,7 @@ export function LoraColabPanel({
             ? t("loraColab.confirmRunningDesc", { session: sessionLabel })
             : confirmMode === "auto"
               ? t("loraColab.confirmAutoDesc", {
-                  session: trimmedSession || gpu,
+                  session: trimmedSession || selectedGpu,
                   preset: preset.toUpperCase(),
                   resumeMode,
                 })
@@ -301,7 +349,7 @@ export function LoraColabPanel({
         onConfirm={() => {
           if (confirmMode === "auto") {
             onAutoTrain({
-              gpu,
+              gpu: selectedGpu,
               session: trimmedSession || undefined,
               preset,
               targetSteps: parsedSteps,

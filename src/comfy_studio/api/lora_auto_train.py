@@ -259,6 +259,10 @@ def get_lora_colab_readiness(
     }
 
 
+def _hardware_matches(existing_hw: str, requested_gpu: str) -> bool:
+    return requested_gpu == "CPU" or requested_gpu in existing_hw.upper()
+
+
 def start_auto_train_job(
     ctx: StudioContext,
     name: str,
@@ -286,15 +290,16 @@ def start_auto_train_job(
         drive_root = kit_cfg.colab.drive_root
         sessions = colab_runner.list_sessions()
         existing = find_session(sessions, requested_session) if requested_session else None
-        if existing is not None and (gpu == "CPU" or existing.hardware.upper() != "CPU"):
+        matching_sessions = [s for s in sessions if _hardware_matches(s.hardware, gpu)]
+        if existing is not None and _hardware_matches(existing.hardware, gpu):
             chosen = colab_runner.track_session(existing) if not existing.is_tracked else requested_session
         elif (
             not requested_session
-            and (picked := pick_session(sessions, prefer_gpu=(gpu != "CPU"), tracked_only=False)) is not None
+            and (picked := pick_session(matching_sessions, prefer_gpu=(gpu != "CPU"), tracked_only=False)) is not None
         ):
             chosen = colab_runner.track_session(picked) if not picked.is_tracked else picked.name
         else:
-            if existing is not None and gpu != "CPU":
+            if existing is not None and not _hardware_matches(existing.hardware, gpu):
                 log(f"Releasing incompatible {existing.hardware} session '{existing.name}' before requesting {gpu}...")
                 colab_runner.stop_session_info(existing)
             chosen = requested_session or f"comfy-{gpu.lower()}"

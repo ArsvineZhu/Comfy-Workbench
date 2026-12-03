@@ -46,3 +46,4 @@ seed = 42
 [saving_arguments]
 save_model_as = "safetensors"
 save_state = true
+save_last_n_epochs_state = 2

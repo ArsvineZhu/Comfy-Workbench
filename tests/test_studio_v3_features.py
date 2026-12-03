@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
+import tomllib
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 from _studio_test_helpers import StudioTestCase
+from comfy_kit.cloud import colab_runner
 from comfy_studio.api.jobs import JobManager
 from comfy_studio.api.lora_item_ops import build_plan_summary
 from comfy_studio.api.settings_store import read_settings, write_settings
+from comfy_studio.lora import colab_ops
 from comfy_studio.lora.project import ProjectPaths, init_project
+from comfy_studio.lora.train_builder import build_train_plan
 from comfy_studio.lora.train_progress import parse_train_progress
 from comfy_studio.vision.translations import TagTranslator
 from comfy_studio.vision.u2net import SubjectMask
@@ -227,3 +235,83 @@ class StudioV3FeatureTests(StudioTestCase):
             self.assertTrue(tr["translations"]["rating:e"]["isNsfw"])
             self.assertTrue(tr["translations"]["bad tag"]["isNsfw"])
             self.assertEqual(self.call_status("/api/vision/tags/translate", {"tags": "bad"}), 400)
+
+    def test_high_step_plan_state_pruning_and_auto_train_gpu_matching(self) -> None:
+        proj_dir = Path(self.tmp.name) / "lora_projects" / "high_steps"
+        init_project(proj_dir, name="high_steps", preset="locon")
+
+        plan_120 = build_train_plan(proj_dir, preset="locon", target_steps=3600, image_count_override=120)
+        self.assertEqual(
+            (plan_120.max_train_epochs, plan_120.total_steps, plan_120.save_every_n_epochs), (120, 3600, 10)
+        )
+        cfg_120 = tomllib.loads(plan_120.train_config_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg_120["saving_arguments"]["save_last_n_epochs_state"], 2)
+
+        plan_100 = build_train_plan(proj_dir, preset="locon", target_steps=3600, image_count_override=100)
+        self.assertEqual(
+            (plan_100.max_train_epochs, plan_100.total_steps, plan_100.save_every_n_epochs), (144, 3600, 12)
+        )
+
+        self.call("/api/lora/projects", {"name": "a100_gpu", "preset": "locon", "triggerWord": ""}, method="POST")
+        a100_root = Path(self.tmp.name) / "lora_projects" / "a100_gpu"
+        a100_paths = ProjectPaths(a100_root)
+        raw_grp = a100_paths.raw_dir / "default"
+        raw_grp.mkdir(parents=True, exist_ok=True)
+        img_file = raw_grp / "sample.png"
+        Image.new("RGB", (64, 64), (120, 140, 180)).save(img_file)
+        sha = hashlib.sha256(img_file.read_bytes()).hexdigest()
+        a100_paths.raw_tags_file.write_text(
+            json.dumps({"images": {sha: {"categories": {"general": {"1girl": 0.9}}}}}),
+            encoding="utf-8",
+        )
+
+        l4_sess = colab_runner.SessionInfo(name="comfy-l4", endpoint="ep-l4", hardware="L4", shape="Std", variant="GPU")
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(colab_runner, "list_sessions", return_value=[l4_sess]))
+            create_mock = stack.enter_context(patch.object(colab_runner, "create_session", return_value="OK"))
+            stop_mock = stack.enter_context(patch.object(colab_runner, "stop_session_info", return_value="OK"))
+            stack.enter_context(patch.object(colab_runner, "check_drive_mounted", return_value=True))
+            stack.enter_context(patch.object(colab_ops, "colab_sync", return_value="OK"))
+            stack.enter_context(patch.object(colab_ops, "colab_init", return_value="OK"))
+            stack.enter_context(patch.object(colab_ops, "colab_push_dataset", return_value="OK"))
+            stack.enter_context(
+                patch(
+                    "comfy_studio.api.lora_auto_train.probe_colab_training_readiness",
+                    return_value={"venvReady": True, "sdScriptsReady": True},
+                )
+            )
+            train_mock = stack.enter_context(patch.object(colab_ops, "start_detached_colab_train", return_value="DONE"))
+            stack.enter_context(patch.object(colab_ops, "colab_deploy_lora", return_value="OK"))
+
+            job = self.call(
+                "/api/lora/projects/a100_gpu/colab/auto-train",
+                {"gpu": "A100", "targetSteps": 100},
+                method="POST",
+            )["job"]
+            snap: dict[str, Any] = {}
+            for _ in range(60):
+                snap = self.call(f"/api/jobs/{job['id']}?offset=0")
+                if snap.get("status") != "running":
+                    break
+                threading.Event().wait(0.05)
+
+            self.assertEqual(snap.get("status"), "succeeded", snap.get("error"))
+            create_mock.assert_called_once_with("comfy-a100", gpu="A100")
+            stop_mock.assert_not_called()
+            self.assertEqual(train_mock.call_args.kwargs["session"], "comfy-a100")
+
+            job2 = self.call(
+                "/api/lora/projects/a100_gpu/colab/auto-train",
+                {"gpu": "A100", "session": "comfy-l4", "targetSteps": 100},
+                method="POST",
+            )["job"]
+            snap2: dict[str, Any] = {}
+            for _ in range(60):
+                snap2 = self.call(f"/api/jobs/{job2['id']}?offset=0")
+                if snap2.get("status") != "running":
+                    break
+                threading.Event().wait(0.05)
+
+            self.assertEqual(snap2.get("status"), "succeeded", snap2.get("error"))
+            stop_mock.assert_called_once_with(l4_sess)
+            create_mock.assert_any_call("comfy-l4", gpu="A100")

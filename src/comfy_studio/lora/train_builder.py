@@ -116,10 +116,10 @@ def build_train_plan(
     actual_effective = batch_size * grad_accum
     steps_per_epoch = max(1, math.ceil(image_count / actual_effective))
     desired_steps = target_steps if target_steps is not None else cfg.target_steps
-    max_train_epochs = max(10, min(120, math.ceil(desired_steps / steps_per_epoch)))
+    max_train_epochs = max(10, min(400, math.ceil(desired_steps / steps_per_epoch)))
     total_steps = steps_per_epoch * max_train_epochs
     lr_warmup_steps = max(10, round(total_steps * 0.05))
-    save_every_n_epochs = max(1, min(6, round(max_train_epochs / 9)))
+    save_every_n_epochs = max(1, round(max_train_epochs / 12))
 
     target_dir = out_config_dir.resolve() if out_config_dir is not None else paths.output_dir
     train_config_path = target_dir / "train_config.toml"
