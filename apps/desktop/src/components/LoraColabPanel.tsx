@@ -269,8 +269,8 @@ export function LoraColabPanel({
           remoteTrainRunning
             ? `会话 ${trimmedSession || readiness?.session || `comfy-${gpu.toLowerCase()}`} 当前已有远端训练进程在运行。\n\n继续启动新训练会覆盖远程 train.log 并可能导致 GPU 显存冲突。如需查看当前训练进度，请取消并点击上方「接管远端日志」。`
             : confirmMode === "auto"
-              ? `将在 ${trimmedSession || `自动分配 ${gpu}`} 会话执行完整流程（同步工具链与数据集、环境校验、${preset.toUpperCase()} 训练、${resume ? "从断点续训" : "从头训练"}，并在结束后自动部署权重）。\n\n启动后可直接关闭本软件，训练会在 Colab 后台继续运行。`
-              : `将在会话 ${trimmedSession} 启动独立后台 ${preset.toUpperCase()} 训练（${resume ? "从断点续训" : "从头训练"}）。\n\n该操作不会自动同步最新本地数据集或部署权重，完成后请手动点击「部署权重到 ComfyUI」。`
+              ? `将在 ${trimmedSession || `自动分配 ${gpu}`} 会话执行完整流程（同步工具链与数据集、环境校验、${preset.toUpperCase()} 训练、${resume ? "从断点续训" : "从头训练"}，并在结束后自动部署权重）。\n\n关闭本软件不会立刻中断远端训练，但 Colab 在无活跃连接约 60-90 分钟后会回收空闲虚拟机；长训练建议保持 Studio 开启或 45 分钟内重新「接管远端日志」。`
+              : `将在会话 ${trimmedSession} 启动独立后台 ${preset.toUpperCase()} 训练（${resume ? "从断点续训" : "从头训练"}）。\n\n该操作不会自动同步最新本地数据集或部署权重，且关闭软件长时间不接管仍可能触发 Colab 空闲回收；完成后请手动点击「部署权重到 ComfyUI」。`
         }
         confirmLabel={
           remoteTrainRunning

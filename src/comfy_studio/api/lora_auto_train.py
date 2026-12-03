@@ -121,6 +121,16 @@ def update_project_config(
         prediction_type = cfg.prediction_type
     trigger_word = str(body["triggerWord"]) if body.get("triggerWord") is not None else cfg.trigger_word
 
+    if "targetSteps" in body and body["targetSteps"] is not None:
+        raw_steps = body["targetSteps"]
+        if isinstance(raw_steps, bool) or not isinstance(raw_steps, int):
+            raise ValueError("targetSteps must be an integer between 50 and 50000")
+        target_steps = int(raw_steps)
+        if not 50 <= target_steps <= 50000:
+            raise ValueError("targetSteps must be between 50 and 50000")
+    else:
+        target_steps = cfg.target_steps
+
     if "generalThreshold" in body and body["generalThreshold"] is not None:
         raw_thresh = body["generalThreshold"]
         if isinstance(raw_thresh, bool) or not isinstance(raw_thresh, int | float):
@@ -149,6 +159,7 @@ def update_project_config(
         ("base_model", json.dumps(base_model, ensure_ascii=False)),
         ("prediction_type", json.dumps(prediction_type)),
         ("trigger_word", json.dumps(trigger_word, ensure_ascii=False)),
+        ("target_steps", repr(target_steps)),
         ("general_threshold", repr(general_threshold)),
         ("extra_blacklist", json.dumps(extra_blacklist, ensure_ascii=False)),
         ("keep_tags", json.dumps(keep_tags, ensure_ascii=False)),

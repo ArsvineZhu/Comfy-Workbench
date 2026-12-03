@@ -28,6 +28,7 @@ from comfy_studio.lora.audit import (
 from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.prepare import run_prepare
 from comfy_studio.lora.project import discover_raw_images, init_project, normalize_tag
+from comfy_studio.lora.remote import run_train
 from comfy_studio.lora.train_builder import build_train_plan
 
 
@@ -279,6 +280,39 @@ class LoraPipelineTests(unittest.TestCase):
                 self.assertIn("project.toml", names)
                 self.assertIn("02_dataset/1_style/001.png", names)
                 self.assertIn("02_dataset/1_style/001.txt", names)
+
+    def test_run_train_resume_repairs_epoch_rollback_and_prefers_complete_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ckpts = root / "checkpoints"
+            state_dir = root / "state"
+            s33 = ckpts / "demo_locon-000033-state"
+            s33.mkdir(parents=True)
+            for fn in ("model.safetensors", "optimizer.bin", "scheduler.bin"):
+                (s33 / fn).write_bytes(b"ok")
+            (s33 / "train_state.json").write_text('{"current_epoch": 33, "current_step": 465}', encoding="utf-8")
+            incomplete = ckpts / "demo_locon-000040-state"
+            incomplete.mkdir(parents=True)
+            (incomplete / "model.safetensors").write_bytes(b"partial")
+
+            with patch.object(run_train, "_read_scheduler_step", return_value=1023):
+                self.assertEqual(run_train.read_resume_progress(s33, steps_per_epoch=31), (33, 1023))
+                self.assertEqual(run_train.find_latest_resume_state(ckpts, state_dir, steps_per_epoch=31), s33)
+
+    def test_run_train_sync_latent_caches_copies_only_npz(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            local_sub = root / "local"
+            drive_sub = root / "drive"
+            local_sub.mkdir()
+            drive_sub.mkdir()
+            (local_sub / "a.png").write_bytes(b"png")
+            (local_sub / "a.txt").write_text("1girl\n", encoding="utf-8")
+            (local_sub / "a_1024x1024.npz").write_bytes(b"latent-npz")
+
+            run_train.sync_latent_caches(local_sub, drive_sub)
+            self.assertEqual((drive_sub / "a_1024x1024.npz").read_bytes(), b"latent-npz")
+            self.assertFalse((drive_sub / "a.png").exists())
 
 
 if __name__ == "__main__":

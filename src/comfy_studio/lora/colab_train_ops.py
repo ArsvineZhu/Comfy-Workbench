@@ -218,9 +218,9 @@ def _tail_until_exit(
             poll_errors = 0
         except ColabCliError:
             poll_errors += 1
-            if poll_errors >= 3:
+            if poll_errors >= 12:
                 raise
-            time.sleep(5.0)
+            time.sleep(min(5.0 * poll_errors, 15.0))
             continue
         offset = int(state.get("nextOffset", offset))
         chunk = str(state.get("chunk", ""))

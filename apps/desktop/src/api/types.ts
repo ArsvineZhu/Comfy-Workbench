@@ -196,6 +196,7 @@ export interface LoraProject {
   baseModel: string;
   predictionType?: "eps" | "v_prediction";
   triggerWord: string;
+  targetSteps?: number;
   generalThreshold?: number;
   extraBlacklist?: string[];
   keepTags?: string[];

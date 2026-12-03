@@ -112,6 +112,7 @@ export function LoraView({
         const loaded = await api.getLoraProject(next);
         setDetail(loaded);
         setPreset(loaded.project.preset);
+        setTargetSteps(loaded.project.targetSteps ?? 1600);
         void loadReadiness(next);
       } else {
         setDetail(null);
@@ -133,6 +134,7 @@ export function LoraView({
       const loaded = await api.getLoraProject(name);
       setDetail(loaded);
       setPreset(loaded.project.preset);
+      setTargetSteps(loaded.project.targetSteps ?? 1600);
       void loadReadiness(name);
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -160,6 +162,7 @@ export function LoraView({
     preset?: "lora" | "locon";
     baseModel?: string;
     predictionType?: "eps" | "v_prediction";
+    targetSteps?: number;
     generalThreshold?: number;
     extraBlacklist?: string[];
     keepTags?: string[];
@@ -483,6 +486,9 @@ export function LoraView({
                     disabled={busyAction !== null}
                     onClick={() =>
                       void runAction("plan", async () => {
+                        if (detail && targetSteps !== detail.project.targetSteps) {
+                          await api.updateLoraConfig(selectedName, { targetSteps });
+                        }
                         const { plan } = await api.planLoraProject(selectedName, { preset, targetSteps });
                         await selectProject(selectedName);
                         onNotify(`已生成配置：共 ${plan.totalSteps} 步`);

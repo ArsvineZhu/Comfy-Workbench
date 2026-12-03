@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+import sys
+import types
 import unittest
 from typing import override
+from unittest.mock import patch
 
 import torch
 
 from prompt_ide.workflow_nodes import PromptIDEImagePlacement
+
+
+def _repeat_to_batch_size(tensor: torch.Tensor, batch_size: int, dim: int = 0) -> torch.Tensor:
+    cur = tensor.shape[dim]
+    if cur == batch_size:
+        return tensor
+    if cur > batch_size:
+        return tensor.narrow(dim, 0, batch_size)
+    repeats = [1] * tensor.ndim
+    repeats[dim] = (batch_size + cur - 1) // cur
+    return tensor.repeat(*repeats).narrow(dim, 0, batch_size)
 
 
 class ImagePlacementTests(unittest.TestCase):
@@ -15,6 +29,14 @@ class ImagePlacementTests(unittest.TestCase):
 
     @override
     def setUp(self) -> None:
+        comfy_utils_mod = types.SimpleNamespace(repeat_to_batch_size=_repeat_to_batch_size)
+        fake_modules = {
+            "comfy": types.SimpleNamespace(utils=comfy_utils_mod),
+            "comfy.utils": comfy_utils_mod,
+        }
+        patcher = patch.dict(sys.modules, fake_modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.background = torch.zeros((2, 4, 5, 3), dtype=torch.float32)
         self.sample = torch.arange(36, dtype=torch.float64).reshape((1, 3, 4, 3))
         self.placement = PromptIDEImagePlacement()
