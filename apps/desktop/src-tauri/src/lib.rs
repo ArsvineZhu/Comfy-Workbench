@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ struct BackendConfig {
     token: String,
     #[serde(skip)]
     port: u16,
+    spawn_error: Option<String>,
 }
 
 struct BackendProcess(Mutex<Option<Child>>);
@@ -39,10 +41,11 @@ fn backend_config() -> BackendConfig {
         base_url: format!("http://127.0.0.1:{port}"),
         token: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
         port,
+        spawn_error: None,
     }
 }
 
-fn spawn_backend(config: &BackendConfig) -> Option<Child> {
+fn spawn_backend(config: &BackendConfig) -> Result<Child, String> {
     let root = repo_root();
     let configured = env::var_os("COMFY_STUDIO_PYTHON").filter(|value| !value.is_empty());
     let local_python = root.as_ref().and_then(|root| {
@@ -59,47 +62,58 @@ fn spawn_backend(config: &BackendConfig) -> Option<Child> {
         command.args(["run", "comfy-studio", "serve"]);
         command
     };
+    let env_data_dir = env::var_os("COMFY_STUDIO_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let fallback_data_dir = root.as_ref().map(|r| r.join("studio_data")).or_else(|| {
+        env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|parent| parent.join("studio_data")))
+    });
+    let data_dir = env_data_dir.clone().or(fallback_data_dir);
+    if env_data_dir.is_none() {
+        if let Some(ref dir) = data_dir {
+            command.env("COMFY_STUDIO_DATA_DIR", dir);
+        }
+    }
+    let stderr_stdio = data_dir
+        .as_ref()
+        .and_then(|dir| {
+            fs::create_dir_all(dir).ok()?;
+            fs::File::create(dir.join("backend-stderr.log")).ok().map(Stdio::from)
+        })
+        .unwrap_or_else(Stdio::null);
     command.args(["--host", "127.0.0.1", "--port", &config.port.to_string(), "--token-env", "COMFY_STUDIO_TOKEN"])
         .env("COMFY_STUDIO_TOKEN", &config.token)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let has_data_override = env::var_os("COMFY_STUDIO_DATA_DIR").filter(|value| !value.is_empty()).is_some();
-    if let Some(root) = root {
-        if !has_data_override {
-            command.env("COMFY_STUDIO_DATA_DIR", root.join("studio_data"));
-        }
-        command.current_dir(&root);
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio);
+    if let Some(ref root) = root {
+        command.current_dir(root);
         let mut paths = vec![root.join("src")];
         if let Some(existing) = env::var_os("PYTHONPATH") { paths.extend(env::split_paths(&existing)); }
         if let Ok(path) = env::join_paths(paths) { command.env("PYTHONPATH", path); }
-    } else if !has_data_override {
-        if let Ok(exe) = env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                command.env("COMFY_STUDIO_DATA_DIR", parent.join("studio_data"));
-            }
-        }
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    command.spawn().ok()
+    command.spawn().map_err(|err| format!("启动后端进程失败: {err}"))
 }
 
 #[tauri::command]
 fn get_backend_config(config: State<'_, BackendConfig>) -> BackendConfig { config.inner().clone() }
 
 #[tauri::command]
-fn ping_backend(config: State<'_, BackendConfig>) -> bool {
-    let port = config.port;
-    (|| {
+async fn ping_backend(app: tauri::AppHandle) -> bool {
+    let port = app.state::<BackendConfig>().port;
+    tauri::async_runtime::spawn_blocking(move || {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else { return false };
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         if stream.write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_err() { return false; }
         let mut response = [0; 64];
         stream.read(&mut response).map(|n| String::from_utf8_lossy(&response[..n]).starts_with("HTTP/1.") && response[..n].windows(4).any(|part| part == b" 200")).unwrap_or(false)
-    })()
+    }).await.unwrap_or(false)
 }
 
 fn encode_png(bytes: &[u8], width: u32, height: u32) -> Result<String, String> {
@@ -142,6 +156,20 @@ fn open_external_url(url: String) -> Result<(), String> {
     open::that(url).map_err(|error| error.to_string())
 }
 
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 #[tauri::command]
 fn open_local_path(path: String) -> Result<(), String> {
     let trimmed = path.trim();
@@ -164,15 +192,18 @@ fn open_local_path(path: String) -> Result<(), String> {
         return Err(format!("目标不是文件夹：{trimmed}"));
     }
     let canonical = dir.canonicalize().map_err(|error| error.to_string())?;
-    if !canonical.is_dir() {
-        return Err(format!("目标不是文件夹：{trimmed}"));
-    }
-    open::that(&canonical).map_err(|error| error.to_string())
+    open::that(strip_verbatim_prefix(&canonical)).map_err(|error| error.to_string())
 }
 
 pub fn run() {
-    let config = backend_config();
-    let child = spawn_backend(&config);
+    let mut config = backend_config();
+    let child = match spawn_backend(&config) {
+        Ok(child) => Some(child),
+        Err(err) => {
+            config.spawn_error = Some(err);
+            None
+        }
+    };
     let app = tauri::Builder::default()
         .manage(config).manage(BackendProcess(Mutex::new(child)))
         .invoke_handler(tauri::generate_handler![get_backend_config, ping_backend, read_clipboard_image_png, write_clipboard_text, capture_screen_png, open_external_url, open_local_path])

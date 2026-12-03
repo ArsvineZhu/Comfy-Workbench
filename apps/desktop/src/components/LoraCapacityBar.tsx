@@ -130,7 +130,7 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
 
         <CollapsibleContent>
           <CardContent className="pt-3 space-y-3 border-t border-[var(--border-hairline)] text-xs">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1">
                 <span className="block text-[11px] text-[var(--fg-secondary)]">Network Dim</span>
                 <Input

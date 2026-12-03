@@ -6,6 +6,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 
+import { mergeUniqueTags, splitTags } from "@/lib/tags";
+
 const QUICK_BLACKLIST_TAGS = ["censored", "uncensored", "mosaic censoring", "bar censor"];
 
 interface LoraTagFilterBarProps {
@@ -18,25 +20,6 @@ interface LoraTagFilterBarProps {
     extraBlacklist?: string[];
     keepTags?: string[];
   }) => Promise<void> | void;
-}
-
-function parseInputTags(raw: string): string[] {
-  return raw
-    .split(/[,，]/)
-    .map((part) => part.trim().toLowerCase().replaceAll("_", " "))
-    .filter(Boolean);
-}
-
-function mergeTags(existing: string[], additions: string[]): string[] {
-  const seen = new Set(existing);
-  const next = [...existing];
-  for (const tag of additions) {
-    if (!seen.has(tag)) {
-      seen.add(tag);
-      next.push(tag);
-    }
-  }
-  return next;
 }
 
 export function LoraTagFilterBar({
@@ -60,14 +43,14 @@ export function LoraTagFilterBar({
   const thresholdDirty = thresholdValid && Math.abs(parsedThreshold - generalThreshold) > 1e-4;
 
   const addBlacklist = (items: string[]) => {
-    const next = mergeTags(extraBlacklist, items);
+    const next = mergeUniqueTags(extraBlacklist, items);
     if (next.length !== extraBlacklist.length) {
       void onUpdateConfig({ extraBlacklist: next });
     }
   };
 
   const handleAddBlacklistInput = () => {
-    const parsed = parseInputTags(blacklistInput);
+    const parsed = splitTags(blacklistInput, true);
     if (parsed.length === 0) {
       return;
     }
@@ -76,12 +59,12 @@ export function LoraTagFilterBar({
   };
 
   const handleAddKeepInput = () => {
-    const parsed = parseInputTags(keepInput);
+    const parsed = splitTags(keepInput, true);
     if (parsed.length === 0) {
       return;
     }
     setKeepInput("");
-    const next = mergeTags(keepTags, parsed);
+    const next = mergeUniqueTags(keepTags, parsed);
     if (next.length !== keepTags.length) {
       void onUpdateConfig({ keepTags: next });
     }
@@ -92,14 +75,14 @@ export function LoraTagFilterBar({
     if (thresholdValid && thresholdDirty) {
       patch.generalThreshold = Number(parsedThreshold.toFixed(2));
     }
-    const pendingBlack = parseInputTags(blacklistInput);
+    const pendingBlack = splitTags(blacklistInput, true);
     if (pendingBlack.length > 0) {
-      patch.extraBlacklist = mergeTags(extraBlacklist, pendingBlack);
+      patch.extraBlacklist = mergeUniqueTags(extraBlacklist, pendingBlack);
       setBlacklistInput("");
     }
-    const pendingKeep = parseInputTags(keepInput);
+    const pendingKeep = splitTags(keepInput, true);
     if (pendingKeep.length > 0) {
-      patch.keepTags = mergeTags(keepTags, pendingKeep);
+      patch.keepTags = mergeUniqueTags(keepTags, pendingKeep);
       setKeepInput("");
     }
     if (Object.keys(patch).length > 0) {
@@ -153,7 +136,7 @@ export function LoraTagFilterBar({
                   </div>
                 </div>
 
-                <div className="flex gap-1.5">
+                <div className="flex max-w-md gap-1.5">
                   <Input
                     value={blacklistInput}
                     disabled={busy}
@@ -202,7 +185,7 @@ export function LoraTagFilterBar({
 
               <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
                 <span className="block text-[11px] font-medium text-[var(--fg-secondary)]">强制保留词</span>
-                <div className="flex gap-1.5">
+                <div className="flex max-w-md gap-1.5">
                   <Input
                     value={keepInput}
                     disabled={busy}

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { splitTags } from "@/lib/tags";
 
 const LIGHTING_QUICK_TAGS = [
   "sunlight",
@@ -45,13 +46,6 @@ interface LoraCaptionEditorDialogProps {
   onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
   onDeleteItem: (item: LoraItem) => Promise<void>;
   onAddToBlacklist: (tag: string) => Promise<void> | void;
-}
-
-function parseCaptionTags(text: string): string[] {
-  return text
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
 }
 
 function masksEqual(a: LoraMaskRect[], b: LoraMaskRect[]): boolean {
@@ -102,10 +96,10 @@ export function LoraCaptionEditorDialog({
     }
   }, [open, item?.sha256, item?.captionOverride, savedMasksKey]);
 
-  const draftTags = useMemo(() => parseCaptionTags(draftText), [draftText]);
+  const draftTags = useMemo(() => splitTags(draftText), [draftText]);
   const tagSet = useMemo(() => new Set(draftTags.map((t) => t.toLowerCase())), [draftTags]);
   const captionDirty = useMemo(() => {
-    const base = parseCaptionTags(savedCaptionList.join(", "));
+    const base = splitTags(savedCaptionList.join(", "));
     return draftTags.length !== base.length || draftTags.some((t, idx) => t !== base[idx]);
   }, [draftTags, savedCaptionList]);
   const maskDirty = useMemo(() => !masksEqual(draftMasks, savedMasks), [draftMasks, savedMasks]);
@@ -217,10 +211,7 @@ export function LoraCaptionEditorDialog({
   };
 
   const handleAddInput = () => {
-    const items = newTagInput
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const items = splitTags(newTagInput);
     if (items.length === 0) {
       return;
     }

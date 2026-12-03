@@ -135,7 +135,14 @@ export const api = {
   deleteAsset: (sha: string) => request<{ ok: boolean }>(`/api/assets/${sha}`, { method: "DELETE" }),
   analyzeAsset: (
     sha: string,
-    params: { threshold: number; colorCount: number; useSubjectMask: boolean; visionCompute?: string },
+    params: {
+      threshold: number;
+      colorCount: number;
+      useSubjectMask: boolean;
+      visionCompute?: string;
+      paletteOnly?: boolean;
+      force?: boolean;
+    },
   ) =>
     request<AssetDetail>(`/api/vision/analyze/${sha}`, {
       method: "POST",

@@ -5,10 +5,11 @@ import type { ArchivedRun, ComfyInstance, PromptWork, TagSearchHit } from "@/api
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InfoTip } from "@/components/ui/tooltip";
+import { splitTags } from "@/lib/tags";
 import { cn, errorMessage, formatTime } from "@/lib/utils";
 
 interface PromptHistoryViewProps {
@@ -16,16 +17,9 @@ interface PromptHistoryViewProps {
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-function splitTokens(text: string): string[] {
-  return text
-    .split(/[\n,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 function computeTokenDiff(current: string, previous: string): { added: string[]; removed: string[] } {
-  const curSet = new Set(splitTokens(current));
-  const prevSet = new Set(splitTokens(previous));
+  const curSet = new Set(splitTags(current));
+  const prevSet = new Set(splitTags(previous));
   return {
     added: Array.from(curSet).filter((t) => !prevSet.has(t)),
     removed: Array.from(prevSet).filter((t) => !curSet.has(t)),
@@ -39,6 +33,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: "run" | "work"; id: string; label: string } | null>(null);
 
   const onlineInstances = useMemo(() => instances.filter((i) => i.online && i.url), [instances]);
   const [targetUrl, setTargetUrl] = useState("");
@@ -52,6 +47,15 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
   const [tagSearchQuery, setTagSearchQuery] = useState("");
   const [tagHits, setTagHits] = useState<TagSearchHit[]>([]);
   const searchTimer = useRef<number | null>(null);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimer.current !== null) {
+        window.clearTimeout(searchTimer.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!targetUrl || !onlineInstances.some((i) => i.url === targetUrl)) {
@@ -59,6 +63,14 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
       setTargetUrl(preferred?.url ?? "");
     }
   }, [onlineInstances, targetUrl]);
+
+  const selectWork = (work: PromptWork) => {
+    setSelectedWorkId(work.id);
+    setDraftTitle(work.title);
+    setDraftPositive(work.positive);
+    setDraftNegative(work.negative);
+    setDraftNotes(work.notes);
+  };
 
   const loadAll = async () => {
     try {
@@ -79,14 +91,6 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
   useEffect(() => {
     void loadAll();
   }, []);
-
-  const selectWork = (work: PromptWork) => {
-    setSelectedWorkId(work.id);
-    setDraftTitle(work.title);
-    setDraftPositive(work.positive);
-    setDraftNegative(work.negative);
-    setDraftNotes(work.notes);
-  };
 
   const createNewWork = () => {
     setSelectedWorkId(null);
@@ -169,25 +173,21 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
     }
   };
 
-  const handleDeleteRun = async (submissionId: string) => {
+  const performConfirmedDelete = async (target: { kind: "run" | "work"; id: string }) => {
     try {
-      await api.deleteRun(submissionId);
-      setSelectedRunId(null);
-      await loadAll();
-      onNotify("运行归档已删除");
-    } catch (err) {
-      onNotify(errorMessage(err), "error");
-    }
-  };
-
-  const handleDeleteWork = async (id: string) => {
-    try {
-      await api.deleteWork(id);
-      if (selectedWorkId === id) {
-        setSelectedWorkId(null);
+      if (target.kind === "run") {
+        await api.deleteRun(target.id);
+        setSelectedRunId(null);
+        await loadAll();
+        onNotify("运行归档已删除");
+      } else {
+        await api.deleteWork(target.id);
+        if (selectedWorkId === target.id) {
+          setSelectedWorkId(null);
+        }
+        await loadAll();
+        onNotify("作品已删除");
       }
-      await loadAll();
-      onNotify("作品已删除");
     } catch (err) {
       onNotify(errorMessage(err), "error");
     }
@@ -195,9 +195,11 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
   const handleTagSearchChange = (q: string) => {
     setTagSearchQuery(q);
-    if (searchTimer.current) {
+    if (searchTimer.current !== null) {
       window.clearTimeout(searchTimer.current);
+      searchTimer.current = null;
     }
+    const seq = ++searchSeqRef.current;
     if (!q.trim()) {
       setTagHits([]);
       return;
@@ -205,9 +207,13 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
     searchTimer.current = window.setTimeout(async () => {
       try {
         const res = await api.searchTags(q.trim(), 24);
-        setTagHits(res.items);
+        if (seq === searchSeqRef.current) {
+          setTagHits(res.items);
+        }
       } catch {
-        setTagHits([]);
+        if (seq === searchSeqRef.current) {
+          setTagHits([]);
+        }
       }
     }, 180);
   };
@@ -222,16 +228,47 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
   );
 
   return (
-    <div className="space-y-4 pb-16">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <h1 className="text-base font-semibold tracking-tight">提示词与历史</h1>
-          <InfoTip text="跨实例归档与对照 PromptIDE 生成记录、本地离线缓存成品图，并可直接将提示词作品推送至当前在线 ComfyUI。" />
+    <div className="flex h-full flex-col overflow-hidden">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <h1 className="text-sm font-semibold tracking-tight">提示词与历史</h1>
+            <InfoTip text="跨实例归档 PromptIDE 生成记录、离线缓存出图，并将提示词作品推送至在线 ComfyUI。" />
+          </div>
+
+          <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setSubTab("runs")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                subTab === "runs"
+                  ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                  : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+              )}
+            >
+              <Archive className="h-3 w-3" />
+              运行历史 ({runs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("works")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                subTab === "works"
+                  ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                  : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+              )}
+            >
+              <BookmarkPlus className="h-3 w-3" />
+              本地作品 ({works.length})
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {onlineInstances.length > 0 ? (
-            <div className="w-48">
+            <div className="w-44">
               <Select value={targetUrl} onValueChange={setTargetUrl}>
                 <SelectTrigger>
                   <SelectValue placeholder="选择在线实例" />
@@ -258,67 +295,58 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
             新建作品
           </Button>
         </div>
-      </div>
+      </header>
 
-      <Tabs value={subTab} onValueChange={(v) => setSubTab(v as "runs" | "works")}>
-        <TabsList>
-          <TabsTrigger value="runs">
-            <Archive className="h-3.5 w-3.5" />
-            跨实例运行历史 ({runs.length})
-          </TabsTrigger>
-          <TabsTrigger value="works">
-            <BookmarkPlus className="h-3.5 w-3.5" />
-            本地提示词作品 ({works.length})
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="runs">
-          {runs.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="py-12 text-center text-xs text-[var(--fg-muted)]">
-                尚无归档运行记录，启动或连接 ComfyUI 后点击右上角“同步记录”即可离线保存出图与提示词对照
+      {subTab === "runs" ? (
+        runs.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center p-6">
+            <Card className="w-full max-w-md border-dashed">
+              <CardContent className="py-10 text-center text-xs text-[var(--fg-muted)]">
+                尚无归档运行记录，连接 ComfyUI 后点击右上角「同步记录」即可保存出图与提示词对照
               </CardContent>
             </Card>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-[270px_minmax(0,1fr)]">
-              <Card className="max-h-[70vh] overflow-y-auto p-2 space-y-1">
-                {runs.map((run) => {
-                  const active = run.submissionId === selectedRun?.submissionId;
-                  return (
-                    <button
-                      key={run.submissionId}
-                      type="button"
-                      onClick={() => setSelectedRunId(run.submissionId)}
-                      className={cn(
-                        "w-full rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-1.5",
-                        active
-                          ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)]"
-                          : "border-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)]",
-                      )}
-                    >
-                      <div className="truncate text-xs font-medium text-[var(--fg-primary)]">
-                        {run.title || run.workflowId || "未命名运行"}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant={run.instanceKind === "colab" ? "blue" : "default"}>
-                          {run.instanceKind === "colab" ? "云端" : "本机"}
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 grid lg:grid-cols-[276px_minmax(0,1fr)] overflow-hidden">
+            <aside className="overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/40 p-2 space-y-1">
+              {runs.map((run) => {
+                const active = run.submissionId === selectedRun?.submissionId;
+                return (
+                  <button
+                    key={run.submissionId}
+                    type="button"
+                    onClick={() => setSelectedRunId(run.submissionId)}
+                    className={cn(
+                      "w-full rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-1.5",
+                      active
+                        ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)]"
+                        : "border-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)]",
+                    )}
+                  >
+                    <div className="truncate text-xs font-medium text-[var(--fg-primary)]">
+                      {run.title || run.workflowId || "未命名运行"}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant={run.instanceKind === "colab" ? "blue" : "default"}>
+                        {run.instanceKind === "colab" ? "云端" : "本机"}
+                      </Badge>
+                      {run.state ? (
+                        <Badge variant={run.state === "succeeded" ? "green" : run.state === "failed" ? "red" : "outline"}>
+                          {run.state}
                         </Badge>
-                        {run.state ? (
-                          <Badge variant={run.state === "succeeded" ? "green" : run.state === "failed" ? "red" : "outline"}>
-                            {run.state}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">{formatTime(run.createdAt)}</div>
-                    </button>
-                  );
-                })}
-              </Card>
+                      ) : null}
+                    </div>
+                    <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">{formatTime(run.createdAt)}</div>
+                  </button>
+                );
+              })}
+            </aside>
 
+            <section className="overflow-y-auto p-4">
               {selectedRun ? (
-                <div className="space-y-3 min-w-0">
+                <div className="mx-auto max-w-[820px]">
                   <Card>
-                    <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap">
+                    <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <CardTitle className="truncate">{selectedRun.title || "未命名运行"}</CardTitle>
                         <Badge variant="outline">{selectedRun.instanceName}</Badge>
@@ -340,7 +368,13 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          onClick={() => void handleDeleteRun(selectedRun.submissionId)}
+                          onClick={() =>
+                            setConfirmDelete({
+                              kind: "run",
+                              id: selectedRun.submissionId,
+                              label: selectedRun.title || selectedRun.submissionId,
+                            })
+                          }
                           aria-label="删除运行记录"
                         >
                           <Trash2 className="h-3.5 w-3.5 text-[var(--geist-red)]" />
@@ -385,9 +419,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
 
                       {posDiff && (posDiff.added.length > 0 || posDiff.removed.length > 0) ? (
                         <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
-                          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">
-                            相比上一次运行变化
-                          </div>
+                          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">相比上一次运行变化</div>
                           <div className="flex flex-wrap gap-1.5">
                             {posDiff.added.map((token) => (
                               <Badge key={`add-${token}`} variant="green">
@@ -406,127 +438,159 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                   </Card>
                 </div>
               ) : null}
-            </div>
-          )}
-        </TabsContent>
+            </section>
+          </div>
+        )
+      ) : (
+        <div className="flex-1 min-h-0 grid lg:grid-cols-[276px_minmax(0,1fr)] overflow-hidden">
+          <aside className="overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/40 p-2 space-y-1">
+            {works.length === 0 ? (
+              <div className="py-8 text-center text-xs text-[var(--fg-muted)]">暂无保存的作品</div>
+            ) : (
+              works.map((work) => (
+                <button
+                  key={work.id}
+                  type="button"
+                  onClick={() => selectWork(work)}
+                  className={cn(
+                    "w-full rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-1",
+                    work.id === selectedWorkId
+                      ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)]"
+                      : "border-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)]",
+                  )}
+                >
+                  <div className="truncate text-xs font-medium text-[var(--fg-primary)]">{work.title || "未命名作品"}</div>
+                  <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">{formatTime(work.updatedAt)}</div>
+                </button>
+              ))
+            )}
+          </aside>
 
-        <TabsContent value="works">
-          <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-            <Card className="max-h-[70vh] overflow-y-auto p-2 space-y-1">
-              {works.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--fg-muted)]">暂无保存的作品</div>
-              ) : (
-                works.map((work) => (
-                  <button
-                    key={work.id}
-                    type="button"
-                    onClick={() => selectWork(work)}
-                    className={cn(
-                      "w-full rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-1",
-                      work.id === selectedWorkId
-                        ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)]"
-                        : "border-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)]",
-                    )}
-                  >
-                    <div className="truncate text-xs font-medium text-[var(--fg-primary)]">{work.title || "未命名作品"}</div>
-                    <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">{formatTime(work.updatedAt)}</div>
-                  </button>
-                ))
-              )}
-            </Card>
-
-            <Card>
-              <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-                <CardTitle>{selectedWorkId ? "编辑作品" : "创建新作品"}</CardTitle>
-                <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="primary" disabled={saving} onClick={handleSaveWork}>
-                    <Save className="h-3.5 w-3.5" />
-                    保存
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!targetUrl}
-                    onClick={() => void handlePush(draftPositive, draftNegative, draftTitle)}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    推送
-                  </Button>
-                  {selectedWorkId ? (
-                    <Button size="icon-sm" variant="ghost" onClick={() => void handleDeleteWork(selectedWorkId)}>
-                      <Trash2 className="h-3.5 w-3.5 text-[var(--geist-red)]" />
+          <section className="overflow-y-auto p-4">
+            <div className="mx-auto max-w-[820px]">
+              <Card>
+                <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
+                  <CardTitle>{selectedWorkId ? "编辑作品" : "创建新作品"}</CardTitle>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="primary" disabled={saving} onClick={handleSaveWork}>
+                      <Save className="h-3.5 w-3.5" />
+                      保存
                     </Button>
-                  ) : null}
-                </div>
-              </CardHeader>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!targetUrl}
+                      onClick={() => void handlePush(draftPositive, draftNegative, draftTitle)}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      推送
+                    </Button>
+                    {selectedWorkId ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="删除作品"
+                        onClick={() =>
+                          setConfirmDelete({ kind: "work", id: selectedWorkId, label: draftTitle || selectedWorkId })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--geist-red)]" />
+                      </Button>
+                    ) : null}
+                  </div>
+                </CardHeader>
 
-              <CardContent className="pt-3 space-y-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] text-[var(--fg-secondary)]">标题</label>
-                  <Input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} placeholder="作品名称" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] text-[var(--fg-secondary)]">正向提示词</label>
-                  <Textarea
-                    rows={4}
-                    value={draftPositive}
-                    onChange={(e) => setDraftPositive(e.target.value)}
-                    placeholder="描述画面主体、构图与光影"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] text-[var(--fg-secondary)]">负向提示词</label>
-                  <Textarea
-                    rows={3}
-                    value={draftNegative}
-                    onChange={(e) => setDraftNegative(e.target.value)}
-                    placeholder="要排除的画面元素"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] text-[var(--fg-secondary)]">备注</label>
-                  <Textarea
-                    rows={2}
-                    value={draftNotes}
-                    onChange={(e) => setDraftNotes(e.target.value)}
-                    placeholder="记录采样器或参数备注"
-                  />
-                </div>
-
-                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                <CardContent className="pt-3 space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[var(--fg-secondary)]">标题</label>
                     <Input
-                      value={tagSearchQuery}
-                      onChange={(e) => handleTagSearchChange(e.target.value)}
-                      placeholder="检索中英文标签并点击追加到正向提示词"
-                      className="pl-8"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      placeholder="作品名称"
+                      className="max-w-sm"
                     />
                   </div>
-                  {tagHits.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                      {tagHits.map((hit) => (
-                        <button
-                          key={hit.tag}
-                          type="button"
-                          onClick={() => {
-                            const cleaned = hit.tag.replaceAll("_", " ");
-                            setDraftPositive((prev) => (prev.trim() ? `${prev.trim()}, ${cleaned}` : cleaned));
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 text-[11px] hover:border-[var(--geist-blue)] cursor-pointer"
-                        >
-                          <span className="font-medium">{hit.tag}</span>
-                          {hit.chinese ? <span className="text-[var(--fg-muted)]">{hit.chinese}</span> : null}
-                        </button>
-                      ))}
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[var(--fg-secondary)]">正向提示词</label>
+                    <Textarea
+                      rows={4}
+                      value={draftPositive}
+                      onChange={(e) => setDraftPositive(e.target.value)}
+                      placeholder="描述画面主体、构图与光影"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[var(--fg-secondary)]">负向提示词</label>
+                    <Textarea
+                      rows={3}
+                      value={draftNegative}
+                      onChange={(e) => setDraftNegative(e.target.value)}
+                      placeholder="要排除的画面元素"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[var(--fg-secondary)]">备注</label>
+                    <Textarea
+                      rows={2}
+                      value={draftNotes}
+                      onChange={(e) => setDraftNotes(e.target.value)}
+                      placeholder="记录采样器或参数备注"
+                    />
+                  </div>
+
+                  <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                    <div className="relative max-w-md">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--fg-muted)]" />
+                      <Input
+                        value={tagSearchQuery}
+                        onChange={(e) => handleTagSearchChange(e.target.value)}
+                        placeholder="检索中英文标签并点击追加到正向提示词"
+                        className="pl-8"
+                      />
                     </div>
-                  ) : null}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-      </Tabs>
+                    {tagHits.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                        {tagHits.map((hit) => (
+                          <button
+                            key={hit.tag}
+                            type="button"
+                            onClick={() => {
+                              const cleaned = hit.tag.replaceAll("_", " ");
+                              setDraftPositive((prev) => (prev.trim() ? `${prev.trim()}, ${cleaned}` : cleaned));
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 text-[11px] hover:border-[var(--geist-blue)] cursor-pointer"
+                          >
+                            <span className="font-medium">{hit.tag}</span>
+                            {hit.chinese ? <span className="text-[var(--fg-muted)]">{hit.chinese}</span> : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </section>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        onOpenChange={(open) => !open && setConfirmDelete(null)}
+        title={confirmDelete?.kind === "run" ? "确认删除运行记录？" : "确认删除本地作品？"}
+        description={
+          confirmDelete
+            ? `将从本地数据库永久删除「${confirmDelete.label}」，该操作无法撤销。`
+            : ""
+        }
+        confirmLabel="确认删除"
+        variant="destructive"
+        onConfirm={() => {
+          if (confirmDelete) {
+            void performConfirmedDelete(confirmDelete);
+          }
+        }}
+      />
     </div>
   );
 }

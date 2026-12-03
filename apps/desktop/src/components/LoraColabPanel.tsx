@@ -14,7 +14,6 @@ import { Switch } from "@/components/ui/switch";
 import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 
 interface LoraColabPanelProps {
-  projectName: string;
   preset: "lora" | "locon";
   targetSteps: number;
   gpu: GpuPreset;
@@ -194,6 +193,7 @@ export function LoraColabPanel({
                   value={checkpointName}
                   onChange={(e) => setCheckpointName(e.target.value)}
                   placeholder="留空则部署最新权重"
+                  className="max-w-sm tabular-mono"
                 />
               </div>
               <div className="flex flex-wrap gap-2">

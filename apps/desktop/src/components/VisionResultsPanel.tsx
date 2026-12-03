@@ -85,7 +85,7 @@ export function VisionResultsPanel({
             <button
               type="button"
               onClick={() => onCopy(detail.palette?.selectedAverageHex ?? "", "已复制主体均色")}
-              className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[11px] tabular-mono hover:border-[var(--border-strong)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 text-[11px] tabular-mono hover:border-[var(--border-strong)] cursor-pointer"
             >
               <span
                 className="h-2.5 w-2.5 rounded-full border border-white/20"
@@ -97,7 +97,7 @@ export function VisionResultsPanel({
         </CardHeader>
         <CardContent className="pt-3">
           {detail?.palette ? (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
               {detail.palette.swatches.map((swatch, idx) => (
                 <button
                   key={`${swatch.hex}-${idx}`}
@@ -105,8 +105,8 @@ export function VisionResultsPanel({
                   onClick={() => onCopy(swatch.hex, `已复制色值 ${swatch.hex}`)}
                   className="group flex flex-col overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
                 >
-                  <div className="h-12 w-full" style={{ backgroundColor: swatch.hex }} />
-                  <div className="flex items-center justify-between px-2 py-1.5 text-[11px] tabular-mono">
+                  <div className="h-10 w-full" style={{ backgroundColor: swatch.hex }} />
+                  <div className="flex items-center justify-between px-2 py-1 text-[11px] tabular-mono">
                     <span className="font-medium text-[var(--fg-primary)]">{swatch.hex}</span>
                     <span className="text-[var(--fg-muted)]">{Math.round(swatch.fraction * 100)}%</span>
                   </div>
@@ -114,7 +114,7 @@ export function VisionResultsPanel({
               ))}
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-3 py-4 text-xs text-[var(--fg-muted)]">
+            <div className="flex items-center justify-between gap-3 py-3 text-xs text-[var(--fg-muted)]">
               <span>当前素材尚未提取色板</span>
               <Button size="sm" variant="primary" disabled={analyzing} onClick={onAnalyze}>
                 {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
@@ -126,13 +126,13 @@ export function VisionResultsPanel({
       </Card>
 
       <Card>
-        <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap">
+        <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <CardTitle>双语视觉标签</CardTitle>
             <Badge variant="outline">{filteredTags.length}</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative w-36">
+            <div className="relative w-40">
               <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-[var(--fg-muted)]" />
               <Input
                 value={tagQuery}
@@ -144,7 +144,7 @@ export function VisionResultsPanel({
             <Button
               size="sm"
               variant={excludeMeta ? "secondary" : "outline"}
-              title="在“全部”视图和复制全部时自动隐藏 meta（如 ai-generated）与 rating（如 rating:x）"
+              title="在全部视图和复制全部时自动隐藏 meta 与 rating 标签"
               onClick={() => setExcludeMeta((v) => !v)}
             >
               <Filter className="h-3 w-3" />
@@ -161,7 +161,7 @@ export function VisionResultsPanel({
             {omittedTags.length > 0 ? (
               <Button size="sm" variant="ghost" onClick={() => setOmittedTags([])}>
                 <RotateCcw className="h-3 w-3" />
-                恢复屏蔽 ({omittedTags.length})
+                恢复 ({omittedTags.length})
               </Button>
             ) : null}
             <Button
@@ -202,10 +202,10 @@ export function VisionResultsPanel({
 
           {filteredTags.length === 0 ? (
             <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
-              {detail?.tags.length ? "当前阈值或过滤条件下无匹配标签" : "点击右侧分析图像即可提取双语标签"}
+              {detail?.tags.length ? "当前阈值或过滤条件下无匹配标签" : "点击右侧「分析图像」提取标签与主体抠图"}
             </div>
           ) : (
-            <div className="flex flex-wrap gap-1.5 max-h-[250px] overflow-y-auto pr-1">
+            <div className="flex flex-wrap gap-1.5 max-h-[260px] overflow-y-auto pr-1">
               {filteredTags.map((item) => (
                 <div
                   key={`${item.category}-${item.tag}`}

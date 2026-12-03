@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Square, Terminal } from "lucide-react";
 import { openExternalUrl } from "@/api/client";
 import type { JobSnapshot } from "@/api/types";
+import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ActionTip } from "@/components/ui/tooltip";
-import { formatEta, parseTrainProgress } from "@/lib/trainProgress";
+import { formatEta } from "@/lib/trainProgress";
 
 interface JobLogPanelProps {
   job: JobSnapshot | null;
@@ -35,10 +36,7 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
 
   const isTrainJob = job?.kind === "lora-train-attach" || job?.kind === "lora-auto-train" || job?.kind === "lora-train";
 
-  const trainProgress = useMemo(
-    () => (isTrainJob ? parseTrainProgress(job?.lines ?? []) : null),
-    [isTrainJob, job?.lines],
-  );
+  const trainProgress = isTrainJob ? (job?.trainProgress ?? null) : null;
 
   if (!job) {
     return null;
@@ -58,31 +56,13 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
         ? "点击确认会向 Colab 训练进程发送 SIGTERM 并提前中止训练，随后等待检查点同步至 Google Drive。\n\n训练运行在独立活跃 Jupyter 内核（busy）中，关闭本软件不依赖本地轮询；长时间纯离线后台执行受 Colab 订阅等级（Pro+ 后台执行）与抢占策略影响，Drive 定期检查点支持按精确轮次自动续训。"
         : `确定要请求停止后台任务「${job.label}」吗？正在执行的操作可能不会立即回滚。`;
 
-  const badgeVariant =
-    job.status === "running"
-      ? "blue"
-      : job.status === "succeeded"
-        ? "green"
-        : job.status === "cancelled"
-          ? "amber"
-          : "red";
-
-  const statusText =
-    job.status === "running"
-      ? "运行中"
-      : job.status === "succeeded"
-        ? "已完成"
-        : job.status === "cancelled"
-          ? "已取消"
-          : "失败";
-
   return (
     <Card>
       <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
         <div className="flex items-center gap-2 min-w-0">
           <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
           <CardTitle className="truncate">{job.label}</CardTitle>
-          <Badge variant={badgeVariant}>{statusText}</Badge>
+          <JobStatusBadge status={job.status} />
         </div>
         <div className="flex items-center gap-1.5">
           {onCopy && job.lines.length > 0 ? (

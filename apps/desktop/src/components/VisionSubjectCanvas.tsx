@@ -1,0 +1,239 @@
+import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
+
+export type SubjectPreviewMode = "original" | "cutout" | "overlay";
+
+interface VisionSubjectCanvasProps {
+  imageUrl: string;
+  maskUrl: string | null;
+  mode: SubjectPreviewMode;
+  threshold: number;
+  alt?: string;
+  className?: string;
+}
+
+interface SourceCache {
+  url: string;
+  width: number;
+  height: number;
+  pixels: ImageData;
+}
+
+interface MaskCache {
+  url: string;
+  width: number;
+  height: number;
+  alpha: Uint8Array;
+}
+
+function loadCorsImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`图像加载失败: ${url}`));
+    img.src = url;
+  });
+}
+
+export function VisionSubjectCanvas({
+  imageUrl,
+  maskUrl,
+  mode,
+  threshold,
+  alt = "视觉素材预览",
+  className,
+}: VisionSubjectCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceCacheRef = useRef<SourceCache | null>(null);
+  const maskCacheRef = useRef<MaskCache | null>(null);
+  const scratchRef = useRef<ImageData | null>(null);
+
+  const [renderTick, setRenderTick] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+
+    const srcReady = sourceCacheRef.current?.url === imageUrl;
+    const maskNeeded = maskUrl !== null;
+    const maskReady = !maskNeeded || maskCacheRef.current?.url === maskUrl;
+
+    if (srcReady && maskReady) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(!srcReady);
+
+    const load = async () => {
+      try {
+        let src = sourceCacheRef.current;
+        if (!src || src.url !== imageUrl) {
+          const img = await loadCorsImage(imageUrl);
+          if (cancelled) {
+            return;
+          }
+          const width = Math.max(1, img.naturalWidth || img.width);
+          const height = Math.max(1, img.naturalHeight || img.height);
+          const off = document.createElement("canvas");
+          off.width = width;
+          off.height = height;
+          const offCtx = off.getContext("2d");
+          if (!offCtx) {
+            throw new Error("无法创建画布上下文");
+          }
+          offCtx.drawImage(img, 0, 0, width, height);
+          src = {
+            url: imageUrl,
+            width,
+            height,
+            pixels: offCtx.getImageData(0, 0, width, height),
+          };
+          sourceCacheRef.current = src;
+        }
+
+        if (maskUrl && maskCacheRef.current?.url !== maskUrl) {
+          const maskImg = await loadCorsImage(maskUrl);
+          if (cancelled) {
+            return;
+          }
+          const maskOff = document.createElement("canvas");
+          maskOff.width = src.width;
+          maskOff.height = src.height;
+          const maskCtx = maskOff.getContext("2d");
+          if (maskCtx) {
+            maskCtx.drawImage(maskImg, 0, 0, src.width, src.height);
+            const rawMask = maskCtx.getImageData(0, 0, src.width, src.height).data;
+            const total = src.width * src.height;
+            const alpha = new Uint8Array(total);
+            for (let i = 0; i < total; i += 1) {
+              alpha[i] = rawMask[i * 4] ?? 0;
+            }
+            maskCacheRef.current = { url: maskUrl, width: src.width, height: src.height, alpha };
+          }
+        } else if (!maskUrl) {
+          maskCacheRef.current = null;
+        }
+
+        if (!cancelled) {
+          setLoading(false);
+          setRenderTick((n) => n + 1);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoading(false);
+          setError(err instanceof Error ? err.message : "预览加载失败");
+        }
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [imageUrl, maskUrl]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const src = sourceCacheRef.current;
+    if (!canvas || !src || src.url !== imageUrl) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+
+    if (canvas.width !== src.width || canvas.height !== src.height) {
+      canvas.width = src.width;
+      canvas.height = src.height;
+    }
+
+    const activeMask = maskUrl && maskCacheRef.current?.url === maskUrl && maskCacheRef.current.width === src.width && maskCacheRef.current.height === src.height
+      ? maskCacheRef.current
+      : null;
+
+    if (mode === "original" || !activeMask) {
+      ctx.putImageData(src.pixels, 0, 0);
+      return;
+    }
+
+    const total = src.width * src.height;
+    let out = scratchRef.current;
+    if (!out || out.width !== src.width || out.height !== src.height) {
+      out = ctx.createImageData(src.width, src.height);
+      scratchRef.current = out;
+    }
+
+    const srcData = src.pixels.data;
+    const outData = out.data;
+    const maskData = activeMask.alpha;
+    const softBand = 0.06;
+    const low = Math.max(0, threshold - softBand);
+    const high = Math.min(1, threshold + softBand);
+    const span = Math.max(1e-4, high - low);
+
+    for (let i = 0; i < total; i += 1) {
+      const m = (maskData[i] ?? 0) / 255;
+      let fg = 1;
+      if (m <= low) {
+        fg = 0;
+      } else if (m < high) {
+        const t = (m - low) / span;
+        fg = t * t * (3 - 2 * t);
+      }
+
+      const px = i * 4;
+      const r = srcData[px] ?? 0;
+      const g = srcData[px + 1] ?? 0;
+      const b = srcData[px + 2] ?? 0;
+      const a = srcData[px + 3] ?? 255;
+
+      if (mode === "cutout") {
+        outData[px] = r;
+        outData[px + 1] = g;
+        outData[px + 2] = b;
+        outData[px + 3] = Math.round(a * fg);
+      } else {
+        const bgWeight = (1 - fg) * 0.65;
+        const edgeWeight = fg > 0.12 && fg < 0.88 ? 0.35 : 0;
+        outData[px] = Math.round(r * (1 - bgWeight) + 12 * bgWeight + 10 * edgeWeight);
+        outData[px + 1] = Math.round(g * (1 - bgWeight) + 18 * bgWeight + 132 * edgeWeight);
+        outData[px + 2] = Math.round(b * (1 - bgWeight) + 32 * bgWeight + 255 * edgeWeight);
+        outData[px + 3] = a;
+      }
+    }
+
+    ctx.putImageData(out, 0, 0);
+  }, [imageUrl, maskUrl, mode, threshold, renderTick]);
+
+  return (
+    <div
+      className={cn(
+        "relative flex h-full w-full items-center justify-center overflow-hidden rounded-lg",
+        mode === "cutout" ? "checkerboard-bg" : "bg-[var(--bg-app)]",
+        className,
+      )}
+    >
+      <canvas ref={canvasRef} aria-label={alt} className="max-h-full max-w-full w-auto h-auto object-contain" />
+      {loading ? (
+        <span className="absolute rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 px-2.5 py-1 text-[11px] text-[var(--fg-secondary)]">
+          正在渲染预览...
+        </span>
+      ) : null}
+      {error ? (
+        <span className="absolute rounded-md border border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] px-2.5 py-1 text-[11px] text-[var(--geist-red)]">
+          {error}
+        </span>
+      ) : null}
+      {!loading && !error && mode !== "original" && !maskUrl ? (
+        <span className="absolute bottom-2.5 left-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 px-2 py-0.5 text-[11px] text-[var(--fg-secondary)]">
+          尚未生成 U2Net 蒙版，请先点击「分析图像」
+        </span>
+      ) : null}
+    </div>
+  );
+}

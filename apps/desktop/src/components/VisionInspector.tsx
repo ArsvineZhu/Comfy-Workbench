@@ -1,0 +1,166 @@
+import { FolderPlus, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import type { VisionComputeMode } from "@/api/types";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+
+interface VisionInspectorProps {
+  selectedSha: string | null;
+  hasMask: boolean;
+  hasProjects: boolean;
+  analyzing: boolean;
+  tagThreshold: number;
+  colorCount: number;
+  useMask: boolean;
+  threshold: number;
+  visionCompute: VisionComputeMode;
+  onTagThresholdChange: (value: number) => void;
+  onColorCountChange: (value: number) => void;
+  onUseMaskChange: (value: boolean) => void;
+  onThresholdChange: (value: number) => void;
+  onVisionComputeChange: (value: VisionComputeMode) => void;
+  onAnalyze: (paletteOnly: boolean) => void;
+  onOpenLoraDialog: () => void;
+  onRequestDelete: () => void;
+}
+
+export function VisionInspector({
+  selectedSha,
+  hasMask,
+  hasProjects,
+  analyzing,
+  tagThreshold,
+  colorCount,
+  useMask,
+  threshold,
+  visionCompute,
+  onTagThresholdChange,
+  onColorCountChange,
+  onUseMaskChange,
+  onThresholdChange,
+  onVisionComputeChange,
+  onAnalyze,
+  onOpenLoraDialog,
+  onRequestDelete,
+}: VisionInspectorProps) {
+  return (
+    <aside className="w-[276px] shrink-0 overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3.5 space-y-4">
+      <div className="space-y-3">
+        <div className="text-[11px] font-semibold tracking-tight text-[var(--fg-primary)]">显示与色板参数</div>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[var(--fg-secondary)]">标签显示阈值</span>
+            <span className="tabular-mono">{tagThreshold.toFixed(2)}</span>
+          </div>
+          <Slider
+            value={[tagThreshold]}
+            min={0.1}
+            max={0.8}
+            step={0.02}
+            onValueChange={(vals) => vals[0] !== undefined && onTagThresholdChange(vals[0])}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[var(--fg-secondary)]">色彩数量</span>
+            <span className="tabular-mono">{colorCount}</span>
+          </div>
+          <Slider
+            value={[colorCount]}
+            min={3}
+            max={8}
+            step={1}
+            onValueChange={(vals) => vals[0] !== undefined && onColorCountChange(vals[0])}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-3 border-t border-[var(--border-hairline)] pt-3.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-[var(--fg-primary)]">U2Net 主体分割</span>
+          <Switch checked={useMask} onCheckedChange={onUseMaskChange} />
+        </div>
+
+        {useMask ? (
+          <div className="space-y-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[var(--fg-secondary)]">主体阈值</span>
+                <span className="tabular-mono">{threshold.toFixed(2)}</span>
+              </div>
+              <Slider
+                value={[threshold]}
+                min={0.2}
+                max={0.85}
+                step={0.05}
+                onValueChange={(vals) => vals[0] !== undefined && onThresholdChange(vals[0])}
+              />
+            </div>
+
+            {hasMask ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="w-full"
+                disabled={analyzing || !selectedSha}
+                onClick={() => onAnalyze(true)}
+              >
+                <RefreshCw className="h-3 w-3" />
+                按当前阈值仅更新色板
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
+        <div className="space-y-1">
+          <span className="text-[11px] text-[var(--fg-secondary)]">本次推理位置</span>
+          <Select value={visionCompute} onValueChange={(v) => onVisionComputeChange(v as VisionComputeMode)}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">自动优先云端</SelectItem>
+              <SelectItem value="cloud">强制云端 Colab</SelectItem>
+              <SelectItem value="local">强制本机推理</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <Button
+          variant="primary"
+          className="w-full"
+          disabled={analyzing || !selectedSha}
+          onClick={() => onAnalyze(false)}
+        >
+          {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+          {analyzing ? "分析中..." : "分析图像"}
+        </Button>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!selectedSha || !hasProjects}
+            onClick={onOpenLoraDialog}
+          >
+            <FolderPlus className="h-3 w-3" />
+            加入 LoRA
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={!selectedSha}
+            onClick={onRequestDelete}
+          >
+            <Trash2 className="h-3 w-3" />
+            删除素材
+          </Button>
+        </div>
+      </div>
+    </aside>
+  );
+}

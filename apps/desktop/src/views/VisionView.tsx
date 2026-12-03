@@ -1,27 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  Camera,
-  Clipboard,
-  FolderPlus,
-  ImagePlus,
-  Loader2,
-  Sparkles,
-  Trash2,
-  ZoomIn,
-} from "lucide-react";
-import { api, captureScreenPng, readClipboardImagePng, resolveBackendUrl, writeClipboardText } from "@/api/client";
-import type { AssetDetail, AssetSummary, LoraProject, VisionComputeMode } from "@/api/types";
+import { Camera, Clipboard, ImagePlus, ZoomIn } from "lucide-react";
+import { api, captureScreenPng, readClipboardImagePng, resolveBackendUrl } from "@/api/client";
+import type { AssetDetail, AssetSummary, ComputeReceipt, LoraProject, VisionComputeMode } from "@/api/types";
 import { ScreenCropModal } from "@/components/ScreenCropModal";
+import { VisionInspector } from "@/components/VisionInspector";
 import { VisionResultsPanel } from "@/components/VisionResultsPanel";
+import { type SubjectPreviewMode, VisionSubjectCanvas } from "@/components/VisionSubjectCanvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
-import { Switch } from "@/components/ui/switch";
-import { InfoTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { InfoTip } from "@/components/ui/tooltip";
+import { copyToClipboard } from "@/lib/clipboard";
+import { ensurePngDataUrl, isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
 import { cn, errorMessage, formatBytes } from "@/lib/utils";
 
 interface VisionViewProps {
@@ -29,17 +23,20 @@ interface VisionViewProps {
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-function ensurePngDataUrl(raw: string): string {
-  return raw.startsWith("data:") ? raw : `data:image/png;base64,${raw}`;
-}
+const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; label: string }> = [
+  { id: "original", label: "原图" },
+  { id: "cutout", label: "主体抠图" },
+  { id: "overlay", label: "蒙版叠加" },
+];
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(new Error(`读取文件失败: ${file.name}`));
-    reader.readAsDataURL(file);
-  });
+function formatComputeReceipt(compute: ComputeReceipt): { label: string; variant: "blue" | "green" | "default" } {
+  if (compute.backend === "cloud") {
+    return { label: `云端 ${compute.session ?? ""}`.trim(), variant: "blue" };
+  }
+  if (compute.backend === "cached") {
+    return { label: "蒙版缓存复用", variant: "green" };
+  }
+  return { label: "本机推理", variant: "default" };
 }
 
 export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) {
@@ -52,6 +49,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   const [importing, setImporting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
+  const [previewMode, setPreviewMode] = useState<SubjectPreviewMode>("original");
   const [threshold, setThreshold] = useState(0.5);
   const [tagThreshold, setTagThreshold] = useState(0.26);
   const [colorCount, setColorCount] = useState(5);
@@ -60,6 +58,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
   const [previewZoomOpen, setPreviewZoomOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [loraDialogOpen, setLoraDialogOpen] = useState(false);
   const [targetProject, setTargetProject] = useState("");
   const [targetGroup, setTargetGroup] = useState("default");
@@ -123,6 +122,9 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     }
   };
 
+  const pasteImportRef = useRef(importDataUrl);
+  pasteImportRef.current = importDataUrl;
+
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
@@ -134,7 +136,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
           const file = item.getAsFile();
           if (file) {
             event.preventDefault();
-            void readFileAsDataUrl(file).then((url) => importDataUrl(url, file.name || "paste.png"));
+            void readFileAsDataUrl(file).then((url) => pasteImportRef.current(url, file.name || "paste.png"));
             return;
           }
         }
@@ -174,7 +176,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     if (!files || files.length === 0) {
       return;
     }
-    const list = Array.from(files).filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name));
+    const list = Array.from(files).filter(isSupportedImageFile);
     if (list.length === 0) {
       onNotify("请选择受支持的图片文件", "error");
       return;
@@ -196,7 +198,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     }
   };
 
-  const runAnalyze = async () => {
+  const runAnalyze = async (paletteOnly = false) => {
     if (!selectedSha) {
       return;
     }
@@ -207,13 +209,18 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         colorCount,
         useSubjectMask: useMask,
         visionCompute,
+        ...(paletteOnly ? { paletteOnly: true } : {}),
       });
       setDetail(res);
+      setAssets((prev) => prev.map((a) => (a.sha256 === res.asset.sha256 ? res.asset : a)));
+      if (res.asset.maskUrl && useMask && !paletteOnly && previewMode === "original") {
+        setPreviewMode("overlay");
+      }
       if (res.compute) {
-        const label = res.compute.backend === "cloud" ? `云端 ${res.compute.session ?? "Colab"}` : "本机推理";
-        onNotify(res.compute.fallbackReason ? `分析完成 (${label}, 已回退)` : `分析完成 (${label})`);
+        const receipt = formatComputeReceipt(res.compute);
+        onNotify(res.compute.fallbackReason ? `分析完成 (${receipt.label}, 已回退)` : `分析完成 (${receipt.label})`);
       } else {
-        onNotify("分析完成");
+        onNotify(paletteOnly ? "已基于缓存蒙版更新色板" : "分析完成");
       }
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -252,23 +259,21 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     }
   };
 
-  const copyText = async (text: string, hint: string) => {
-    try {
-      await writeClipboardText(text);
-      onNotify(hint);
-    } catch {
-      await navigator.clipboard?.writeText(text);
-      onNotify(hint);
-    }
+  const handleCopy = async (text: string, hint: string) => {
+    await copyToClipboard(text);
+    onNotify(hint);
   };
 
   const activeAsset = detail?.asset ?? assets.find((a) => a.sha256 === selectedSha) ?? null;
+  const resolvedMaskUrl = activeAsset?.maskUrl ? resolveBackendUrl(activeAsset.maskUrl) : null;
+  const effectivePreviewMode: SubjectPreviewMode = resolvedMaskUrl ? previewMode : "original";
+  const receiptBadge = detail?.compute ? formatComputeReceipt(detail.compute) : null;
 
   return (
     <div
       className={cn(
-        "relative space-y-4 pb-16 transition-colors",
-        dragActive && "rounded-lg ring-2 ring-[var(--geist-blue)]",
+        "flex h-full flex-col overflow-hidden transition-colors",
+        dragActive && "ring-2 ring-inset ring-[var(--geist-blue)]",
       )}
       onDragOver={(e) => {
         e.preventDefault();
@@ -293,223 +298,163 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         }}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <h1 className="text-base font-semibold tracking-tight">素材与视觉</h1>
-          <InfoTip text="拖入图片、截图或按 Ctrl+V 粘贴后执行分析，提取 Oklab 主体色板与 PixAI 双语标签。优先调用云端 Colab GPU，未连接时自动降级到本机推理。" />
-          {detail?.compute ? (
-            <Badge variant={detail.compute.backend === "cloud" ? "blue" : "default"}>
-              {detail.compute.backend === "cloud" ? `云端 ${detail.compute.session ?? ""}` : "本机推理"}
-            </Badge>
-          ) : null}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-sm font-semibold tracking-tight">素材与视觉</h1>
+          <InfoTip text="拖入图片、截图或按 Ctrl+V 粘贴后执行分析，提取 U2Net 主体蒙版、Oklab 色板与 PixAI 双语标签。" />
+          {receiptBadge ? <Badge variant={receiptBadge.variant}>{receiptBadge.label}</Badge> : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
-                <ImagePlus className="h-3.5 w-3.5" />
-                选择图片
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>支持直接拖入多张图片到页面任意位置</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button size="sm" variant="secondary" disabled={importing} onClick={handleClipboardButton}>
-                <Clipboard className="h-3.5 w-3.5" />
-                剪贴板
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>读取系统剪贴板图像，也可直接按 Ctrl+V 导入</TooltipContent>
-          </Tooltip>
-
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
+            <ImagePlus className="h-3.5 w-3.5" />
+            选择图片
+          </Button>
+          <Button size="sm" variant="secondary" disabled={importing} onClick={handleClipboardButton}>
+            <Clipboard className="h-3.5 w-3.5" />
+            剪贴板
+          </Button>
           <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
             <Camera className="h-3.5 w-3.5" />
             屏幕截图
           </Button>
         </div>
-      </div>
+      </header>
 
       {assets.length === 0 ? (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
-            <ImagePlus className="h-7 w-7 text-[var(--fg-muted)]" strokeWidth={1.4} />
-            <div className="text-xs font-medium text-[var(--fg-primary)]">暂无视觉素材</div>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="primary" onClick={() => fileInputRef.current?.click()}>
-                导入图片
-              </Button>
-              <Button size="sm" variant="secondary" onClick={handleClipboardButton}>
-                读取剪贴板
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <Card className="w-full max-w-md border-dashed">
+            <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+              <ImagePlus className="h-7 w-7 text-[var(--fg-muted)]" strokeWidth={1.4} />
+              <div className="text-xs font-medium text-[var(--fg-primary)]">暂无视觉素材</div>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => fileInputRef.current?.click()}>
+                  导入图片
+                </Button>
+                <Button size="sm" variant="secondary" onClick={handleClipboardButton}>
+                  读取剪贴板
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       ) : (
-        <>
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_310px]">
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <aside className="w-[92px] shrink-0 overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/50 p-2 space-y-2">
+            {assets.map((asset) => {
+              const selected = asset.sha256 === selectedSha;
+              return (
+                <button
+                  key={asset.sha256}
+                  type="button"
+                  onClick={() => setSelectedSha(asset.sha256)}
+                  className={cn(
+                    "relative block h-[72px] w-[72px] overflow-hidden rounded-md border bg-[var(--bg-app)] transition-all cursor-pointer",
+                    selected
+                      ? "border-[var(--geist-blue)] ring-2 ring-[var(--geist-blue)]/40"
+                      : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
+                  )}
+                >
+                  <img
+                    src={resolveBackendUrl(asset.imageUrl)}
+                    alt={asset.sha256}
+                    className="h-full w-full object-cover"
+                  />
+                  {asset.maskUrl ? (
+                    <span
+                      title="已缓存主体蒙版"
+                      className="absolute right-1 bottom-1 h-2 w-2 rounded-full bg-[var(--geist-blue)] ring-1 ring-black/40"
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </aside>
+
+          <section className="flex-1 min-w-0 overflow-y-auto p-4 space-y-4">
+            {activeAsset ? (
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
+                    {PREVIEW_MODES.map((item) => {
+                      const disabled = item.id !== "original" && !resolvedMaskUrl;
+                      const active = effectivePreviewMode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={disabled}
+                          title={disabled ? "需先执行含 U2Net 主体抠图的分析" : undefined}
+                          onClick={() => setPreviewMode(item.id)}
+                          className={cn(
+                            "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                            active
+                              ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                              : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                          )}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px] tabular-mono text-[var(--fg-secondary)]">
+                    <span>
+                      {activeAsset.width}×{activeAsset.height} · {formatBytes(activeAsset.sizeBytes)}
+                    </span>
+                    <Button
+                      size="icon-sm"
+                      variant="outline"
+                      onClick={() => setPreviewZoomOpen(true)}
+                      aria-label="放大预览"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="h-[340px] w-full overflow-hidden rounded-lg border border-[var(--border-hairline)]">
+                  <VisionSubjectCanvas
+                    imageUrl={resolveBackendUrl(activeAsset.imageUrl)}
+                    maskUrl={resolvedMaskUrl}
+                    mode={effectivePreviewMode}
+                    threshold={threshold}
+                    alt={activeAsset.sha256}
+                  />
+                </div>
+              </div>
+            ) : null}
+
             <VisionResultsPanel
               detail={detail}
               tagThreshold={tagThreshold}
               analyzing={analyzing}
-              onAnalyze={() => void runAnalyze()}
-              onCopy={(text, hint) => void copyText(text, hint)}
+              onAnalyze={() => void runAnalyze(false)}
+              onCopy={(text, hint) => void handleCopy(text, hint)}
             />
+          </section>
 
-            <div className="space-y-3">
-              <Card>
-                <CardContent className="p-3 space-y-2.5">
-                  {activeAsset ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewZoomOpen(true)}
-                        className="group relative flex h-44 w-full items-center justify-center overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] cursor-zoom-in"
-                      >
-                        <img
-                          src={resolveBackendUrl(activeAsset.imageUrl)}
-                          alt={activeAsset.sha256}
-                          className="max-h-full max-w-full object-contain"
-                        />
-                        <span className="absolute right-2 top-2 rounded bg-black/65 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                          <ZoomIn className="h-3.5 w-3.5" />
-                        </span>
-                      </button>
-                      <div className="flex items-center justify-between text-[11px] tabular-mono text-[var(--fg-secondary)]">
-                        <span>
-                          {activeAsset.width}x{activeAsset.height}
-                        </span>
-                        <span>{formatBytes(activeAsset.sizeBytes)}</span>
-                      </div>
-                    </>
-                  ) : null}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-                  <CardTitle>分析参数</CardTitle>
-                </CardHeader>
-                <CardContent className="pt-3 space-y-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--fg-secondary)]">标签显示阈值</span>
-                      <span className="tabular-mono">{tagThreshold.toFixed(2)}</span>
-                    </div>
-                    <Slider
-                      value={[tagThreshold]}
-                      min={0.1}
-                      max={0.8}
-                      step={0.02}
-                      onValueChange={(vals) => vals[0] !== undefined && setTagThreshold(vals[0])}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--fg-secondary)]">色彩数量</span>
-                      <span className="tabular-mono">{colorCount}</span>
-                    </div>
-                    <Slider
-                      value={[colorCount]}
-                      min={3}
-                      max={8}
-                      step={1}
-                      onValueChange={(vals) => vals[0] !== undefined && setColorCount(vals[0])}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between py-0.5 text-[11px]">
-                    <span className="text-[var(--fg-secondary)]">U2Net 主体抠图</span>
-                    <Switch checked={useMask} onCheckedChange={setUseMask} />
-                  </div>
-
-                  {useMask ? (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--fg-secondary)]">主体阈值</span>
-                        <span className="tabular-mono">{threshold.toFixed(2)}</span>
-                      </div>
-                      <Slider
-                        value={[threshold]}
-                        min={0.2}
-                        max={0.85}
-                        step={0.05}
-                        onValueChange={(vals) => vals[0] !== undefined && setThreshold(vals[0])}
-                      />
-                    </div>
-                  ) : null}
-
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-[var(--fg-secondary)]">本次推理位置</span>
-                    <Select value={visionCompute} onValueChange={(v) => setVisionCompute(v as VisionComputeMode)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="auto">自动优先云端</SelectItem>
-                        <SelectItem value="cloud">强制云端 Colab</SelectItem>
-                        <SelectItem value="local">强制本机推理</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <Button variant="primary" className="w-full" disabled={analyzing || !selectedSha} onClick={runAnalyze}>
-                    {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                    {analyzing ? "分析中..." : "分析图像"}
-                  </Button>
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!selectedSha || projects.length === 0}
-                      onClick={() => setLoraDialogOpen(true)}
-                    >
-                      <FolderPlus className="h-3 w-3" />
-                      加入 LoRA
-                    </Button>
-                    <Button size="sm" variant="destructive" disabled={!selectedSha} onClick={handleDelete}>
-                      <Trash2 className="h-3 w-3" />
-                      删除素材
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
-
-          <Card>
-            <CardContent className="p-2.5">
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {assets.map((asset) => {
-                  const selected = asset.sha256 === selectedSha;
-                  return (
-                    <button
-                      key={asset.sha256}
-                      type="button"
-                      onClick={() => setSelectedSha(asset.sha256)}
-                      className={cn(
-                        "relative h-14 w-14 shrink-0 overflow-hidden rounded-md border bg-[var(--bg-app)] transition-all cursor-pointer",
-                        selected
-                          ? "border-[var(--geist-blue)] ring-2 ring-[var(--geist-blue)]/40"
-                          : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
-                      )}
-                    >
-                      <img
-                        src={resolveBackendUrl(asset.imageUrl)}
-                        alt={asset.sha256}
-                        className="h-full w-full object-cover"
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
-        </>
+          <VisionInspector
+            selectedSha={selectedSha}
+            hasMask={resolvedMaskUrl !== null}
+            hasProjects={projects.length > 0}
+            analyzing={analyzing}
+            tagThreshold={tagThreshold}
+            colorCount={colorCount}
+            useMask={useMask}
+            threshold={threshold}
+            visionCompute={visionCompute}
+            onTagThresholdChange={setTagThreshold}
+            onColorCountChange={setColorCount}
+            onUseMaskChange={setUseMask}
+            onThresholdChange={setThreshold}
+            onVisionComputeChange={setVisionCompute}
+            onAnalyze={(paletteOnly) => void runAnalyze(paletteOnly)}
+            onOpenLoraDialog={() => setLoraDialogOpen(true)}
+            onRequestDelete={() => setConfirmDeleteOpen(true)}
+          />
+        </div>
       )}
 
       <ScreenCropModal
@@ -523,14 +468,37 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       />
 
       <Dialog open={previewZoomOpen} onOpenChange={setPreviewZoomOpen}>
-        <DialogContent className="max-w-4xl p-4">
-          <DialogTitle className="pr-8">素材大图预览</DialogTitle>
+        <DialogContent className="max-w-5xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+            <DialogTitle>素材大图预览</DialogTitle>
+            {resolvedMaskUrl ? (
+              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
+                {PREVIEW_MODES.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPreviewMode(item.id)}
+                    className={cn(
+                      "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                      effectivePreviewMode === item.id
+                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
           {activeAsset ? (
-            <div className="mt-2 flex max-h-[78vh] items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
-              <img
-                src={resolveBackendUrl(activeAsset.imageUrl)}
+            <div className="mt-2 h-[74vh] overflow-hidden rounded-lg border border-[var(--border-hairline)]">
+              <VisionSubjectCanvas
+                imageUrl={resolveBackendUrl(activeAsset.imageUrl)}
+                maskUrl={resolvedMaskUrl}
+                mode={effectivePreviewMode}
+                threshold={threshold}
                 alt={activeAsset.sha256}
-                className="max-h-[72vh] max-w-full object-contain"
               />
             </div>
           ) : null}
@@ -571,6 +539,16 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title="确认删除该视觉素材？"
+        description="将从本地素材库与缓存中移除原图、主体蒙版、色板与标签记录。"
+        confirmLabel="确认删除"
+        variant="destructive"
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 }

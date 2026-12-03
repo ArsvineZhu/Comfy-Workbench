@@ -7,6 +7,7 @@ export type GpuPreset = "L4" | "A100" | "T4";
 export interface BackendConfig {
   baseUrl: string;
   token: string;
+  spawnError?: string | null;
 }
 
 export interface StudioSettings {
@@ -44,6 +45,7 @@ export interface JobSnapshot {
   finishedAt: string | null;
   lines: string[];
   nextOffset: number;
+  trainProgress?: LoraRemoteTrainProgress | null;
   waitingInput?: boolean;
   inputPrompt?: string | null;
   actionUrl?: string | null;
@@ -71,6 +73,7 @@ export interface AssetSummary {
   createdAt: string;
   updatedAt: string;
   imageUrl: string;
+  maskUrl: string | null;
 }
 
 export interface AssetTag {
@@ -98,7 +101,7 @@ export interface AssetPalette {
 }
 
 export interface ComputeReceipt {
-  backend: "cloud" | "local";
+  backend: "cloud" | "local" | "cached";
   session: string | null;
   fallbackReason: string | null;
 }
