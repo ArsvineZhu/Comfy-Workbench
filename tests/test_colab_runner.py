@@ -8,9 +8,11 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
+from email.message import Message
 from unittest import mock
 
-from comfy_kit.cloud import colab_runner, ssh_tunnel
+from comfy_kit.cloud import colab_runner, colab_sdk_adapter, ssh_tunnel
 from helpers import load_default_cfg
 
 
@@ -337,6 +339,47 @@ class TestColabRunnerAndSsh(unittest.TestCase):
                 "test", key, 8194, 8197, connect_timeout=90, startup_timeout=120, reconnect=True, max_startup_retries=3
             )
             self.assertEqual((rc, spawn.call_count), (1, 3))
+
+    def test_start_background_kernel_job_and_delete_404(self) -> None:
+        rec = types.SimpleNamespace(name="s1", endpoint="ep", url="https://rt.example", token="tok")
+        state_mod = types.SimpleNamespace(state=types.SimpleNamespace(get_session=mock.Mock(return_value=rec)))
+        stops: list[bool] = []
+
+        def make_rt(msgs: list[object]) -> object:
+            ws = types.SimpleNamespace(
+                connection_ready=types.SimpleNamespace(
+                    is_set=mock.Mock(return_value=True),
+                    wait=mock.Mock(return_value=True),
+                ),
+                execute=mock.Mock(return_value="m1"),
+                get_iopub_msg=mock.Mock(side_effect=msgs),
+            )
+            kc = types.SimpleNamespace(_manager=types.SimpleNamespace(client=ws))
+            return types.SimpleNamespace(
+                kernel_id="k-new",
+                kernel_client=kc,
+                stop=lambda shutdown_kernel=False: stops.append(shutdown_kernel),
+            )
+
+        ok_msg = {"header": {"msg_type": "stream"}, "parent_header": {"msg_id": "m1"}, "content": {"text": "BOOT 1\n"}}
+        idle_msg = {
+            "header": {"msg_type": "status"},
+            "parent_header": {"msg_id": "m1"},
+            "content": {"execution_state": "idle"},
+        }
+        rt_mod = types.SimpleNamespace(ColabRuntime=mock.Mock(side_effect=[make_rt([ok_msg]), make_rt([idle_msg])]))
+        fake_mods = {"colab_cli.common": state_mod, "colab_cli.runtime": rt_mod}
+        err_404 = urllib.error.HTTPError("https://rt.example", 404, "Not Found", Message(), None)
+        with (
+            mock.patch.dict(sys.modules, fake_mods),
+            mock.patch.object(colab_sdk_adapter.urllib.request, "urlopen", side_effect=err_404),
+        ):
+            kid, out = colab_sdk_adapter.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
+            self.assertEqual((kid, out, stops[-1]), ("k-new", "BOOT 1\n", False))
+            with self.assertRaises(colab_sdk_adapter.ColabCliError):
+                colab_sdk_adapter.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
+            self.assertTrue(stops[-1])
+            colab_sdk_adapter.delete_kernel("s1", "k-new")
 
 
 if __name__ == "__main__":

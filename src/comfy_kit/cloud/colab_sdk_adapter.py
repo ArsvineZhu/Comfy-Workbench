@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import pathlib
+import queue
 import re
 import subprocess
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from importlib import import_module
 from operator import attrgetter
 from typing import Protocol, cast
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from comfy_kit.host_tools import child_session, stop_child
 
@@ -31,6 +36,8 @@ class _ColabClient(Protocol):
 class _ColabSessionRecord(Protocol):
     name: str
     endpoint: str
+    url: str
+    token: str
 
 
 class _ColabProxyInfo(Protocol):
@@ -57,20 +64,34 @@ class _ColabRuntimeState(Protocol):
 
     def sync_sessions(self) -> tuple[dict[str, _ColabSessionRecord], list[_ColabAssignment]]: ...
 
+    def get_session(self, name: str, ignore_missing_session: bool = False) -> _ColabSessionRecord | None: ...
+
+
+class _KernelConnEvent(Protocol):
+    def is_set(self) -> bool: ...
+
+    def wait(self, timeout: float | None = None) -> bool: ...
+
+
+class _KernelWsClient(Protocol):
+    connection_ready: _KernelConnEvent
+
+    def execute(self, code: str, allow_stdin: bool = False) -> str: ...
+
+    def get_iopub_msg(self, timeout: float | None = None) -> dict[str, object]: ...
+
+
+class _ColabRuntimeObj(Protocol):
+    kernel_id: str | None
+
+    @property
+    def kernel_client(self) -> object: ...
+
+    def stop(self, shutdown_kernel: bool = False) -> None: ...
+
 
 class _ColabStateModule(Protocol):
-    def SessionState(
-        self,
-        *,
-        name: str,
-        endpoint: str,
-        token: str,
-        url: str,
-        token_expires_at: datetime,
-        variant: str,
-        accelerator: str,
-        machine_shape: str,
-    ) -> _ColabSessionRecord: ...
+    SessionState: Callable[..., _ColabSessionRecord]
 
 
 class _ColabIssueRequest(Protocol):
@@ -246,3 +267,130 @@ def run_drivemount_interactive(
     except Exception:
         stop_child(proc)
         raise
+
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_KERNEL_GONE = frozenset({"dead", "restarting"})
+
+
+def _as_dict(value: object) -> dict[object, object]:
+    return cast(dict[object, object], value) if isinstance(value, dict) else {}
+
+
+def _resolve_session(session_name: str) -> _ColabSessionRecord:
+    try:
+        state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
+    except ImportError as exc:
+        raise ColabCliError("Active Colab kernel operations require the cloud extra.") from exc
+    record = state.get_session(session_name, ignore_missing_session=True)
+    if record is None:
+        raise ColabCliError(f"Colab session '{session_name}' is not active or tracked.")
+    return record
+
+
+def _kernel_api_request(
+    record: _ColabSessionRecord, path: str, *, method: str = "GET", allow_404: bool = False
+) -> bytes:
+    url = f"{record.url.rstrip('/')}{path}?colab-runtime-proxy-token={quote(record.token, safe='')}"
+    headers = {
+        "Accept": "application/json",
+        "X-Colab-Client-Agent": "colab-cli",
+        "X-Colab-Runtime-Proxy-Token": record.token,
+    }
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers), timeout=15.0) as resp:
+            return cast(bytes, resp.read())
+    except urllib.error.HTTPError as exc:
+        if allow_404 and exc.code == 404:
+            return b""
+        raise ColabCliError(f"Colab kernel API {method} {path} failed (HTTP {exc.code}): {exc.reason}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise ColabCliError(f"Colab kernel API {method} {path} failed: {exc}") from exc
+
+
+def list_kernels(session_name: str) -> list[dict[str, object]]:
+    """Return active Jupyter kernels on the remote Colab runtime."""
+    raw = _kernel_api_request(_resolve_session(session_name), "/api/kernels")
+    try:
+        parsed: object = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ColabCliError(f"Invalid /api/kernels response for '{session_name}': {exc}") from exc
+    if not isinstance(parsed, list):
+        raise ColabCliError(f"Unexpected /api/kernels payload for '{session_name}'.")
+    items = cast(list[object], parsed)
+    return [{str(k): v for k, v in table.items()} for x in items for table in (_as_dict(x),) if isinstance(x, dict)]
+
+
+def delete_kernel(session_name: str, kernel_id: str) -> None:
+    """Shut down a remote Jupyter kernel, ignoring missing kernels."""
+    cleaned = kernel_id.strip()
+    if cleaned:
+        path = f"/api/kernels/{quote(cleaned, safe='')}"
+        _kernel_api_request(_resolve_session(session_name), path, method="DELETE", allow_404=True)
+
+
+def start_background_kernel_job(
+    session_name: str,
+    code: str,
+    *,
+    ready_marker: str,
+    env: dict[str, str] | None = None,
+    ready_timeout_s: float = 30.0,
+) -> tuple[str, str]:
+    """Start code on a dedicated Colab Jupyter kernel and detach without shutting it down."""
+    record = _resolve_session(session_name)
+    try:
+        runtime_cls = cast(Callable[..., _ColabRuntimeObj], import_module("colab_cli.runtime").ColabRuntime)
+    except (ImportError, AttributeError) as exc:
+        raise ColabCliError("Active Colab kernel execution requires the cloud extra.") from exc
+
+    prelude = ""
+    if env:
+        bad_key = next((k for k in env if not _ENV_KEY_RE.fullmatch(k)), None)
+        if bad_key is not None:
+            raise ColabCliError(f"Invalid environment variable name: {bad_key!r}")
+        prelude = "import os\n" + "".join(f"os.environ[{k!r}] = {v!r}\n" for k, v in env.items())
+
+    runtime = runtime_cls(record.url, record.token, kernel_id=None, session_id=None)
+    started_ok = False
+    try:
+        ws = cast(_KernelWsClient, attrgetter("_manager.client")(runtime.kernel_client))
+        kernel_id = runtime.kernel_id
+        if not kernel_id:
+            raise ColabCliError(f"Colab runtime did not return a kernel id for '{session_name}'.")
+        if not ws.connection_ready.wait(timeout=ready_timeout_s):
+            raise ColabCliError(f"Timed out waiting for WebSocket handshake on kernel '{kernel_id}'.")
+        msg_id = ws.execute(prelude + code, allow_stdin=False)
+        deadline = time.monotonic() + ready_timeout_s
+        chunks: list[str] = []
+        while True:
+            if not ws.connection_ready.is_set():
+                raise ColabCliError(f"Kernel WebSocket connection lost while launching on '{session_name}'.")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ColabCliError(f"Timed out waiting for '{ready_marker}' on kernel '{kernel_id}'.")
+            try:
+                msg = ws.get_iopub_msg(timeout=min(1.0, left))
+            except queue.Empty:
+                continue
+            hdr, content = _as_dict(msg.get("header")), _as_dict(msg.get("content"))
+            msg_type = hdr.get("msg_type")
+            if msg_type == "status" and content.get("execution_state") in _KERNEL_GONE:
+                raise ColabCliError(f"Kernel {content.get('execution_state')} before '{ready_marker}'.")
+            if _as_dict(msg.get("parent_header")).get("msg_id") != msg_id:
+                continue
+            if msg_type == "stream" and isinstance(content.get("text"), str):
+                chunks.append(cast(str, content["text"]))
+                joined = "".join(chunks)
+                if ready_marker in joined:
+                    started_ok = True
+                    return kernel_id, joined
+            elif msg_type == "error":
+                tb = content.get("traceback")
+                err = f"{content.get('ename', 'Error')}: {content.get('evalue', '')}"
+                detail = "".join(str(x) for x in cast(list[object], tb)) if isinstance(tb, list) else err
+                raise ColabCliError(f"Background kernel launch failed:\n{detail.strip()}")
+            elif msg_type == "status" and content.get("execution_state") == "idle":
+                raise ColabCliError(f"Background kernel exited before '{ready_marker}':\n{''.join(chunks).strip()}")
+    finally:
+        runtime.stop(shutdown_kernel=not started_ok)

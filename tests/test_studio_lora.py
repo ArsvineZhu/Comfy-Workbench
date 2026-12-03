@@ -16,7 +16,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from comfy_kit.cloud.colab_runner import ColabCliError
-from comfy_studio.lora import colab_ops
+from comfy_studio.lora import colab_ops, colab_train_ops
 from comfy_studio.lora.audit import (
     assign_sdxl_bucket,
     cluster_duplicates,
@@ -314,6 +314,57 @@ class LoraPipelineTests(unittest.TestCase):
             run_train.sync_latent_caches(local_sub, drive_sub)
             self.assertEqual((drive_sub / "a_1024x1024.npz").read_bytes(), b"latent-npz")
             self.assertFalse((drive_sub / "a.png").exists())
+
+    def test_start_detached_colab_train_uses_background_kernel_and_cleans_stale(self) -> None:
+        with (
+            patch.object(colab_train_ops, "check_drive_mounted", return_value=True),
+            patch.object(colab_train_ops, "load_kit_config", return_value=object()),
+            patch.object(colab_train_ops.remote_scripts, "resolve_hf_env", return_value={"HF_TOKEN": "hf_x"}),
+            patch.object(
+                colab_train_ops,
+                "poll_detached_colab_train",
+                return_value={"running": False, "pid": None, "kernelId": "k-old"},
+            ),
+            patch.object(colab_train_ops.colab_sdk_adapter, "delete_kernel") as del_k,
+            patch.object(
+                colab_train_ops.colab_sdk_adapter,
+                "start_background_kernel_job",
+                return_value=("k-new", "LORA_DETACHED_PID 99"),
+            ) as start_k,
+            patch.object(colab_train_ops, "_tail_until_exit", return_value="DONE"),
+        ):
+            res = colab_train_ops.start_detached_colab_train(session="s1", project="demo", preset="locon", resume=True)
+            self.assertEqual(res, "DONE")
+            del_k.assert_called_once_with("s1", "k-old")
+            start_k.assert_called_once()
+            self.assertEqual(start_k.call_args.kwargs["ready_marker"], "LORA_DETACHED_PID")
+            self.assertEqual(start_k.call_args.kwargs["env"], {"HF_TOKEN": "hf_x"})
+            self.assertIn("start_new_session=True", start_k.call_args.args[1])
+
+    def test_ensure_training_kernel_watchdog_reuses_busy_and_spawns_missing(self) -> None:
+        poll_val = {"running": True, "pid": 12708, "kernelId": "k-live"}
+        with (
+            patch.object(colab_train_ops, "poll_detached_colab_train", return_value=poll_val),
+            patch.object(
+                colab_train_ops.colab_sdk_adapter,
+                "list_kernels",
+                side_effect=[
+                    [{"id": "k-live", "execution_state": "busy"}],
+                    [{"id": "k-live", "execution_state": "idle"}],
+                ],
+            ),
+            patch.object(colab_train_ops.colab_sdk_adapter, "delete_kernel") as del_k,
+            patch.object(
+                colab_train_ops.colab_sdk_adapter,
+                "start_background_kernel_job",
+                return_value=("k-wd", "LORA_WATCHDOG_READY 12708"),
+            ) as start_k,
+        ):
+            self.assertEqual(colab_train_ops.ensure_training_kernel_watchdog(session="s1", project="demo"), "k-live")
+            start_k.assert_not_called()
+            self.assertEqual(colab_train_ops.ensure_training_kernel_watchdog(session="s1", project="demo"), "k-wd")
+            del_k.assert_called_once_with("s1", "k-live")
+            self.assertEqual(start_k.call_args.kwargs["ready_marker"], "LORA_WATCHDOG_READY")
 
 
 if __name__ == "__main__":

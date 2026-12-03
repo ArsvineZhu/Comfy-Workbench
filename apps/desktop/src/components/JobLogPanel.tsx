@@ -47,9 +47,9 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
 
   const stopDescription =
     job.kind === "lora-train-attach"
-      ? "点击确认会向 Colab 上的训练进程发送 SIGTERM 并提前中止训练，随后将已保存的检查点同步回 Google Drive。\n\n如果只是退出日志界面并让远端进程短时继续运行，请点击取消后关闭窗口；建议保持 Studio 开启或 45 分钟内重新接管，避免 Colab 空闲约 60-90 分钟回收虚拟机。"
+      ? "点击确认会向 Colab 上的训练进程发送 SIGTERM 并提前中止训练，随后将已保存的检查点同步回 Google Drive。\n\n接管时已关联活跃训练内核（busy）维持 Colab 活跃度保活；若仅需退出日志界面并在远端继续运行，请点击取消后关闭窗口。纯离线长时运行仍受 Colab 订阅等级（Pro+ 后台执行）与抢占策略影响，Drive 检查点支持按精确轮次续训。"
       : isTrainJob
-        ? "点击确认会向 Colab 训练进程发送 SIGTERM 并提前中止训练，随后等待检查点同步至 Google Drive。\n\n关闭本软件不会立刻杀死远端进程，但长时间无桌面端轮询会触发 Colab 空闲约 60-90 分钟回收虚拟机；长训练建议保持 Studio 开启或 45 分钟内重新接管。"
+        ? "点击确认会向 Colab 训练进程发送 SIGTERM 并提前中止训练，随后等待检查点同步至 Google Drive。\n\n训练运行在独立活跃 Jupyter 内核（busy）中，关闭本软件不依赖本地轮询；长时间纯离线后台执行受 Colab 订阅等级（Pro+ 后台执行）与抢占策略影响，Drive 定期检查点支持按精确轮次自动续训。"
         : `确定要请求停止后台任务「${job.label}」吗？正在执行的操作可能不会立即回滚。`;
 
   const badgeVariant =
@@ -91,7 +91,7 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
             <ActionTip
               text={
                 isTrainJob
-                  ? "向 Colab 训练进程发送 SIGTERM 并提前中止训练，等待现有检查点同步至 Drive。关闭软件后远端进程短时保留，建议 45 分钟内重新接管以防 Colab 空闲回收。"
+                  ? "向 Colab 训练进程发送 SIGTERM 并提前中止训练，等待现有检查点同步至 Drive。训练由独立活跃内核（busy）维持存活，关闭软件后远端继续运行，离线时长受 Colab 订阅与抢占策略影响。"
                   : "请求取消当前正在执行的后台任务"
               }
             >

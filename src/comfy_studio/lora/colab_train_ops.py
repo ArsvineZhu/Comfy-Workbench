@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from typing import Any, cast
 
-from comfy_kit.cloud import remote_scripts
+from comfy_kit.cloud import colab_sdk_adapter, remote_scripts
 from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script
 from comfy_kit.manifest import load_kit_config
 
@@ -137,6 +137,7 @@ w = pathlib.Path({work_dir!r})
 log_p = w / "train.log"
 pid_p = w / "train.pid"
 exit_p = w / "train.exit"
+kernel_p = w / "train.kernel"
 offset = {int(byte_offset)}
 chunk, next_off = "", offset
 if log_p.is_file():
@@ -149,6 +150,7 @@ if log_p.is_file():
         next_off = fh.tell()
     chunk = data.decode("utf-8", errors="replace")
 pid, running, exit_code = None, False, None
+kid = kernel_p.read_text(encoding="utf-8", errors="replace").strip() if kernel_p.is_file() else ""
 if exit_p.is_file():
     try:
         exit_code = int(exit_p.read_text().strip())
@@ -160,8 +162,9 @@ elif pid_p.is_file():
         running = pathlib.Path(f"/proc/{{pid}}").exists()
     except Exception:
         pass
+out = {{"running": running, "pid": pid, "exitCode": exit_code, "nextOffset": next_off, "chunk": chunk, "kernelId": kid}}
 print("LORA_POLL_BEGIN")
-print(json.dumps({{"running": running, "pid": pid, "exitCode": exit_code, "nextOffset": next_off, "chunk": chunk}}))
+print(json.dumps(out))
 print("LORA_POLL_END")
 """
     rc, out = exec_script(session, script, timeout=30.0, stream=False)
@@ -242,6 +245,89 @@ def _tail_until_exit(
         time.sleep(3.0)
 
 
+def _cleanup_idle_kernel(session: str, kernel_id: str) -> None:
+    cleaned = kernel_id.strip()
+    if cleaned:
+        with contextlib.suppress(ColabCliError, OSError):
+            colab_sdk_adapter.delete_kernel(session, cleaned)
+
+
+def _build_kernel_runner_code(*, work_dir: str, argv: list[str] | None = None, watch_pid: int | None = None) -> str:
+    prelude = f"""import pathlib, re, subprocess, time
+w = pathlib.Path({work_dir!r})
+w.mkdir(parents=True, exist_ok=True)
+kid = ""
+try:
+    from ipykernel.connect import get_connection_file
+    m = re.search(r"kernel-([0-9a-f-]+)\\.json$", pathlib.Path(get_connection_file()).name)
+    if m:
+        kid = m.group(1)
+except Exception:
+    pass
+(w / "train.kernel").write_text(kid, encoding="utf-8")
+"""
+    if argv is not None:
+        body = f"""for stale in ("train.exit", "train.exit.tmp", "train.pid"):
+    (w / stale).unlink(missing_ok=True)
+log_f = (w / "train.log").open("wb")
+proc = subprocess.Popen(
+    {argv!r}, stdout=log_f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True
+)
+(w / "train.pid").write_text(str(proc.pid), encoding="utf-8")
+print(f"LORA_DETACHED_PID {{proc.pid}} kernel={{kid}}", flush=True)
+started = time.monotonic()
+last_hb = started
+rc = 1
+try:
+    while proc.poll() is None:
+        time.sleep(1.0)
+        now = time.monotonic()
+        if now - last_hb >= 30.0:
+            print(f"[train-kernel] pid={{proc.pid}} alive={{int(now - started)}}s", flush=True)
+            last_hb = now
+    rc = proc.wait()
+finally:
+    log_f.close()
+tmp_exit = w / "train.exit.tmp"
+tmp_exit.write_text(str(rc), encoding="utf-8")
+tmp_exit.replace(w / "train.exit")
+print(f"[train-kernel] exited rc={{rc}}", flush=True)
+"""
+        return prelude + body
+    target_pid = int(watch_pid or 0)
+    body = f"""print(f"LORA_WATCHDOG_READY {target_pid} kernel={{kid}}", flush=True)
+started = time.monotonic()
+last_hb = started
+while not (w / "train.exit").is_file() and pathlib.Path(f"/proc/{target_pid}").exists():
+    time.sleep(1.0)
+    now = time.monotonic()
+    if now - last_hb >= 30.0:
+        print(f"[train-watchdog] pid={target_pid} alive={{int(now - started)}}s", flush=True)
+        last_hb = now
+print(f"[train-watchdog] pid={target_pid} finished", flush=True)
+"""
+    return prelude + body
+
+
+def ensure_training_kernel_watchdog(*, session: str, project: str) -> str | None:
+    """Attach a dedicated busy Jupyter kernel to keep Colab backend liveness active during detached training."""
+    state = poll_detached_colab_train(session=session, project=project, byte_offset=0, tail_bytes=0)
+    pid = state.get("pid")
+    if not state.get("running") or not pid:
+        return None
+    existing_kid = str(state.get("kernelId") or "").strip()
+    if existing_kid:
+        kernels = colab_sdk_adapter.list_kernels(session)
+        if any(k.get("id") == existing_kid and k.get("execution_state") == "busy" for k in kernels):
+            return existing_kid
+        _cleanup_idle_kernel(session, existing_kid)
+    code = _build_kernel_runner_code(work_dir=f"/content/lora_work/{project}", watch_pid=int(pid))
+    kernel_id, _ = colab_sdk_adapter.start_background_kernel_job(
+        session, code, ready_marker="LORA_WATCHDOG_READY", ready_timeout_s=30.0
+    )
+    return kernel_id
+
+
 def start_detached_colab_train(
     *,
     session: str,
@@ -256,7 +342,7 @@ def start_detached_colab_train(
     cancel_event: threading.Event | None = None,
     log_fn: Callable[[str], None] | None = None,
 ) -> str:
-    """Launch `run_train.py` detached on Colab and resiliently stream its log output."""
+    """Launch `run_train.py` inside a dedicated active Colab Jupyter kernel and stream its log."""
     if not check_drive_mounted(session, drive_root):
         raise ColabCliError(f"Google Drive is not mounted at {drive_root} on session '{session}'.")
 
@@ -277,47 +363,18 @@ def start_detached_colab_train(
     if resume:
         argv.append("--resume")
 
+    with contextlib.suppress(ColabCliError, OSError):
+        prev = poll_detached_colab_train(session=session, project=project, byte_offset=0, tail_bytes=0)
+        _cleanup_idle_kernel(session, str(prev.get("kernelId") or ""))
+
     work_dir = f"/content/lora_work/{project}"
-    runner_py = f"{work_dir}/_launch_train.py"
-    launch_script = f"""import pathlib, subprocess, sys, time
-w = pathlib.Path({work_dir!r})
-w.mkdir(parents=True, exist_ok=True)
-for stale in ("train.exit", "train.pid"):
-    (w / stale).unlink(missing_ok=True)
-runner = w / "_launch_train.py"
-runner.write_text('''import pathlib, signal, subprocess
-signal.signal(signal.SIGTERM, lambda *_: None)
-w = pathlib.Path({work_dir!r})
-log_f = (w / "train.log").open("ab")
-proc = subprocess.Popen({argv!r}, stdout=log_f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-(w / "train.pid").write_text(str(proc.pid), encoding="utf-8")
-rc = proc.wait()
-log_f.close()
-tmp_exit = w / "train.exit.tmp"
-tmp_exit.write_text(str(rc), encoding="utf-8")
-tmp_exit.replace(w / "train.exit")
-''', encoding="utf-8")
-(w / "train.log").write_text("", encoding="utf-8")
-subprocess.Popen(
-    [sys.executable, str(runner)],
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-)
-for _ in range(25):
-    if (w / "train.pid").is_file():
-        break
-    time.sleep(0.2)
-pid_txt = (w / "train.pid").read_text().strip() if (w / "train.pid").is_file() else ""
-print("LORA_DETACHED_PID", pid_txt, "runner=", {runner_py!r})
-"""
+    code = _build_kernel_runner_code(work_dir=work_dir, argv=argv)
     hf_env: dict[str, str] | None = None
     with contextlib.suppress(FileNotFoundError, OSError, ValueError):
         hf_env = remote_scripts.resolve_hf_env(load_kit_config()) or None
-    rc, output = exec_script(session, launch_script, timeout=45.0, env=hf_env, stream=False)
-    if rc != 0 or "LORA_DETACHED_PID" not in output:
-        raise ColabCliError(f"Failed to start detached training on '{session}' (exit {rc}):\n{output}")
+    colab_sdk_adapter.start_background_kernel_job(
+        session, code, ready_marker="LORA_DETACHED_PID", env=hf_env, ready_timeout_s=45.0
+    )
     return _tail_until_exit(session=session, project=project, byte_offset=0, cancel_event=cancel_event, log_fn=log_fn)
 
 
@@ -328,5 +385,10 @@ def stream_existing_colab_train(
     cancel_event: threading.Event | None = None,
     log_fn: Callable[[str], None] | None = None,
 ) -> str:
-    """Attach log streaming to an already-running detached training job on Colab."""
+    """Attach log streaming and a watchdog kernel to an already-running Colab training job."""
+    attached_kid: str | None = None
+    with contextlib.suppress(ColabCliError, OSError):
+        attached_kid = ensure_training_kernel_watchdog(session=session, project=project)
+    if attached_kid and log_fn is not None:
+        log_fn(f"[comfy-studio] Active Colab watchdog kernel: {attached_kid}\n")
     return _tail_until_exit(session=session, project=project, byte_offset=0, cancel_event=cancel_event, log_fn=log_fn)
