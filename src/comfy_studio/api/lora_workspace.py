@@ -20,6 +20,7 @@ from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
 from comfy_studio.lora.audit import cleaned_general_tags, inspect_images, run_audit, write_audit_report
 from comfy_studio.lora.audit_data import build_audit_data
+from comfy_studio.lora.masks import load_watermark_masks
 from comfy_studio.lora.project import (
     IMAGE_SUFFIXES,
     ProjectPaths,
@@ -54,6 +55,8 @@ def slug(value: str) -> str:
 
 def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
     """Ensure SQLite assets and lora_project_items reflect all images on disk in 01_raw/."""
+    paths = ProjectPaths(root.resolve())
+    raw_root = paths.raw_dir.resolve()
     raw_images = discover_raw_images(root)
     exclude_set = load_exclude_set(root)
     disk_by_sha = {item.sha256: item for item in raw_images}
@@ -62,7 +65,11 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
         existing_items = {item.sha256: item for item in store.list_lora_items(project_name)}
         timestamp = now()
         for item in raw_images:
-            if store.get_asset(item.sha256) is None:
+            existing_asset = store.get_asset(item.sha256)
+            path_missing = (
+                existing_asset is not None and not ctx.resolve_stored_path(existing_asset.source_path).is_file()
+            )
+            if existing_asset is None or path_missing:
                 try:
                     with Image.open(item.path) as opened:
                         opened.load()
@@ -79,7 +86,7 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
                         h,
                         mime,
                         item.size_bytes,
-                        timestamp,
+                        existing_asset.created_at if existing_asset is not None else timestamp,
                         timestamp,
                     )
                 )
@@ -97,11 +104,33 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
                     )
                 )
 
-        for sha in existing_items:
-            if sha not in disk_by_sha:
-                store.delete_lora_item(project_name, sha)
+        stale_shas = [sha for sha in existing_items if sha not in disk_by_sha]
+        for sha in stale_shas:
+            store.delete_lora_item(project_name, sha)
+            asset = store.get_asset(sha)
+            if asset is None or store.is_asset_referenced(sha):
+                continue
+            resolved = ctx.resolve_stored_path(asset.source_path).resolve()
+            if not resolved.is_file() and resolved.is_relative_to(raw_root):
+                store.delete_asset(sha)
+
+    if set(existing_items) != set(disk_by_sha) or _cached_audit_count_stale(paths, len(raw_images)):
+        audit_data_file(paths).unlink(missing_ok=True)
+        paths.audit_report_file.unlink(missing_ok=True)
 
     return len(raw_images)
+
+
+def _cached_audit_count_stale(paths: ProjectPaths, raw_count: int) -> bool:
+    data_file = audit_data_file(paths)
+    if not data_file.is_file():
+        return False
+    try:
+        loaded: object = json.loads(data_file.read_text(encoding="utf-8"))
+        summary = as_opt_table(cast(dict[object, object], loaded).get("summary")) if isinstance(loaded, dict) else None
+        return summary is None or summary.get("totalRaw") != raw_count
+    except (OSError, ValueError):
+        return True
 
 
 def audit_data_file(paths: ProjectPaths) -> Path:
@@ -173,7 +202,10 @@ def toggle_exclude_rel_path(
     ctx: StudioContext, project_name: str, root: Path, rel_path: str, excluded: bool
 ) -> dict[str, Any]:
     paths = ProjectPaths(root.resolve())
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    raw_norm = rel_path.strip().replace("\\", "/")
+    if not raw_norm or raw_norm.startswith("/") or ".." in Path(raw_norm).parts:
+        raise ValueError("Invalid relative path")
+    norm = raw_norm.removeprefix("./")
     if not norm or ".." in Path(norm).parts:
         raise ValueError("Invalid relative path")
     lines = paths.exclude_file.read_text(encoding="utf-8").splitlines() if paths.exclude_file.is_file() else []
@@ -206,6 +238,7 @@ def build_project_item_views(ctx: StudioContext, name: str, root: Path) -> list[
     blacklist = build_blacklist(cfg)
     rel_by_sha = {item.sha256: item.rel_path for item in discover_raw_images(root)}
     raw_tags = load_raw_tags_cache(root)
+    watermark_masks = load_watermark_masks(root)
     with ctx.lock, AssetStore(ctx.db_path) as store:
         items = store.list_lora_items(name)
     output: list[dict[str, Any]] = []
@@ -227,6 +260,7 @@ def build_project_item_views(ctx: StudioContext, name: str, root: Path) -> list[
                 "tagsPreview": effective[:12],
                 "tags": effective,
                 "tagCount": len(effective),
+                "maskRects": [rect.to_dict() for rect in watermark_masks.get(item.sha256, ())],
             }
         )
     return output

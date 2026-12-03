@@ -10,6 +10,7 @@ from typing import cast
 from PIL import Image, ImageOps
 
 from .audit import cleaned_general_tags, inspect_images, write_audit_report
+from .masks import apply_watermark_alpha_mask, load_watermark_masks
 from .project import (
     CONFIGS_DIR,
     IMAGE_SUFFIXES,
@@ -36,6 +37,7 @@ class PrepareSummary:
     dataset_dir: Path
     audit_report_path: Path
     manifest_path: Path
+    masked_count: int = 0
 
 
 def _safe_stem(rel_path: str) -> str:
@@ -86,13 +88,17 @@ def run_prepare(
         )
 
     _clear_stale_dataset_files(paths.dataset_subset_dir)
+    watermark_masks = load_watermark_masks(project_dir)
+    has_alpha_masks = any(bool(watermark_masks.get(rec.raw.sha256)) for rec in active)
     manifest_entries: list[dict[str, object]] = []
     downscaled_count = 0
+    masked_count = 0
 
     for idx, rec in enumerate(active, start=1):
         out_base = f"{idx:04d}_{_safe_stem(rec.raw.rel_path)}"
         out_img = paths.dataset_subset_dir / f"{out_base}.png"
         out_txt = paths.dataset_subset_dir / f"{out_base}.txt"
+        rects = watermark_masks.get(rec.raw.sha256, [])
 
         with Image.open(rec.raw.path) as opened:
             transposed = ImageOps.exif_transpose(opened)
@@ -104,7 +110,13 @@ def run_prepare(
                 rgb = rgb.resize(new_size, Image.Resampling.LANCZOS)
                 w, h = rgb.size
                 downscaled_count += 1
-            rgb.save(out_img, format="PNG")
+            if has_alpha_masks:
+                out_image = apply_watermark_alpha_mask(rgb, rects)
+                out_image.save(out_img, format="PNG")
+                if rects:
+                    masked_count += 1
+            else:
+                rgb.save(out_img, format="PNG")
 
         entry = raw_tags.get(rec.raw.sha256, {})
         cats = entry.get("categories")
@@ -120,10 +132,21 @@ def run_prepare(
                 "width": w,
                 "height": h,
                 "tag_count": len(tags),
+                "mask_count": len(rects),
+                "mask_rects": [rect.to_dict() for rect in rects],
             }
         )
 
-    atomic_write_json(paths.dataset_manifest_file, {"project": cfg.name, "items": manifest_entries}, indent=2)
+    atomic_write_json(
+        paths.dataset_manifest_file,
+        {
+            "project": cfg.name,
+            "has_alpha_masks": has_alpha_masks,
+            "masked_count": masked_count,
+            "items": manifest_entries,
+        },
+        indent=2,
+    )
     report_path = write_audit_report(project_dir, audits, raw_tags, cfg, configs_dir=configs_dir)
     return PrepareSummary(
         prepared_count=len(active),
@@ -133,4 +156,5 @@ def run_prepare(
         dataset_dir=paths.dataset_subset_dir,
         audit_report_path=report_path,
         manifest_path=paths.dataset_manifest_file,
+        masked_count=masked_count,
     )

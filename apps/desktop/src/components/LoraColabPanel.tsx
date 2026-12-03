@@ -96,6 +96,12 @@ export function LoraColabPanel({
             <Badge variant="outline">图像 {planSummary.imageCount}</Badge>
             <Badge variant="outline">Batch {planSummary.batchSize}</Badge>
             <Badge variant="outline">Epochs {planSummary.maxTrainEpochs}</Badge>
+            {planSummary.networkDim != null && planSummary.networkAlpha != null ? (
+              <Badge variant="outline">
+                Dim {planSummary.networkDim}/{planSummary.networkAlpha}
+              </Badge>
+            ) : null}
+            {planSummary.maskedLoss ? <Badge variant="amber">水印蒙版屏蔽</Badge> : null}
             <Badge variant="blue">总步数 {planSummary.totalSteps}</Badge>
           </div>
         ) : null}

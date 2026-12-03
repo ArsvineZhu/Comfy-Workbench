@@ -85,7 +85,12 @@ def build_dataset_bundle_tar_gz(
             if include_subset_names is None or item.name in include_subset_names:
                 archive.add(item, arcname=f"02_dataset/1_style/{item.name}", recursive=False)
                 count += 1
-        for report_file in (paths.dataset_manifest_file, paths.exclude_file, paths.audit_report_file):
+        for report_file in (
+            paths.dataset_manifest_file,
+            paths.exclude_file,
+            paths.audit_report_file,
+            paths.watermark_masks_file,
+        ):
             if report_file.is_file():
                 archive.add(report_file, arcname=f"03_reports/{report_file.name}", recursive=False)
     return buffer.getvalue(), count

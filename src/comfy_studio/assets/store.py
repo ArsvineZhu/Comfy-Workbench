@@ -132,6 +132,17 @@ class AssetStore:
         with self._db:
             self._db.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))
 
+    def is_asset_referenced(self, sha256: str) -> bool:
+        row = cast(
+            tuple[int] | None,
+            self._db.execute(
+                "SELECT EXISTS(SELECT 1 FROM lora_project_items WHERE sha256 = ?)"
+                " OR EXISTS(SELECT 1 FROM runs WHERE input_asset_sha256 = ? OR output_asset_sha256 = ?)",
+                (sha256, sha256, sha256),
+            ).fetchone(),
+        )
+        return bool(row and row[0])
+
     def replace_asset_tags(self, sha256: str, entries: Iterable[AssetTagEntry]) -> None:
         tags = tuple(entries)
         if any(entry.sha256 != sha256 for entry in tags):

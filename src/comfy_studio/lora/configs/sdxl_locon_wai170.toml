@@ -21,15 +21,15 @@ resolution = "1024,1024"
 
 [network_arguments]
 network_module = "lycoris.kohya"
-network_dim = 16
-network_alpha = 8
-network_args = ["algo=locon", "conv_dim=8", "conv_alpha=4"]
+network_dim = 32
+network_alpha = 16
+network_args = ["algo=locon", "conv_dim=16", "conv_alpha=8"]
 network_train_unet_only = true
 
 [optimizer_arguments]
 optimizer_type = "AdamW8bit"
-learning_rate = 1e-4
-unet_lr = 1e-4
+learning_rate = 2e-4
+unet_lr = 2e-4
 lr_scheduler = "cosine"
 
 [training_arguments]

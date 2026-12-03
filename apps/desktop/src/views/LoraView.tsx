@@ -1,14 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ClipboardCheck,
-  FileSliders,
-  FolderOpen,
-  FolderSync,
-  Layers,
-  Loader2,
-  Plus,
-  Sparkles,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, FolderSync, Layers, Plus } from "lucide-react";
 import { api, openLocalPath, writeClipboardText } from "@/api/client";
 import type {
   ComfyInstance,
@@ -16,20 +7,23 @@ import type {
   JobSnapshot,
   LoraBaseModelOption,
   LoraColabReadiness,
+  LoraItem,
+  LoraMaskRect,
   LoraProject,
   LoraProjectDetail,
   VisionComputeMode,
 } from "@/api/types";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
+import { LoraCapacityBar } from "@/components/LoraCapacityBar";
 import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
-import { LoraRawGallery } from "@/components/LoraRawGallery";
+import { LoraProjectToolbar } from "@/components/LoraProjectToolbar";
+import { type GalleryFilter, LoraRawGallery } from "@/components/LoraRawGallery";
 import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/utils";
@@ -66,6 +60,7 @@ export function LoraView({
 }: LoraViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFocusSyncRef = useRef(0);
 
   const [projects, setProjects] = useState<LoraProject[]>([]);
   const [selectedName, setSelectedName] = useState<string>("");
@@ -75,6 +70,8 @@ export function LoraView({
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [importGroup, setImportGroup] = useState("default");
+  const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>("all");
+  const [inspectOrder, setInspectOrder] = useState<string[]>([]);
 
   const [preset, setPreset] = useState<"lora" | "locon">("locon");
   const [targetSteps, setTargetSteps] = useState<number>(1600);
@@ -128,13 +125,37 @@ export function LoraView({
     void loadProjects();
   }, []);
 
+  const reloadDetailOnly = async (name: string) => {
+    const loaded = await api.getLoraProject(name);
+    setDetail(loaded);
+    setPreset(loaded.project.preset);
+    setTargetSteps(loaded.project.targetSteps ?? 1600);
+  };
+
+  useEffect(() => {
+    const syncOnFocus = () => {
+      if (document.visibilityState === "hidden" || !selectedName || busyAction || editingSha) {
+        return;
+      }
+      const nowMs = Date.now();
+      if (nowMs - lastFocusSyncRef.current < 2000) {
+        return;
+      }
+      lastFocusSyncRef.current = nowMs;
+      void reloadDetailOnly(selectedName).catch(() => undefined);
+    };
+    window.addEventListener("focus", syncOnFocus);
+    document.addEventListener("visibilitychange", syncOnFocus);
+    return () => {
+      window.removeEventListener("focus", syncOnFocus);
+      document.removeEventListener("visibilitychange", syncOnFocus);
+    };
+  }, [selectedName, busyAction, editingSha]);
+
   const selectProject = async (name: string) => {
     setSelectedName(name);
     try {
-      const loaded = await api.getLoraProject(name);
-      setDetail(loaded);
-      setPreset(loaded.project.preset);
-      setTargetSteps(loaded.project.targetSteps ?? 1600);
+      await reloadDetailOnly(name);
       void loadReadiness(name);
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -166,13 +187,18 @@ export function LoraView({
     generalThreshold?: number;
     extraBlacklist?: string[];
     keepTags?: string[];
+    networkDim?: number | null;
+    networkAlpha?: number | null;
+    convDim?: number | null;
+    convAlpha?: number | null;
+    unetLr?: number | null;
   }) => {
     if (!selectedName) {
       return;
     }
     await runAction("config", async () => {
       await api.updateLoraConfig(selectedName, patch);
-      await selectProject(selectedName);
+      await reloadDetailOnly(selectedName);
       onNotify("项目训练配置已更新");
     });
   };
@@ -184,7 +210,7 @@ export function LoraView({
     setBusyAction("caption");
     try {
       await api.updateLoraCaption(selectedName, { sha256, captionOverride });
-      await selectProject(selectedName);
+      await reloadDetailOnly(selectedName);
       onNotify(captionOverride === null ? "已恢复自动清洗标签" : "已保存单图标签");
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -193,6 +219,63 @@ export function LoraView({
       setBusyAction(null);
     }
   };
+
+  const handleSaveMasks = async (sha256: string, maskRects: LoraMaskRect[]) => {
+    if (!selectedName) {
+      return;
+    }
+    setBusyAction("masks");
+    try {
+      const res = await api.updateLoraMasks(selectedName, { sha256, maskRects });
+      setDetail((prev) =>
+        prev
+          ? { ...prev, items: prev.items.map((it) => (it.sha256 === sha256 ? { ...it, maskRects: res.maskRects } : it)) }
+          : prev,
+      );
+      onNotify(res.maskRects.length > 0 ? `已保存 ${res.maskRects.length} 处角标水印遮罩` : "已清空该图水印遮罩");
+    } catch (err) {
+      onNotify(errorMessage(err), "error");
+      throw err;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteItems = async (targets: LoraItem[]) => {
+    if (!selectedName || targets.length === 0) {
+      return;
+    }
+    const removedSet = new Set(targets.map((t) => t.sha256));
+    let nextSha: string | null = editingSha;
+    if (editingSha && removedSet.has(editingSha)) {
+      const curIdx = activeOrder.indexOf(editingSha);
+      nextSha =
+        activeOrder.slice(Math.max(0, curIdx + 1)).find((s) => !removedSet.has(s)) ??
+        [...activeOrder.slice(0, Math.max(0, curIdx))].reverse().find((s) => !removedSet.has(s)) ??
+        null;
+    }
+    await runAction("delete-items", async () => {
+      const res = await api.deleteLoraItems(selectedName, {
+        relPaths: targets.map((t) => t.relPath).filter(Boolean),
+        sha256s: targets.map((t) => t.sha256),
+      });
+      setInspectOrder((prev) => prev.filter((sha) => !removedSet.has(sha)));
+      if (editingSha && removedSet.has(editingSha)) {
+        setEditingSha(nextSha);
+      }
+      await reloadDetailOnly(selectedName);
+      onNotify(`已移除 ${res.deletedCount} 张图片，剩余 ${res.remainingCount} 张`);
+    });
+  };
+
+  const handleToggleExclude = (relPath: string, excluded: boolean, announce = false) =>
+    runAction("exclude", async () => {
+      await api.excludeLoraRelPath(selectedName, relPath, excluded);
+      await reloadDetailOnly(selectedName);
+      if (announce) {
+        onNotify(excluded ? `已排除 ${relPath}` : `已恢复 ${relPath}`);
+      }
+    });
 
   const handleAddToBlacklist = async (tag: string) => {
     const normalized = tag.trim().toLowerCase().replaceAll("_", " ");
@@ -257,7 +340,22 @@ export function LoraView({
   };
 
   const colabInstances = instances.filter((i) => i.kind === "colab");
+  const allItemShas = useMemo(() => new Set(detail?.items.map((i) => i.sha256) ?? []), [detail?.items]);
+  const activeOrder = useMemo(() => {
+    const kept = inspectOrder.filter((s) => allItemShas.has(s));
+    return kept.length > 0 ? kept : (detail?.items.map((i) => i.sha256) ?? []);
+  }, [inspectOrder, allItemShas, detail?.items]);
   const editingItem = detail?.items.find((i) => i.sha256 === editingSha) ?? null;
+  const editingIndex = editingSha ? activeOrder.indexOf(editingSha) : -1;
+  const navigateInspector = (delta: -1 | 1) => {
+    if (editingIndex < 0) {
+      return;
+    }
+    const targetSha = activeOrder[editingIndex + delta];
+    if (targetSha) {
+      setEditingSha(targetSha);
+    }
+  };
 
   return (
     <div className="space-y-4 pb-16">
@@ -311,18 +409,18 @@ export function LoraView({
         <div className="flex flex-wrap items-center gap-1.5">
           {detail ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => void openDir(detail.paths.rawDir)}>
-                <FolderOpen className="h-3.5 w-3.5" />
-                01_raw
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void openDir(detail.paths.datasetDir)}>
-                <FolderOpen className="h-3.5 w-3.5" />
-                训练集
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void openDir(detail.paths.outputDir)}>
-                <FolderOpen className="h-3.5 w-3.5" />
-                输出
-              </Button>
+              {(
+                [
+                  ["01_raw", detail.paths.rawDir],
+                  ["训练集", detail.paths.datasetDir],
+                  ["输出", detail.paths.outputDir],
+                ] as const
+              ).map(([label, dir]) => (
+                <Button key={label} size="sm" variant="outline" onClick={() => void openDir(dir)}>
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  {label}
+                </Button>
+              ))}
               <Button
                 size="sm"
                 variant="secondary"
@@ -359,149 +457,48 @@ export function LoraView({
         </Card>
       ) : (
         <>
-          <Card>
-            <CardContent className="pt-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction("tag", async () => {
-                        const res = await api.tagLoraProject(selectedName, { visionCompute });
-                        await selectProject(selectedName);
-                        const backendTag = res.compute?.backend === "cloud" ? "云端" : "本机";
-                        onNotify(`打标完成 (${backendTag})：新增 ${res.newlyTagged}，命中缓存 ${res.cachedHits}`);
-                      })
-                    }
-                  >
-                    {busyAction === "tag" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                    增量打标
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction("audit", async () => {
-                        await api.auditLoraProject(selectedName);
-                        await selectProject(selectedName);
-                        onNotify("数据集审计已更新");
-                      })
-                    }
-                  >
-                    <ClipboardCheck className="h-3.5 w-3.5" />
-                    生成审计
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction("prepare", async () => {
-                        const res = await api.prepareLoraProject(selectedName);
-                        await selectProject(selectedName);
-                        onNotify(`已准备 ${res.preparedCount} 张训练图像，跳过排除 ${res.skippedExcluded} 张`);
-                      })
-                    }
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    准备训练集
-                  </Button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div className="w-44">
-                    <Select
-                      value={detail.project.baseModel}
-                      disabled={busyAction !== null}
-                      onValueChange={(v) => void handleConfigPatch({ baseModel: v })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="选择底模" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(baseModels.some((m) => m.filename === detail.project.baseModel)
-                          ? baseModels
-                          : [
-                              {
-                                id: detail.project.baseModel,
-                                filename: detail.project.baseModel,
-                                group: "custom",
-                                predictionType: detail.project.predictionType ?? "eps",
-                                sizeHint: "",
-                                url: "",
-                              },
-                              ...baseModels,
-                            ]
-                        ).map((m) => (
-                          <SelectItem key={m.filename} value={m.filename}>
-                            {m.filename}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="w-28">
-                    <Select
-                      value={detail.project.predictionType ?? "eps"}
-                      disabled={busyAction !== null}
-                      onValueChange={(v) => void handleConfigPatch({ predictionType: v as "eps" | "v_prediction" })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="eps">EPS</SelectItem>
-                        <SelectItem value="v_prediction">v-pred</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="w-24">
-                    <Select value={preset} onValueChange={(v) => setPreset(v as "lora" | "locon")}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="locon">LoCon</SelectItem>
-                        <SelectItem value="lora">LoRA</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <Input
-                    type="number"
-                    min={100}
-                    step={100}
-                    value={targetSteps}
-                    onChange={(e) => setTargetSteps(Number(e.target.value) || 1600)}
-                    className="w-24 tabular-mono"
-                    aria-label="目标步数"
-                  />
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction("plan", async () => {
-                        if (detail && targetSteps !== detail.project.targetSteps) {
-                          await api.updateLoraConfig(selectedName, { targetSteps });
-                        }
-                        const { plan } = await api.planLoraProject(selectedName, { preset, targetSteps });
-                        await selectProject(selectedName);
-                        onNotify(`已生成配置：共 ${plan.totalSteps} 步`);
-                      })
-                    }
-                  >
-                    <FileSliders className="h-3.5 w-3.5" />
-                    生成配置
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <LoraProjectToolbar
+            project={detail.project}
+            baseModels={baseModels}
+            preset={preset}
+            targetSteps={targetSteps}
+            busyAction={busyAction}
+            onPresetChange={setPreset}
+            onTargetStepsChange={setTargetSteps}
+            onTag={() =>
+              void runAction("tag", async () => {
+                const res = await api.tagLoraProject(selectedName, { visionCompute });
+                await reloadDetailOnly(selectedName);
+                const backendTag = res.compute?.backend === "cloud" ? "云端" : "本机";
+                onNotify(`打标完成 (${backendTag})：新增 ${res.newlyTagged}，命中缓存 ${res.cachedHits}`);
+              })
+            }
+            onAudit={() =>
+              void runAction("audit", async () => {
+                await api.auditLoraProject(selectedName);
+                await reloadDetailOnly(selectedName);
+                onNotify("数据集审计已更新");
+              })
+            }
+            onPrepare={() =>
+              void runAction("prepare", async () => {
+                const res = await api.prepareLoraProject(selectedName);
+                await selectProject(selectedName);
+                onNotify(`已准备 ${res.preparedCount} 张训练图像，跳过排除 ${res.skippedExcluded} 张`);
+              })
+            }
+            onPlan={() =>
+              void runAction("plan", async () => {
+                if (detail && targetSteps !== detail.project.targetSteps) {
+                  await api.updateLoraConfig(selectedName, { targetSteps });
+                }
+                const { plan } = await api.planLoraProject(selectedName, { preset, targetSteps });
+                await reloadDetailOnly(selectedName);
+                onNotify(`已生成配置：共 ${plan.totalSteps} 步`);
+              })
+            }
+            onPatchConfig={(patch) => void handleConfigPatch(patch)}
+          />
 
           <LoraTagFilterBar
             generalThreshold={detail.project.generalThreshold ?? 0.26}
@@ -511,33 +508,35 @@ export function LoraView({
             onUpdateConfig={handleConfigPatch}
           />
 
+          <LoraCapacityBar
+            project={detail.project}
+            activePreset={preset}
+            busy={busyAction !== null}
+            onUpdateConfig={handleConfigPatch}
+          />
+
           <LoraRawGallery
             items={detail.items}
+            filter={galleryFilter}
             importGroup={importGroup}
             busy={busyAction !== null}
+            onFilterChange={setGalleryFilter}
             onChangeImportGroup={setImportGroup}
             onPickFiles={() => filesInputRef.current?.click()}
             onPickFolder={() => folderInputRef.current?.click()}
-            onToggleExclude={(relPath, excluded) =>
-              void runAction("exclude", async () => {
-                await api.excludeLoraRelPath(selectedName, relPath, excluded);
-                await selectProject(selectedName);
-              })
-            }
-            onSelectItem={(item) => setEditingSha(item.sha256)}
+            onToggleExclude={(relPath, excluded) => void handleToggleExclude(relPath, excluded)}
+            onDeleteItems={handleDeleteItems}
+            onSelectItem={(item, visibleItems) => {
+              setInspectOrder(visibleItems.map((i) => i.sha256));
+              setEditingSha(item.sha256);
+            }}
           />
 
           <LoraAuditDashboard
             auditData={detail.auditData}
             auditReport={detail.auditReport}
             items={detail.items}
-            onToggleExclude={(relPath, excluded) =>
-              void runAction("exclude", async () => {
-                await api.excludeLoraRelPath(selectedName, relPath, excluded);
-                await selectProject(selectedName);
-                onNotify(excluded ? `已排除 ${relPath}` : `已恢复 ${relPath}`);
-              })
-            }
+            onToggleExclude={(relPath, excluded) => void handleToggleExclude(relPath, excluded, true)}
           />
 
           <LoraColabPanel
@@ -581,9 +580,15 @@ export function LoraView({
       <LoraCaptionEditorDialog
         open={editingItem !== null}
         item={editingItem}
+        itemIndex={editingIndex}
+        totalCount={activeOrder.length}
         busy={busyAction !== null}
         onOpenChange={(open) => !open && setEditingSha(null)}
+        onNavigate={navigateInspector}
         onSaveCaption={handleSaveCaption}
+        onSaveMasks={handleSaveMasks}
+        onToggleExclude={(relPath, excluded) => handleToggleExclude(relPath, excluded, true)}
+        onDeleteItem={(target) => handleDeleteItems([target])}
         onAddToBlacklist={handleAddToBlacklist}
       />
     </div>

@@ -284,7 +284,7 @@ def main() -> None:
 
     sys.path.insert(0, str(TOOLCHAIN_SRC))
     from comfy_studio.lora.project import ProjectPaths, load_project_config, persist_project_target_steps
-    from comfy_studio.lora.train_builder import build_train_plan
+    from comfy_studio.lora.train_builder import build_train_plan, clear_resume_states
 
     proj_dir = args.project_dir.resolve()
     paths = ProjectPaths(proj_dir)
@@ -358,6 +358,8 @@ def main() -> None:
                 flush=True,
             )
             cmd.extend(["--resume", str(local_resume), "--initial_epoch", str(completed_epoch + 1)])
+    elif clear_resume_states(paths.checkpoints_dir, paths.state_dir):
+        print("[run_train] Cleared stale checkpoints/*-state directories for fresh run.", flush=True)
 
     def _sync_all() -> None:
         _sync_outputs(local_out, paths.output_dir)

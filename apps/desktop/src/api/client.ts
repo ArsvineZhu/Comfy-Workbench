@@ -12,6 +12,7 @@ import type {
   LoraAuditData,
   LoraBaseModelOption,
   LoraColabReadiness,
+  LoraMaskRect,
   LoraPlan,
   LoraProject,
   LoraProjectDetail,
@@ -216,6 +217,11 @@ export const api = {
       generalThreshold?: number;
       extraBlacklist?: string[];
       keepTags?: string[];
+      networkDim?: number | null;
+      networkAlpha?: number | null;
+      convDim?: number | null;
+      convAlpha?: number | null;
+      unetLr?: number | null;
     },
   ) =>
     request<{ project: LoraProject }>(`/api/lora/projects/${encodeURIComponent(name)}/config`, {
@@ -225,6 +231,22 @@ export const api = {
   updateLoraCaption: (name: string, payload: { sha256: string; captionOverride: string | null }) =>
     request<{ ok: boolean; sha256: string; captionOverride: string | null }>(
       `/api/lora/projects/${encodeURIComponent(name)}/caption`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  updateLoraMasks: (name: string, payload: { sha256: string; maskRects: LoraMaskRect[] }) =>
+    request<{ ok: boolean; sha256: string; maskRects: LoraMaskRect[] }>(
+      `/api/lora/projects/${encodeURIComponent(name)}/masks`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  deleteLoraItems: (name: string, payload: { relPaths?: string[]; sha256s?: string[] }) =>
+    request<{ ok: boolean; deletedCount: number; remainingCount: number }>(
+      `/api/lora/projects/${encodeURIComponent(name)}/delete-items`,
       {
         method: "POST",
         body: JSON.stringify(payload),

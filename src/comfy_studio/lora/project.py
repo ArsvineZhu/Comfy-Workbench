@@ -46,6 +46,11 @@ class ProjectConfig:
     extra_blacklist: tuple[str, ...] = ()
     keep_tags: tuple[str, ...] = ()
     trigger_word: str = ""
+    network_dim: int | None = None
+    network_alpha: int | None = None
+    conv_dim: int | None = None
+    conv_alpha: int | None = None
+    unet_lr: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +78,7 @@ class ProjectPaths:
     audit_report_file: Path = field(init=False)
     exclude_file: Path = field(init=False)
     dataset_manifest_file: Path = field(init=False)
+    watermark_masks_file: Path = field(init=False)
 
     def __post_init__(self) -> None:
         root = self.root
@@ -89,6 +95,7 @@ class ProjectPaths:
         object.__setattr__(self, "audit_report_file", root / "03_reports" / "audit_report.md")
         object.__setattr__(self, "exclude_file", root / "03_reports" / "exclude.txt")
         object.__setattr__(self, "dataset_manifest_file", root / "03_reports" / "dataset_manifest.json")
+        object.__setattr__(self, "watermark_masks_file", root / "03_reports" / "watermark_masks.json")
 
 
 def normalize_tag(raw: str) -> str:
@@ -226,6 +233,11 @@ def load_project_config(project_dir: Path) -> ProjectConfig:
         extra_blacklist=tuple(str(item) for item in raw.get("extra_blacklist", [])),
         keep_tags=tuple(str(item) for item in raw.get("keep_tags", [])),
         trigger_word=str(raw.get("trigger_word", "")),
+        network_dim=int(raw["network_dim"]) if raw.get("network_dim") is not None else None,
+        network_alpha=int(raw["network_alpha"]) if raw.get("network_alpha") is not None else None,
+        conv_dim=int(raw["conv_dim"]) if raw.get("conv_dim") is not None else None,
+        conv_alpha=int(raw["conv_alpha"]) if raw.get("conv_alpha") is not None else None,
+        unet_lr=float(raw["unet_lr"]) if raw.get("unet_lr") is not None else None,
     )
 
 

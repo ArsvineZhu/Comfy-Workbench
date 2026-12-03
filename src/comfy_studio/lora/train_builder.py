@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+import shutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from .masks import subset_has_alpha_masks
 from .project import CONFIGS_DIR, IMAGE_SUFFIXES, ProjectPaths, atomic_write_text, load_project_config
 
 
@@ -24,6 +26,25 @@ class TrainPlan:
     save_every_n_epochs: int
     train_config_path: Path
     dataset_config_path: Path
+    network_dim: int = 32
+    network_alpha: int = 16
+    conv_dim: int | None = None
+    conv_alpha: int | None = None
+    unet_lr: float = 2e-4
+    masked_loss: bool = False
+
+
+def clear_resume_states(checkpoints_dir: Path, state_dir: Path) -> int:
+    """Remove stale `*-state` directories before a fresh non-resume run without touching `.safetensors`."""
+    removed = 0
+    for directory, only_state_suffix in ((checkpoints_dir, True), (state_dir, False)):
+        if not directory.is_dir():
+            continue
+        for entry in directory.iterdir():
+            if entry.is_dir() and (not only_state_suffix or entry.name.endswith("-state")):
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+    return removed
 
 
 def _format_toml_value(value: object) -> str:
@@ -111,6 +132,9 @@ def build_train_plan(
 
     ds_args = dict(base_sections.get("dataset_arguments", {}))
     keep_tokens = 1 if cfg.trigger_word.strip() else 0
+    runtime_dir = Path(runtime_subset_dir) if runtime_subset_dir else None
+    use_alpha_mask = subset_has_alpha_masks(project_dir, runtime_dir)
+    alpha_mask_line = "  alpha_mask = true\n" if use_alpha_mask else ""
     dataset_toml = (
         "[general]\n"
         f"shuffle_caption = {_format_toml_value(bool(ds_args.get('shuffle_caption', True)))}\n"
@@ -129,6 +153,7 @@ def build_train_plan(
         "  [[datasets.subsets]]\n"
         f"  image_dir = {_format_toml_value(subset_dir_str)}\n"
         "  num_repeats = 1\n"
+        f"{alpha_mask_line}"
     )
     atomic_write_text(dataset_config_path, dataset_toml)
 
@@ -146,11 +171,38 @@ def build_train_plan(
     }
 
     net_sec = dict(base_sections.get("network_arguments", {}))
+    eff_dim = cfg.network_dim if cfg.network_dim is not None else int(cast(int, net_sec.get("network_dim", 32)))
+    eff_alpha = cfg.network_alpha if cfg.network_alpha is not None else int(cast(int, net_sec.get("network_alpha", 16)))
+    net_sec["network_dim"] = eff_dim
+    net_sec["network_alpha"] = eff_alpha
+    plan_conv_dim: int | None = None
+    plan_conv_alpha: int | None = None
+    if selected_preset == "locon":
+        raw_net_args = [str(item) for item in cast(list[object], net_sec.get("network_args", []))]
+        conv_dim_val, conv_alpha_val = 16, 8
+        preserved_args: list[str] = []
+        for entry in raw_net_args:
+            if entry.startswith("conv_dim="):
+                conv_dim_val = int(entry.split("=", 1)[1])
+            elif entry.startswith("conv_alpha="):
+                conv_alpha_val = int(entry.split("=", 1)[1])
+            else:
+                preserved_args.append(entry)
+        plan_conv_dim = cfg.conv_dim if cfg.conv_dim is not None else conv_dim_val
+        plan_conv_alpha = cfg.conv_alpha if cfg.conv_alpha is not None else conv_alpha_val
+        net_sec["network_args"] = [*preserved_args, f"conv_dim={plan_conv_dim}", f"conv_alpha={plan_conv_alpha}"]
+
     opt_sec = dict(base_sections.get("optimizer_arguments", {}))
+    default_lr = float(cast(float | int, opt_sec.get("unet_lr", opt_sec.get("learning_rate", 2e-4))))
+    eff_unet_lr = cfg.unet_lr if cfg.unet_lr is not None else default_lr
+    opt_sec["learning_rate"] = eff_unet_lr
+    opt_sec["unet_lr"] = eff_unet_lr
     opt_sec["lr_warmup_steps"] = 1 if max_train_steps_override else lr_warmup_steps
 
     train_sec = dict(base_sections.get("training_arguments", {}))
     train_sec["gradient_accumulation_steps"] = grad_accum
+    if use_alpha_mask:
+        train_sec["masked_loss"] = True
     if max_train_steps_override is not None and max_train_steps_override > 0:
         total_steps = max_train_steps_override
         train_sec["max_train_steps"] = max_train_steps_override
@@ -190,4 +242,10 @@ def build_train_plan(
         save_every_n_epochs=save_every_n_epochs,
         train_config_path=train_config_path,
         dataset_config_path=dataset_config_path,
+        network_dim=eff_dim,
+        network_alpha=eff_alpha,
+        conv_dim=plan_conv_dim,
+        conv_alpha=plan_conv_alpha,
+        unet_lr=eff_unet_lr,
+        masked_loss=use_alpha_mask,
     )

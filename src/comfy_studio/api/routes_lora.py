@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import sqlite3
-import tomllib
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -28,7 +26,7 @@ from comfy_studio.lora.tagger import run_lora_tagging
 from comfy_studio.lora.train_builder import build_train_plan
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
 
-from . import lora_auto_train
+from . import lora_auto_train, lora_item_ops
 from . import lora_workspace as ws
 from .lora_workspace import slug
 from .prompt_store import now
@@ -65,6 +63,11 @@ def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
         "generalThreshold": cfg.general_threshold,
         "extraBlacklist": list(cfg.extra_blacklist),
         "keepTags": list(cfg.keep_tags),
+        "networkDim": cfg.network_dim,
+        "networkAlpha": cfg.network_alpha,
+        "convDim": cfg.conv_dim,
+        "convAlpha": cfg.conv_alpha,
+        "unetLr": cfg.unet_lr,
         "itemCount": count,
         "updatedAt": row[4],
     }
@@ -124,37 +127,11 @@ def list_projects(ctx: StudioContext) -> list[dict[str, Any]]:
 def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
     root = project_path(ctx, name)
     paths = ProjectPaths(root)
-    if paths.raw_dir.is_dir():
-        ws.sync_raw_dir(ctx, name, root)
+    ws.sync_raw_dir(ctx, name, root)
     info = project_info(ctx, name)
     output = ws.build_project_item_views(ctx, name, root)
     report, audit_data = ws.load_cached_audit(root)
-    summary = None
-    config_file = paths.output_dir / "train_config.toml"
-    dataset_file = paths.output_dir / "dataset.toml"
-    if config_file.is_file() and dataset_file.is_file() and paths.dataset_manifest_file.is_file():
-        config = tomllib.loads(config_file.read_text(encoding="utf-8"))
-        dataset = tomllib.loads(dataset_file.read_text(encoding="utf-8"))
-        manifest = json.loads(paths.dataset_manifest_file.read_text(encoding="utf-8"))
-        count = len(manifest.get("items", []))
-        batch = dataset["datasets"][0]["batch_size"]
-        training = config["training_arguments"]
-        accum = training["gradient_accumulation_steps"]
-        steps = max(1, math.ceil(count / (batch * accum)))
-        epochs = training["max_train_epochs"]
-        network = config["network_arguments"]["network_module"]
-        summary = {
-            "preset": "locon" if network == "lycoris.kohya" else "lora",
-            "imageCount": count,
-            "batchSize": batch,
-            "gradAccum": accum,
-            "stepsPerEpoch": steps,
-            "maxTrainEpochs": epochs,
-            "totalSteps": steps * epochs,
-            "lrWarmupSteps": config["optimizer_arguments"]["lr_warmup_steps"],
-            "saveEveryNEpochs": config["saving_arguments"]["save_every_n_epochs"],
-            "trainConfigPath": str(config_file),
-        }
+    summary = lora_item_ops.build_plan_summary(paths)
     return {
         "project": info,
         "paths": {
@@ -303,7 +280,7 @@ def _tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any]
             )
         finally:
             for asset in assets:
-                if asset is not None:
+                if asset is not None and ctx.resolve_stored_path(asset.source_path).is_file():
                     store.upsert_asset(asset)
     return {
         "newlyTagged": result.newly_tagged,
@@ -365,6 +342,16 @@ def _route(
         if raw_override is not None and not isinstance(raw_override, str):
             raise ValueError("captionOverride must be a string or null")
         return ws.update_item_caption(ctx, name, root, str(body["sha256"]), raw_override)
+    if action == "masks":
+        return lora_item_ops.update_item_masks(ctx, name, root, str(body["sha256"]), body.get("maskRects"))
+    if action == "delete-items":
+        raw_rels_obj: object = body.get("relPaths") or []
+        raw_shas_obj: object = body.get("sha256s") or []
+        if not isinstance(raw_rels_obj, list) or not isinstance(raw_shas_obj, list):
+            raise ValueError("relPaths and sha256s must be lists")
+        rel_list = [str(x) for x in cast(list[object], raw_rels_obj)]
+        sha_list = [str(x) for x in cast(list[object], raw_shas_obj)]
+        return lora_item_ops.delete_raw_items(ctx, name, root, rel_list, sha_list)
     if action == "items":
         add_item(ctx, name, body)
         return {"ok": True}

@@ -190,6 +190,13 @@ export interface ComputeStatus {
   localConfig: LocalConfigInfo | null;
 }
 
+export interface LoraMaskRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface LoraProject {
   name: string;
   preset: "lora" | "locon";
@@ -200,6 +207,11 @@ export interface LoraProject {
   generalThreshold?: number;
   extraBlacklist?: string[];
   keepTags?: string[];
+  networkDim?: number | null;
+  networkAlpha?: number | null;
+  convDim?: number | null;
+  convAlpha?: number | null;
+  unetLr?: number | null;
   itemCount: number;
   updatedAt: string;
 }
@@ -222,6 +234,7 @@ export interface LoraItem {
   tagsPreview: string[];
   tags?: string[];
   tagCount?: number;
+  maskRects?: LoraMaskRect[];
 }
 
 export interface LoraAuditSummary {
@@ -278,6 +291,12 @@ export interface LoraPlan {
   lrWarmupSteps: number;
   saveEveryNEpochs: number;
   trainConfigPath: string;
+  networkDim?: number;
+  networkAlpha?: number;
+  convDim?: number | null;
+  convAlpha?: number | null;
+  unetLr?: number;
+  maskedLoss?: boolean;
 }
 
 export interface LoraProjectDetail {

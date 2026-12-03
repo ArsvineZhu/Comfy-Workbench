@@ -34,6 +34,7 @@ uv run python scripts/verify_repo.py --comfy-root <path-to-ComfyUI>
 ```
 
 注意事项：
+- 本仓库面向个人自用与高频迭代，允许并鼓励直接推出破坏性更新，不追求生产级 SLA；严禁在运行期代码或常规接口中保留向后兼容垫片、旧路由别名或自动持久性数据迁移逻辑。如确需一次性历史数据转换，仅允许提供独立迁移脚本，不得接入正常启动或业务流程。
 - 本地文件长度上限定义在 [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml)（可使用 `repo-kit` `check/length.py` 校验），架构隔离检查位于 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)。
 - `.codegraph/` 为本地代码图谱索引缓存，已在 [.gitignore](.gitignore) 忽略；需要更新图谱时运行 `codegraph index`。
 - 安装与启动改动应通过对应平台的实际入口核对；严禁在无用户明确要求时执行真实 Colab 会话或线上传输命令。

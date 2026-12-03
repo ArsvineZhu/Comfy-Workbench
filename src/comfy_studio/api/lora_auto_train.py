@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -26,7 +27,7 @@ from comfy_studio.lora.project import (
     persist_project_target_steps,
 )
 
-from . import colab_auth, lora_workspace
+from . import colab_auth, lora_item_ops, lora_workspace
 from .prompt_store import now
 from .routes_core import StudioContext
 
@@ -65,19 +66,45 @@ def list_base_models_catalog() -> list[dict[str, Any]]:
     return items or list(_FALLBACK_MODELS)
 
 
-def _set_toml_key(lines: list[str], key: str, value_literal: str) -> list[str]:
+def _set_toml_key(lines: list[str], key: str, value_literal: str | None) -> list[str]:
     prefix = f"{key} ="
     updated: list[str] = []
     replaced = False
     for line in lines:
         if line.lstrip().startswith(prefix):
-            updated.append(f"{key} = {value_literal}")
+            if value_literal is not None:
+                updated.append(f"{key} = {value_literal}")
             replaced = True
         else:
             updated.append(line)
-    if not replaced:
+    if not replaced and value_literal is not None:
         updated.append(f"{key} = {value_literal}")
     return updated
+
+
+def _opt_int_arg(body: dict[str, Any], field: str, current: int | None, low: int, high: int) -> int | None:
+    if field not in body:
+        return current
+    raw = body[field]
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (low <= int(raw) <= high):
+        raise ValueError(f"{field} must be an integer between {low} and {high}")
+    return int(raw)
+
+
+def _opt_lr_arg(body: dict[str, Any], field: str, current: float | None) -> float | None:
+    if field not in body:
+        return current
+    raw = body[field]
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(float(raw)):
+        raise ValueError(f"{field} must be a finite number between 1e-6 and 1e-2")
+    val = float(raw)
+    if not (1e-6 <= val <= 1e-2):
+        raise ValueError(f"{field} must be between 1e-6 and 1e-2")
+    return val
 
 
 def _parse_tag_list(raw: object, field: str) -> list[str]:
@@ -152,6 +179,11 @@ def update_project_config(
         if "keepTags" in body and body["keepTags"] is not None
         else list(cfg.keep_tags)
     )
+    network_dim = _opt_int_arg(body, "networkDim", cfg.network_dim, 4, 256)
+    network_alpha = _opt_int_arg(body, "networkAlpha", cfg.network_alpha, 1, 256)
+    conv_dim = _opt_int_arg(body, "convDim", cfg.conv_dim, 1, 128)
+    conv_alpha = _opt_int_arg(body, "convAlpha", cfg.conv_alpha, 1, 128)
+    unet_lr = _opt_lr_arg(body, "unetLr", cfg.unet_lr)
 
     paths = ProjectPaths(root)
     raw_lines = paths.config_file.read_text(encoding="utf-8").splitlines() if paths.config_file.is_file() else []
@@ -164,6 +196,11 @@ def update_project_config(
         ("general_threshold", repr(general_threshold)),
         ("extra_blacklist", json.dumps(extra_blacklist, ensure_ascii=False)),
         ("keep_tags", json.dumps(keep_tags, ensure_ascii=False)),
+        ("network_dim", repr(network_dim) if network_dim is not None else None),
+        ("network_alpha", repr(network_alpha) if network_alpha is not None else None),
+        ("conv_dim", repr(conv_dim) if conv_dim is not None else None),
+        ("conv_alpha", repr(conv_alpha) if conv_alpha is not None else None),
+        ("unet_lr", repr(unet_lr) if unet_lr is not None else None),
     ):
         raw_lines = _set_toml_key(raw_lines, key, literal)
     atomic_write_text(paths.config_file, "\n".join(raw_lines) + "\n")
@@ -284,16 +321,10 @@ def start_auto_train_job(
             log(f"Mounting Google Drive at {drive_root}...")
             colab_runner.mount_drive(chosen, drive_root)
 
-        paths = ProjectPaths(root)
-        prepared_imgs = (
-            [p for p in paths.dataset_subset_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]
-            if paths.dataset_subset_dir.is_dir()
-            else []
-        )
-        if not prepared_imgs:
+        if lora_item_ops.is_prepared_dataset_stale(ctx, name, root):
             if not discover_raw_images(root):
                 raise ValueError("01_raw contains no images; import training images first.")
-            log("Running dataset prepare step locally...")
+            log("Running dataset prepare step locally (dataset stale or empty)...")
             prep = prepare_fn()
             log(f"Dataset prepared: {prep['preparedCount']} images.")
 
