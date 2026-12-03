@@ -3,6 +3,7 @@ import type { LoraColabReadiness } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";
+import { formatEta } from "@/lib/trainProgress";
 
 interface LoraReadinessBarProps {
   readiness: LoraColabReadiness | null;
@@ -61,7 +62,22 @@ export function LoraReadinessBar({
               {remote.comfyRunning ? (
                 <Badge variant="outline">ComfyUI 运行中 (训练时自动让出显存)</Badge>
               ) : null}
-              {remote.trainRunning ? <Badge variant="blue">云端训练运行中</Badge> : null}
+              {remote.trainRunning ? (
+                <Badge variant="blue">
+                  {remote.trainProgress
+                    ? `云端训练中${remote.trainProgress.currentEpoch !== null ? ` · Epoch ${remote.trainProgress.currentEpoch}${remote.trainProgress.totalEpochs ? `/${remote.trainProgress.totalEpochs}` : ""}` : ""}${remote.trainProgress.totalSteps > 0 ? ` · ${remote.trainProgress.cumulativeStep}/${remote.trainProgress.totalSteps} 步` : ""}`
+                    : "云端训练运行中"}
+                </Badge>
+              ) : null}
+              {remote.trainRunning && remote.trainProgress?.etaSeconds !== null && remote.trainProgress?.etaSeconds !== undefined ? (
+                <Badge variant="outline">剩余 {formatEta(remote.trainProgress.etaSeconds)}</Badge>
+              ) : null}
+              {remote.trainTargetEpochs ? (
+                <Badge variant="outline">
+                  远端目标 {remote.trainTargetSteps ? `${remote.trainTargetSteps} 步 / ` : ""}
+                  {remote.trainTargetEpochs} 轮
+                </Badge>
+              ) : null}
             </>
           ) : (
             <Badge variant="outline">

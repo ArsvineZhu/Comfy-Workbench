@@ -23,6 +23,7 @@ from comfy_studio.lora.project import (
     infer_prediction_type,
     load_project_config,
     normalize_tag,
+    persist_project_target_steps,
 )
 
 from . import colab_auth, lora_workspace
@@ -249,6 +250,8 @@ def start_auto_train_job(
     if preset not in {"lora", "locon"}:
         raise ValueError("Preset must be lora or locon")
     target_steps = int(body["targetSteps"]) if body.get("targetSteps") is not None else None
+    if target_steps is not None and target_steps != proj_cfg.target_steps:
+        persist_project_target_steps(root, target_steps)
     resume = bool(body.get("resume", False))
     auto_deploy = bool(body.get("autoDeploy", True))
 

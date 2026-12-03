@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Square, Terminal } from "lucide-react";
 import { openExternalUrl } from "@/api/client";
 import type { JobSnapshot } from "@/api/types";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ActionTip } from "@/components/ui/tooltip";
+import { formatEta, parseTrainProgress } from "@/lib/trainProgress";
 
 interface JobLogPanelProps {
   job: JobSnapshot | null;
@@ -32,11 +33,16 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
     }
   }, [job?.id, job?.status]);
 
+  const isTrainJob = job?.kind === "lora-train-attach" || job?.kind === "lora-auto-train" || job?.kind === "lora-train";
+
+  const trainProgress = useMemo(
+    () => (isTrainJob ? parseTrainProgress(job?.lines ?? []) : null),
+    [isTrainJob, job?.lines],
+  );
+
   if (!job) {
     return null;
   }
-
-  const isTrainJob = job.kind === "lora-train-attach" || job.kind === "lora-auto-train" || job.kind === "lora-train";
 
   const stopTitle =
     job.kind === "lora-train-attach"
@@ -128,6 +134,43 @@ export function JobLogPanel({ job, onCancel, onCopy, onSubmitInput }: JobLogPane
         {job.error ? (
           <div className="border-b border-[var(--geist-red)]/30 bg-[var(--geist-red-soft)] px-3 py-1.5 text-[11px] text-[var(--geist-red)]">
             {job.error}
+          </div>
+        ) : null}
+        {trainProgress ? (
+          <div className="space-y-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 tabular-mono">
+                {trainProgress.currentEpoch !== null ? (
+                  <Badge variant="blue">
+                    Epoch {trainProgress.currentEpoch}
+                    {trainProgress.totalEpochs ? `/${trainProgress.totalEpochs}` : ""}
+                  </Badge>
+                ) : null}
+                <span className="font-medium text-[var(--fg-primary)]">
+                  累计 {trainProgress.cumulativeStep}
+                  {trainProgress.totalSteps > 0 ? ` / ${trainProgress.totalSteps}` : ""} 步
+                  {trainProgress.totalSteps > 0 ? ` (${trainProgress.percent.toFixed(1)}%)` : ""}
+                </span>
+                {trainProgress.resumed ? (
+                  <Badge variant="outline">断点续训 +{trainProgress.resumeBaseStep}</Badge>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 tabular-mono text-[var(--fg-secondary)]">
+                {trainProgress.secPerIt !== null ? <span>{trainProgress.secPerIt.toFixed(2)}s/it</span> : null}
+                {trainProgress.avrLoss !== null ? <span>loss {trainProgress.avrLoss.toFixed(4)}</span> : null}
+                {trainProgress.etaSeconds !== null ? (
+                  <span>剩余 {formatEta(trainProgress.etaSeconds)}</span>
+                ) : null}
+              </div>
+            </div>
+            {trainProgress.totalSteps > 0 ? (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                <div
+                  className="h-full rounded-full bg-[var(--geist-blue)] transition-[width] duration-300"
+                  style={{ width: `${trainProgress.percent.toFixed(1)}%` }}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
         <div

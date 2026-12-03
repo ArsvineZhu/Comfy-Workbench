@@ -14,6 +14,7 @@ from comfy_kit.cloud import colab_sdk_adapter, remote_scripts
 from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script
 from comfy_kit.manifest import load_kit_config
 
+from .colab_remote_scripts import build_kernel_runner_code, build_poll_script, build_probe_script
 from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT
 
 
@@ -52,71 +53,7 @@ def probe_colab_training_readiness(
     """Inspect remote Drive, venv, sd-scripts, base checkpoint, GPU VRAM, and training state."""
     proj_dir = f"{lora_root}/projects/{project}"
     work_dir = f"/content/lora_work/{project}"
-    script = f"""import json, os, pathlib, subprocess, urllib.request
-drive_ok = os.path.isdir({drive_root!r})
-venv_ok = pathlib.Path("/content/lora_train_venv/bin/accelerate").is_file()
-sd_ok = pathlib.Path("/content/sd-scripts/sdxl_train_network.py").is_file()
-base_path = ""
-for cand in (
-    pathlib.Path("/content/models_nvme/checkpoints") / {base_model!r},
-    pathlib.Path({drive_root!r}) / "models" / "checkpoints" / {base_model!r},
-):
-    if cand.is_file():
-        base_path = str(cand)
-        break
-gpu_name, used_mib, free_mib, total_mib = "", 0, 0, 0
-try:
-    out = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.used,memory.free,memory.total", "--format=csv,noheader,nounits"],
-        text=True,
-    ).strip().splitlines()[0]
-    parts = [p.strip() for p in out.split(",")]
-    if len(parts) == 4:
-        gpu_name, used_mib, free_mib, total_mib = parts[0], int(parts[1]), int(parts[2]), int(parts[3])
-except Exception:
-    pass
-comfy_running, comfy_queue = False, 0
-try:
-    with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=1.5) as resp:
-        q = json.loads(resp.read())
-    comfy_running = True
-    comfy_queue = len(q.get("queue_running", [])) + len(q.get("queue_pending", []))
-except Exception:
-    pass
-pid_file = pathlib.Path({work_dir!r}) / "train.pid"
-exit_file = pathlib.Path({work_dir!r}) / "train.exit"
-train_pid, train_running = None, False
-if pid_file.is_file() and not exit_file.is_file():
-    try:
-        cand_pid = int(pid_file.read_text().strip())
-        if pathlib.Path(f"/proc/{{cand_pid}}").exists():
-            train_pid, train_running = cand_pid, True
-    except Exception:
-        pass
-ckpts = []
-ckpt_dir = pathlib.Path({proj_dir!r}) / "04_output" / "checkpoints"
-if ckpt_dir.is_dir():
-    ckpts = sorted(p.name for p in ckpt_dir.glob("*.safetensors"))
-print("LORA_PROBE_BEGIN")
-print(json.dumps({{
-    "sessionOnline": True,
-    "driveMounted": drive_ok,
-    "venvReady": venv_ok,
-    "sdScriptsReady": sd_ok,
-    "baseModelReady": bool(base_path),
-    "baseModelPath": base_path,
-    "gpuName": gpu_name,
-    "vramUsedMiB": used_mib,
-    "vramFreeMiB": free_mib,
-    "vramTotalMiB": total_mib,
-    "comfyRunning": comfy_running,
-    "comfyQueueRunning": comfy_queue,
-    "trainRunning": train_running,
-    "trainPid": train_pid,
-    "remoteCheckpoints": ckpts,
-}}))
-print("LORA_PROBE_END")
-"""
+    script = build_probe_script(work_dir=work_dir, proj_dir=proj_dir, drive_root=drive_root, base_model=base_model)
     rc, output = exec_script(session, script, timeout=30.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"`colab exec -s {session}` probe failed (exit {rc}):\n{output}")
@@ -131,42 +68,7 @@ def poll_detached_colab_train(
     tail_bytes: int = 16384,
 ) -> dict[str, Any]:
     """Read incremental remote log bytes and exit status for a detached training run."""
-    work_dir = f"/content/lora_work/{project}"
-    script = f"""import json, pathlib
-w = pathlib.Path({work_dir!r})
-log_p = w / "train.log"
-pid_p = w / "train.pid"
-exit_p = w / "train.exit"
-kernel_p = w / "train.kernel"
-offset = {int(byte_offset)}
-chunk, next_off = "", offset
-if log_p.is_file():
-    size = log_p.stat().st_size
-    if offset == 0 and size > {int(tail_bytes)}:
-        offset = size - {int(tail_bytes)}
-    with log_p.open("rb") as fh:
-        fh.seek(min(offset, size))
-        data = fh.read(65536)
-        next_off = fh.tell()
-    chunk = data.decode("utf-8", errors="replace")
-pid, running, exit_code = None, False, None
-kid = kernel_p.read_text(encoding="utf-8", errors="replace").strip() if kernel_p.is_file() else ""
-if exit_p.is_file():
-    try:
-        exit_code = int(exit_p.read_text().strip())
-    except Exception:
-        exit_code = 1
-elif pid_p.is_file():
-    try:
-        pid = int(pid_p.read_text().strip())
-        running = pathlib.Path(f"/proc/{{pid}}").exists()
-    except Exception:
-        pass
-out = {{"running": running, "pid": pid, "exitCode": exit_code, "nextOffset": next_off, "chunk": chunk, "kernelId": kid}}
-print("LORA_POLL_BEGIN")
-print(json.dumps(out))
-print("LORA_POLL_END")
-"""
+    script = build_poll_script(work_dir=f"/content/lora_work/{project}", byte_offset=byte_offset, tail_bytes=tail_bytes)
     rc, out = exec_script(session, script, timeout=30.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"Failed polling training logs on '{session}' (exit {rc}):\n{out}")
@@ -252,63 +154,6 @@ def _cleanup_idle_kernel(session: str, kernel_id: str) -> None:
             colab_sdk_adapter.delete_kernel(session, cleaned)
 
 
-def _build_kernel_runner_code(*, work_dir: str, argv: list[str] | None = None, watch_pid: int | None = None) -> str:
-    prelude = f"""import pathlib, re, subprocess, time
-w = pathlib.Path({work_dir!r})
-w.mkdir(parents=True, exist_ok=True)
-kid = ""
-try:
-    from ipykernel.connect import get_connection_file
-    m = re.search(r"kernel-([0-9a-f-]+)\\.json$", pathlib.Path(get_connection_file()).name)
-    if m:
-        kid = m.group(1)
-except Exception:
-    pass
-(w / "train.kernel").write_text(kid, encoding="utf-8")
-"""
-    if argv is not None:
-        body = f"""for stale in ("train.exit", "train.exit.tmp", "train.pid"):
-    (w / stale).unlink(missing_ok=True)
-log_f = (w / "train.log").open("wb")
-proc = subprocess.Popen(
-    {argv!r}, stdout=log_f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True
-)
-(w / "train.pid").write_text(str(proc.pid), encoding="utf-8")
-print(f"LORA_DETACHED_PID {{proc.pid}} kernel={{kid}}", flush=True)
-started = time.monotonic()
-last_hb = started
-rc = 1
-try:
-    while proc.poll() is None:
-        time.sleep(1.0)
-        now = time.monotonic()
-        if now - last_hb >= 30.0:
-            print(f"[train-kernel] pid={{proc.pid}} alive={{int(now - started)}}s", flush=True)
-            last_hb = now
-    rc = proc.wait()
-finally:
-    log_f.close()
-tmp_exit = w / "train.exit.tmp"
-tmp_exit.write_text(str(rc), encoding="utf-8")
-tmp_exit.replace(w / "train.exit")
-print(f"[train-kernel] exited rc={{rc}}", flush=True)
-"""
-        return prelude + body
-    target_pid = int(watch_pid or 0)
-    body = f"""print(f"LORA_WATCHDOG_READY {target_pid} kernel={{kid}}", flush=True)
-started = time.monotonic()
-last_hb = started
-while not (w / "train.exit").is_file() and pathlib.Path(f"/proc/{target_pid}").exists():
-    time.sleep(1.0)
-    now = time.monotonic()
-    if now - last_hb >= 30.0:
-        print(f"[train-watchdog] pid={target_pid} alive={{int(now - started)}}s", flush=True)
-        last_hb = now
-print(f"[train-watchdog] pid={target_pid} finished", flush=True)
-"""
-    return prelude + body
-
-
 def ensure_training_kernel_watchdog(*, session: str, project: str) -> str | None:
     """Attach a dedicated busy Jupyter kernel to keep Colab backend liveness active during detached training."""
     state = poll_detached_colab_train(session=session, project=project, byte_offset=0, tail_bytes=0)
@@ -321,7 +166,7 @@ def ensure_training_kernel_watchdog(*, session: str, project: str) -> str | None
         if any(k.get("id") == existing_kid and k.get("execution_state") == "busy" for k in kernels):
             return existing_kid
         _cleanup_idle_kernel(session, existing_kid)
-    code = _build_kernel_runner_code(work_dir=f"/content/lora_work/{project}", watch_pid=int(pid))
+    code = build_kernel_runner_code(work_dir=f"/content/lora_work/{project}", watch_pid=int(pid))
     kernel_id, _ = colab_sdk_adapter.start_background_kernel_job(
         session, code, ready_marker="LORA_WATCHDOG_READY", ready_timeout_s=30.0
     )
@@ -368,7 +213,7 @@ def start_detached_colab_train(
         _cleanup_idle_kernel(session, str(prev.get("kernelId") or ""))
 
     work_dir = f"/content/lora_work/{project}"
-    code = _build_kernel_runner_code(work_dir=work_dir, argv=argv)
+    code = build_kernel_runner_code(work_dir=work_dir, argv=argv)
     hf_env: dict[str, str] | None = None
     with contextlib.suppress(FileNotFoundError, OSError, ValueError):
         hf_env = remote_scripts.resolve_hf_env(load_kit_config()) or None

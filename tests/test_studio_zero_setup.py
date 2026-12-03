@@ -24,8 +24,8 @@ from PIL import Image
 from comfy_kit.cloud import colab_runner, colab_sdk_adapter
 from comfy_studio.api import colab_auth
 from comfy_studio.api.server import StudioServer
-from comfy_studio.lora import colab_ops
-from comfy_studio.lora.project import infer_prediction_type, init_project
+from comfy_studio.lora import colab_ops, colab_remote_scripts
+from comfy_studio.lora.project import infer_prediction_type, init_project, persist_project_target_steps
 from comfy_studio.lora.remote import run_train
 from comfy_studio.lora.train_builder import build_train_plan
 
@@ -341,6 +341,58 @@ class ZeroSetupApiTests(unittest.TestCase):
 
         self.assertEqual(snap.get("status"), "succeeded", snap.get("error"))
         self.assertEqual(call_order, ["sync", "init", "push", "setup", "train", "deploy"])
+        self.assertEqual(self.call("/api/lora/projects/style_auto")["project"]["targetSteps"], 100)
+
+        with patch.object(colab_ops, "colab_train", side_effect=_stub("train_direct", "DONE")):
+            job2 = self.call(
+                "/api/lora/projects/style_auto/colab/train",
+                {"session": "comfy-l4", "targetSteps": 1600, "resume": True},
+                method="POST",
+            )["job"]
+            for _ in range(40):
+                if self.call(f"/api/jobs/{job2['id']}?offset=0").get("status") != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(self.call("/api/lora/projects/style_auto")["project"]["targetSteps"], 1600)
+        with self.assertRaises(ValueError):
+            persist_project_target_steps(Path(self.tmp.name) / "lora_projects" / "style_auto", 10)
+
+    def test_remote_probe_and_poll_scripts_extract_target_and_resume_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work, proj = root / "work", root / "proj"
+            (work / "output").mkdir(parents=True)
+            proj.mkdir(parents=True)
+            (work / "output" / "train_config.toml").write_text(
+                "[training_arguments]\nmax_train_epochs = 54\n", encoding="utf-8"
+            )
+            (proj / "project.toml").write_text("target_steps = 1600\n", encoding="utf-8")
+            log_text = (
+                "[run_train] Resuming demo-000033-state: epoch 33/54 (step 1023/1620) -> epoch 34\n"
+                + ("filler-header-line\n" * 15)
+                + "steps:   1%| | 10/1674 [01:03<2:57:20, 6.39s/it, avr_loss=0.0818]\repoch 34/54\n"
+                + "2026-12-03 01:21:42 INFO     epoch is incremented. current_epoch: dataset.py:551\n"
+                + "                             46, epoch: 47\n"
+                + ("filler-tail-line\n" * 15)
+                + "steps:  24%|██▍ | 405/1674 [40:58<2:08:24,  6.07s/it, avr_loss=0.0958]\r"
+            )
+            log_file = work / "train.log"
+            log_file.write_text(log_text, encoding="utf-8")
+            probe_s = colab_remote_scripts.build_probe_script(
+                work_dir=str(work), proj_dir=str(proj), drive_root=str(root), base_model="base.safetensors"
+            )
+            probe_out = subprocess.check_output([sys.executable, "-c", probe_s], text=True)
+            probe = json.loads(probe_out.split("LORA_PROBE_BEGIN\n", 1)[1].split("\nLORA_PROBE_END", 1)[0])
+            self.assertEqual((probe["trainTargetEpochs"], probe["trainTargetSteps"]), (54, 1600))
+            prog = probe["trainProgress"]
+            self.assertEqual((prog["resumed"], prog["resumeBaseStep"], prog["sessionStep"]), (True, 1023, 405))
+            self.assertEqual((prog["cumulativeStep"], prog["totalSteps"], prog["currentEpoch"]), (1428, 1674, 47))
+            poll_s = colab_remote_scripts.build_poll_script(work_dir=str(work), byte_offset=0, tail_bytes=120)
+            poll_out = subprocess.check_output([sys.executable, "-c", poll_s], text=True)
+            poll = json.loads(poll_out.split("LORA_POLL_BEGIN\n", 1)[1].split("\nLORA_POLL_END", 1)[0])
+            self.assertIn("[run_train] Resuming demo-000033-state", poll["chunk"])
+            self.assertIn("epoch 47/54", poll["chunk"])
+            self.assertEqual(poll["nextOffset"], log_file.stat().st_size)
 
 
 if __name__ == "__main__":

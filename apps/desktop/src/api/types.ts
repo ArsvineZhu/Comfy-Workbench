@@ -307,6 +307,20 @@ export interface LoraBaseModelOption {
   url: string;
 }
 
+export interface LoraRemoteTrainProgress {
+  resumed: boolean;
+  resumeBaseStep: number;
+  sessionStep: number;
+  cumulativeStep: number;
+  totalSteps: number;
+  currentEpoch: number | null;
+  totalEpochs: number | null;
+  percent: number;
+  secPerIt: number | null;
+  avrLoss: number | null;
+  etaSeconds: number | null;
+}
+
 export interface LoraColabRemoteReadiness {
   sessionOnline: boolean;
   driveMounted: boolean;
@@ -323,6 +337,9 @@ export interface LoraColabRemoteReadiness {
   trainRunning: boolean;
   trainPid: number | null;
   remoteCheckpoints: string[];
+  trainTargetEpochs?: number | null;
+  trainTargetSteps?: number | null;
+  trainProgress?: LoraRemoteTrainProgress | null;
 }
 
 export interface LoraColabReadiness {

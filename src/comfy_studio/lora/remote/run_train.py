@@ -283,7 +283,7 @@ def main() -> None:
     args = parser.parse_args()
 
     sys.path.insert(0, str(TOOLCHAIN_SRC))
-    from comfy_studio.lora.project import ProjectPaths, load_project_config
+    from comfy_studio.lora.project import ProjectPaths, load_project_config, persist_project_target_steps
     from comfy_studio.lora.train_builder import build_train_plan
 
     proj_dir = args.project_dir.resolve()
@@ -304,6 +304,9 @@ def main() -> None:
     if local_subset.exists():
         shutil.rmtree(local_subset)
     shutil.copytree(paths.dataset_subset_dir, local_subset)
+
+    if args.target_steps is not None:
+        persist_project_target_steps(paths.root, args.target_steps)
 
     plan = build_train_plan(
         proj_dir,

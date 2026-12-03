@@ -31,6 +31,7 @@ from comfy_studio.lora.project import (
     load_exclude_set,
     load_project_config,
     load_raw_tags_cache,
+    persist_project_target_steps,
 )
 
 from .prompt_store import now
@@ -330,6 +331,8 @@ def run_lora_colab_action(
         steps = int(body["targetSteps"]) if body.get("targetSteps") is not None else None
         resume = bool(body.get("resume", False))
         proj_cfg = load_project_config(root)
+        if steps is not None and steps != proj_cfg.target_steps:
+            persist_project_target_steps(root, steps)
         return {
             "job": ctx.jobs.start(
                 "lora-train",

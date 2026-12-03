@@ -229,6 +229,27 @@ def load_project_config(project_dir: Path) -> ProjectConfig:
     )
 
 
+def persist_project_target_steps(project_dir: Path, target_steps: int) -> None:
+    """Persist updated `target_steps` in `project.toml` while preserving unrelated keys."""
+    if isinstance(target_steps, bool) or not 50 <= target_steps <= 50000:
+        raise ValueError("target_steps must be between 50 and 50000")
+    paths = ProjectPaths(project_dir.resolve())
+    if not paths.config_file.is_file():
+        return
+    lines = paths.config_file.read_text(encoding="utf-8").splitlines()
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        if line.lstrip().startswith("target_steps ="):
+            updated.append(f"target_steps = {int(target_steps)}")
+            replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(f"target_steps = {int(target_steps)}")
+    atomic_write_text(paths.config_file, "\n".join(updated) + "\n")
+
+
 def load_exclude_set(project_dir: Path) -> set[str]:
     paths = ProjectPaths(project_dir.resolve())
     if not paths.exclude_file.is_file():
