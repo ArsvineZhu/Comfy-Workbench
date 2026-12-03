@@ -5,8 +5,6 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
-import json
-import re
 import subprocess
 import tarfile
 import tempfile
@@ -15,6 +13,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from comfy_kit.cloud.colab_runner import ColabCliError
+from comfy_kit.cloud.remote_io import has_remote_traceback, parse_marker_json, upload_chunked_or_ssh
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
 from comfy_kit.manifest import load_kit_config
 
@@ -24,12 +23,10 @@ DATASET_UPLOAD_PART_BYTES = 4 * 1024 * 1024
 _REMOTE_TMP_TAR = "/content/_lora_dataset.tar.gz"
 PROBE_BEGIN = "LORA_DS_PROBE_BEGIN"
 PROBE_END = "LORA_DS_PROBE_END"
-_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-_IPYTHON_TB_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
 
 
 def _check_exec_result(session: str, rc: int, output: str) -> str:
-    if rc != 0 or _IPYTHON_TB_RE.search(_ANSI_RE.sub("", output)):
+    if rc != 0 or has_remote_traceback(output):
         raise ColabCliError(f"`colab exec -s {session}` failed (exit {rc}):\n{output}")
     return output
 
@@ -127,15 +124,11 @@ print({PROBE_END!r})
 """
     try:
         rc, out = exec_fn(session, script, timeout=60.0, stream=False)
-        start, end = out.find(PROBE_BEGIN), out.find(PROBE_END)
-        if rc != 0 or start < 0 or end <= start:
+        if rc != 0:
             return {}, {}
-        parsed: object = json.loads(out[start + len(PROBE_BEGIN) : end].strip())
+        payload = parse_marker_json(out, PROBE_BEGIN, PROBE_END, label="dataset probe")
     except (ColabCliError, OSError, ValueError):
         return {}, {}
-    if not isinstance(parsed, dict):
-        return {}, {}
-    payload = cast(dict[str, object], parsed)
     raw_synced = payload.get("synced")
     raw_parts = payload.get("parts")
     synced: dict[str, list[object]] = (
@@ -272,59 +265,6 @@ def _upload_single_and_apply(
     return _check_exec_result(session, rc, output)
 
 
-def _upload_chunked_or_ssh(
-    session: str,
-    archive: bytes,
-    digest: str,
-    part_bytes: int,
-    existing_parts: dict[str, int],
-    cancel_event: threading.Event | None,
-    upload_fn: UploadFn,
-    ssh_run_fn: SshRunFn,
-) -> list[str] | None:
-    slices = [archive[i : i + part_bytes] for i in range(0, len(archive), part_bytes)]
-    total_parts = len(slices)
-    part_fs_paths: list[str] = []
-    try:
-        with tempfile.TemporaryDirectory(prefix="lora_ds_parts_") as tmp_dir:
-            tmp_root = Path(tmp_dir)
-            for idx, chunk in enumerate(slices):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise ColabCliError("Dataset upload cancelled.")
-                part_name = f"_lora_ds_{digest[:12]}.part{idx:04d}"
-                part_fs_paths.append(f"/content/{part_name}")
-                if existing_parts.get(part_name) == len(chunk):
-                    print(f"[lora-push] Part {idx + 1}/{total_parts} already on Colab, skipping...", flush=True)
-                    continue
-                local_part = tmp_root / part_name
-                local_part.write_bytes(chunk)
-                size_mb = len(chunk) / (1024 * 1024)
-                print(
-                    f"[lora-push] Uploading dataset part {idx + 1}/{total_parts} ({size_mb:.2f} MB)...",
-                    flush=True,
-                )
-                upload_fn(session, local_part, f"content/{part_name}")
-        return part_fs_paths
-    except ColabCliError as upload_exc:
-        if cancel_event is not None and cancel_event.is_set():
-            raise
-        print(f"[lora-push] Chunked colab upload failed ({upload_exc}); trying SSH stream fallback...", flush=True)
-        try:
-            key_path = ensure_ssh_key(load_kit_config().colab.ssh_key_path)
-            ssh_res = ssh_run_fn(session, key_path, f"cat > {_REMOTE_TMP_TAR}", stdin_bytes=archive)
-        except (OSError, subprocess.SubprocessError) as ssh_exc:
-            raise ColabCliError(
-                f"Dataset upload failed via colab upload ({upload_exc}) and SSH fallback ({ssh_exc})."
-            ) from upload_exc
-        if ssh_res.returncode != 0:
-            ssh_err = (ssh_res.stderr or b"").decode("utf-8", errors="replace").strip()
-            raise ColabCliError(
-                f"Dataset upload failed via colab upload ({upload_exc}) and "
-                f"SSH fallback (exit {ssh_res.returncode}: {ssh_err})."
-            ) from upload_exc
-        return None
-
-
 def push_dataset_to_colab(
     *,
     session: str,
@@ -392,8 +332,22 @@ def push_dataset_to_colab(
         script = make_script(digest, file_count, len(archive), img_chg=images_changed, full=False)
         return _upload_single_and_apply(session, archive, script, upload_fn, exec_fn, timeout=240.0)
 
-    part_fs_paths = _upload_chunked_or_ssh(
-        session, archive, digest, part_bytes, existing_parts, cancel_event, upload_fn, ssh_run_fn
+    part_fs_paths = upload_chunked_or_ssh(
+        session,
+        archive,
+        part_prefix=f"_lora_ds_{digest[:12]}",
+        part_bytes=part_bytes,
+        remote_tmp_path=_REMOTE_TMP_TAR,
+        existing_parts=existing_parts,
+        cancel_event=cancel_event,
+        ssh_key_fn=lambda: ensure_ssh_key(load_kit_config().colab.ssh_key_path),
+        upload_fn=upload_fn,
+        ssh_run_fn=ssh_run_fn,
+        log_prefix="[lora-push]",
+        progress_cb=lambda idx, total, size: print(
+            f"[lora-push] Uploading dataset part {idx}/{total} ({size / (1024 * 1024):.2f} MB)...",
+            flush=True,
+        ),
     )
     script = make_script(digest, file_count, len(archive), img_chg=images_changed, full=False, parts=part_fs_paths)
     rc, output = exec_fn(session, script, timeout=300.0, stream=True)

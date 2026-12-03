@@ -135,14 +135,14 @@ class ZeroSetupUnitTests(unittest.TestCase):
             stderr=subprocess.STDOUT,
             bufsize=0,
         )
-        with patch.object(colab_sdk_adapter.subprocess, "Popen", return_value=real_proc):
-            buf = io.StringIO()
-            with patch.object(sys, "stdout", buf):
-                rc = colab_sdk_adapter.run_drivemount_interactive("colab", "comfy-l4", handler)
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(captured), 1)
-        self.assertEqual(captured[0][1], "https://accounts.google.com/o/oauth2/v2/auth?x=1")
+        with (
+            patch.object(colab_sdk_adapter.subprocess, "Popen", return_value=real_proc),
+            patch.object(sys, "stdout", buf := io.StringIO()),
+        ):
+            rc = colab_sdk_adapter.run_drivemount_interactive("colab", "comfy-l4", handler)
+        self.assertEqual(
+            (rc, len(captured), captured[0][1]), (0, 1, "https://accounts.google.com/o/oauth2/v2/auth?x=1")
+        )
         self.assertIn("GOT:ok", buf.getvalue())
 
 
@@ -314,23 +314,19 @@ class ZeroSetupApiTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(colab_runner, "list_sessions", return_value=[sess_obj]))
             stack.enter_context(patch.object(colab_runner, "check_drive_mounted", return_value=True))
-            stack.enter_context(patch.object(colab_ops, "colab_sync", side_effect=_stub("sync")))
-            stack.enter_context(patch.object(colab_ops, "colab_init", side_effect=_stub("init")))
-            stack.enter_context(patch.object(colab_ops, "colab_push_dataset", side_effect=_stub("push")))
-            stack.enter_context(
-                patch(
-                    "comfy_studio.api.lora_auto_train.probe_colab_training_readiness",
-                    return_value={"venvReady": False, "sdScriptsReady": False},
-                )
-            )
-            stack.enter_context(patch.object(colab_ops, "colab_setup", side_effect=_stub("setup")))
-            stack.enter_context(patch.object(colab_ops, "colab_train", side_effect=_stub("train", "DONE")))
-            stack.enter_context(patch.object(colab_ops, "colab_deploy_lora", side_effect=_stub("deploy")))
-
+            for op_name, tag, val in (
+                ("colab_sync", "sync", "OK"),
+                ("colab_init", "init", "OK"),
+                ("colab_push_dataset", "push", "OK"),
+                ("colab_setup", "setup", "OK"),
+                ("start_detached_colab_train", "train", "DONE"),
+                ("colab_deploy_lora", "deploy", "OK"),
+            ):
+                stack.enter_context(patch.object(colab_ops, op_name, side_effect=_stub(tag, val)))
+            auto_mod = "comfy_studio.api.lora_auto_train.probe_colab_training_readiness"
+            stack.enter_context(patch(auto_mod, return_value={"venvReady": False, "sdScriptsReady": False}))
             job = self.call(
-                "/api/lora/projects/style_auto/colab/auto-train",
-                {"gpu": "L4", "targetSteps": 100},
-                method="POST",
+                "/api/lora/projects/style_auto/colab/auto-train", {"gpu": "L4", "targetSteps": 100}, method="POST"
             )["job"]
             snap: dict[str, Any] = {}
             for _ in range(60):
@@ -343,7 +339,7 @@ class ZeroSetupApiTests(unittest.TestCase):
         self.assertEqual(call_order, ["sync", "init", "push", "setup", "train", "deploy"])
         self.assertEqual(self.call("/api/lora/projects/style_auto")["project"]["targetSteps"], 100)
 
-        with patch.object(colab_ops, "colab_train", side_effect=_stub("train_direct", "DONE")):
+        with patch.object(colab_ops, "start_detached_colab_train", side_effect=_stub("train_direct", "DONE")):
             job2 = self.call(
                 "/api/lora/projects/style_auto/colab/train",
                 {"session": "comfy-l4", "targetSteps": 1600, "resume": True},

@@ -13,7 +13,6 @@ from .models import (
     LoraProjectItem,
     LoraProjectRecord,
     PaletteSwatch,
-    RunRecord,
 )
 
 _SCHEMA = """
@@ -61,19 +60,7 @@ CREATE TABLE IF NOT EXISTS lora_project_items (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (project_name, sha256)
 );
-CREATE TABLE IF NOT EXISTS runs (
-    run_id TEXT PRIMARY KEY NOT NULL,
-    instance_id TEXT NOT NULL,
-    workflow_name TEXT NOT NULL,
-    prompt_work_id TEXT NOT NULL,
-    input_asset_sha256 TEXT REFERENCES assets(sha256) ON DELETE CASCADE,
-    output_asset_sha256 TEXT REFERENCES assets(sha256) ON DELETE CASCADE,
-    status TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
 CREATE INDEX IF NOT EXISTS lora_items_sha256 ON lora_project_items(sha256);
-CREATE INDEX IF NOT EXISTS runs_input_sha256 ON runs(input_asset_sha256);
-CREATE INDEX IF NOT EXISTS runs_output_sha256 ON runs(output_asset_sha256);
 """
 
 
@@ -135,11 +122,7 @@ class AssetStore:
     def is_asset_referenced(self, sha256: str) -> bool:
         row = cast(
             tuple[int] | None,
-            self._db.execute(
-                "SELECT EXISTS(SELECT 1 FROM lora_project_items WHERE sha256 = ?)"
-                " OR EXISTS(SELECT 1 FROM runs WHERE input_asset_sha256 = ? OR output_asset_sha256 = ?)",
-                (sha256, sha256, sha256),
-            ).fetchone(),
+            self._db.execute("SELECT EXISTS(SELECT 1 FROM lora_project_items WHERE sha256 = ?)", (sha256,)).fetchone(),
         )
         return bool(row and row[0])
 
@@ -214,6 +197,28 @@ class AssetStore:
                 astuple(record),
             )
 
+    def get_lora_project(self, name: str) -> LoraProjectRecord | None:
+        row = cast(
+            tuple[str, str, str, str, str, str] | None,
+            self._db.execute("SELECT * FROM lora_projects WHERE name = ?", (name,)).fetchone(),
+        )
+        return LoraProjectRecord(*row) if row is not None else None
+
+    def list_lora_projects(self) -> list[tuple[LoraProjectRecord, int]]:
+        rows = cast(
+            list[tuple[str, str, str, str, str, str, int]],
+            self._db.execute(
+                "SELECT p.name, p.preset, p.base_model, p.trigger_word, p.created_at, p.updated_at, "
+                "(SELECT COUNT(*) FROM lora_project_items i WHERE i.project_name = p.name) "
+                "FROM lora_projects p ORDER BY p.updated_at DESC, p.name"
+            ).fetchall(),
+        )
+        return [(LoraProjectRecord(n, pr, bm, tw, ca, ua), int(cnt)) for n, pr, bm, tw, ca, ua, cnt in rows]
+
+    def touch_lora_project(self, name: str, updated_at: str) -> None:
+        with self._db:
+            self._db.execute("UPDATE lora_projects SET updated_at = ? WHERE name = ?", (updated_at, name))
+
     def upsert_lora_item(self, item: LoraProjectItem) -> None:
         with self._db:
             self._db.execute(
@@ -225,6 +230,29 @@ class AssetStore:
                 """,
                 astuple(item),
             )
+
+    def get_lora_item(self, project_name: str, sha256: str) -> LoraProjectItem | None:
+        row = cast(
+            tuple[str, str, str, str | None, int, str] | None,
+            self._db.execute(
+                "SELECT * FROM lora_project_items WHERE project_name = ? AND sha256 = ?",
+                (project_name, sha256),
+            ).fetchone(),
+        )
+        if row is None:
+            return None
+        name, item_sha, folder, caption, excluded, updated_at = row
+        return LoraProjectItem(name, item_sha, folder, caption, bool(excluded), updated_at)
+
+    def count_lora_items(self, project_name: str) -> int:
+        row = cast(
+            tuple[int],
+            self._db.execute(
+                "SELECT COUNT(*) FROM lora_project_items WHERE project_name = ?",
+                (project_name,),
+            ).fetchone(),
+        )
+        return int(row[0])
 
     def list_lora_items(self, project_name: str) -> list[LoraProjectItem]:
         rows = cast(
@@ -245,27 +273,3 @@ class AssetStore:
                 "DELETE FROM lora_project_items WHERE project_name = ? AND sha256 = ?",
                 (project_name, sha256),
             )
-
-    def record_run(self, record: RunRecord) -> None:
-        with self._db:
-            self._db.execute(
-                """
-                INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (run_id) DO UPDATE SET instance_id = excluded.instance_id,
-                    workflow_name = excluded.workflow_name, prompt_work_id = excluded.prompt_work_id,
-                    input_asset_sha256 = excluded.input_asset_sha256,
-                    output_asset_sha256 = excluded.output_asset_sha256, status = excluded.status
-                """,
-                astuple(record),
-            )
-
-    def list_runs(self, instance_id: str | None = None) -> list[RunRecord]:
-        if instance_id is None:
-            cursor = self._db.execute("SELECT * FROM runs ORDER BY created_at DESC, run_id")
-        else:
-            cursor = self._db.execute(
-                "SELECT * FROM runs WHERE instance_id = ? ORDER BY created_at DESC, run_id",
-                (instance_id,),
-            )
-        rows = cast(list[tuple[str, str, str, str, str | None, str | None, str, str]], cursor.fetchall())
-        return [RunRecord(*row) for row in rows]

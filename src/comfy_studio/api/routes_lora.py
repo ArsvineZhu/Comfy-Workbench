@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
-from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +19,8 @@ from comfy_studio.lora.project import (
     load_exclude_set,
     load_project_config,
     load_raw_tags_cache,
+    update_exclude_file,
+    update_project_toml_keys,
 )
 from comfy_studio.lora.tagger import run_lora_tagging
 from comfy_studio.lora.train_builder import build_train_plan
@@ -43,22 +43,14 @@ def project_path(ctx: StudioContext, name: str) -> Path:
     return path
 
 
-def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
-    root = project_path(ctx, name)
-    with ctx.lock, closing(sqlite3.connect(ctx.db_path)) as db:
-        row = db.execute(
-            "SELECT name,preset,base_model,trigger_word,updated_at FROM lora_projects WHERE name=?", (name,)
-        ).fetchone()
-        if row is None:
-            raise FileNotFoundError("LoRA project not found")
-        count = db.execute("SELECT count(*) FROM lora_project_items WHERE project_name=?", (name,)).fetchone()[0]
+def _serialize_project(root: Path, record: LoraProjectRecord, item_count: int) -> dict[str, Any]:
     cfg = load_project_config(root)
     return {
-        "name": row[0],
-        "preset": row[1],
-        "baseModel": row[2],
+        "name": record.name,
+        "preset": record.preset,
+        "baseModel": record.base_model,
         "predictionType": cfg.prediction_type,
-        "triggerWord": row[3],
+        "triggerWord": record.trigger_word,
         "targetSteps": cfg.target_steps,
         "generalThreshold": cfg.general_threshold,
         "extraBlacklist": list(cfg.extra_blacklist),
@@ -68,9 +60,19 @@ def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
         "convDim": cfg.conv_dim,
         "convAlpha": cfg.conv_alpha,
         "unetLr": cfg.unet_lr,
-        "itemCount": count,
-        "updatedAt": row[4],
+        "itemCount": item_count,
+        "updatedAt": record.updated_at,
     }
+
+
+def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
+    root = project_path(ctx, name)
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        record = store.get_lora_project(name)
+        if record is None:
+            raise FileNotFoundError("LoRA project not found")
+        count = store.count_lora_items(name)
+    return _serialize_project(root, record, count)
 
 
 def create_project(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
@@ -86,10 +88,8 @@ def create_project(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
     with ctx.lock, AssetStore(ctx.db_path) as store:
         if root.exists():
             raise FileExistsError("LoRA project already exists")
-        paths = init_project(root, name=name, preset=preset, base_model=base_model, prediction_type=prediction_type)
-        config = paths.config_file.read_text(encoding="utf-8")
-        config = config.replace('trigger_word = ""', f"trigger_word = {json.dumps(trigger, ensure_ascii=False)}")
-        paths.config_file.write_text(config, encoding="utf-8", newline="\n")
+        init_project(root, name=name, preset=preset, base_model=base_model, prediction_type=prediction_type)
+        update_project_toml_keys(root, {"trigger_word": json.dumps(trigger, ensure_ascii=False)})
         cfg = load_project_config(root)
         timestamp = now()
         store.upsert_lora_project(LoraProjectRecord(name, preset, cfg.base_model, trigger, timestamp, timestamp))
@@ -97,31 +97,9 @@ def create_project(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_projects(ctx: StudioContext) -> list[dict[str, Any]]:
-    with ctx.lock, closing(sqlite3.connect(ctx.db_path)) as db:
-        rows = db.execute(
-            "SELECT name,preset,base_model,trigger_word,updated_at,"
-            "(SELECT count(*) FROM lora_project_items i WHERE i.project_name=p.name) "
-            "FROM lora_projects p ORDER BY updated_at DESC,name"
-        ).fetchall()
-    projects: list[dict[str, Any]] = []
-    for row in rows:
-        cfg = load_project_config(project_path(ctx, str(row[0])))
-        projects.append(
-            {
-                "name": row[0],
-                "preset": row[1],
-                "baseModel": row[2],
-                "predictionType": cfg.prediction_type,
-                "triggerWord": row[3],
-                "targetSteps": cfg.target_steps,
-                "generalThreshold": cfg.general_threshold,
-                "extraBlacklist": list(cfg.extra_blacklist),
-                "keepTags": list(cfg.keep_tags),
-                "updatedAt": row[4],
-                "itemCount": row[5],
-            }
-        )
-    return projects
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        rows = store.list_lora_projects()
+    return [_serialize_project(project_path(ctx, record.name), record, count) for record, count in rows]
 
 
 def detail(ctx: StudioContext, name: str) -> dict[str, Any]:
@@ -168,8 +146,10 @@ def add_item(ctx: StudioContext, name: str, body: dict[str, Any]) -> None:
         target = folder / f"{sha}{source.suffix.lower()}"
         if target.resolve().parent != folder:
             raise ValueError("Image path escapes workspace")
-        previous = next((item for item in store.list_lora_items(name) if item.sha256 == sha), None)
+        previous = store.get_lora_item(name, sha)
+        to_unexclude = [f"{group}/{target.name}"]
         if previous and previous.group_folder != group:
+            to_unexclude.append(f"{slug(previous.group_folder)}/{target.name}")
             old_dir = (paths.raw_dir / slug(previous.group_folder)).resolve()
             if old_dir.parent != paths.raw_dir.resolve():
                 raise ValueError("Group path escapes workspace")
@@ -178,12 +158,11 @@ def add_item(ctx: StudioContext, name: str, body: dict[str, Any]) -> None:
                     old.unlink()
         if source.resolve() != target.resolve():
             shutil.copyfile(source, target)
-        exclusions = paths.exclude_file.read_text(encoding="utf-8").splitlines()
-        exclusions = [line for line in exclusions if line.strip().split("/")[-1] != target.name]
+        update_exclude_file(root, to_unexclude, exclude=False)
         if body.get("excluded", False):
-            exclusions.append(f"{group}/{target.name}")
-        paths.exclude_file.write_text("\n".join(exclusions) + "\n", encoding="utf-8", newline="\n")
+            update_exclude_file(root, [f"{group}/{target.name}"], exclude=True)
         caption = body.get("captionOverride")
+        ts = now()
         store.upsert_lora_item(
             LoraProjectItem(
                 name,
@@ -191,11 +170,10 @@ def add_item(ctx: StudioContext, name: str, body: dict[str, Any]) -> None:
                 group,
                 str(caption) if caption is not None else None,
                 bool(body.get("excluded", False)),
-                now(),
+                ts,
             )
         )
-        with closing(sqlite3.connect(ctx.db_path)) as db, db:
-            db.execute("UPDATE lora_projects SET updated_at=? WHERE name=?", (now(), name))
+        store.touch_lora_project(name, ts)
 
 
 def prepare(ctx: StudioContext, name: str) -> dict[str, Any]:
@@ -268,20 +246,14 @@ def _tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any]
                 fallback_reason = str(exc)
 
     with ctx.lock, AssetStore(ctx.db_path) as store:
-        assets = [store.get_asset(item.sha256) for item in store.list_lora_items(name)]
-        try:
-            result = run_lora_tagging(
-                root,
-                model_store=ctx.model_store,
-                asset_store=store,
-                force=force,
-                precomputed=precomputed or None,
-                tag_fn=lambda img: ctx.tag_raw_cached(img, raw_threshold=cfg.raw_threshold),
-            )
-        finally:
-            for asset in assets:
-                if asset is not None and ctx.resolve_stored_path(asset.source_path).is_file():
-                    store.upsert_asset(asset)
+        result = run_lora_tagging(
+            root,
+            model_store=ctx.model_store,
+            asset_store=store,
+            force=force,
+            precomputed=precomputed or None,
+            tag_fn=lambda img: ctx.tag_raw_cached(img, raw_threshold=cfg.raw_threshold),
+        )
     return {
         "newlyTagged": result.newly_tagged,
         "cachedHits": result.cached_hits,

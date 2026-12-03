@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import threading
 import tomllib
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -128,7 +130,7 @@ def build_blacklist(cfg: ProjectConfig, configs_dir: Path = CONFIGS_DIR) -> set[
 
 def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
     tmp.write_text(text, encoding="utf-8", newline="\n")
     os.replace(tmp, path)
 
@@ -241,25 +243,71 @@ def load_project_config(project_dir: Path) -> ProjectConfig:
     )
 
 
+def update_project_toml_keys(project_dir: Path, updates: Mapping[str, str | None]) -> None:
+    """Atomically set or remove top-level keys in `project.toml` while preserving unrelated lines."""
+    paths = ProjectPaths(project_dir.resolve())
+    lines = paths.config_file.read_text(encoding="utf-8").splitlines() if paths.config_file.is_file() else []
+    for key, value_literal in updates.items():
+        prefix = f"{key} ="
+        next_lines: list[str] = []
+        replaced = False
+        for line in lines:
+            if line.lstrip().startswith(prefix):
+                if value_literal is not None:
+                    next_lines.append(f"{key} = {value_literal}")
+                replaced = True
+            else:
+                next_lines.append(line)
+        if not replaced and value_literal is not None:
+            next_lines.append(f"{key} = {value_literal}")
+        lines = next_lines
+    atomic_write_text(paths.config_file, ("\n".join(lines).rstrip() + "\n") if lines else "")
+
+
 def persist_project_target_steps(project_dir: Path, target_steps: int) -> None:
     """Persist updated `target_steps` in `project.toml` while preserving unrelated keys."""
     if isinstance(target_steps, bool) or not 50 <= target_steps <= 50000:
         raise ValueError("target_steps must be between 50 and 50000")
     paths = ProjectPaths(project_dir.resolve())
-    if not paths.config_file.is_file():
+    if paths.config_file.is_file():
+        update_project_toml_keys(project_dir, {"target_steps": repr(int(target_steps))})
+
+
+def normalize_raw_rel_path(raw_rel: str, raw_dir: Path | None = None) -> tuple[str, Path | None]:
+    """Normalize a relative `01_raw/` path and verify containment when `raw_dir` is provided."""
+    stripped = raw_rel.strip().replace("\\", "/")
+    if not stripped or stripped.startswith("/") or Path(stripped).is_absolute() or ".." in Path(stripped).parts:
+        raise ValueError("Invalid relative path")
+    norm = stripped
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or ".." in Path(norm).parts:
+        raise ValueError("Invalid relative path")
+    if raw_dir is None:
+        return norm, None
+    raw_root = raw_dir.resolve()
+    candidate = (raw_root / norm).resolve()
+    if candidate == raw_root or not candidate.is_relative_to(raw_root):
+        raise ValueError("Relative path escapes 01_raw")
+    return norm, candidate
+
+
+def update_exclude_file(project_dir: Path, rel_paths: Iterable[str], *, exclude: bool) -> None:
+    """Add or remove normalized relative paths in `03_reports/exclude.txt`."""
+    paths = ProjectPaths(project_dir.resolve())
+    norms = [normalize_raw_rel_path(rel)[0] for rel in rel_paths]
+    if not norms:
         return
-    lines = paths.config_file.read_text(encoding="utf-8").splitlines()
-    updated: list[str] = []
-    replaced = False
-    for line in lines:
-        if line.lstrip().startswith("target_steps ="):
-            updated.append(f"target_steps = {int(target_steps)}")
-            replaced = True
-        else:
-            updated.append(line)
-    if not replaced:
-        updated.append(f"target_steps = {int(target_steps)}")
-    atomic_write_text(paths.config_file, "\n".join(updated) + "\n")
+    remove_fold = {n.casefold() for n in norms}
+    lines = paths.exclude_file.read_text(encoding="utf-8").splitlines() if paths.exclude_file.is_file() else []
+    filtered = [
+        line
+        for line in lines
+        if line.split("#", 1)[0].strip().replace("\\", "/").removeprefix("./").casefold() not in remove_fold
+    ]
+    if exclude:
+        filtered.extend(norms)
+    atomic_write_text(paths.exclude_file, "\n".join(filtered).rstrip() + "\n")
 
 
 def load_exclude_set(project_dir: Path) -> set[str]:

@@ -174,6 +174,44 @@ def _install_dependencies(cfg: KitConfig, uv_exe: str, backend: str) -> None:
     _run_checked(cmd, cwd=comfy_root)
 
 
+def build_launch_command(
+    cfg: KitConfig,
+    *,
+    port: int | None = None,
+    listen: str | None = None,
+    backend: str | None = None,
+    extra_args: list[str] | None = None,
+) -> tuple[list[str], int, str]:
+    """Validate local ComfyUI files and construct `(argv, port, probe_host)` for launch."""
+    comfy_root = cfg.local.comfy_root
+    py_exe = cfg.local.python_exe
+    main_py = comfy_root / "main.py"
+    if not main_py.is_file():
+        raise LocalEnvError(f"ComfyUI main.py not found at {main_py}. Run `comfy-kit setup` first.")
+    if not py_exe.is_file():
+        raise LocalEnvError(f"Python executable not found at {py_exe}. Run `comfy-kit setup` first.")
+
+    actual_port = cfg.local.port if port is None else as_port(port, "--port")
+    actual_listen = ",".join(address.strip() for address in (cfg.local.listen if listen is None else listen).split(","))
+    host = probe_host(actual_listen)
+    extra = list(extra_args or [])
+    if any(option.partition("=")[0] in {"--listen", "--port", "--models-directory"} for option in extra):
+        raise LocalEnvError("Set --listen and --port on comfy-kit start and set models_root in local.toml.")
+    selected = backend or cfg.local.backend
+    if "--cpu" not in extra and (
+        selected == "cpu" or (selected == "auto" and installed_torch_backend(py_exe) == "cpu")
+    ):
+        extra.append("--cpu")
+
+    cmd = [str(py_exe), str(main_py), "--listen", actual_listen, "--port", str(actual_port)]
+    if (comfy_root / "manager_requirements.txt").is_file():
+        cmd.append("--enable-manager")
+    if cfg.local.models_root != (comfy_root / "models").resolve():
+        cfg.local.models_root.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--models-directory", str(cfg.local.models_root)])
+    return [*cmd, *extra], actual_port, host
+
+
 def start_local(
     cfg: KitConfig,
     *,
@@ -184,38 +222,12 @@ def start_local(
     verify: bool = True,
     extra_args: list[str] | None = None,
 ) -> int:
-    comfy_root = cfg.local.comfy_root
-    py_exe = cfg.local.python_exe
-    main_py = comfy_root / "main.py"
-    if not main_py.is_file():
-        raise LocalEnvError(f"ComfyUI main.py not found at {main_py}. Run `comfy-kit setup` first.")
-    if not py_exe.is_file():
-        raise LocalEnvError(f"Python executable not found at {py_exe}. Run `comfy-kit setup` first.")
-
-    port = cfg.local.port if port is None else as_port(port, "--port")
-    listen = ",".join(address.strip() for address in (cfg.local.listen if listen is None else listen).split(","))
-    host = probe_host(listen)
-    url = endpoint_url(port, host=host)
-    if is_port_open(port, host=host):
+    cmd, actual_port, host = build_launch_command(cfg, port=port, listen=listen, backend=backend, extra_args=extra_args)
+    url = endpoint_url(actual_port, host=host)
+    if is_port_open(actual_port, host=host):
         raise LocalEnvError(f"The port at {url} is in use. Choose another --port.")
-    extra = list(extra_args or [])
-    if any(option.partition("=")[0] in {"--listen", "--port", "--models-directory"} for option in extra):
-        raise LocalEnvError("Set --listen and --port on comfy-kit start and set models_root in local.toml.")
-    selected = backend or cfg.local.backend
-    if "--cpu" not in extra and (
-        selected == "cpu" or (selected == "auto" and installed_torch_backend(py_exe) == "cpu")
-    ):
-        extra.append("--cpu")
-
-    cmd = [str(py_exe), str(main_py), "--listen", listen, "--port", str(port)]
-    if (comfy_root / "manager_requirements.txt").is_file():
-        cmd.append("--enable-manager")
-    if cfg.local.models_root != (comfy_root / "models").resolve():
-        cfg.local.models_root.mkdir(parents=True, exist_ok=True)
-        cmd.extend(["--models-directory", str(cfg.local.models_root)])
-
     print(f"[comfy-kit] Starting ComfyUI at {url} ...", flush=True)
-    return _run_comfyui(cfg, [*cmd, *extra], port, host, open_browser=open_browser, verify=verify)
+    return _run_comfyui(cfg, cmd, actual_port, host, open_browser=open_browser, verify=verify)
 
 
 def _run_comfyui(cfg: KitConfig, cmd: list[str], port: int, host: str, *, open_browser: bool, verify: bool) -> int:

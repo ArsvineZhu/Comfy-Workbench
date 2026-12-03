@@ -7,7 +7,6 @@ from .models import (
     LoraProjectItem,
     LoraProjectRecord,
     PaletteSwatch,
-    RunRecord,
 )
 from .store import AssetStore
 
@@ -19,5 +18,4 @@ __all__ = [
     "LoraProjectItem",
     "LoraProjectRecord",
     "PaletteSwatch",
-    "RunRecord",
 ]

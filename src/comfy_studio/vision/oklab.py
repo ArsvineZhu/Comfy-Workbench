@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from string import hexdigits
 from typing import cast
 
 import numpy as np
@@ -11,7 +9,6 @@ from PIL import Image, ImageOps
 
 from .u2net import SubjectMask
 
-# Linear sRGB to LMS, then cube-root LMS to Oklab.
 _M1 = np.array(
     [
         [0.4122214708, 0.5363325363, 0.0514459929],
@@ -26,14 +23,6 @@ _M2 = np.array(
         [0.0259040371, 0.7827717662, -0.8086757660],
     ]
 )
-_SRGB_XYZ = np.array(
-    [
-        [0.4124564, 0.3575761, 0.1804375],
-        [0.2126729, 0.7151522, 0.0721750],
-        [0.0193339, 0.1191920, 0.9503041],
-    ]
-)
-_D65 = np.array([0.95047, 1.0, 1.08883])
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,19 +34,6 @@ class Rgb:
     @property
     def hex(self) -> str:
         return f"#{self.r:02X}{self.g:02X}{self.b:02X}"
-
-    @property
-    def css(self) -> str:
-        return f"rgb({self.r} {self.g} {self.b})"
-
-    @classmethod
-    def try_parse(cls, text: str | None) -> Rgb | None:
-        value = (text or "").strip().lstrip("#")
-        if len(value) == 3:
-            value = "".join(char * 2 for char in value)
-        if len(value) != 6 or any(char not in hexdigits for char in value):
-            return None
-        return cls(int(value[:2], 16), int(value[2:4], 16), int(value[4:], 16))
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,59 +163,3 @@ def analyze_image(
     return ColorAnalysis(
         average, selected_average, palette, width, height, selected_area / visible_area, mask is not None
     )
-
-
-def wcag_contrast(a: Rgb, b: Rgb) -> float:
-    linear = _linear_srgb(((a.r, a.g, a.b), (b.r, b.g, b.b)))
-    luminance = linear @ np.array([0.2126, 0.7152, 0.0722])
-    dark, light = sorted(float(value) for value in luminance)
-    return (light + 0.05) / (dark + 0.05)
-
-
-def _cie_lab(color: Rgb) -> tuple[float, float, float]:
-    xyz = (_SRGB_XYZ @ _linear_srgb((color.r, color.g, color.b))) / _D65
-    delta = 6 / 29
-    x, y, z = (float(v) for v in np.where(xyz > delta**3, np.cbrt(xyz), xyz / (3 * delta**2) + 4 / 29))
-    return 116 * y - 16, 500 * (x - y), 200 * (y - z)
-
-
-def delta_e00(a: Rgb, b: Rgb) -> float:
-    """Return the CIEDE2000 difference in D65 CIELAB with unit parametric weights."""
-    light_1, a_1, b_1 = _cie_lab(a)
-    light_2, a_2, b_2 = _cie_lab(b)
-    chroma_mean = (math.hypot(a_1, b_1) + math.hypot(a_2, b_2)) / 2
-    gain = 0.5 * (1 - math.sqrt(chroma_mean**7 / (chroma_mean**7 + 25**7)))
-    adjusted_a_1 = (1 + gain) * a_1
-    adjusted_a_2 = (1 + gain) * a_2
-    chroma_1 = math.hypot(adjusted_a_1, b_1)
-    chroma_2 = math.hypot(adjusted_a_2, b_2)
-    hue_1 = math.degrees(math.atan2(b_1, adjusted_a_1)) % 360
-    hue_2 = math.degrees(math.atan2(b_2, adjusted_a_2)) % 360
-    hue_delta = hue_2 - hue_1
-    hue_sum = hue_1 + hue_2
-    if chroma_1 * chroma_2 == 0:
-        hue_delta = 0
-        hue_mean = hue_sum
-    elif abs(hue_delta) <= 180:
-        hue_mean = hue_sum / 2
-    else:
-        hue_delta -= math.copysign(360, hue_delta)
-        hue_mean = (hue_sum + (360 if hue_sum < 360 else -360)) / 2
-
-    light_mean = (light_1 + light_2) / 2
-    chroma_mean = (chroma_1 + chroma_2) / 2
-    light_offset_squared = (light_mean - 50) ** 2
-    hue_weight = (
-        1
-        - 0.17 * math.cos(math.radians(hue_mean - 30))
-        + 0.24 * math.cos(math.radians(2 * hue_mean))
-        + 0.32 * math.cos(math.radians(3 * hue_mean + 6))
-        - 0.20 * math.cos(math.radians(4 * hue_mean - 63))
-    )
-    rotation_angle = 30 * math.exp(-(((hue_mean - 275) / 25) ** 2))
-    rotation = -2 * math.sqrt(chroma_mean**7 / (chroma_mean**7 + 25**7)) * math.sin(math.radians(2 * rotation_angle))
-    light = (light_2 - light_1) / (1 + 0.015 * light_offset_squared / math.sqrt(20 + light_offset_squared))
-    chroma = (chroma_2 - chroma_1) / (1 + 0.045 * chroma_mean)
-    hue = 2 * math.sqrt(chroma_1 * chroma_2) * math.sin(math.radians(hue_delta / 2))
-    hue /= 1 + 0.015 * chroma_mean * hue_weight
-    return math.sqrt(light**2 + chroma**2 + hue**2 + rotation * chroma * hue)

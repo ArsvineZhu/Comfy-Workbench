@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import sys
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
-from comfy_kit.cloud import colab_sdk_adapter, remote_scripts
-from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script
+from comfy_kit.cloud import colab_kernel, remote_scripts
+from comfy_kit.cloud.colab_runner import ColabCliError, exec_script
+from comfy_kit.cloud.remote_io import parse_marker_json, require_drive_mounted
 from comfy_kit.manifest import load_kit_config
 
 from .colab_remote_scripts import build_kernel_runner_code, build_poll_script, build_probe_script
@@ -30,18 +30,6 @@ def resolve_base_model_download(base_model: str) -> tuple[str | None, str | None
     return None, None
 
 
-def _parse_marker_json(output: str, begin_marker: str, end_marker: str) -> dict[str, Any]:
-    start = output.find(begin_marker)
-    end = output.find(end_marker)
-    if start < 0 or end <= start:
-        raise ColabCliError(f"Unexpected payload from Colab:\n{output}")
-    raw = output[start + len(begin_marker) : end].strip()
-    parsed: object = json.loads(raw)
-    if not isinstance(parsed, dict):
-        raise ColabCliError("Expected JSON object payload from Colab.")
-    return cast(dict[str, Any], parsed)
-
-
 def probe_colab_training_readiness(
     *,
     session: str,
@@ -57,7 +45,7 @@ def probe_colab_training_readiness(
     rc, output = exec_script(session, script, timeout=30.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"`colab exec -s {session}` probe failed (exit {rc}):\n{output}")
-    return _parse_marker_json(output, "LORA_PROBE_BEGIN", "LORA_PROBE_END")
+    return parse_marker_json(output, "LORA_PROBE_BEGIN", "LORA_PROBE_END", label="probe")
 
 
 def poll_detached_colab_train(
@@ -72,7 +60,7 @@ def poll_detached_colab_train(
     rc, out = exec_script(session, script, timeout=30.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"Failed polling training logs on '{session}' (exit {rc}):\n{out}")
-    return _parse_marker_json(out, "LORA_POLL_BEGIN", "LORA_POLL_END")
+    return parse_marker_json(out, "LORA_POLL_BEGIN", "LORA_POLL_END", label="poll")
 
 
 def _stop_remote_train(session: str, project: str) -> None:
@@ -151,7 +139,7 @@ def _cleanup_idle_kernel(session: str, kernel_id: str) -> None:
     cleaned = kernel_id.strip()
     if cleaned:
         with contextlib.suppress(ColabCliError, OSError):
-            colab_sdk_adapter.delete_kernel(session, cleaned)
+            colab_kernel.delete_kernel(session, cleaned)
 
 
 def ensure_training_kernel_watchdog(*, session: str, project: str) -> str | None:
@@ -162,12 +150,12 @@ def ensure_training_kernel_watchdog(*, session: str, project: str) -> str | None
         return None
     existing_kid = str(state.get("kernelId") or "").strip()
     if existing_kid:
-        kernels = colab_sdk_adapter.list_kernels(session)
+        kernels = colab_kernel.list_kernels(session)
         if any(k.get("id") == existing_kid and k.get("execution_state") == "busy" for k in kernels):
             return existing_kid
         _cleanup_idle_kernel(session, existing_kid)
     code = build_kernel_runner_code(work_dir=f"/content/lora_work/{project}", watch_pid=int(pid))
-    kernel_id, _ = colab_sdk_adapter.start_background_kernel_job(
+    kernel_id, _ = colab_kernel.start_background_kernel_job(
         session, code, ready_marker="LORA_WATCHDOG_READY", ready_timeout_s=30.0
     )
     return kernel_id
@@ -188,8 +176,7 @@ def start_detached_colab_train(
     log_fn: Callable[[str], None] | None = None,
 ) -> str:
     """Launch `run_train.py` inside a dedicated active Colab Jupyter kernel and stream its log."""
-    if not check_drive_mounted(session, drive_root):
-        raise ColabCliError(f"Google Drive is not mounted at {drive_root} on session '{session}'.")
+    require_drive_mounted(session, drive_root)
 
     run_py = f"{lora_root}/toolchain/src/comfy_studio/lora/remote/run_train.py"
     argv = ["/usr/bin/python3", run_py, "--project-dir", f"{lora_root}/projects/{project}", "--drive-root", drive_root]
@@ -217,7 +204,7 @@ def start_detached_colab_train(
     hf_env: dict[str, str] | None = None
     with contextlib.suppress(FileNotFoundError, OSError, ValueError):
         hf_env = remote_scripts.resolve_hf_env(load_kit_config()) or None
-    colab_sdk_adapter.start_background_kernel_job(
+    colab_kernel.start_background_kernel_job(
         session, code, ready_marker="LORA_DETACHED_PID", env=hf_env, ready_timeout_s=45.0
     )
     return _tail_until_exit(session=session, project=project, byte_offset=0, cancel_event=cancel_event, log_fn=log_fn)

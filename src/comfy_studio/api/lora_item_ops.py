@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import math
-import sqlite3
 import tomllib
 from collections.abc import Sequence
-from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,35 +22,18 @@ from comfy_studio.lora.masks import (
 )
 from comfy_studio.lora.project import (
     ProjectPaths,
-    atomic_write_text,
     build_blacklist,
     discover_raw_images,
     load_exclude_set,
     load_project_config,
     load_raw_tags_cache,
+    normalize_raw_rel_path,
+    update_exclude_file,
 )
 
 from . import lora_workspace as ws
 from .prompt_store import now
 from .routes_core import StudioContext, validate_sha
-
-
-def _validate_raw_rel_path(raw_dir: Path, raw_rel: str) -> tuple[str, Path]:
-    raw_root = raw_dir.resolve()
-    stripped = raw_rel.strip().replace("\\", "/")
-    if not stripped or stripped.startswith("/") or Path(stripped).is_absolute():
-        raise ValueError("Invalid relative path")
-    if ".." in Path(stripped).parts:
-        raise ValueError("Invalid relative path")
-    norm = stripped
-    while norm.startswith("./"):
-        norm = norm[2:]
-    if not norm or ".." in Path(norm).parts:
-        raise ValueError("Invalid relative path")
-    candidate = (raw_root / norm).resolve()
-    if candidate == raw_root or not candidate.is_relative_to(raw_root):
-        raise ValueError("Relative path escapes 01_raw")
-    return norm, candidate
 
 
 def _prune_empty_dirs(start_dir: Path, raw_root: Path) -> None:
@@ -85,7 +66,12 @@ def delete_raw_items(
 
     paths = ProjectPaths(root.resolve())
     raw_root = paths.raw_dir.resolve()
-    targets: list[tuple[str, Path]] = [_validate_raw_rel_path(raw_root, rel) for rel in cleaned_rels]
+    targets: list[tuple[str, Path]] = []
+    for rel in cleaned_rels:
+        norm, target = normalize_raw_rel_path(rel, raw_root)
+        if target is None:
+            raise ValueError("Invalid relative path")
+        targets.append((norm, target))
 
     if cleaned_shas:
         sha_set = set(cleaned_shas)
@@ -104,13 +90,8 @@ def delete_raw_items(
             deleted_count += 1
             _prune_empty_dirs(target.parent, raw_root)
 
-    if paths.exclude_file.is_file() and removed_norms:
-        kept_lines = [
-            line
-            for line in paths.exclude_file.read_text(encoding="utf-8").splitlines()
-            if line.split("#", 1)[0].strip().replace("\\", "/").removeprefix("./").casefold() not in removed_norms
-        ]
-        atomic_write_text(paths.exclude_file, "\n".join(kept_lines).rstrip() + "\n")
+    if removed_norms:
+        update_exclude_file(root, [norm for norm, _ in targets], exclude=False)
 
     with ctx.lock, AssetStore(ctx.db_path) as store:
         before_shas = {item.sha256 for item in store.list_lora_items(project_name)}
@@ -124,8 +105,8 @@ def delete_raw_items(
     keep_shas = {item.sha256 for item in discover_raw_images(root)}
     prune_watermark_masks(root, keep_shas)
     invalidate_cached_audit(paths)
-    with ctx.lock, closing(sqlite3.connect(ctx.db_path)) as db, db:
-        db.execute("UPDATE lora_projects SET updated_at=? WHERE name=?", (now(), project_name))
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        store.touch_lora_project(project_name, now())
     return {"ok": True, "deletedCount": deleted_count, "remainingCount": remaining}
 
 
@@ -139,13 +120,11 @@ def update_item_masks(
     """Validate and save corner-watermark mask rectangles for one project image."""
     sha = validate_sha(sha_raw)
     rects = parse_mask_rects(raw_rects)
-    with ctx.lock:
-        with AssetStore(ctx.db_path) as store:
-            if not any(item.sha256 == sha for item in store.list_lora_items(project_name)):
-                raise FileNotFoundError("LoRA item not found")
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        if store.get_lora_item(project_name, sha) is None:
+            raise FileNotFoundError("LoRA item not found")
         saved = set_image_watermark_masks(root, sha, rects)
-        with closing(sqlite3.connect(ctx.db_path)) as db, db:
-            db.execute("UPDATE lora_projects SET updated_at=? WHERE name=?", (now(), project_name))
+        store.touch_lora_project(project_name, now())
     return {"ok": True, "sha256": sha, "maskRects": [rect.to_dict() for rect in saved]}
 
 
@@ -238,9 +217,14 @@ def build_plan_summary(paths: ProjectPaths) -> dict[str, Any] | None:
     count = len(manifest.get("items", []))
     batch = dataset["datasets"][0]["batch_size"]
     training = config["training_arguments"]
-    accum = training["gradient_accumulation_steps"]
+    accum = int(training["gradient_accumulation_steps"])
     steps = max(1, math.ceil(count / (batch * accum)))
-    epochs = training["max_train_epochs"]
+    if "max_train_steps" in training:
+        total_steps = int(training["max_train_steps"])
+        epochs = max(1, math.ceil(total_steps / steps))
+    else:
+        epochs = int(training["max_train_epochs"])
+        total_steps = steps * epochs
     net_sec = config["network_arguments"]
     opt_sec = config["optimizer_arguments"]
     network = net_sec["network_module"]
@@ -261,7 +245,7 @@ def build_plan_summary(paths: ProjectPaths) -> dict[str, Any] | None:
         "gradAccum": accum,
         "stepsPerEpoch": steps,
         "maxTrainEpochs": epochs,
-        "totalSteps": steps * epochs,
+        "totalSteps": total_steps,
         "lrWarmupSteps": opt_sec["lr_warmup_steps"],
         "saveEveryNEpochs": config["saving_arguments"]["save_every_n_epochs"],
         "trainConfigPath": str(config_file),

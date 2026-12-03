@@ -105,6 +105,15 @@ _MODEL_SPECS = {
 }
 
 
+def vision_model_specs_payload() -> dict[str, list[str | None]]:
+    """Return remote-downloadable `(rel_path, url, sha256)` specs for cloud vision workers."""
+    return {
+        model_id: [spec.rel_path, spec.url, spec.sha256.lower() if spec.sha256 else None]
+        for model_id in ("pixai_onnx", "pixai_config", "u2net")
+        for spec in (_MODEL_SPECS[model_id],)
+    }
+
+
 class StudioModelStore:
     def __init__(self, data_dir: Path | None = None) -> None:
         self.models_dir = (data_dir if data_dir is not None else default_data_dir()) / "models"

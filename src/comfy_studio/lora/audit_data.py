@@ -1,14 +1,200 @@
-"""Structured JSON dataset audit report builder for LoRA projects."""
+"""Image integrity checks, SDXL bucketing geometry, dHash clustering, and structured audit metrics."""
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from .audit import ImageAudit, cleaned_general_tags, cluster_duplicates
-from .project import CONFIGS_DIR, ProjectConfig, build_blacklist, load_word_list, normalize_tag
+from PIL import Image, ImageOps
+
+from .project import (
+    CONFIGS_DIR,
+    ProjectConfig,
+    RawImage,
+    build_blacklist,
+    is_excluded,
+    load_word_list,
+    normalize_tag,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageAudit:
+    raw: RawImage
+    excluded: bool
+    corrupt: bool
+    error: str
+    width: int
+    height: int
+    mode: str
+    short_side: int
+    long_side: int
+    bucket: tuple[int, int]
+    dhash: int
+
+
+def compute_dhash(image: Image.Image) -> int:
+    gray = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    pixels = gray.tobytes()
+    bits = 0
+    bit_index = 0
+    for y in range(8):
+        offset = y * 9
+        for x in range(8):
+            if pixels[offset + x] > pixels[offset + x + 1]:
+                bits |= 1 << bit_index
+            bit_index += 1
+    return bits
+
+
+def hamming_distance(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def assign_sdxl_bucket(
+    width: int,
+    height: int,
+    *,
+    target_area: int = 1024 * 1024,
+    min_reso: int = 512,
+    max_reso: int = 1536,
+    step: int = 64,
+    no_upscale: bool = True,
+) -> tuple[int, int]:
+    if width <= 0 or height <= 0:
+        return (1024, 1024)
+    target_ar = width / height
+    max_w = min(max_reso, max(min_reso, (width // step) * step)) if no_upscale else max_reso
+    max_h = min(max_reso, max(min_reso, (height // step) * step)) if no_upscale else max_reso
+    area_cap = min(target_area, width * height) if no_upscale else target_area
+
+    best: tuple[int, int] = (min_reso, min_reso)
+    best_score: tuple[float, int] = (float("inf"), 1)
+    for bw in range(min_reso, max_w + 1, step):
+        for bh in range(min_reso, max_h + 1, step):
+            area = bw * bh
+            if area > area_cap:
+                continue
+            ar_err = abs((bw / bh) - target_ar)
+            score = (round(ar_err, 6), -area)
+            if score < best_score:
+                best_score = score
+                best = (bw, bh)
+    return best
+
+
+def inspect_images(raw_images: Sequence[RawImage], exclude_set: set[str]) -> list[ImageAudit]:
+    audits: list[ImageAudit] = []
+    for item in raw_images:
+        excluded = is_excluded(item.rel_path, exclude_set)
+        try:
+            with Image.open(item.path) as opened:
+                img = ImageOps.exif_transpose(opened)
+                img.load()
+                width, height = img.size
+                mode = img.mode
+                dhash = 0 if excluded else compute_dhash(img)
+            short_side, long_side = min(width, height), max(width, height)
+            bucket = assign_sdxl_bucket(width, height)
+            audits.append(
+                ImageAudit(
+                    raw=item,
+                    excluded=excluded,
+                    corrupt=False,
+                    error="",
+                    width=width,
+                    height=height,
+                    mode=mode,
+                    short_side=short_side,
+                    long_side=long_side,
+                    bucket=bucket,
+                    dhash=dhash,
+                )
+            )
+        except (OSError, ValueError) as exc:
+            audits.append(
+                ImageAudit(
+                    raw=item,
+                    excluded=excluded,
+                    corrupt=True,
+                    error=str(exc) or exc.__class__.__name__,
+                    width=0,
+                    height=0,
+                    mode="",
+                    short_side=0,
+                    long_side=0,
+                    bucket=(0, 0),
+                    dhash=0,
+                )
+            )
+    return audits
+
+
+def cluster_duplicates(records: Sequence[ImageAudit], max_distance: int) -> list[list[tuple[ImageAudit, int]]]:
+    eligible = [rec for rec in records if not rec.excluded and not rec.corrupt]
+    n = len(eligible)
+    if n < 2:
+        return []
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    min_dist: dict[int, int] = {}
+    for i in range(n):
+        hi = eligible[i].dhash
+        for j in range(i + 1, n):
+            dist = hamming_distance(hi, eligible[j].dhash)
+            if dist <= max_distance:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+                min_dist[i] = min(min_dist.get(i, dist), dist)
+                min_dist[j] = min(min_dist.get(j, dist), dist)
+
+    groups: dict[int, list[tuple[ImageAudit, int]]] = {}
+    for idx, rec in enumerate(eligible):
+        if idx in min_dist:
+            groups.setdefault(find(idx), []).append((rec, min_dist[idx]))
+    clusters = [members for members in groups.values() if len(members) >= 2]
+    clusters.sort(key=lambda members: (-len(members), members[0][0].raw.rel_path))
+    return clusters
+
+
+def cleaned_general_tags(
+    categories: Mapping[str, object],
+    cfg: ProjectConfig,
+    blacklist: set[str],
+) -> list[str]:
+    general = categories.get("general")
+    if not isinstance(general, dict):
+        return []
+    scored = [
+        (normalize_tag(str(tag)), float(score))
+        for tag, score in cast(dict[str, object], general).items()
+        if isinstance(score, int | float) and float(score) >= cfg.general_threshold
+    ]
+    scored.sort(key=lambda pair: (-pair[1], pair[0]))
+
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    if cfg.trigger_word.strip():
+        tw = normalize_tag(cfg.trigger_word)
+        seen.add(tw)
+        cleaned.append(tw)
+
+    for tag, _score in scored:
+        if not tag or tag in blacklist or tag in seen:
+            continue
+        seen.add(tag)
+        cleaned.append(tag)
+    return cleaned
 
 
 def _pct(part: int, total: int) -> float:

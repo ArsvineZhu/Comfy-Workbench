@@ -19,9 +19,8 @@ from comfy_studio.assets import (
     LoraProjectItem,
     LoraProjectRecord,
     PaletteSwatch,
-    RunRecord,
 )
-from comfy_studio.vision.oklab import PaletteEntry, Rgb, analyze_image, delta_e00, rgb_to_oklab, wcag_contrast
+from comfy_studio.vision.oklab import PaletteEntry, Rgb, analyze_image, rgb_to_oklab
 from comfy_studio.vision.ort_adapter import OrtUnavailableError, TensorMeta, create_session, select_providers
 from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger, TagCatalog, preprocess_pixai_image
 from comfy_studio.vision.u2net import SubjectMask, U2NetExtractor, preprocess_u2net_image
@@ -41,7 +40,6 @@ class AssetStoreTests(unittest.TestCase):
         subject = replace(palette, is_subject=True, coverage=0.8)
         project = LoraProjectRecord("portrait", "portrait", "base-model", "subject", first, first)
         item = LoraProjectItem(project.name, asset.sha256, "portraits", None, False, first)
-        run = RunRecord("run", "instance", "workflow", "prompt", asset.sha256, None, "queued", first)
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "assets.sqlite"
@@ -59,8 +57,6 @@ class AssetStoreTests(unittest.TestCase):
                 store.upsert_asset_palette(subject)
                 store.upsert_lora_project(project)
                 store.upsert_lora_item(item)
-                store.record_run(run)
-                store.record_run(replace(run, status="completed"))
 
             with AssetStore(path) as store:
                 self.assertEqual(store.get_asset(asset.sha256), updated)
@@ -69,13 +65,11 @@ class AssetStoreTests(unittest.TestCase):
                 self.assertEqual(store.get_asset_palette(asset.sha256), palette)
                 self.assertEqual(store.get_asset_palette(asset.sha256, True), subject)
                 self.assertEqual(store.list_lora_items(project.name), [item])
-                self.assertEqual(store.list_runs("instance"), [replace(run, status="completed")])
                 store.delete_asset(asset.sha256)
                 self.assertIsNone(store.get_asset(asset.sha256))
                 self.assertEqual(store.get_asset_tags(asset.sha256), [])
                 self.assertIsNone(store.get_asset_palette(asset.sha256, True))
                 self.assertEqual(store.list_lora_items(project.name), [])
-                self.assertEqual(store.list_runs(), [])
                 store.upsert_asset(asset)
                 store.upsert_lora_item(item)
 
@@ -94,23 +88,14 @@ class AssetStoreTests(unittest.TestCase):
 
 
 class ColorAnalysisTests(unittest.TestCase):
-    def test_color_conversions_and_distance(self) -> None:
-        black, white, red, green = Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(255, 0, 0), Rgb(0, 255, 0)
-        self.assertEqual(Rgb.try_parse(" #f00 "), red)
-        self.assertIsNone(Rgb.try_parse("#zzzzzz"))
+    def test_color_conversions(self) -> None:
+        red = Rgb(255, 0, 0)
         self.assertEqual(red.hex, "#FF0000")
-        self.assertEqual(red.css, "rgb(255 0 0)")
         np.testing.assert_allclose(
             rgb_to_oklab([[255, 0, 0], [255, 255, 255]]),
             [[0.62795536, 0.22486306, 0.12584630], [1, 0, 0]],
             atol=1e-7,
         )
-        self.assertAlmostEqual(wcag_contrast(black, white), 21)
-        self.assertAlmostEqual(wcag_contrast(red, black), 5.252)
-        self.assertAlmostEqual(delta_e00(black, white), 100, places=4)
-        self.assertAlmostEqual(delta_e00(red, green), 86.6082, places=3)
-        self.assertAlmostEqual(delta_e00(green, red), delta_e00(red, green))
-        self.assertEqual(delta_e00(red, red), 0)
 
     def test_analysis_uses_alpha_mask_and_rgb_bin_weights(self) -> None:
         image = Image.new("RGBA", (4, 1))
@@ -201,9 +186,14 @@ class PixaiTests(unittest.TestCase):
         scores[:4] = [0.6, 0.93567, 0.6, 0.5]
         scores[-2:] = [0.75, 0.9]
         default = catalog.select(scores)
-        self.assertEqual(list(default["general"].items()), [("tag_1", 0.9357), ("tag_0", 0.6), ("tag_2", 0.6)])
+        self.assertEqual(
+            list(default["general"].items()), [("tag_1", 0.9357), ("tag_0", 0.6), ("tag_2", 0.6), ("tag_3", 0.5)]
+        )
         self.assertEqual(default["rating"], {"tag_30876": 0.9})
-        self.assertEqual(catalog.select(scores, threshold_override=0.6)["general"], {"tag_1": 0.9357})
+        self.assertEqual(
+            catalog.select(scores, threshold_override=0.6)["general"],
+            {"tag_1": 0.9357, "tag_0": 0.6, "tag_2": 0.6},
+        )
         with self.assertRaisesRegex(ValueError, "30877 PixAI tag scores"):
             _ = catalog.select(scores[:-1])
         scores[17] = np.nan
@@ -226,8 +216,7 @@ class PixaiTests(unittest.TestCase):
             tagger = PixaiOnnxTagger(Path("tagger.onnx"), self.config_path, prefer_gpu=False)
             image = Image.new("RGB", (2, 2), "white")
             self.assertEqual(tagger.providers_used, ["CPUExecutionProvider"])
-            self.assertEqual(tagger.tag_default(image), {})
-            self.assertEqual(tagger.tag_raw(image), {"general": {"tag_0": 0.2}})
+            self.assertEqual(tagger.tag_raw(image), {"general": {"tag_0": 0.2, "tag_1": 0.1}})
             self.assertFalse(create.call_args.kwargs["enable_mem_pattern"])
             self.assertEqual(session.run.call_args.args[0], ["prediction"])
             self.assertEqual(session.run.call_args.args[1]["input"].shape, (1, 3, 1008, 1008))

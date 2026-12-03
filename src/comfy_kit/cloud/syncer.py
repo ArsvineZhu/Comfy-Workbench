@@ -14,6 +14,7 @@ from typing import TypedDict
 
 from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files, install_bundled_nodes
 from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, ssh_run, upload_file
+from comfy_kit.cloud.remote_io import upload_chunked_or_ssh
 from comfy_kit.cloud.remote_scripts import build_link_start_payload, render_remote_script
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
 from comfy_kit.types import KitConfig, as_table
@@ -55,11 +56,6 @@ def _collect_workflow_sources(cfg: KitConfig) -> list[tuple[pathlib.Path, str, b
         if local_fp.is_file():
             items.append((local_fp, name, True))
     return items
-
-
-def collect_workflow_files(cfg: KitConfig) -> list[tuple[pathlib.Path, str]]:
-    """Collect workflow JSON paths from repo `workflows/` (fallback to local ComfyUI if absent in repo)."""
-    return [(source, name) for source, name, _ in _collect_workflow_sources(cfg)]
 
 
 def sync_to_staging(cfg: KitConfig, *, workflows_only: bool = False, plugins_only: bool = False) -> StagingSyncResult:
@@ -241,21 +237,22 @@ def _upload_via_colab_upload(
                 expected_sha256=expected_sha256,
             )
         else:
-            slices = [tar_bytes[i : i + _UPLOAD_PART_BYTES] for i in range(0, len(tar_bytes), _UPLOAD_PART_BYTES)]
-            total_parts = len(slices)
-            part_fs_paths: list[str] = []
-            for idx, chunk in enumerate(slices):
-                part_name = f"_comfy_sync.part{idx:03d}"
-                local_part = tmp_dir / part_name
-                local_part.write_bytes(chunk)
-                print(
-                    f"[comfy-cloud] Uploading sync archive part {idx + 1}/{total_parts} "
-                    f"({len(chunk) / (1024 * 1024):.2f} MB)...",
+            part_fs_paths = upload_chunked_or_ssh(
+                session,
+                tar_bytes,
+                part_prefix="_comfy_sync",
+                part_bytes=_UPLOAD_PART_BYTES,
+                remote_tmp_path=_REMOTE_TMP_TAR,
+                upload_fn=upload_file,
+                ssh_run_fn=ssh_run,
+                log_prefix="[comfy-cloud]",
+                progress_cb=lambda idx, total, size: print(
+                    f"[comfy-cloud] Uploading sync archive part {idx}/{total} ({size / (1024 * 1024):.2f} MB)...",
                     flush=True,
-                )
-                upload_file(session, local_part, f"content/{part_name}", max_retries=2)
-                part_fs_paths.append(f"/content/{part_name}")
-
+                ),
+            )
+            if part_fs_paths is None:
+                raise ColabCliError("Multipart upload returned no part paths.")
             tar_target = _REMOTE_TMP_TAR
             extract_py = _remote_extract_script(
                 drive_root,

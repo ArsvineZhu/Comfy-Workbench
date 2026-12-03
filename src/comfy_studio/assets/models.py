@@ -59,15 +59,3 @@ class LoraProjectItem:
     caption_override: str | None
     excluded: bool
     updated_at: str
-
-
-@dataclass(frozen=True, slots=True)
-class RunRecord:
-    run_id: str
-    instance_id: str
-    workflow_name: str
-    prompt_work_id: str
-    input_asset_sha256: str | None
-    output_asset_sha256: str | None
-    status: str
-    created_at: str

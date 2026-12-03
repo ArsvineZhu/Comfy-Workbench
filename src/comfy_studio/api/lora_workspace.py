@@ -7,8 +7,6 @@ import hashlib
 import io
 import json
 import re
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,7 +16,7 @@ from comfy_kit.types import as_opt_table
 from comfy_studio.assets.models import AssetRecord, LoraProjectItem
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
-from comfy_studio.lora.audit import cleaned_general_tags, inspect_images, run_audit, write_audit_report
+from comfy_studio.lora.audit import cleaned_general_tags, inspect_images, write_audit_bundle
 from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.masks import load_watermark_masks
 from comfy_studio.lora.project import (
@@ -33,6 +31,7 @@ from comfy_studio.lora.project import (
     load_project_config,
     load_raw_tags_cache,
     persist_project_target_steps,
+    update_exclude_file,
 )
 
 from .prompt_store import now
@@ -140,9 +139,9 @@ def audit_data_file(paths: ProjectPaths) -> Path:
 def run_and_cache_audit(root: Path) -> tuple[str, dict[str, Any]]:
     cfg = load_project_config(root)
     paths = ProjectPaths(root.resolve())
-    audits, report_path = run_audit(root)
+    audits = inspect_images(discover_raw_images(root), load_exclude_set(root))
     raw_tags = load_raw_tags_cache(root)
-    data = build_audit_data(audits, raw_tags, cfg)
+    report_path, data = write_audit_bundle(root, audits, raw_tags, cfg)
     atomic_write_json(audit_data_file(paths), data, indent=2)
     return report_path.read_text(encoding="utf-8"), data
 
@@ -202,27 +201,12 @@ def toggle_exclude_rel_path(
     ctx: StudioContext, project_name: str, root: Path, rel_path: str, excluded: bool
 ) -> dict[str, Any]:
     paths = ProjectPaths(root.resolve())
-    raw_norm = rel_path.strip().replace("\\", "/")
-    if not raw_norm or raw_norm.startswith("/") or ".." in Path(raw_norm).parts:
-        raise ValueError("Invalid relative path")
-    norm = raw_norm.removeprefix("./")
-    if not norm or ".." in Path(norm).parts:
-        raise ValueError("Invalid relative path")
-    lines = paths.exclude_file.read_text(encoding="utf-8").splitlines() if paths.exclude_file.is_file() else []
-    filtered = [
-        line
-        for line in lines
-        if line.split("#", 1)[0].strip().replace("\\", "/").removeprefix("./").casefold() != norm.casefold()
-    ]
-    if excluded:
-        filtered.append(norm)
-    atomic_write_text(paths.exclude_file, "\n".join(filtered).rstrip() + "\n")
+    update_exclude_file(root, [rel_path], exclude=excluded)
     sync_raw_dir(ctx, project_name, root)
     cfg = load_project_config(root)
     audits = inspect_images(discover_raw_images(root), load_exclude_set(root))
     raw_tags = load_raw_tags_cache(root)
-    report_path = write_audit_report(root, audits, raw_tags, cfg)
-    data = build_audit_data(audits, raw_tags, cfg)
+    report_path, data = write_audit_bundle(root, audits, raw_tags, cfg)
     atomic_write_json(audit_data_file(paths), data, indent=2)
     return {"auditReport": report_path.read_text(encoding="utf-8"), "auditData": data}
 
@@ -319,14 +303,13 @@ def update_item_caption(
     """Update or clear a single LoRA image's captionOverride and sync prepared dataset .txt if present."""
     sha = validate_sha(sha_raw)
     override = None if caption_override is None else ", ".join(parse_caption_tags(caption_override))
-    with ctx.lock:
-        with AssetStore(ctx.db_path) as store:
-            prev = next((item for item in store.list_lora_items(name) if item.sha256 == sha), None)
-            if prev is None:
-                raise FileNotFoundError("LoRA item not found")
-            store.upsert_lora_item(LoraProjectItem(name, sha, prev.group_folder, override, prev.excluded, now()))
-        with closing(sqlite3.connect(ctx.db_path)) as db, db:
-            db.execute("UPDATE lora_projects SET updated_at=? WHERE name=?", (now(), name))
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        prev = store.get_lora_item(name, sha)
+        if prev is None:
+            raise FileNotFoundError("LoRA item not found")
+        ts = now()
+        store.upsert_lora_item(LoraProjectItem(name, sha, prev.group_folder, override, prev.excluded, ts))
+        store.touch_lora_project(name, ts)
     sync_prepared_captions(ctx, name, root)
     return {"ok": True, "sha256": sha, "captionOverride": override}
 
@@ -372,7 +355,7 @@ def run_lora_colab_action(
                 "lora-train",
                 f"Colab 训练 {name} ({session})",
                 lambda _log, stop_event: {
-                    "output": colab_ops.colab_train(
+                    "output": colab_ops.start_detached_colab_train(
                         session=session,
                         project=name,
                         preset=cast(str | None, body.get("preset")),

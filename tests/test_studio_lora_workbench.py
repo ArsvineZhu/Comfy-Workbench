@@ -330,7 +330,7 @@ class LoraWorkbenchTests(unittest.TestCase):
                     return_value={"venvReady": True, "sdScriptsReady": True},
                 )
             )
-            stack.enter_context(patch.object(colab_ops, "colab_train", return_value="DONE"))
+            stack.enter_context(patch.object(colab_ops, "start_detached_colab_train", return_value="DONE"))
             stack.enter_context(patch.object(colab_ops, "colab_deploy_lora", return_value="OK"))
 
             job = self.call(

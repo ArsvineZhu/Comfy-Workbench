@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import tomllib
 from pathlib import Path
 from typing import Any, cast
 
 from comfy_kit.manifest import find_repo_root
+from comfy_kit.types import as_opt_table
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "computeTarget": "cloud",
@@ -48,10 +51,34 @@ def write_settings(settings_path: Path, patch: dict[str, Any]) -> dict[str, str]
             raise ValueError(f"Invalid setting {key}={val_str}")
         if val_str:
             current[key] = val_str
-    tmp = settings_path.with_name(f".settings.tmp.{os.getpid()}")
+    tmp = settings_path.with_name(f".settings.tmp.{os.getpid()}.{threading.get_ident()}")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, settings_path)
     return current
+
+
+def resolve_nsfw_csv(models_dir: Path) -> Path | None:
+    local_csv = models_dir / "pixai-tagger-v1.0" / "tags_enhanced.csv"
+    if local_csv.is_file():
+        return local_csv
+    try:
+        env_local = os.environ.get("COMFY_KIT_LOCAL")
+        local_toml = Path(env_local).expanduser() if env_local else find_repo_root() / "local.toml"
+        if not local_toml.is_file():
+            return None
+        config = tomllib.loads(local_toml.read_text(encoding="utf-8"))
+        local_section = as_opt_table(config.get("local"))
+        raw_root = local_section.get("comfy_root") if local_section else None
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            return None
+        root_path = Path(raw_root).expanduser()
+        if not root_path.is_absolute():
+            root_path = local_toml.resolve().parent / root_path
+        rel = Path("user/prompt-ide/integrations/semantic/data/origin_database/tags_enhanced.csv")
+        candidate = root_path / rel
+        return candidate if candidate.is_file() else None
+    except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError):
+        return None
 
 
 def build_system_info(data_dir: Path, blob_dir: Path, settings_path: Path) -> dict[str, Any]:

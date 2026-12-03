@@ -230,18 +230,18 @@ class ApiTests(unittest.TestCase):
         self.addCleanup(self.stop, comfy, thread)
         url = f"http://127.0.0.1:{comfy.server_port}"
         work = self.call(
-            "/api/prompts",
+            "/api/prompt-hub/works",
             {"title": "First", "positive": "sun", "negative": "rain", "notes": "note", "linkedAssets": []},
         )["work"]
-        updated = self.call("/api/prompts", work | {"title": "Updated"})["work"]
+        updated = self.call("/api/prompt-hub/works", work | {"title": "Updated"})["work"]
         self.assertEqual(updated["createdAt"], work["createdAt"])
-        self.assertEqual(self.call("/api/prompts")["works"][0]["title"], "Updated")
-        pushed = self.call("/api/prompts/push-comfyui", {"instanceUrl": url, "positive": "sun", "negative": "rain"})
+        self.assertEqual(self.call("/api/prompt-hub/works")["works"][0]["title"], "Updated")
+        pushed = self.call("/api/prompt-hub/push", {"instanceUrl": url, "positive": "sun", "negative": "rain"})
         self.assertTrue(pushed["ok"])
         self.assertEqual(FakeComfy.imports[-1]["mode"], "new")
         self.assertIn("groups:", FakeComfy.imports[-1]["yaml"])
-        self.call(f"/api/prompts/{work['id']}", method="DELETE")
-        self.assertEqual(self.call("/api/prompts")["works"], [])
+        self.call(f"/api/prompt-hub/works/{work['id']}", method="DELETE")
+        self.assertEqual(self.call("/api/prompt-hub/works")["works"], [])
 
     def test_instance_discovery(self) -> None:
         from comfy_kit.cloud.colab_runner import SessionInfo
@@ -259,10 +259,10 @@ class ApiTests(unittest.TestCase):
 
         with (
             patch("comfy_studio.api.runtime_bridge.list_sessions", return_value=[session]),
-            patch("comfy_studio.api.runtime_bridge._tunnels", return_value={"training": 8189}),
+            patch("comfy_studio.api.runtime_bridge.discover_active_tunnels", return_value={"training": 8189}),
             patch("comfy_studio.api.runtime_bridge.request_json", side_effect=fake_request),
         ):
-            instances = self.call("/api/instances")["instances"]
+            instances = self.call("/api/compute/status")["instances"]
         colab = next(item for item in instances if item["kind"] == "colab")
         self.assertEqual((colab["url"], colab["online"]), ("http://127.0.0.1:8189", True))
         self.assertEqual(colab["checkpoints"], ["model.safetensors"])

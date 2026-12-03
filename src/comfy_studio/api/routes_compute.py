@@ -14,15 +14,15 @@ from typing import Any, cast
 
 from comfy_kit.cloud import colab_runner, remote_scripts
 from comfy_kit.cloud.deploy import deploy_and_tunnel
+from comfy_kit.cloud.remote_io import find_session
 from comfy_kit.cloud.share import start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live
-from comfy_kit.gpu import installed_torch_backend
 from comfy_kit.host_tools import is_port_open
-from comfy_kit.local_env import sync_to_local
+from comfy_kit.local_env import build_launch_command, sync_to_local
 from comfy_kit.manifest import load_kit_config
 from comfy_kit.types import KitConfig
-from comfy_kit.verifier import endpoint_url, probe_endpoint, probe_host
+from comfy_kit.verifier import endpoint_url, probe_endpoint
 
 from . import colab_auth, runtime_bridge
 from .routes_core import StudioContext
@@ -49,10 +49,7 @@ def _safe_kit_config() -> KitConfig | None:
 
 
 def _start_tunnel_background(cfg: KitConfig, session_name: str, local_port: int, remote_port: int) -> None:
-    session_info = next(
-        (s for s in colab_runner.list_sessions() if s.name == session_name or s.endpoint == session_name),
-        None,
-    )
+    session_info = find_session(colab_runner.list_sessions(), session_name)
     if session_info is None:
         raise RuntimeError(f"未找到活跃 Colab 会话: {session_name}")
     tracked = colab_runner.track_session(session_info)
@@ -213,29 +210,14 @@ def _colab_down(body: dict[str, Any]) -> dict[str, Any]:
 
 def _local_start(ctx: StudioContext) -> dict[str, Any]:
     cfg = load_kit_config()
+    cmd, port, host = build_launch_command(cfg)
     comfy_root = cfg.local.comfy_root
-    py_exe = cfg.local.python_exe
-    main_py = comfy_root / "main.py"
-    if not main_py.is_file() or not py_exe.is_file():
-        raise FileNotFoundError(f"本机 ComfyUI 未就绪: {main_py}")
-
-    host = probe_host(cfg.local.listen)
-    port = cfg.local.port
     url = endpoint_url(port, host=host)
     alive, _ = probe_endpoint(port, timeout=1.5, host=host)
     if alive:
         return {"ok": True, "url": url, "online": True, "alreadyRunning": True}
     if is_port_open(port, host=host):
         raise RuntimeError(f"本机端口 {port} 已被其他程序占用")
-
-    cmd = [str(py_exe), str(main_py), "--listen", cfg.local.listen, "--port", str(port)]
-    if (comfy_root / "manager_requirements.txt").is_file():
-        cmd.append("--enable-manager")
-    if cfg.local.models_root != (comfy_root / "models").resolve():
-        cfg.local.models_root.mkdir(parents=True, exist_ok=True)
-        cmd.extend(["--models-directory", str(cfg.local.models_root)])
-    if cfg.local.backend == "cpu" or (cfg.local.backend == "auto" and installed_torch_backend(py_exe) == "cpu"):
-        cmd.append("--cpu")
 
     log_path = ctx.data_dir / "local_comfyui.log"
     kwargs: dict[str, Any] = {"cwd": str(comfy_root), "stdin": subprocess.DEVNULL}

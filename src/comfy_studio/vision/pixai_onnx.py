@@ -90,7 +90,7 @@ class TagCatalog:
         for group in self._categories:
             threshold = group.threshold if override is None else override
             values = scores[group.start : group.stop]
-            indices = np.flatnonzero(values > threshold)
+            indices = np.flatnonzero(values >= threshold)
             if indices.size:
                 ordered = indices[np.argsort(-values[indices], kind="stable")]
                 tags: dict[str, float] = {}
@@ -156,6 +156,3 @@ class PixaiOnnxTagger:
 
     def tag_raw(self, image: Image.Image, raw_threshold: float = 0.10) -> dict[str, dict[str, float]]:
         return self._tag(image, raw_threshold)
-
-    def tag_default(self, image: Image.Image) -> dict[str, dict[str, float]]:
-        return self._tag(image, None)

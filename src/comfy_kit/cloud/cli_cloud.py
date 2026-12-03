@@ -12,19 +12,13 @@ from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files
 from comfy_kit.cli_args import arg_bool, arg_int, opt_int, opt_str
 from comfy_kit.cloud import colab_runner, remote_scripts
 from comfy_kit.cloud.deploy import deploy_and_tunnel, reserve_gpu_session
+from comfy_kit.cloud.remote_io import find_session
 from comfy_kit.cloud.share import print_share_banner, start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live, sync_to_staging
 from comfy_kit.host_tools import find_tool, is_port_open
 from comfy_kit.types import KitConfig, as_opt_table, as_table_list
 from comfy_kit.verifier import probe_endpoint
-
-
-def _find_session(sessions: list[colab_runner.SessionInfo], selector: str) -> colab_runner.SessionInfo | None:
-    tracked = next((s for s in sessions if s.is_tracked and s.name == selector), None)
-    if tracked is not None:
-        return tracked
-    return next((s for s in sessions if s.endpoint == selector), None)
 
 
 def resolve_target_session(
@@ -38,12 +32,12 @@ def resolve_target_session(
         return None, "No active Colab sessions.", 1
     choices = ", ".join(s.name if s.is_tracked else s.endpoint for s in sessions)
     if selector:
-        hit = _find_session(sessions, selector)
+        hit = find_session(sessions, selector)
         if hit is None:
             return None, f"No active Colab runtime named '{selector}'. Active: {choices}.", 2
     elif len(sessions) == 1:
         hit = sessions[0]
-    elif default_name and (default_hit := _find_session(sessions, default_name)) is not None:
+    elif default_name and (default_hit := find_session(sessions, default_name)) is not None:
         hit = default_hit
     else:
         return None, f"Multiple active Colab sessions ({choices}); pass -s <name>.", 2

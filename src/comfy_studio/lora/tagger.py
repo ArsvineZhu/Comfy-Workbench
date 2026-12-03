@@ -111,10 +111,15 @@ def run_lora_tagging(
                             if asset_store is not None:
                                 previous = asset_store.get_asset(item.sha256)
                                 now = datetime.now(UTC).isoformat()
+                                stored_source = (
+                                    previous.source_path
+                                    if previous is not None and previous.source_path
+                                    else str(item.path)
+                                )
                                 asset_store.upsert_asset(
                                     AssetRecord(
                                         item.sha256,
-                                        str(item.path),
+                                        stored_source,
                                         image.width,
                                         image.height,
                                         mime_type,

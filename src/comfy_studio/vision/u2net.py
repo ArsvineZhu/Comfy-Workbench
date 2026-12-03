@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import io
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +36,19 @@ class SubjectMask:
         top = values[y0[:, None], x0] * (1.0 - dx) + values[y0[:, None], x1] * dx
         bottom = values[y1[:, None], x0] * (1.0 - dx) + values[y1[:, None], x1] * dx
         return top * (1.0 - dy) + bottom * dy
+
+    def to_png_bytes(self) -> bytes:
+        gray = np.rint(self.values.reshape(self.height, self.width).clip(0.0, 1.0) * 255.0).astype(np.uint8)
+        out = io.BytesIO()
+        Image.fromarray(gray, mode="L").save(out, format="PNG")
+        return out.getvalue()
+
+    @classmethod
+    def from_png_bytes(cls, data: bytes) -> SubjectMask:
+        with Image.open(io.BytesIO(data)) as img:
+            gray = img.convert("L")
+            values = (np.asarray(gray, dtype=np.float32) / 255.0).reshape(-1)
+            return cls(width=gray.width, height=gray.height, values=values)
 
 
 def preprocess_u2net_image(image: Image.Image) -> NDArray[np.float32]:

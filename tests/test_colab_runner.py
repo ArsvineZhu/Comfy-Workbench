@@ -12,7 +12,7 @@ import urllib.error
 from email.message import Message
 from unittest import mock
 
-from comfy_kit.cloud import colab_runner, colab_sdk_adapter, ssh_tunnel
+from comfy_kit.cloud import colab_kernel, colab_runner, colab_sdk_adapter, ssh_tunnel
 from helpers import load_default_cfg
 
 
@@ -372,14 +372,14 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         err_404 = urllib.error.HTTPError("https://rt.example", 404, "Not Found", Message(), None)
         with (
             mock.patch.dict(sys.modules, fake_mods),
-            mock.patch.object(colab_sdk_adapter.urllib.request, "urlopen", side_effect=err_404),
+            mock.patch("urllib.request.urlopen", side_effect=err_404),
         ):
-            kid, out = colab_sdk_adapter.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
+            kid, out = colab_kernel.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
             self.assertEqual((kid, out, stops[-1]), ("k-new", "BOOT 1\n", False))
             with self.assertRaises(colab_sdk_adapter.ColabCliError):
-                colab_sdk_adapter.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
+                colab_kernel.start_background_kernel_job("s1", "x()", ready_marker="BOOT")
             self.assertTrue(stops[-1])
-            colab_sdk_adapter.delete_kernel("s1", "k-new")
+            colab_kernel.delete_kernel("s1", "k-new")
 
 
 if __name__ == "__main__":

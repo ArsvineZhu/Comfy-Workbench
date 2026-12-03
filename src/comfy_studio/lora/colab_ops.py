@@ -6,16 +6,13 @@ import base64
 import gzip
 import hashlib
 import io
-import json
-import re
 import tarfile
 import tempfile
 import threading
-from collections.abc import Callable
 from pathlib import Path
-from typing import cast
 
 from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, ssh_run, upload_file
+from comfy_kit.cloud.remote_io import exec_checked, parse_marker_json
 
 from .colab_dataset_sync import build_dataset_bundle_tar_gz, push_dataset_to_colab
 from .colab_train_ops import (
@@ -27,14 +24,6 @@ from .colab_train_ops import (
 )
 from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, atomic_write_text, default_project_toml
 
-_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-_IPYTHON_TB_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
-
-
-def has_remote_traceback(output: str) -> bool:
-    """Return True when remote Colab output contains an uncaught IPython/Python traceback."""
-    return bool(_IPYTHON_TB_RE.search(_ANSI_RE.sub("", output)))
-
 
 def _require_drive(session: str, drive_root: str) -> None:
     if not check_drive_mounted(session, drive_root):
@@ -42,10 +31,7 @@ def _require_drive(session: str, drive_root: str) -> None:
 
 
 def _exec_checked(session: str, script: str, *, timeout: float = 120.0, stream: bool = True) -> str:
-    rc, output = exec_script(session, script, timeout=timeout, stream=stream)
-    if rc != 0 or has_remote_traceback(output):
-        raise ColabCliError(f"`colab exec -s {session}` failed (exit {rc}):\n{output}")
-    return output
+    return exec_checked(session, script, timeout=timeout, stream=stream, exec_fn=exec_script)
 
 
 def build_lora_toolchain_tar_gz() -> bytes:
@@ -136,45 +122,6 @@ else:
     raise ColabCliError(f"Toolchain sync failed on session '{session}'.")
 
 
-def colab_run_module(
-    *,
-    session: str,
-    project: str,
-    subcommand: str,
-    extra_args: list[str] | None = None,
-    lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
-    drive_root: str = DEFAULT_DRIVE_ROOT,
-    timeout: float = 0.0,
-) -> str:
-    if subcommand not in {"audit", "prepare", "plan-train"}:
-        raise ValueError(f"Unsupported LoRA project operation: {subcommand}")
-    _require_drive(session, drive_root)
-    project_dir = f"{lora_root}/projects/{project}"
-    toolchain_src = f"{lora_root}/toolchain/src"
-    script = f"""import argparse, pathlib, sys
-sys.path.insert(0, {toolchain_src!r})
-from comfy_studio.lora.audit import run_audit
-from comfy_studio.lora.prepare import run_prepare
-from comfy_studio.lora.train_builder import build_train_plan
-parser = argparse.ArgumentParser()
-parser.add_argument("--allow-untagged", action="store_true")
-parser.add_argument("--preset", choices=("locon", "lora"))
-parser.add_argument("--target-steps", type=int)
-parser.add_argument("--model-path")
-args = parser.parse_args({(extra_args or [])!r})
-project = pathlib.Path({project_dir!r})
-command = {subcommand!r}
-if command == "audit":
-    print(run_audit(project)[1])
-elif command == "prepare":
-    print(run_prepare(project, allow_untagged=args.allow_untagged))
-else:
-    print(build_train_plan(project, preset=args.preset, target_steps=args.target_steps,
-                           base_model_path=args.model_path))
-"""
-    return _exec_checked(session, script, timeout=timeout, stream=True)
-
-
 def colab_setup(*, session: str, lora_root: str = DEFAULT_LORA_CLOUD_ROOT, drive_root: str = DEFAULT_DRIVE_ROOT) -> str:
     _require_drive(session, drive_root)
     setup_py = f"{lora_root}/toolchain/src/comfy_studio/lora/remote/setup_train_env.py"
@@ -188,35 +135,6 @@ _ = runpy.run_path({setup_py!r}, run_name="__main__")
     return output
 
 
-def colab_train(
-    *,
-    session: str,
-    project: str,
-    preset: str | None = None,
-    resume: bool = False,
-    target_steps: int | None = None,
-    max_train_steps: int | None = None,
-    base_model: str | None = None,
-    lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
-    drive_root: str = DEFAULT_DRIVE_ROOT,
-    cancel_event: threading.Event | None = None,
-    log_fn: Callable[[str], None] | None = None,
-) -> str:
-    return start_detached_colab_train(
-        session=session,
-        project=project,
-        preset=preset,
-        resume=resume,
-        target_steps=target_steps,
-        max_train_steps=max_train_steps,
-        base_model=base_model,
-        lora_root=lora_root,
-        drive_root=drive_root,
-        cancel_event=cancel_event,
-        log_fn=log_fn,
-    )
-
-
 __all__ = [
     "build_dataset_bundle_tar_gz",
     "build_lora_toolchain_tar_gz",
@@ -224,14 +142,12 @@ __all__ = [
     "colab_init",
     "colab_pull_reports",
     "colab_push_dataset",
-    "colab_run_module",
     "colab_setup",
     "colab_sync",
-    "colab_train",
-    "has_remote_traceback",
     "poll_detached_colab_train",
     "probe_colab_training_readiness",
     "resolve_base_model_download",
+    "start_detached_colab_train",
     "stream_existing_colab_train",
 ]
 
@@ -261,17 +177,11 @@ print(json.dumps(files))
 print("LORA_REPORTS_END")
 """
     output = _exec_checked(session, script, timeout=60.0, stream=False)
-    start = output.find("LORA_REPORTS_BEGIN")
-    end = output.find("LORA_REPORTS_END")
-    if start < 0 or end <= start:
-        raise ColabCliError(f"Unexpected report payload from Colab:\n{output}")
-    decoded: object = json.loads(output[start + len("LORA_REPORTS_BEGIN") : end].strip())
-    if not isinstance(decoded, dict):
-        raise ColabCliError("Unexpected report payload from Colab: expected an object.")
+    decoded = parse_marker_json(output, "LORA_REPORTS_BEGIN", "LORA_REPORTS_END", label="report")
     written: list[Path] = []
     dest_dir = local_project_dir.resolve() / "03_reports"
     dest_dir.mkdir(parents=True, exist_ok=True)
-    for name, encoded in cast(dict[str, object], decoded).items():
+    for name, encoded in decoded.items():
         if name not in {"audit_report.md", "exclude.txt", "dataset_manifest.json", "raw_tags.json"} or not isinstance(
             encoded, str
         ):

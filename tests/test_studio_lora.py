@@ -317,7 +317,7 @@ class LoraPipelineTests(unittest.TestCase):
 
     def test_start_detached_colab_train_uses_background_kernel_and_cleans_stale(self) -> None:
         with (
-            patch.object(colab_train_ops, "check_drive_mounted", return_value=True),
+            patch.object(colab_train_ops, "require_drive_mounted"),
             patch.object(colab_train_ops, "load_kit_config", return_value=object()),
             patch.object(colab_train_ops.remote_scripts, "resolve_hf_env", return_value={"HF_TOKEN": "hf_x"}),
             patch.object(
@@ -325,9 +325,9 @@ class LoraPipelineTests(unittest.TestCase):
                 "poll_detached_colab_train",
                 return_value={"running": False, "pid": None, "kernelId": "k-old"},
             ),
-            patch.object(colab_train_ops.colab_sdk_adapter, "delete_kernel") as del_k,
+            patch.object(colab_train_ops.colab_kernel, "delete_kernel") as del_k,
             patch.object(
-                colab_train_ops.colab_sdk_adapter,
+                colab_train_ops.colab_kernel,
                 "start_background_kernel_job",
                 return_value=("k-new", "LORA_DETACHED_PID 99"),
             ) as start_k,
@@ -346,16 +346,16 @@ class LoraPipelineTests(unittest.TestCase):
         with (
             patch.object(colab_train_ops, "poll_detached_colab_train", return_value=poll_val),
             patch.object(
-                colab_train_ops.colab_sdk_adapter,
+                colab_train_ops.colab_kernel,
                 "list_kernels",
                 side_effect=[
                     [{"id": "k-live", "execution_state": "busy"}],
                     [{"id": "k-live", "execution_state": "idle"}],
                 ],
             ),
-            patch.object(colab_train_ops.colab_sdk_adapter, "delete_kernel") as del_k,
+            patch.object(colab_train_ops.colab_kernel, "delete_kernel") as del_k,
             patch.object(
-                colab_train_ops.colab_sdk_adapter,
+                colab_train_ops.colab_kernel,
                 "start_background_kernel_job",
                 return_value=("k-wd", "LORA_WATCHDOG_READY 12708"),
             ) as start_k,

@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import json
 import os
 import pathlib
-import queue
 import re
 import subprocess
 import threading
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from datetime import datetime
-from importlib import import_module
+from importlib import import_module, resources
 from operator import attrgetter
-from typing import Protocol, cast
-from urllib.parse import quote, urljoin
+from typing import Any, Protocol, cast
+from urllib.parse import urljoin
 
 from comfy_kit.host_tools import child_session, stop_child
 
@@ -33,7 +30,7 @@ class _ColabClient(Protocol):
     def unassign(self, endpoint: str) -> object: ...
 
 
-class _ColabSessionRecord(Protocol):
+class ColabSessionRecord(Protocol):
     name: str
     endpoint: str
     url: str
@@ -53,32 +50,15 @@ class _ColabAssignment(Protocol):
 
 
 class _ColabSessionStore(Protocol):
-    def get(self, name: str) -> _ColabSessionRecord | None: ...
-
-    def add(self, state: _ColabSessionRecord) -> None: ...
+    def get(self, name: str) -> ColabSessionRecord | None: ...
+    def add(self, state: ColabSessionRecord) -> None: ...
 
 
 class _ColabRuntimeState(Protocol):
     @property
     def store(self) -> _ColabSessionStore: ...
-
-    def sync_sessions(self) -> tuple[dict[str, _ColabSessionRecord], list[_ColabAssignment]]: ...
-
-    def get_session(self, name: str, ignore_missing_session: bool = False) -> _ColabSessionRecord | None: ...
-
-
-class _KernelConnEvent(Protocol):
-    def is_set(self) -> bool: ...
-
-    def wait(self, timeout: float | None = None) -> bool: ...
-
-
-class _KernelWsClient(Protocol):
-    connection_ready: _KernelConnEvent
-
-    def execute(self, code: str, allow_stdin: bool = False) -> str: ...
-
-    def get_iopub_msg(self, timeout: float | None = None) -> dict[str, object]: ...
+    def sync_sessions(self) -> tuple[dict[str, ColabSessionRecord], list[_ColabAssignment]]: ...
+    def get_session(self, name: str, ignore_missing_session: bool = False) -> ColabSessionRecord | None: ...
 
 
 class _ColabRuntimeObj(Protocol):
@@ -86,12 +66,11 @@ class _ColabRuntimeObj(Protocol):
 
     @property
     def kernel_client(self) -> object: ...
-
     def stop(self, shutdown_kernel: bool = False) -> None: ...
 
 
 class _ColabStateModule(Protocol):
-    SessionState: Callable[..., _ColabSessionRecord]
+    SessionState: Callable[..., ColabSessionRecord]
 
 
 class _ColabIssueRequest(Protocol):
@@ -115,6 +94,12 @@ class _ColabClientModule(Protocol):
 
 
 class _ColabAuthModule(Protocol):
+    PUBLIC_SCOPES: object
+    REMOTE_REDIRECT_URI: str
+    LEGACY_TOKEN_PATH: str | pathlib.Path
+    KEYRING_SERVICE_NAME: str
+    KEYRING_USERNAME: str
+
     def get_credentials(self, config_path: str) -> object: ...
 
 
@@ -160,10 +145,75 @@ def track_endpoint(endpoint: str, *, variant: str, hardware: str, shape: str) ->
     return endpoint
 
 
-def _build_colab_client() -> tuple[_ColabClient, _ColabClientModule]:
-    """Build a google-colab-cli API client reusing the CLI's own stored OAuth credentials."""
+def _auth_module() -> _ColabAuthModule:
+    return cast(_ColabAuthModule, import_module("colab_cli.auth"))
+
+
+def _load_oauth_client_config() -> dict[str, Any]:
+    explicit = pathlib.Path.home() / ".colab-cli-oauth-config.json"
+    if explicit.is_file():
+        loaded: object = json.loads(explicit.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return cast(dict[str, Any], loaded)
+    config_res = resources.files("colab_cli").joinpath("oauth_config.json")
+    if config_res.is_file():
+        loaded_res: object = json.loads(config_res.read_text(encoding="utf-8"))
+        if isinstance(loaded_res, dict):
+            return cast(dict[str, Any], loaded_res)
+    raise FileNotFoundError("Google Colab OAuth client config not found.")
+
+
+def get_oauth_status() -> dict[str, Any]:
     try:
-        auth = cast(_ColabAuthModule, import_module("colab_cli.auth"))
+        auth = _auth_module()
+    except ImportError:
+        return {"authenticated": False, "source": "unavailable", "detail": "google-colab-cli is not installed."}
+    try:
+        token_raw = cast(Callable[[], str | None], attrgetter("_get_token_from_keyring")(auth))()
+    except Exception as exc:  # noqa: BLE001 - OS keyring backend raises backend-specific errors
+        return {"authenticated": False, "source": "keyring_error", "detail": str(exc)}
+    if token_raw:
+        with contextlib.suppress(ValueError):
+            data: object = json.loads(token_raw)
+            if isinstance(data, dict):
+                mapping = cast(dict[str, Any], data)
+                if mapping.get("refresh_token") or mapping.get("token"):
+                    return {"authenticated": True, "source": "keyring", "detail": ""}
+    if pathlib.Path(str(auth.LEGACY_TOKEN_PATH)).is_file():
+        return {"authenticated": True, "source": "legacy_file", "detail": ""}
+    return {"authenticated": False, "source": "none", "detail": ""}
+
+
+def start_oauth_flow() -> tuple[Any, str]:
+    auth = _auth_module()
+    oauthlib_flow = import_module("google_auth_oauthlib.flow")
+    flow = oauthlib_flow.InstalledAppFlow.from_client_config(_load_oauth_client_config(), auth.PUBLIC_SCOPES)
+    flow.redirect_uri = auth.REMOTE_REDIRECT_URI
+    auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")  # noqa: S106 - OAuth parameter
+    return flow, str(auth_url)
+
+
+def complete_oauth_flow(flow: Any, code: str) -> None:
+    auth = _auth_module()
+    flow.fetch_token(code=code)
+    cast(Callable[[str], None], attrgetter("_save_token_to_keyring")(auth))(str(flow.credentials.to_json()))
+    cast(Callable[[], None], attrgetter("_remove_legacy_token")(auth))()
+
+
+def clear_oauth_state() -> None:
+    auth = _auth_module()
+    keyring_mod = import_module("keyring")
+    with contextlib.suppress(Exception):
+        keyring_mod.delete_password(auth.KEYRING_SERVICE_NAME, auth.KEYRING_USERNAME)
+    cast(Callable[[], None], attrgetter("_remove_legacy_token")(auth))()
+    cfg_sessions = pathlib.Path.home() / ".config" / "colab-cli" / "sessions.json"
+    if cfg_sessions.is_file():
+        cfg_sessions.unlink(missing_ok=True)
+
+
+def _build_colab_client() -> tuple[_ColabClient, _ColabClientModule]:
+    try:
+        auth = _auth_module()
         module = cast(_ColabClientModule, import_module("colab_cli.client"))
     except ImportError as exc:
         raise ColabCliError(
@@ -269,15 +319,7 @@ def run_drivemount_interactive(
         raise
 
 
-_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_KERNEL_GONE = frozenset({"dead", "restarting"})
-
-
-def _as_dict(value: object) -> dict[object, object]:
-    return cast(dict[object, object], value) if isinstance(value, dict) else {}
-
-
-def _resolve_session(session_name: str) -> _ColabSessionRecord:
+def resolve_session(session_name: str) -> ColabSessionRecord:
     try:
         state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
     except ImportError as exc:
@@ -288,109 +330,10 @@ def _resolve_session(session_name: str) -> _ColabSessionRecord:
     return record
 
 
-def _kernel_api_request(
-    record: _ColabSessionRecord, path: str, *, method: str = "GET", allow_404: bool = False
-) -> bytes:
-    url = f"{record.url.rstrip('/')}{path}?colab-runtime-proxy-token={quote(record.token, safe='')}"
-    headers = {
-        "Accept": "application/json",
-        "X-Colab-Client-Agent": "colab-cli",
-        "X-Colab-Runtime-Proxy-Token": record.token,
-    }
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers), timeout=15.0) as resp:
-            return cast(bytes, resp.read())
-    except urllib.error.HTTPError as exc:
-        if allow_404 and exc.code == 404:
-            return b""
-        raise ColabCliError(f"Colab kernel API {method} {path} failed (HTTP {exc.code}): {exc.reason}") from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise ColabCliError(f"Colab kernel API {method} {path} failed: {exc}") from exc
-
-
-def list_kernels(session_name: str) -> list[dict[str, object]]:
-    """Return active Jupyter kernels on the remote Colab runtime."""
-    raw = _kernel_api_request(_resolve_session(session_name), "/api/kernels")
-    try:
-        parsed: object = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ColabCliError(f"Invalid /api/kernels response for '{session_name}': {exc}") from exc
-    if not isinstance(parsed, list):
-        raise ColabCliError(f"Unexpected /api/kernels payload for '{session_name}'.")
-    items = cast(list[object], parsed)
-    return [{str(k): v for k, v in table.items()} for x in items for table in (_as_dict(x),) if isinstance(x, dict)]
-
-
-def delete_kernel(session_name: str, kernel_id: str) -> None:
-    """Shut down a remote Jupyter kernel, ignoring missing kernels."""
-    cleaned = kernel_id.strip()
-    if cleaned:
-        path = f"/api/kernels/{quote(cleaned, safe='')}"
-        _kernel_api_request(_resolve_session(session_name), path, method="DELETE", allow_404=True)
-
-
-def start_background_kernel_job(
-    session_name: str,
-    code: str,
-    *,
-    ready_marker: str,
-    env: dict[str, str] | None = None,
-    ready_timeout_s: float = 30.0,
-) -> tuple[str, str]:
-    """Start code on a dedicated Colab Jupyter kernel and detach without shutting it down."""
-    record = _resolve_session(session_name)
+def create_remote_runtime(session_name: str) -> _ColabRuntimeObj:
+    record = resolve_session(session_name)
     try:
         runtime_cls = cast(Callable[..., _ColabRuntimeObj], import_module("colab_cli.runtime").ColabRuntime)
     except (ImportError, AttributeError) as exc:
         raise ColabCliError("Active Colab kernel execution requires the cloud extra.") from exc
-
-    prelude = ""
-    if env:
-        bad_key = next((k for k in env if not _ENV_KEY_RE.fullmatch(k)), None)
-        if bad_key is not None:
-            raise ColabCliError(f"Invalid environment variable name: {bad_key!r}")
-        prelude = "import os\n" + "".join(f"os.environ[{k!r}] = {v!r}\n" for k, v in env.items())
-
-    runtime = runtime_cls(record.url, record.token, kernel_id=None, session_id=None)
-    started_ok = False
-    try:
-        ws = cast(_KernelWsClient, attrgetter("_manager.client")(runtime.kernel_client))
-        kernel_id = runtime.kernel_id
-        if not kernel_id:
-            raise ColabCliError(f"Colab runtime did not return a kernel id for '{session_name}'.")
-        if not ws.connection_ready.wait(timeout=ready_timeout_s):
-            raise ColabCliError(f"Timed out waiting for WebSocket handshake on kernel '{kernel_id}'.")
-        msg_id = ws.execute(prelude + code, allow_stdin=False)
-        deadline = time.monotonic() + ready_timeout_s
-        chunks: list[str] = []
-        while True:
-            if not ws.connection_ready.is_set():
-                raise ColabCliError(f"Kernel WebSocket connection lost while launching on '{session_name}'.")
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise ColabCliError(f"Timed out waiting for '{ready_marker}' on kernel '{kernel_id}'.")
-            try:
-                msg = ws.get_iopub_msg(timeout=min(1.0, left))
-            except queue.Empty:
-                continue
-            hdr, content = _as_dict(msg.get("header")), _as_dict(msg.get("content"))
-            msg_type = hdr.get("msg_type")
-            if msg_type == "status" and content.get("execution_state") in _KERNEL_GONE:
-                raise ColabCliError(f"Kernel {content.get('execution_state')} before '{ready_marker}'.")
-            if _as_dict(msg.get("parent_header")).get("msg_id") != msg_id:
-                continue
-            if msg_type == "stream" and isinstance(content.get("text"), str):
-                chunks.append(cast(str, content["text"]))
-                joined = "".join(chunks)
-                if ready_marker in joined:
-                    started_ok = True
-                    return kernel_id, joined
-            elif msg_type == "error":
-                tb = content.get("traceback")
-                err = f"{content.get('ename', 'Error')}: {content.get('evalue', '')}"
-                detail = "".join(str(x) for x in cast(list[object], tb)) if isinstance(tb, list) else err
-                raise ColabCliError(f"Background kernel launch failed:\n{detail.strip()}")
-            elif msg_type == "status" and content.get("execution_state") == "idle":
-                raise ColabCliError(f"Background kernel exited before '{ready_marker}':\n{''.join(chunks).strip()}")
-    finally:
-        runtime.stop(shutdown_kernel=not started_ok)
+    return runtime_cls(record.url, record.token, kernel_id=None, session_id=None)

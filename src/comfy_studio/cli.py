@@ -115,7 +115,7 @@ def execute(args: argparse.Namespace) -> Any:
             session=args.session, project=name, local_project_dir=routes_lora.project_path(ctx, name)
         )
     if args.action == "colab-train":
-        return colab_ops.colab_train(
+        return colab_ops.start_detached_colab_train(
             session=args.session, project=name, preset=args.preset, resume=args.resume, target_steps=args.target_steps
         )
     if args.action == "colab-pull-reports":

@@ -45,7 +45,7 @@ def probe_endpoint(
         return (False, None)
 
 
-def _extract_combo_options(object_info: dict[str, object], node_name: str, field_name: str) -> list[str]:
+def extract_combo_options(object_info: dict[str, object], node_name: str, field_name: str) -> list[str]:
     node_val = as_opt_table(object_info.get(node_name))
     if node_val is None:
         return []
@@ -82,12 +82,12 @@ def check_object_info(
     missing_models: list[str] = []
     for key, expected_items in cfg.verify.required_models.items():
         node_name, field_name = key.split(".", 1)
-        options = set(_extract_combo_options(object_info, node_name, field_name))
+        options = set(extract_combo_options(object_info, node_name, field_name))
         for item in expected_items:
             if item not in options:
                 missing_models.append(f"{key}:{item}")
 
-    lora_opts = _extract_combo_options(object_info, "LoraLoader", "lora_name")
+    lora_opts = extract_combo_options(object_info, "LoraLoader", "lora_name")
     wf_list = list(workflows) if workflows is not None else []
     wf_set = set(wf_list)
     missing_workflows = [w for w in cfg.verify.workflows if w not in wf_set]

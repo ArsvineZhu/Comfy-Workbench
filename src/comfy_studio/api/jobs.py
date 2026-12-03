@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 import threading
 import time
@@ -13,13 +12,8 @@ from datetime import UTC, datetime
 from typing import Any, TextIO, cast
 
 from comfy_kit.cloud import colab_runner
-
-_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-
-
-def strip_ansi(text: str) -> str:
-    """Remove ANSI CSI/OSC escape sequences and stray ESC bytes from log text."""
-    return _ANSI_ESCAPE_RE.sub("", text).replace("\x1b", "")
+from comfy_kit.cloud.remote_io import strip_ansi
+from comfy_studio.lora.train_progress import parse_train_progress
 
 
 class _ThreadLogRouter:
@@ -95,13 +89,12 @@ class JobState:
         if not chunk:
             return
         text = self._partial + chunk.replace("\r\n", "\n").replace("\r", "\n")
-        cleaned = _ANSI_ESCAPE_RE.sub("", text)
-        parts = cleaned.split("\n")
+        parts = text.split("\n")
         self._partial = parts.pop()
         for line in parts:
-            clean_line = line.replace("\x1b", "")
-            if clean_line:
-                self.logs.append(clean_line)
+            cleaned = strip_ansi(line)
+            if cleaned:
+                self.logs.append(cleaned)
         if len(self.logs) > 2000:
             del self.logs[: len(self.logs) - 2000]
 
@@ -193,6 +186,7 @@ class JobManager:
             if job is None:
                 raise FileNotFoundError(f"Job not found: {job_id}")
             start = max(0, min(offset, len(job.logs)))
+            progress = parse_train_progress(job.logs) if "train" in job.kind else None
             return {
                 "id": job.id,
                 "kind": job.kind,
@@ -202,6 +196,7 @@ class JobManager:
                 "finishedAt": job.finished_at,
                 "lines": list(job.logs[start:]),
                 "nextOffset": len(job.logs),
+                "trainProgress": progress,
                 "result": job.result,
                 "error": job.error,
                 "waitingInput": job.waiting_input,

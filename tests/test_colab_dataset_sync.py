@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from comfy_kit.cloud.colab_runner import ColabCliError, is_transient_transport_error
+from comfy_kit.cloud.remote_io import has_remote_traceback
 from comfy_studio.api.jobs import JobManager, JobState, strip_ansi
 from comfy_studio.lora import colab_ops
 from comfy_studio.lora.colab_dataset_sync import (
@@ -317,8 +318,8 @@ class ColabDatasetSyncTests(unittest.TestCase):
             "last) in <cell line: 0>()\n"
             "\x1b[0;31mFileNotFoundError\x1b[0m: [Errno 2] No such file or directory: '/content/_lora_toolchain.tar.gz'"
         )
-        self.assertTrue(colab_ops.has_remote_traceback(tb_out))
-        self.assertFalse(colab_ops.has_remote_traceback("LORA_TOOLCHAIN_SYNCED /content/drive ok"))
+        self.assertTrue(has_remote_traceback(tb_out))
+        self.assertFalse(has_remote_traceback("LORA_TOOLCHAIN_SYNCED /content/drive ok"))
 
         exec_scripts: list[str] = []
         exec_calls = 0

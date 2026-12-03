@@ -5,26 +5,27 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-import sqlite3
 import threading
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
 from comfy_kit.cloud import colab_runner
+from comfy_kit.cloud.remote_io import find_session, pick_session
 from comfy_kit.manifest import load_kit_config
+from comfy_studio.assets.models import LoraProjectRecord
+from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
 from comfy_studio.lora.colab_train_ops import probe_colab_training_readiness
 from comfy_studio.lora.project import (
     IMAGE_SUFFIXES,
     ProjectPaths,
-    atomic_write_text,
     discover_raw_images,
     infer_prediction_type,
     load_project_config,
     normalize_tag,
     persist_project_target_steps,
+    update_project_toml_keys,
 )
 
 from . import colab_auth, lora_item_ops, lora_workspace
@@ -64,22 +65,6 @@ def list_base_models_catalog() -> list[dict[str, Any]]:
             }
         )
     return items or list(_FALLBACK_MODELS)
-
-
-def _set_toml_key(lines: list[str], key: str, value_literal: str | None) -> list[str]:
-    prefix = f"{key} ="
-    updated: list[str] = []
-    replaced = False
-    for line in lines:
-        if line.lstrip().startswith(prefix):
-            if value_literal is not None:
-                updated.append(f"{key} = {value_literal}")
-            replaced = True
-        else:
-            updated.append(line)
-    if not replaced and value_literal is not None:
-        updated.append(f"{key} = {value_literal}")
-    return updated
 
 
 def _opt_int_arg(body: dict[str, Any], field: str, current: int | None, low: int, high: int) -> int | None:
@@ -185,30 +170,37 @@ def update_project_config(
     conv_alpha = _opt_int_arg(body, "convAlpha", cfg.conv_alpha, 1, 128)
     unet_lr = _opt_lr_arg(body, "unetLr", cfg.unet_lr)
 
-    paths = ProjectPaths(root)
-    raw_lines = paths.config_file.read_text(encoding="utf-8").splitlines() if paths.config_file.is_file() else []
-    for key, literal in (
-        ("preset", json.dumps(preset)),
-        ("base_model", json.dumps(base_model, ensure_ascii=False)),
-        ("prediction_type", json.dumps(prediction_type)),
-        ("trigger_word", json.dumps(trigger_word, ensure_ascii=False)),
-        ("target_steps", repr(target_steps)),
-        ("general_threshold", repr(general_threshold)),
-        ("extra_blacklist", json.dumps(extra_blacklist, ensure_ascii=False)),
-        ("keep_tags", json.dumps(keep_tags, ensure_ascii=False)),
-        ("network_dim", repr(network_dim) if network_dim is not None else None),
-        ("network_alpha", repr(network_alpha) if network_alpha is not None else None),
-        ("conv_dim", repr(conv_dim) if conv_dim is not None else None),
-        ("conv_alpha", repr(conv_alpha) if conv_alpha is not None else None),
-        ("unet_lr", repr(unet_lr) if unet_lr is not None else None),
-    ):
-        raw_lines = _set_toml_key(raw_lines, key, literal)
-    atomic_write_text(paths.config_file, "\n".join(raw_lines) + "\n")
+    update_project_toml_keys(
+        root,
+        {
+            "preset": json.dumps(preset),
+            "base_model": json.dumps(base_model, ensure_ascii=False),
+            "prediction_type": json.dumps(prediction_type),
+            "trigger_word": json.dumps(trigger_word, ensure_ascii=False),
+            "target_steps": repr(target_steps),
+            "general_threshold": repr(general_threshold),
+            "extra_blacklist": json.dumps(extra_blacklist, ensure_ascii=False),
+            "keep_tags": json.dumps(keep_tags, ensure_ascii=False),
+            "network_dim": repr(network_dim) if network_dim is not None else None,
+            "network_alpha": repr(network_alpha) if network_alpha is not None else None,
+            "conv_dim": repr(conv_dim) if conv_dim is not None else None,
+            "conv_alpha": repr(conv_alpha) if conv_alpha is not None else None,
+            "unet_lr": repr(unet_lr) if unet_lr is not None else None,
+        },
+    )
 
-    with ctx.lock, closing(sqlite3.connect(ctx.db_path)) as db, db:
-        db.execute(
-            "UPDATE lora_projects SET preset=?, base_model=?, trigger_word=?, updated_at=? WHERE name=?",
-            (preset, base_model, trigger_word, now(), name),
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        prev_record = store.get_lora_project(name)
+        ts = now()
+        store.upsert_lora_project(
+            LoraProjectRecord(
+                name,
+                preset,
+                base_model,
+                trigger_word,
+                prev_record.created_at if prev_record is not None else ts,
+                ts,
+            )
         )
     if any(k in body for k in ("extraBlacklist", "keepTags", "generalThreshold", "triggerWord")):
         lora_workspace.sync_prepared_captions(ctx, name, root)
@@ -240,10 +232,8 @@ def get_lora_colab_readiness(
         try:
             sessions = colab_runner.list_sessions()
             active_sessions = [s.name for s in sessions]
-            if session and session in active_sessions:
-                chosen_session = session
-            elif sessions:
-                chosen_session = sessions[0].name
+            chosen_obj = pick_session(sessions, preferred=session, prefer_gpu=False, tracked_only=False)
+            chosen_session = chosen_obj.name if chosen_obj is not None else None
             if chosen_session:
                 remote_probe = probe_colab_training_readiness(
                     session=chosen_session,
@@ -295,15 +285,14 @@ def start_auto_train_job(
     def _run(log: Callable[[str], None], stop_event: threading.Event) -> dict[str, Any]:
         drive_root = kit_cfg.colab.drive_root
         sessions = colab_runner.list_sessions()
-        active_names = {s.name: s for s in sessions}
-        gpu_sessions = [s for s in sessions if s.hardware.upper() != "CPU"]
-        existing = active_names.get(requested_session) if requested_session else None
+        existing = find_session(sessions, requested_session) if requested_session else None
         if existing is not None and (gpu == "CPU" or existing.hardware.upper() != "CPU"):
-            chosen = requested_session
-            if not existing.is_tracked:
-                chosen = colab_runner.track_session(existing)
-        elif not requested_session and (gpu_sessions if gpu != "CPU" else sessions):
-            chosen = colab_runner.track_session((gpu_sessions if gpu != "CPU" else sessions)[0])
+            chosen = colab_runner.track_session(existing) if not existing.is_tracked else requested_session
+        elif (
+            not requested_session
+            and (picked := pick_session(sessions, prefer_gpu=(gpu != "CPU"), tracked_only=False)) is not None
+        ):
+            chosen = colab_runner.track_session(picked) if not picked.is_tracked else picked.name
         else:
             if existing is not None and gpu != "CPU":
                 log(f"Releasing incompatible {existing.hardware} session '{existing.name}' before requesting {gpu}...")
@@ -311,11 +300,12 @@ def start_auto_train_job(
             chosen = requested_session or f"comfy-{gpu.lower()}"
             log(f"Provisioning Colab {gpu} session '{chosen}'...")
             colab_runner.create_session(chosen, gpu=gpu)
-            for s in colab_runner.list_sessions():
-                if s.name == chosen or not s.is_tracked:
-                    with contextlib.suppress(colab_runner.ColabCliError, OSError):
-                        chosen = colab_runner.track_session(s)
-                    break
+            created = find_session(colab_runner.list_sessions(), chosen) or next(
+                (s for s in colab_runner.list_sessions() if not s.is_tracked), None
+            )
+            if created is not None:
+                with contextlib.suppress(colab_runner.ColabCliError, OSError):
+                    chosen = colab_runner.track_session(created)
 
         if not colab_runner.check_drive_mounted(chosen, drive_root):
             log(f"Mounting Google Drive at {drive_root}...")
@@ -345,7 +335,7 @@ def start_auto_train_job(
             colab_ops.colab_setup(session=chosen, drive_root=drive_root)
 
         log(f"Starting {preset.upper()} training on '{chosen}'...")
-        train_out = colab_ops.colab_train(
+        train_out = colab_ops.start_detached_colab_train(
             session=chosen,
             project=name,
             preset=preset,

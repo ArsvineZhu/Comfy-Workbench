@@ -152,7 +152,7 @@ class ComputeAndPromptHubTests(unittest.TestCase):
         with (
             patch("comfy_studio.api.routes_compute.colab_runner.get_usage", return_value=usage),
             patch("comfy_studio.api.runtime_bridge.list_sessions", return_value=[session]),
-            patch("comfy_studio.api.runtime_bridge._tunnels", return_value={"comfy-l4": 8199}),
+            patch("comfy_studio.api.runtime_bridge.discover_active_tunnels", return_value={"comfy-l4": 8199}),
             patch("comfy_studio.api.runtime_bridge.request_json", side_effect=fake_json),
         ):
             status = self._call("/api/compute/status")

@@ -8,12 +8,14 @@ import json
 import tarfile
 import tempfile
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from comfy_kit.cloud.colab_runner import ColabCliError, SessionInfo, exec_script, list_sessions, upload_file
+from comfy_kit.cloud.remote_io import parse_marker_json, pick_session
+from comfy_studio.vision.model_store import vision_model_specs_payload
 
 _REMOTE_RUNNER = r"""
-import hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
+import base64, hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
 from PIL import Image
 
 VISION_ROOT = pathlib.Path('/content/studio_vision')
@@ -36,23 +38,8 @@ DRIVE_MODELS = pathlib.Path('/content/drive/MyDrive/ComfyUI_Cloud/vision_models'
 MODEL_BASE = DRIVE_MODELS if pathlib.Path('/content/drive/MyDrive').is_dir() else (VISION_ROOT / 'models')
 LOCAL_CACHE = VISION_ROOT / 'models'
 
-SPECS = {
-    'pixai_onnx': (
-        'pixai-tagger-v1.0/model_fp16.onnx',
-        'https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778563144a0e6fdf41ddadd84aae3cb0dbcf/model_fp16.onnx?download=true',
-        'cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303',
-    ),
-    'pixai_config': (
-        'pixai-tagger-v1.0/config.json',
-        'https://huggingface.co/pixai-labs/pixai-tagger-v1.0/resolve/main/config.json',
-        None,
-    ),
-    'u2net': (
-        'u2net/u2net.onnx',
-        'https://huggingface.co/skillsafe-ai/u2net/resolve/main/u2net.onnx',
-        '8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491',
-    ),
-}
+req = json.loads(pathlib.Path('/content/_studio_vision_req.json').read_text(encoding='utf-8'))
+SPECS = req['modelSpecs']
 
 def ensure_model(key):
     rel, url, expected_sha = SPECS[key]
@@ -82,7 +69,6 @@ from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger
 from comfy_studio.vision.u2net import U2NetExtractor
 from comfy_studio.vision.oklab import analyze_image
 
-req = json.loads(pathlib.Path('/content/_studio_vision_req.json').read_text(encoding='utf-8'))
 tagger = PixaiOnnxTagger(ensure_model('pixai_onnx'), ensure_model('pixai_config'), prefer_gpu=True)
 extractor = U2NetExtractor(ensure_model('u2net')) if req.get('useSubjectMask', True) else None
 results = {}
@@ -90,8 +76,11 @@ for item in req['items']:
     with Image.open(item['path']) as img:
         cats = tagger.tag_raw(img, raw_threshold=float(req.get('rawThreshold', 0.10)))
         palette_payload = None
+        mask_b64 = None
         if req.get('withPalette', False):
             mask = extractor.extract(img) if extractor is not None else None
+            if mask is not None:
+                mask_b64 = base64.b64encode(mask.to_png_bytes()).decode('ascii')
             pal = analyze_image(
                 img, mask, threshold=float(req.get('threshold', 0.5)), color_count=int(req.get('colorCount', 5))
             )
@@ -105,7 +94,7 @@ for item in req['items']:
                     for s in pal.palette
                 ],
             }
-        results[item['id']] = {'categories': cats, 'palette': palette_payload}
+        results[item['id']] = {'categories': cats, 'palette': palette_payload, 'maskPngBase64': mask_b64}
 print('STUDIO_VISION_BEGIN')
 print(json.dumps(results))
 print('STUDIO_VISION_END')
@@ -127,15 +116,10 @@ def build_vision_toolchain_tar_gz() -> bytes:
 
 
 def find_active_cloud_session(preferred_name: str | None = None) -> SessionInfo:
-    sessions = [s for s in list_sessions() if s.is_tracked]
-    if not sessions:
+    selected = pick_session(list_sessions(), preferred=preferred_name, prefer_gpu=True, tracked_only=True)
+    if selected is None:
         raise ColabCliError("No active tracked Colab session found.")
-    if preferred_name:
-        hit = next((s for s in sessions if s.name == preferred_name), None)
-        if hit is not None:
-            return hit
-    gpu_session = next((s for s in sessions if s.variant.upper() == "GPU" or s.hardware.upper() != "CPU"), None)
-    return gpu_session or sessions[0]
+    return selected
 
 
 def run_colab_vision_batch(
@@ -176,6 +160,7 @@ def run_colab_vision_batch(
                     "threshold": threshold,
                     "colorCount": color_count,
                     "useSubjectMask": use_subject_mask,
+                    "modelSpecs": vision_model_specs_payload(),
                 }
             ),
             encoding="utf-8",
@@ -189,11 +174,4 @@ def run_colab_vision_batch(
     rc, output = exec_script(session.name, cleanup, timeout=300.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"Colab vision failed on '{session.name}' (exit {rc}):\n{output}")
-    start = output.find("STUDIO_VISION_BEGIN")
-    end = output.find("STUDIO_VISION_END")
-    if start < 0 or end <= start:
-        raise ColabCliError(f"Unexpected Colab vision payload:\n{output}")
-    parsed: object = json.loads(output[start + len("STUDIO_VISION_BEGIN") : end].strip())
-    if not isinstance(parsed, dict):
-        raise ColabCliError("Colab vision returned invalid JSON payload.")
-    return session.name, cast(dict[str, dict[str, Any]], parsed)
+    return session.name, parse_marker_json(output, "STUDIO_VISION_BEGIN", "STUDIO_VISION_END", label="Colab vision")

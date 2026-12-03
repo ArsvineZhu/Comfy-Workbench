@@ -40,10 +40,12 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _headers(self, status: int, content_type: str, size: int) -> None:
+    def _headers(self, status: int, content_type: str, size: int, *, cache_control: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         origin = self.headers.get("Origin", "")
         if origin in _ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -73,8 +75,12 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.studio_server.token:
             authorization = self.headers.get("Authorization", "")
             supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
-            is_image = method == "GET" and path.startswith("/api/assets/") and path.endswith("/image")
-            query_token = query.get("token", [""])[0] if is_image else ""
+            is_media = (
+                method == "GET"
+                and path.startswith("/api/assets/")
+                and (path.endswith("/image") or path.endswith("/mask"))
+            )
+            query_token = query.get("token", [""])[0] if is_media else ""
             if not (
                 hmac.compare_digest(supplied, self.studio_server.token)
                 or hmac.compare_digest(query_token, self.studio_server.token)
@@ -99,7 +105,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 result = routes_core.route(self.studio_server.context, method, path, query, payload)
             if isinstance(result, tuple):
                 content, mime = result
-                self._headers(200, mime, len(content))
+                self._headers(200, mime, len(content), cache_control="public, max-age=31536000, immutable")
                 self.wfile.write(content)
             else:
                 self._json(200, result)

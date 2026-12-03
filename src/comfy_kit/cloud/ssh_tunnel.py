@@ -144,9 +144,8 @@ def build_ssh_cmd(
     ]
 
 
-def stop_local_tunnels(port: int | None = None, session: str | None = None) -> int:
-    """Close only Kit SSH forwards matching the requested port and session."""
-    stopped = 0
+def _iter_tunnel_processes() -> list[tuple[psutil.Process, str, int]]:
+    entries: list[tuple[psutil.Process, str, int]] = []
     for process in psutil.process_iter():
         try:
             if process.name().lower() not in {"ssh", "ssh.exe"}:
@@ -155,15 +154,31 @@ def stop_local_tunnels(port: int | None = None, session: str | None = None) -> i
             if not argv or argv[-1] != "root@colab-runtime" or "-L" not in argv:
                 continue
             forward = argv[argv.index("-L") + 1].split(":")
-            if len(forward) != 3 or forward[1] != "127.0.0.1" or (port is not None and forward[0] != str(port)):
+            if len(forward) != 3 or forward[1] != "127.0.0.1":
                 continue
             proxy = next((arg.removeprefix("ProxyCommand=") for arg in argv if arg.startswith("ProxyCommand=")), "")
-            try:
-                args = shlex.split(proxy.replace("%%", "%"))
-            except ValueError:
-                continue
-            if len(args) < 5 or args[1:4] != ["ssh", "--proxy-mode", "-s"] or (session and args[4] != session):
-                continue
+            args = shlex.split(proxy.replace("%%", "%"))
+            if len(args) >= 5 and args[1:4] == ["ssh", "--proxy-mode", "-s"]:
+                entries.append((process, args[4], int(forward[0])))
+        except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, IndexError):
+            continue
+    return entries
+
+
+def discover_active_tunnels() -> dict[str, int]:
+    """Return `{session_name: local_port}` for active Kit OpenSSH port forwards."""
+    return {session_name: local_port for _proc, session_name, local_port in _iter_tunnel_processes()}
+
+
+def stop_local_tunnels(port: int | None = None, session: str | None = None) -> int:
+    """Close only Kit SSH forwards matching the requested port and session."""
+    stopped = 0
+    for process, tunnel_session, local_port in _iter_tunnel_processes():
+        if port is not None and local_port != port:
+            continue
+        if session and tunnel_session != session:
+            continue
+        try:
             stop_process_tree(process)
             stopped += 1
         except (psutil.NoSuchProcess, psutil.AccessDenied):

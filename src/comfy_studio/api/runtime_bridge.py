@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import cast
 
-import psutil
-
 from comfy_kit.cloud.colab_runner import ColabCliError, list_sessions
+from comfy_kit.cloud.ssh_tunnel import discover_active_tunnels
 from comfy_kit.manifest import find_repo_root
-from comfy_kit.types import as_opt_list, as_opt_table, as_seq
+from comfy_kit.types import as_opt_table
+from comfy_kit.verifier import extract_combo_options
 
 
 def request_bytes(
@@ -85,20 +84,6 @@ def _ports() -> list[int]:
     return ports
 
 
-def _options(info: dict[str, object], node: str, field: str) -> list[str]:
-    obj = as_opt_table(info.get(node)) or {}
-    inputs = as_opt_table(obj.get("input")) or {}
-    required = as_opt_table(inputs.get("required")) or {}
-    spec = as_seq(required.get(field))
-    if not spec:
-        return []
-    values = as_opt_list(spec[0])
-    if values is None and len(spec) > 1:
-        meta = as_opt_table(spec[1]) or {}
-        values = as_opt_list(meta.get("options"))
-    return [str(value) for value in values] if values else []
-
-
 def _inspect(instance: dict[str, object]) -> dict[str, object]:
     url = str(instance["url"])
     if not url:
@@ -114,38 +99,15 @@ def _inspect(instance: dict[str, object]) -> dict[str, object]:
     ):
         try:
             info = request_json(f"{url}/object_info/{node}", timeout=2)
-            instance[key] = _options(info, node, field)
+            instance[key] = extract_combo_options(info, node, field)
         except (OSError, ValueError, urllib.error.URLError):
             continue
     return instance
 
 
-def _tunnels() -> dict[str, int]:
-    tunnels: dict[str, int] = {}
-    for process in psutil.process_iter():
-        try:
-            args = process.cmdline()
-            if process.name().lower() not in {"ssh", "ssh.exe"} or not args or args[-1] != "root@colab-runtime":
-                continue
-            if "-L" not in args:
-                continue
-            forward = args[args.index("-L") + 1].split(":")
-            proxy = next((arg.removeprefix("ProxyCommand=") for arg in args if arg.startswith("ProxyCommand=")), "")
-            proxy_args = shlex.split(proxy.replace("%%", "%"))
-            if len(forward) == 3 and forward[1] == "127.0.0.1" and proxy_args[1:4] == ["ssh", "--proxy-mode", "-s"]:
-                tunnels[proxy_args[4]] = int(forward[0])
-        except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, IndexError):
-            continue
-    return tunnels
-
-
-def active_tunnels() -> dict[str, int]:
-    return _tunnels()
-
-
 def instances() -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
-    tunnels = _tunnels()
+    tunnels = discover_active_tunnels()
     try:
         sessions = list_sessions()
     except (ColabCliError, OSError):
