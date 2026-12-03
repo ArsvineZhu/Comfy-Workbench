@@ -215,7 +215,7 @@ export function VisionResultsPanel({
                 <div
                   key={`${item.category}-${item.tag}`}
                   className={cn(
-                    "inline-flex items-center rounded-md border text-[11px] transition-colors hover:border-[var(--border-strong)]",
+                    "font-tag inline-flex items-center rounded-md border transition-colors hover:border-[var(--border-strong)]",
                     item.isNsfw
                       ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-app)]",

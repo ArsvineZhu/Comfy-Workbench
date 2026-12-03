@@ -24,6 +24,15 @@ from comfy_studio.vision.model_store import StudioModelStore, default_data_dir
 from .jobs import JobManager
 from .prompt_store import PromptStore, now
 from .settings_store import build_system_info, read_settings, resolve_nsfw_csv, write_settings
+from .system_fonts import list_system_fonts
+
+_IMAGE_FORMATS = {
+    "PNG": (".png", "image/png"),
+    "JPEG": (".jpg", "image/jpeg"),
+    "WEBP": (".webp", "image/webp"),
+    "BMP": (".bmp", "image/bmp"),
+    "GIF": (".gif", "image/gif"),
+}
 
 if TYPE_CHECKING:
     from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger
@@ -136,16 +145,9 @@ class StudioContext:
             image.load()
             width, height = image.size
             image_format = (image.format or "").upper()
-        formats = {
-            "PNG": (".png", "image/png"),
-            "JPEG": (".jpg", "image/jpeg"),
-            "WEBP": (".webp", "image/webp"),
-            "BMP": (".bmp", "image/bmp"),
-            "GIF": (".gif", "image/gif"),
-        }
-        if image_format not in formats:
+        if image_format not in _IMAGE_FORMATS:
             raise ValueError("Unsupported image format")
-        extension, mime = formats[image_format]
+        extension, mime = _IMAGE_FORMATS[image_format]
         sha256 = hashlib.sha256(data).hexdigest()
         blob = self.blob_dir / f"{sha256}{extension}"
         if blob.resolve().parent != self.blob_dir.resolve():
@@ -348,6 +350,8 @@ def route(
     parts = path.strip("/").split("/")
     if path == "/api/system/info" and method == "GET":
         return ctx.system_info()
+    if path == "/api/system/fonts" and method == "GET":
+        return {"fonts": list_system_fonts()}
     if path == "/api/system/settings":
         return {"settings": ctx.get_settings() if method == "GET" else ctx.update_settings(body)}
     if path == "/api/jobs" and method == "GET":
@@ -391,4 +395,6 @@ def route(
     if path == "/api/vision/tags/search" and method == "GET":
         hits = ctx.translator().search(query.get("q", [""])[0], limit=int(query.get("limit", ["30"])[0]))
         return {"items": [camel(asdict(hit)) for hit in hits]}
+    if path == "/api/vision/tags/translate" and method == "POST":
+        return {"translations": ctx.translator().translate_batch(body.get("tags"))}
     raise NotImplementedError("Route not found")

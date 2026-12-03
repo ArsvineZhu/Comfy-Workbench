@@ -407,13 +407,13 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                       <div className="grid gap-3 md:grid-cols-2">
                         <div className="space-y-1">
                           <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.positiveLabel")}</span>
-                          <div className="max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 text-xs leading-relaxed whitespace-pre-wrap">
+                          <div className="font-tag max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 leading-relaxed whitespace-pre-wrap">
                             {selectedRun.positive || t("prompts.emptyValue")}
                           </div>
                         </div>
                         <div className="space-y-1">
                           <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.negativeLabel")}</span>
-                          <div className="max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 text-xs leading-relaxed whitespace-pre-wrap">
+                          <div className="font-tag max-h-40 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5 leading-relaxed whitespace-pre-wrap">
                             {selectedRun.negative || t("prompts.emptyValue")}
                           </div>
                         </div>
@@ -424,12 +424,12 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                           <div className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("prompts.diffTitle")}</div>
                           <div className="flex flex-wrap gap-1.5">
                             {posDiff.added.map((token) => (
-                              <Badge key={`add-${token}`} variant="green">
+                              <Badge key={`add-${token}`} variant="green" className="font-tag">
                                 + {token}
                               </Badge>
                             ))}
                             {posDiff.removed.map((token) => (
-                              <Badge key={`del-${token}`} variant="red">
+                              <Badge key={`del-${token}`} variant="red" className="font-tag">
                                 - {token}
                               </Badge>
                             ))}
@@ -516,21 +516,11 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.positiveLabel")}</label>
-                    <Textarea
-                      rows={4}
-                      value={draftPositive}
-                      onChange={(e) => setDraftPositive(e.target.value)}
-                      placeholder={t("prompts.field.positivePlaceholder")}
-                    />
+                    <Textarea rows={4} value={draftPositive} onChange={(e) => setDraftPositive(e.target.value)} placeholder={t("prompts.field.positivePlaceholder")} className="font-tag" />
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.negativeLabel")}</label>
-                    <Textarea
-                      rows={3}
-                      value={draftNegative}
-                      onChange={(e) => setDraftNegative(e.target.value)}
-                      placeholder={t("prompts.field.negativePlaceholder")}
-                    />
+                    <Textarea rows={3} value={draftNegative} onChange={(e) => setDraftNegative(e.target.value)} placeholder={t("prompts.field.negativePlaceholder")} className="font-tag" />
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-[var(--fg-secondary)]">{t("prompts.field.notes")}</label>
@@ -562,7 +552,7 @@ export function PromptHistoryView({ instances, onNotify }: PromptHistoryViewProp
                               const cleaned = hit.tag.replaceAll("_", " ");
                               setDraftPositive((prev) => (prev.trim() ? `${prev.trim()}, ${cleaned}` : cleaned));
                             }}
-                            className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 text-[11px] hover:border-[var(--geist-blue)] cursor-pointer"
+                            className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5 hover:border-[var(--geist-blue)] cursor-pointer"
                           >
                             <span className="font-medium">{hit.tag}</span>
                             {hit.chinese ? <span className="text-[var(--fg-muted)]">{hit.chinese}</span> : null}

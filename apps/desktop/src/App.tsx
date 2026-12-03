@@ -291,9 +291,7 @@ function StudioShell({
         <aside className="flex w-[212px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
           <div className="flex h-11 items-center justify-between px-3.5 border-b border-[var(--border-hairline)]">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--cta-bg)] text-[10px] font-bold text-[var(--cta-fg)]">
-                CS
-              </div>
+              <img src="/app-icon.svg" alt={t("app.name")} className="h-6 w-6 shrink-0 rounded-[5px]" />
               <span className="truncate text-xs font-semibold tracking-tight">{t("app.name")}</span>
             </div>
             <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">v0.3</span>

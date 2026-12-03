@@ -77,3 +77,16 @@ class TagTranslator:
                 matches.append((0 if prefix else 1, normalized_tag, hit))
         matches.sort(key=lambda match: (match[0], match[1]))
         return [hit for _, _, hit in matches[:limit]]
+
+    def translate_batch(self, raw_tags: object) -> dict[str, dict[str, object]]:
+        if not isinstance(raw_tags, list):
+            raise ValueError("tags must be a list of strings")
+        out: dict[str, dict[str, object]] = {}
+        for item in cast(list[object], raw_tags):
+            text = str(item).strip()
+            if not text or text in out:
+                continue
+            category = "rating" if text.startswith("rating:") else "general"
+            ann = self.annotate(category, text)
+            out[text] = {"chinese": ann.chinese, "isNsfw": ann.is_nsfw}
+        return out

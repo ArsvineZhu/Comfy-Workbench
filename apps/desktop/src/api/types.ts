@@ -9,8 +9,10 @@ export type PalettePreset = "graphite" | "slate" | "warm" | "oled";
 export type AccentPreset = "blue" | "indigo" | "emerald" | "amber" | "rose";
 export type UiFontPreset = "system" | "inter" | "noto" | "serif" | "custom";
 export type MonoFontPreset = "system" | "jetbrains" | "cascadia" | "fira" | "sarasa" | "custom";
+export type TagFontPreset = "ui" | "mono" | "inter" | "jetbrains" | "cascadia" | "fira" | "sarasa" | "custom";
 export type UiFontSize = "compact" | "normal" | "comfortable";
 export type MonoFontSize = "11" | "12" | "13" | "14";
+export type TagFontSize = "10" | "11" | "12" | "13" | "14";
 
 export interface BackendConfig {
   baseUrl: string;
@@ -33,6 +35,9 @@ export interface StudioSettings {
   monoFontCustom: string;
   uiFontSize: UiFontSize;
   monoFontSize: MonoFontSize;
+  tagFont: TagFontPreset;
+  tagFontCustom: string;
+  tagFontSize: TagFontSize;
 }
 
 export interface SystemInfo {
@@ -133,6 +138,11 @@ export interface AssetDetail {
 
 export interface TagSearchHit {
   tag: string;
+  chinese: string;
+  isNsfw: boolean;
+}
+
+export interface TagTranslationEntry {
   chinese: string;
   isNsfw: boolean;
 }

@@ -5,6 +5,7 @@ import type {
   MonoFontPreset,
   PalettePreset,
   StudioSettings,
+  TagFontPreset,
   UiFontPreset,
   UiFontSize,
 } from "@/api/types";
@@ -21,6 +22,9 @@ export type AppearanceSettings = Pick<
   | "monoFontCustom"
   | "uiFontSize"
   | "monoFontSize"
+  | "tagFont"
+  | "tagFontCustom"
+  | "tagFontSize"
 >;
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -34,6 +38,9 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   monoFontCustom: "",
   uiFontSize: "normal",
   monoFontSize: "12",
+  tagFont: "ui",
+  tagFontCustom: "",
+  tagFontSize: "11",
 };
 
 const STORAGE_KEY = "comfystudio.appearance.v1";
@@ -114,6 +121,20 @@ export function applyAppearance(prefs: AppearanceSettings): void {
   root.style.setProperty("--font-mono", monoStack);
   root.style.setProperty("--root-font-size", UI_ROOT_SIZES[prefs.uiFontSize]);
   root.style.setProperty("--font-mono-size", `${prefs.monoFontSize}px`);
+
+  const tagFont: TagFontPreset = prefs.tagFont ?? "ui";
+  let tagStack = uiStack;
+  if (tagFont === "mono") {
+    tagStack = monoStack;
+  } else if (tagFont === "custom" && quoteCustomFont(prefs.tagFontCustom)) {
+    tagStack = `${quoteCustomFont(prefs.tagFontCustom)}, ${uiStack}`;
+  } else if (tagFont === "inter") {
+    tagStack = UI_FONT_STACKS.inter;
+  } else if (tagFont !== "ui" && tagFont !== "custom") {
+    tagStack = `${MONO_FONT_STACKS[tagFont]}, ${uiStack}`;
+  }
+  root.style.setProperty("--font-tag", tagStack);
+  root.style.setProperty("--font-tag-size", `${prefs.tagFontSize}px`);
 }
 
 export function extractAppearance(settings: StudioSettings): AppearanceSettings {
@@ -128,6 +149,9 @@ export function extractAppearance(settings: StudioSettings): AppearanceSettings 
     monoFontCustom: settings.monoFontCustom,
     uiFontSize: settings.uiFontSize,
     monoFontSize: settings.monoFontSize,
+    tagFont: settings.tagFont,
+    tagFontCustom: settings.tagFontCustom,
+    tagFontSize: settings.tagFontSize,
   };
 }
 

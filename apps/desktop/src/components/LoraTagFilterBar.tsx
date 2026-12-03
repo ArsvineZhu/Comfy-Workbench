@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Filter, Plus, Save, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
+import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { mergeUniqueTags, splitTags } from "@/lib/tags";
 
@@ -42,6 +43,11 @@ export function LoraTagFilterBar({
   const parsedThreshold = Number(thresholdDraft);
   const thresholdValid = Number.isFinite(parsedThreshold) && parsedThreshold >= 0.05 && parsedThreshold <= 0.95;
   const thresholdDirty = thresholdValid && Math.abs(parsedThreshold - generalThreshold) > 1e-4;
+  const allFilterTags = useMemo(
+    () => [...QUICK_BLACKLIST_TAGS, ...extraBlacklist, ...keepTags],
+    [extraBlacklist, keepTags],
+  );
+  const getTagTranslation = useTagTranslations(allFilterTags, open);
 
   const addBlacklist = (items: string[]) => {
     const next = mergeUniqueTags(extraBlacklist, items);
@@ -128,15 +134,17 @@ export function LoraTagFilterBar({
                   <div className="flex flex-wrap gap-1">
                     {QUICK_BLACKLIST_TAGS.map((tag) => {
                       const added = extraBlacklist.includes(tag);
+                      const tr = getTagTranslation(tag);
                       return (
                         <button
                           key={tag}
                           type="button"
                           disabled={busy || added}
                           onClick={() => addBlacklist([tag])}
-                          className="rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] disabled:opacity-45 cursor-pointer"
+                          className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] disabled:opacity-45 cursor-pointer"
                         >
-                          + {tag}
+                          <span>+ {tag}</span>
+                          {tr?.chinese ? <span className="opacity-75">{tr.chinese}</span> : null}
                         </button>
                       );
                     })}
@@ -167,25 +175,29 @@ export function LoraTagFilterBar({
                   {extraBlacklist.length === 0 ? (
                     <span className="text-[11px] text-[var(--fg-muted)]">{t("lora.filter.blacklistEmpty")}</span>
                   ) : (
-                    extraBlacklist.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
-                      >
-                        <span>{tag}</span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={tag}
-                          onClick={() =>
-                            void onUpdateConfig({ extraBlacklist: extraBlacklist.filter((item) => item !== tag) })
-                          }
-                          className="text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    extraBlacklist.map((tag) => {
+                      const tr = getTagTranslation(tag);
+                      return (
+                        <span
+                          key={tag}
+                          className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5"
                         >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </span>
-                    ))
+                          <span className="font-medium text-[var(--fg-primary)]">{tag}</span>
+                          {tr?.chinese ? <span className="text-[var(--fg-secondary)]">{tr.chinese}</span> : null}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={tag}
+                            onClick={() =>
+                              void onUpdateConfig({ extraBlacklist: extraBlacklist.filter((item) => item !== tag) })
+                            }
+                            className="text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -218,23 +230,27 @@ export function LoraTagFilterBar({
                   {keepTags.length === 0 ? (
                     <span className="text-[11px] text-[var(--fg-muted)]">{t("lora.filter.keepEmpty")}</span>
                   ) : (
-                    keepTags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--geist-green)]/35 bg-[var(--geist-green-soft)] px-1.5 py-0.5 text-[11px] text-[var(--geist-green)]"
-                      >
-                        <span>{tag}</span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={tag}
-                          onClick={() => void onUpdateConfig({ keepTags: keepTags.filter((item) => item !== tag) })}
-                          className="hover:text-[var(--fg-primary)] cursor-pointer"
+                    keepTags.map((tag) => {
+                      const tr = getTagTranslation(tag);
+                      return (
+                        <span
+                          key={tag}
+                          className="font-tag inline-flex items-center gap-1 rounded border border-[var(--geist-green)]/35 bg-[var(--geist-green-soft)] px-1.5 py-0.5 text-[var(--geist-green)]"
                         >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </span>
-                    ))
+                          <span className="font-medium">{tag}</span>
+                          {tr?.chinese ? <span className="opacity-80">{tr.chinese}</span> : null}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={tag}
+                            onClick={() => void onUpdateConfig({ keepTags: keepTags.filter((item) => item !== tag) })}
+                            className="hover:text-[var(--fg-primary)] cursor-pointer"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      );
+                    })
                   )}
                 </div>
               </div>

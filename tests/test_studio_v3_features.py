@@ -16,6 +16,7 @@ from comfy_studio.api.lora_item_ops import build_plan_summary
 from comfy_studio.api.settings_store import read_settings, write_settings
 from comfy_studio.lora.project import ProjectPaths, init_project
 from comfy_studio.lora.train_progress import parse_train_progress
+from comfy_studio.vision.translations import TagTranslator
 from comfy_studio.vision.u2net import SubjectMask
 
 
@@ -189,11 +190,40 @@ class StudioV3FeatureTests(StudioTestCase):
                 "monoFontCustom": "Custom Mono",
                 "uiFontSize": "comfortable",
                 "monoFontSize": "14",
+                "tagFont": "jetbrains",
+                "tagFontCustom": "Cascadia Code",
+                "tagFontSize": "12",
             },
         )
         self.assertEqual((saved["locale"], saved["palette"], saved["accent"]), ("en-US", "slate", "indigo"))
-        cleared = write_settings(settings_path, {"uiFontCustom": "", "monoFontCustom": ""})
-        self.assertEqual((cleared["uiFontCustom"], cleared["monoFontCustom"]), ("", ""))
+        self.assertEqual(
+            (saved["tagFont"], saved["tagFontCustom"], saved["tagFontSize"]), ("jetbrains", "Cascadia Code", "12")
+        )
+        cleared = write_settings(settings_path, {"uiFontCustom": "", "monoFontCustom": "", "tagFontCustom": ""})
+        self.assertEqual((cleared["uiFontCustom"], cleared["monoFontCustom"], cleared["tagFontCustom"]), ("", "", ""))
         self.assertEqual(read_settings(settings_path)["uiFontCustom"], "")
         with self.assertRaises(ValueError):
             write_settings(settings_path, {"palette": "neon"})
+        with self.assertRaises(ValueError):
+            write_settings(settings_path, {"tagFont": "comic_sans"})
+
+        fonts_res = self.call("/api/system/fonts")
+        self.assertIsInstance(fonts_res["fonts"], list)
+        self.assertGreater(len(fonts_res["fonts"]), 0)
+
+        real_translator = TagTranslator({"1girl": ("少女", "1girl"), "bad_tag": ("坏", "bad_tag")}, {"bad_tag"})
+        self.assertEqual(
+            real_translator.translate_batch(["1girl", "bad tag", "rating:e", "unknown", " "]),
+            {
+                "1girl": {"chinese": "少女", "isNsfw": False},
+                "bad tag": {"chinese": "坏", "isNsfw": True},
+                "rating:e": {"chinese": "", "isNsfw": True},
+                "unknown": {"chinese": "", "isNsfw": False},
+            },
+        )
+        with patch.object(self.server.context, "translator", return_value=real_translator):
+            tr = self.call("/api/vision/tags/translate", {"tags": ["1girl", "rating:e", "bad tag"]})
+            self.assertEqual(tr["translations"]["1girl"]["chinese"], "少女")
+            self.assertTrue(tr["translations"]["rating:e"]["isNsfw"])
+            self.assertTrue(tr["translations"]["bad tag"]["isNsfw"])
+            self.assertEqual(self.call_status("/api/vision/tags/translate", {"tags": "bad"}), 400)

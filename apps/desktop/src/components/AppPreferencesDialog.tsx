@@ -1,17 +1,20 @@
 import { useEffect, useState } from "react";
 import { Globe, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import { api } from "@/api/client";
 import type {
   AccentPreset,
   AppearanceMode,
   Locale,
   MonoFontPreset,
   MonoFontSize,
+  TagFontPreset,
+  TagFontSize,
   UiFontPreset,
   UiFontSize,
 } from "@/api/types";
+import { FontCombobox } from "@/components/FontCombobox";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";
@@ -42,6 +45,19 @@ const MONO_FONT_OPTIONS: Array<{ value: MonoFontPreset; labelKey: MessageKey }> 
   { value: "custom", labelKey: "prefs.monoFont.preset.custom" },
 ];
 
+const TAG_FONT_OPTIONS: Array<{ value: TagFontPreset; labelKey: MessageKey }> = [
+  { value: "ui", labelKey: "prefs.tagFont.preset.ui" },
+  { value: "mono", labelKey: "prefs.tagFont.preset.mono" },
+  { value: "inter", labelKey: "prefs.tagFont.preset.inter" },
+  { value: "jetbrains", labelKey: "prefs.tagFont.preset.jetbrains" },
+  { value: "cascadia", labelKey: "prefs.tagFont.preset.cascadia" },
+  { value: "fira", labelKey: "prefs.tagFont.preset.fira" },
+  { value: "sarasa", labelKey: "prefs.tagFont.preset.sarasa" },
+  { value: "custom", labelKey: "prefs.tagFont.preset.custom" },
+];
+
+let cachedSystemFonts: string[] | null = null;
+
 export function AppPreferencesDialog({
   open,
   onOpenChange,
@@ -49,28 +65,33 @@ export function AppPreferencesDialog({
   onChangePrefs,
 }: AppPreferencesDialogProps) {
   const { t } = useI18n();
-  const [uiCustomDraft, setUiCustomDraft] = useState(prefs.uiFontCustom);
-  const [monoCustomDraft, setMonoCustomDraft] = useState(prefs.monoFontCustom);
+  const [systemFonts, setSystemFonts] = useState<string[]>(() => cachedSystemFonts ?? []);
 
   useEffect(() => {
-    setUiCustomDraft(prefs.uiFontCustom);
-  }, [prefs.uiFontCustom]);
-
-  useEffect(() => {
-    setMonoCustomDraft(prefs.monoFontCustom);
-  }, [prefs.monoFontCustom]);
-
-  const commitUiCustom = () => {
-    if (uiCustomDraft.trim() !== prefs.uiFontCustom) {
-      onChangePrefs({ uiFontCustom: uiCustomDraft.trim() });
+    if (!open || cachedSystemFonts !== null) {
+      return;
     }
-  };
+    let cancelled = false;
+    api
+      .listSystemFonts()
+      .then((res) => {
+        cachedSystemFonts = res.fonts;
+        if (!cancelled) {
+          setSystemFonts(res.fonts);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
-  const commitMonoCustom = () => {
-    if (monoCustomDraft.trim() !== prefs.monoFontCustom) {
-      onChangePrefs({ monoFontCustom: monoCustomDraft.trim() });
-    }
-  };
+  const previewTagSamples = t("prefs.preview.tagSamples")
+    .split(",")
+    .map((entry) => {
+      const [en = "", zh = ""] = entry.split("|");
+      return { en, zh };
+    });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -224,13 +245,12 @@ export function AppPreferencesDialog({
                   </Select>
                 </div>
                 {prefs.uiFont === "custom" ? (
-                  <Input
-                    value={uiCustomDraft}
-                    onChange={(e) => setUiCustomDraft(e.target.value)}
-                    onBlur={commitUiCustom}
-                    onKeyDown={(e) => e.key === "Enter" && commitUiCustom()}
+                  <FontCombobox
+                    value={prefs.uiFontCustom}
+                    fonts={systemFonts}
                     placeholder={t("prefs.uiFont.customPlaceholder")}
-                    className="w-44"
+                    onCommit={(nextValue) => onChangePrefs({ uiFontCustom: nextValue })}
+                    className="w-52"
                   />
                 ) : null}
               </div>
@@ -281,13 +301,13 @@ export function AppPreferencesDialog({
                   </Select>
                 </div>
                 {prefs.monoFont === "custom" ? (
-                  <Input
-                    value={monoCustomDraft}
-                    onChange={(e) => setMonoCustomDraft(e.target.value)}
-                    onBlur={commitMonoCustom}
-                    onKeyDown={(e) => e.key === "Enter" && commitMonoCustom()}
+                  <FontCombobox
+                    value={prefs.monoFontCustom}
+                    fonts={systemFonts}
                     placeholder={t("prefs.monoFont.customPlaceholder")}
-                    className="w-44 tabular-mono"
+                    onCommit={(nextValue) => onChangePrefs({ monoFontCustom: nextValue })}
+                    className="w-52"
+                    inputClassName="tabular-mono"
                   />
                 ) : null}
               </div>
@@ -314,9 +334,72 @@ export function AppPreferencesDialog({
               </div>
             </div>
 
-            <div className="space-y-1.5 bg-[var(--bg-surface)] px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.tagFont.label")}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-44">
+                  <Select value={prefs.tagFont} onValueChange={(v) => onChangePrefs({ tagFont: v as TagFontPreset })}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TAG_FONT_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {t(opt.labelKey)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {prefs.tagFont === "custom" ? (
+                  <FontCombobox
+                    value={prefs.tagFontCustom}
+                    fonts={systemFonts}
+                    placeholder={t("prefs.tagFont.customPlaceholder")}
+                    onCommit={(nextValue) => onChangePrefs({ tagFontCustom: nextValue })}
+                    className="w-52"
+                  />
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-3 py-2">
+              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.tagFont.sizeLabel")}</span>
+              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 tabular-mono">
+                {(["10", "11", "12", "13", "14"] as TagFontSize[]).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => onChangePrefs({ tagFontSize: sz })}
+                    className={cn(
+                      "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                      prefs.tagFontSize === sz
+                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                    )}
+                  >
+                    {sz}px
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 bg-[var(--bg-surface)] px-3 py-2.5">
               <div className="text-xs text-[var(--fg-primary)]">{t("prefs.preview.uiSample")}</div>
               <div className="terminal-output text-[var(--fg-secondary)]">{t("prefs.preview.monoSample")}</div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {previewTagSamples.map((sample) => (
+                  <span
+                    key={sample.en}
+                    className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5"
+                  >
+                    <span className="font-medium text-[var(--fg-primary)]">{sample.en}</span>
+                    {sample.zh && sample.zh !== sample.en ? (
+                      <span className="text-[var(--fg-secondary)]">{sample.zh}</span>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         </section>

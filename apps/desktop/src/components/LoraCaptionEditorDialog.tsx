@@ -10,16 +10,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { resolveBackendUrl } from "@/api/client";
-import type { LoraItem, LoraMaskRect } from "@/api/types";
+import { api, resolveBackendUrl } from "@/api/client";
+import type { LoraItem, LoraMaskRect, TagSearchHit } from "@/api/types";
 import { LoraWatermarkMaskCanvas } from "@/components/LoraWatermarkMaskCanvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { splitTags } from "@/lib/tags";
+import { cn } from "@/lib/utils";
 
 const LIGHTING_QUICK_TAGS = [
   "sunlight",
@@ -106,6 +108,41 @@ export function LoraCaptionEditorDialog({
   }, [draftTags, savedCaptionList]);
   const maskDirty = useMemo(() => !masksEqual(draftMasks, savedMasks), [draftMasks, savedMasks]);
   const anyDirty = captionDirty || maskDirty;
+
+  const [searchHits, setSearchHits] = useState<TagSearchHit[]>([]);
+  const translationKeys = useMemo(() => [...draftTags, ...LIGHTING_QUICK_TAGS], [draftTags]);
+  const getTagTranslation = useTagTranslations(translationKeys, open);
+
+  useEffect(() => {
+    if (!open) {
+      setSearchHits([]);
+      return;
+    }
+    const tail = newTagInput.split(",").pop()?.trim() ?? "";
+    if (!tail) {
+      setSearchHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .searchTags(tail, 8)
+        .then((res) => {
+          if (!cancelled) {
+            setSearchHits(res.items);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSearchHits([]);
+          }
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, newTagInput]);
 
   const persistDirty = async () => {
     if (!item || (!captionDirty && !maskDirty)) {
@@ -218,7 +255,17 @@ export function LoraCaptionEditorDialog({
       return;
     }
     setNewTagInput("");
+    setSearchHits([]);
     appendTags(items);
+  };
+
+  const handlePickSearchTag = (hit: TagSearchHit) => {
+    const parts = newTagInput.split(",");
+    parts.pop();
+    const prefix = parts.map((p) => p.trim()).filter(Boolean);
+    appendTags([...prefix, hit.tag]);
+    setNewTagInput("");
+    setSearchHits([]);
   };
 
   const toggleQuickTag = (tag: string) => {
@@ -336,34 +383,43 @@ export function LoraCaptionEditorDialog({
                     <div className="py-3 text-center text-[11px] text-[var(--fg-muted)]">{t("lora.editor.noTags")}</div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
-                      {draftTags.map((tag, idx) => (
-                        <span
-                          key={`${tag}-${idx}`}
-                          className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
-                        >
-                          <span className="text-[var(--fg-primary)]">{tag}</span>
-                          <button
-                            type="button"
-                            disabled={disabled}
-                            title={t("lora.editor.removeTagTip")}
-                            aria-label={tag}
-                            onClick={() => removeSingleTag(idx)}
-                            className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
+                      {draftTags.map((tag, idx) => {
+                        const tr = getTagTranslation(tag);
+                        return (
+                          <span
+                            key={`${tag}-${idx}`}
+                            className={cn(
+                              "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5",
+                              tr?.isNsfw
+                                ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)]"
+                                : "border-[var(--border-hairline)] bg-[var(--bg-surface)]",
+                            )}
                           >
-                            <X className="h-2.5 w-2.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={disabled}
-                            title={t("lora.editor.blacklistTagTip")}
-                            aria-label={`blacklist ${tag}`}
-                            onClick={() => handleBlacklistTag(tag, idx)}
-                            className="rounded p-0.5 text-[var(--geist-amber)] hover:bg-[var(--geist-amber-soft)] cursor-pointer"
-                          >
-                            <Ban className="h-2.5 w-2.5" />
-                          </button>
-                        </span>
-                      ))}
+                            <span className="font-medium text-[var(--fg-primary)]">{tag}</span>
+                            {tr?.chinese ? <span className="text-[var(--fg-secondary)]">{tr.chinese}</span> : null}
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              title={t("lora.editor.removeTagTip")}
+                              aria-label={tag}
+                              onClick={() => removeSingleTag(idx)}
+                              className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              title={t("lora.editor.blacklistTagTip")}
+                              aria-label={`blacklist ${tag}`}
+                              onClick={() => handleBlacklistTag(tag, idx)}
+                              className="rounded p-0.5 text-[var(--geist-amber)] hover:bg-[var(--geist-amber-soft)] cursor-pointer"
+                            >
+                              <Ban className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -395,23 +451,52 @@ export function LoraCaptionEditorDialog({
                   </Button>
                 </div>
 
+                {searchHits.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-1.5">
+                    {searchHits.map((hit) => {
+                      const norm = hit.tag.replaceAll("_", " ").toLowerCase();
+                      const added = tagSet.has(norm);
+                      return (
+                        <button
+                          key={hit.tag}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => handlePickSearchTag(hit)}
+                          className={cn(
+                            "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer",
+                            added
+                              ? "border-[var(--geist-blue)]/50 bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
+                              : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--geist-blue)]",
+                          )}
+                        >
+                          <span className="font-medium">{hit.tag}</span>
+                          {hit.chinese ? <span className="text-[var(--fg-secondary)]">{hit.chinese}</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center gap-1">
                   <span className="mr-1 text-[11px] text-[var(--fg-muted)]">{t("lora.editor.lightingTags")}</span>
                   {LIGHTING_QUICK_TAGS.map((tag) => {
                     const active = tagSet.has(tag.toLowerCase());
+                    const tr = getTagTranslation(tag);
                     return (
                       <button
                         key={tag}
                         type="button"
                         disabled={disabled}
                         onClick={() => toggleQuickTag(tag)}
-                        className={
+                        className={cn(
+                          "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer",
                           active
-                            ? "rounded border border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] px-1.5 py-0.5 text-[10px] text-[var(--geist-blue)] cursor-pointer"
-                            : "rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[10px] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
-                        }
+                            ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-app)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]",
+                        )}
                       >
-                        {active ? `✓ ${tag}` : `+ ${tag}`}
+                        <span>{active ? `✓ ${tag}` : `+ ${tag}`}</span>
+                        {tr?.chinese ? <span className="opacity-75">{tr.chinese}</span> : null}
                       </button>
                     );
                   })}
@@ -428,7 +513,7 @@ export function LoraCaptionEditorDialog({
                   disabled={disabled}
                   value={draftText}
                   onChange={(e) => setDraftText(e.target.value)}
-                  className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 text-xs text-[var(--fg-primary)] focus:border-[var(--geist-blue)] focus:outline-none"
+                  className="font-tag w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2 leading-relaxed text-[var(--fg-primary)] focus:border-[var(--geist-blue)] focus:outline-none"
                 />
               </div>
             </div>

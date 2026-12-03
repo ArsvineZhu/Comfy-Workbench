@@ -54,6 +54,11 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+.font-tag {
+  font-family: var(--font-tag);
+  font-size: var(--font-tag-size);
+}
+
 .checkerboard-bg {
   background-color: #e4e4e7;
   background-image:

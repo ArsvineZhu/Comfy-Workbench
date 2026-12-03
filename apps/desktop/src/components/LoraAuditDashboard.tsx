@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertTriangle, Ban, CheckCircle2, FileText, Layers } from "lucide-react";
@@ -7,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -352,6 +354,10 @@ function TopTagsCard({
   warnPct?: number;
 }) {
   const { t } = useI18n();
+  const visibleItems = items.slice(0, 6);
+  const tagNames = useMemo(() => visibleItems.map((entry) => entry.name), [items]);
+  const getTagTranslation = useTagTranslations(tagNames);
+
   return (
     <Card>
       <CardHeader className="py-2.5">
@@ -359,17 +365,23 @@ function TopTagsCard({
         {warnPct ? <Badge variant="outline">{t("lora.audit.overExposed", { pct: warnPct })}</Badge> : null}
       </CardHeader>
       <CardContent className="space-y-1.5 text-[11px]">
-        {items.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="text-[var(--fg-muted)]">{t("lora.audit.noTagData")}</div>
         ) : (
-          items.slice(0, 6).map((entry) => (
-            <div key={entry.name} className="flex items-center justify-between gap-2">
-              <span className="truncate text-[var(--fg-primary)]">{entry.name}</span>
-              <span className={cn("tabular-mono shrink-0", entry.warn ? "text-[var(--geist-amber)]" : "text-[var(--fg-secondary)]")}>
-                {entry.count} ({entry.percent}%)
-              </span>
-            </div>
-          ))
+          visibleItems.map((entry) => {
+            const tr = getTagTranslation(entry.name);
+            return (
+              <div key={entry.name} className="flex items-center justify-between gap-2">
+                <span className="font-tag truncate text-[var(--fg-primary)]">
+                  {entry.name}
+                  {tr?.chinese ? <span className="ml-1.5 text-[var(--fg-secondary)]">{tr.chinese}</span> : null}
+                </span>
+                <span className={cn("tabular-mono shrink-0", entry.warn ? "text-[var(--geist-amber)]" : "text-[var(--fg-secondary)]")}>
+                  {entry.count} ({entry.percent}%)
+                </span>
+              </div>
+            );
+          })
         )}
       </CardContent>
     </Card>

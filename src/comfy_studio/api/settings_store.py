@@ -27,9 +27,12 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "monoFontCustom": "",
     "uiFontSize": "normal",
     "monoFontSize": "12",
+    "tagFont": "ui",
+    "tagFontCustom": "",
+    "tagFontSize": "11",
 }
 
-_ALLOW_EMPTY = {"uiFontCustom", "monoFontCustom"}
+_ALLOW_EMPTY = {"uiFontCustom", "monoFontCustom", "tagFontCustom"}
 
 _ALLOWED: dict[str, set[str]] = {
     "computeTarget": {"cloud", "local"},
@@ -43,6 +46,8 @@ _ALLOWED: dict[str, set[str]] = {
     "monoFont": {"system", "jetbrains", "cascadia", "fira", "sarasa", "custom"},
     "uiFontSize": {"compact", "normal", "comfortable"},
     "monoFontSize": {"11", "12", "13", "14"},
+    "tagFont": {"ui", "mono", "inter", "jetbrains", "cascadia", "fira", "sarasa", "custom"},
+    "tagFontSize": {"10", "11", "12", "13", "14"},
 }
 
 

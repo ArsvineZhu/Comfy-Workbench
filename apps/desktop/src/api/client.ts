@@ -21,6 +21,7 @@ import type {
   StudioSettings,
   SystemInfo,
   TagSearchHit,
+  TagTranslationEntry,
 } from "./types";
 
 let cachedConfig: BackendConfig | null = null;
@@ -102,6 +103,7 @@ export function resolveBackendUrl(path: string): string {
 
 export const api = {
   getSystemInfo: () => request<SystemInfo>("/api/system/info"),
+  listSystemFonts: () => request<{ fonts: string[] }>("/api/system/fonts"),
   updateSettings: (patch: Partial<StudioSettings>) =>
     request<{ settings: StudioSettings }>("/api/system/settings", {
       method: "POST",
@@ -150,6 +152,11 @@ export const api = {
     }),
   searchTags: (q: string, limit = 30) =>
     request<{ items: TagSearchHit[] }>(`/api/vision/tags/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  translateTags: (tags: string[]) =>
+    request<{ translations: Record<string, TagTranslationEntry> }>("/api/vision/tags/translate", {
+      method: "POST",
+      body: JSON.stringify({ tags }),
+    }),
 
   syncPromptHub: (payload: { instanceUrl?: string; instanceKind?: string; instanceName?: string } = {}) =>
     request<{ instanceUrl: string; syncedWorks: number; syncedRuns: number; cachedImages: number }>(
