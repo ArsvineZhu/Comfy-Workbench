@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import tempfile
@@ -11,10 +12,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar, cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from comfy_kit.cloud import ssh_tunnel
 from comfy_kit.cloud.colab_runner import SessionInfo, UsageInfo
 from comfy_studio.api.server import StudioServer
 
@@ -194,6 +196,46 @@ class ComputeAndPromptHubTests(unittest.TestCase):
         self.assertEqual(detail["submissionId"], "sub-1")
         self.assertTrue(self._call("/api/prompt-hub/runs/sub-1", method="DELETE")["ok"])
         self.assertEqual(self._call("/api/prompt-hub/runs")["runs"], [])
+
+    def test_ssh_tunnel_auto_clears_stale_remote_sshd_on_429(self) -> None:
+        with patch("comfy_kit.cloud.ssh_tunnel.exec_script", return_value=(0, "CLEARED_SSHD_WORKERS 1\n")) as exec_mock:
+            cleared = ssh_tunnel.clear_remote_ssh_sessions("comfy-l4")
+        self.assertEqual(cleared, 1)
+        remote_script = exec_mock.call_args.args[1]
+        self.assertIn("[listener]", remote_script)
+        self.assertIn("-D", remote_script)
+
+        proc1 = Mock()
+        proc1.poll.return_value = 255
+        proc1.stderr = io.StringIO("[colab] Already-active SSH session (HTTP 429): another `colab ssh` is connected\n")
+
+        proc2 = Mock()
+        proc2.poll.side_effect = [None, 0, 0]
+        proc2.stderr = io.StringIO("")
+
+        with (
+            patch.object(ssh_tunnel, "find_colab_exe", return_value="colab"),
+            patch.object(ssh_tunnel, "ensure_ssh_key"),
+            patch.object(ssh_tunnel, "check_ssh_key_unencrypted", return_value=True),
+            patch.object(ssh_tunnel, "is_port_open", side_effect=[False, False, True]),
+            patch.object(ssh_tunnel.subprocess, "Popen", side_effect=[proc1, proc2]) as popen_mock,
+            patch.object(ssh_tunnel, "clear_remote_ssh_sessions", return_value=1) as clear_mock,
+            patch.object(ssh_tunnel.time, "sleep"),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc = ssh_tunnel.run_tunnel(
+                "comfy-l4",
+                Path("key"),
+                8194,
+                8188,
+                connect_timeout=30,
+                startup_timeout=60,
+                reconnect=False,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(popen_mock.call_count, 2)
+        clear_mock.assert_called_once_with("comfy-l4")
 
 
 if __name__ == "__main__":

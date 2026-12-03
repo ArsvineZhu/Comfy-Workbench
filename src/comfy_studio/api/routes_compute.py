@@ -66,10 +66,10 @@ def _start_tunnel_background(cfg: KitConfig, session_name: str, local_port: int,
         _TUNNEL_THREADS[tracked] = thread
         thread.start()
 
-    deadline = time.monotonic() + 25.0
+    deadline = time.monotonic() + 40.0
     while time.monotonic() < deadline:
         alive, _ = probe_endpoint(local_port, timeout=1.0)
-        if alive:
+        if alive or not thread.is_alive():
             return
         time.sleep(1.0)
 

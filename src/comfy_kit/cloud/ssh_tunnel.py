@@ -2,18 +2,64 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import pathlib
 import shlex
 import subprocess
 import sys
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
 
 import psutil
 
-from comfy_kit.cloud.colab_runner import ColabCliError, find_colab_exe, list_sessions
+from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, find_colab_exe, list_sessions
 from comfy_kit.host_tools import child_session, find_tool, is_port_open, stop_child, stop_process_tree
+
+_CLEAR_REMOTE_SSH_SCRIPT = """import os, signal, subprocess, time
+out = subprocess.check_output(["ps", "-eo", "pid=,ppid=,comm=,args="], text=True)
+rows = []
+listener_pids = set()
+for raw in out.splitlines():
+    parts = raw.strip().split(None, 3)
+    if len(parts) < 4:
+        continue
+    pid_s, ppid_s, comm, args = parts
+    if not (pid_s.isdigit() and ppid_s.isdigit()):
+        continue
+    pid, ppid = int(pid_s), int(ppid_s)
+    argv0 = args.split(None, 1)[0]
+    if not (comm == "sshd" or argv0.endswith("/sshd") or args.startswith("sshd:")):
+        continue
+    is_listener = "[listener]" in args or "-D" in args.split()
+    if is_listener:
+        listener_pids.add(pid)
+    rows.append((pid, ppid, args, is_listener))
+
+workers = [
+    pid
+    for pid, ppid, args, is_listener in rows
+    if not is_listener
+    and pid not in listener_pids
+    and (ppid in listener_pids or args.startswith("sshd:"))
+]
+for pid in workers:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+if workers:
+    time.sleep(0.5)
+    for pid in workers:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+print(f"CLEARED_SSHD_WORKERS {len(workers)}")
+"""
 
 
 def ensure_ssh_key(key_path: pathlib.Path) -> pathlib.Path:
@@ -125,6 +171,34 @@ def stop_local_tunnels(port: int | None = None, session: str | None = None) -> i
     return stopped
 
 
+def _is_ssh_slot_occupied(stderr_text: str) -> bool:
+    lower = stderr_text.lower()
+    return "429" in lower and any(marker in lower for marker in ("already-active", "session limit"))
+
+
+def clear_remote_ssh_sessions(session: str) -> int:
+    """Terminate orphaned remote sshd worker children without stopping the sshd listener daemon."""
+    rc, out = exec_script(session, _CLEAR_REMOTE_SSH_SCRIPT, timeout=25.0, max_retries=4, stream=False)
+    if rc != 0:
+        raise ColabCliError(f"Failed clearing remote SSH sessions on '{session}' (exit {rc}):\n{out}")
+    for line in reversed(out.splitlines()):
+        if line.startswith("CLEARED_SSHD_WORKERS "):
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                return int(parts[1])
+    return 0
+
+
+def _drain_stderr(stream: object, tail: deque[str]) -> None:
+    if not isinstance(stream, io.TextIOBase):
+        return
+    with contextlib.suppress(OSError, ValueError):
+        for line in stream:
+            tail.append(line)
+            sys.stderr.write(line)
+            sys.stderr.flush()
+
+
 def run_tunnel(
     session: str,
     key_path: pathlib.Path,
@@ -147,6 +221,7 @@ def run_tunnel(
         return 1
 
     consecutive_failures = 0
+    stale_429_clears = 0
     while True:
         if is_port_open(local_port):
             print(f"[comfy-cloud] ERROR: Local port {local_port} is already in use.", file=sys.stderr)
@@ -154,8 +229,23 @@ def run_tunnel(
 
         cmd = build_ssh_cmd(colab_exe, session, key_path, local_port, remote_port, connect_timeout=connect_timeout)
         print(f"[comfy-cloud] Starting SSH tunnel for '{session}' -> http://127.0.0.1:{local_port}", flush=True)
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, **child_session())
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **child_session(),
+        )
+        stderr_tail: deque[str] = deque(maxlen=40)
+        err_thread: threading.Thread | None = None
+        if isinstance(proc.stderr, io.TextIOBase):
+            err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_tail), daemon=True)
+            err_thread.start()
 
+        not_ready = False
+        timed_out_rc: int | None = None
         try:
             # Let SSH report handshake failures itself. Also bound a stalled authentication.
             deadline = time.monotonic() + startup_timeout
@@ -169,22 +259,11 @@ def run_tunnel(
                 time.sleep(0.4)
 
             if not ready:
-                rc = proc.poll()
-                if rc is None:
-                    print(
-                        f"[comfy-cloud] SSH startup timed out after {startup_timeout}s for session '{session}'.",
-                        file=sys.stderr,
-                    )
-                else:
-                    print(
-                        f"[comfy-cloud] SSH exited with code {rc} before forwarding local port {local_port}.",
-                        file=sys.stderr,
-                    )
-                consecutive_failures += 1
-                if not reconnect or consecutive_failures >= max_startup_retries:
-                    return 1
+                not_ready = True
+                timed_out_rc = proc.poll()
             else:
                 consecutive_failures = 0
+                stale_429_clears = 0
                 if on_ready is not None:
                     on_ready(local_port)
                 print("[comfy-cloud] Tunnel active. Press Ctrl+C to close.", flush=True)
@@ -201,6 +280,38 @@ def run_tunnel(
             return 0
         finally:
             stop_child(proc)
+            if err_thread is not None:
+                err_thread.join(timeout=1.0)
+
+        if not_ready:
+            err_text = "".join(stderr_tail)
+            if _is_ssh_slot_occupied(err_text) and stale_429_clears < 2:
+                print(
+                    f"[comfy-cloud] Remote SSH slot occupied (HTTP 429) on '{session}'; "
+                    "clearing stale remote sshd session...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                try:
+                    clear_remote_ssh_sessions(session)
+                except (ColabCliError, OSError) as exc:
+                    print(f"[comfy-cloud] Failed clearing stale remote sshd session: {exc}", file=sys.stderr)
+                stale_429_clears += 1
+                time.sleep(1.5)
+                continue
+            if timed_out_rc is None:
+                print(
+                    f"[comfy-cloud] SSH startup timed out after {startup_timeout}s for session '{session}'.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"[comfy-cloud] SSH exited with code {timed_out_rc} before forwarding local port {local_port}.",
+                    file=sys.stderr,
+                )
+            consecutive_failures += 1
+            if not reconnect or consecutive_failures >= max_startup_retries:
+                return 1
 
         try:
             active = {s.name for s in list_sessions()}
