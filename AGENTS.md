@@ -2,6 +2,12 @@
 
 comfy-kit 交付 ComfyUI 工作台。仓库结构导航见 [INDEX.md](INDEX.md)，核心概念见 [GLOSSARY.md](GLOSSARY.md)。Prompt IDE 应用与节点代码位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)，修改该目录时同步遵循 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
+## AntiRLHF Rules
+
+> **Mandatory** for GPT models.
+
+Read the [CONSTITUTION](docs/agents/antirlhf/CONSTITUTION.zh-CN.md) before acting; if its complete text has already been supplied in the session/context, use that copy. The [AntiRLHF Charter](docs/agents/antirlhf/CHARTER.md) explains its background and intent.
+
 ## 配置与入口
 
 - [manifest.toml](manifest.toml) 维护共享版本、默认配置、工作流清单、模型来源和校验信息。[src/comfy_kit/manifest.py](src/comfy_kit/manifest.py) 与 [src/comfy_kit/types.py](src/comfy_kit/types.py) 负责读取并解释它。开发机目录、访问令牌和 SSH 密钥留在 `local.toml`；新增可配置项时同步更新 [local.toml.example](local.toml.example)。
