@@ -21,7 +21,7 @@ from unittest import mock
 from comfy_kit import cli, manifest, model_manager
 from comfy_kit.cloud import remote_scripts
 from comfy_kit.types import KitConfig, ModelSpec
-from helpers import REPO_ROOT, load_default_cfg, make_range_server, stop_http_server
+from helpers import REPO_ROOT, as_dict, load_default_cfg, make_range_server, stop_http_server
 
 
 class TestManifestConfig(unittest.TestCase):
@@ -42,8 +42,12 @@ class TestManifestConfig(unittest.TestCase):
         self.assertEqual({m.group for m in cfg.models if m.id.startswith("clipseg_")}, {"core"})
 
         staged_default = remote_scripts.resolve_stage_models(cfg, "cunnylite")
-        expected_default_count = sum(1 for m in cfg.models if m.group in {"core", "extra_loras"})
+        default_include = set(cfg.profiles["cunnylite"].include)
+        expected_default_count = sum(
+            1 for m in cfg.models if m.group in {"core", "extra_loras"} or m.id in default_include
+        )
         self.assertEqual(len(staged_default), expected_default_count)
+        self.assertIn("noobai_vpred_10", {item["id"] for item in staged_default})
         tiers = [item["tier"] for item in staged_default]
         self.assertEqual(tiers, sorted(tiers))
         for tier in sorted(set(tiers)):
@@ -308,6 +312,63 @@ class TestModelManager(unittest.TestCase):
                 self.assertEqual((len(verified), verified[0].state), (1, "OK"))
         finally:
             stop_http_server(srv, thread)
+
+    def test_bundled_workflows_graph_integrity_and_mode_gating(self) -> None:
+        cfg = load_default_cfg()
+        self.assertEqual(cfg.sync.workflows, ["CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"])
+        for wf_name in cfg.sync.workflows:
+            raw = as_dict(json.loads((REPO_ROOT / "workflows" / wf_name).read_text(encoding="utf-8")))
+            wf_id = str(raw["id"])
+            top_nodes = {int(cast(int, n["id"])): n for n in cast(list[dict[str, object]], raw["nodes"])}
+            top_links = {int(cast(int, row[0])): row for row in cast(list[list[object]], raw["links"])}
+            sgs = {str(sg["id"]): sg for sg in cast(list[dict[str, object]], as_dict(raw["definitions"])["subgraphs"])}
+            for nid, node in top_nodes.items():
+                ntype = str(node["type"])
+                if ntype in sgs:
+                    sg = sgs[ntype]
+                    node_in = cast(list[dict[str, object]], node["inputs"])
+                    sg_in = cast(list[dict[str, object]], sg["inputs"])
+                    widget_inputs = [i for i in node_in if "widget" in i]
+                    self.assertGreaterEqual(len(cast(list[object], node["widgets_values"])), len(widget_inputs))
+                    sg_names = [i["name"] for i in sg_in]
+                    node_names = [i["name"] for i in node_in]
+                    self.assertTrue(set(node_names).issubset(sg_names))
+                    self.assertEqual([n for n in sg_names if n in set(node_names)], node_names)
+                for inp in cast(list[dict[str, object]], node["inputs"]):
+                    lid = inp.get("link")
+                    if lid is not None:
+                        lk = top_links[int(cast(int, lid))]
+                        self.assertIn(int(cast(int, lk[1])), top_nodes)
+                        self.assertEqual(int(cast(int, lk[3])), nid)
+            for sg in sgs.values():
+                sg_nodes = {int(cast(int, n["id"])): n for n in cast(list[dict[str, object]], sg["nodes"])}
+                for lk in cast(list[dict[str, object]], sg["links"]):
+                    oid, tid = int(cast(int, lk["origin_id"])), int(cast(int, lk["target_id"]))
+                    self.assertTrue(oid == -10 or oid in sg_nodes, f"{wf_name} sg {sg['name']} bad origin {oid}")
+                    self.assertTrue(tid == -20 or tid in sg_nodes, f"{wf_name} sg {sg['name']} bad target {tid}")
+            # Both EX and NoobAI gate #113 style IPA and #125 skin reference via #98.use_scene.
+            top113 = top_nodes[113]
+            top125 = top_nodes[125]
+            scene_113 = next(i for i in cast(list[dict[str, object]], top113["inputs"]) if i["name"] == "scene_active")
+            ref_125 = next(
+                i for i in cast(list[dict[str, object]], top125["inputs"]) if i["name"] == "reference_enabled"
+            )
+            self.assertEqual(top_links[int(cast(int, scene_113["link"]))][1:3], [98, 0])
+            self.assertEqual(top_links[int(cast(int, ref_125["link"]))][1:3], [98, 0])
+            bindings = as_dict(as_dict(as_dict(raw["extra"])["prompt_ide"])["bindings"])
+            for target in bindings.values():
+                self.assertEqual(as_dict(target)["workflowId"], wf_id)
+
+        noob = as_dict(json.loads((REPO_ROOT / "workflows" / "NoobAI-VPred-V1.json").read_text(encoding="utf-8")))
+        noob_nodes = {int(cast(int, n["id"])): n for n in cast(list[dict[str, object]], noob["nodes"])}
+        self.assertNotIn(116, noob_nodes)
+        self.assertNotIn(88, noob_nodes)
+        noob_sgs = {
+            str(sg["id"]): sg for sg in cast(list[dict[str, object]], as_dict(noob["definitions"])["subgraphs"])
+        }
+        sg112_nodes = cast(list[dict[str, object]], noob_sgs[str(noob_nodes[112]["type"])]["nodes"])
+        sg112_types = {str(n["type"]) for n in sg112_nodes}
+        self.assertTrue({"ModelSamplingDiscrete", "RescaleCFG"}.issubset(sg112_types))
 
 
 if __name__ == "__main__":

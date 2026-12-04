@@ -23,9 +23,9 @@ export const promptGroupCatalog: readonly PromptGroupPreset[] = Object.freeze([
   {
     key: "style-quality",
     title: "画风与画质",
-    summary: "质量词、上色与线稿风格，负面放畸形、水印、写实与厚涂",
-    positiveHint: "masterpiece, best quality, anime coloring, cel shading, flat color, clean lineart",
-    negativeHint: "worst quality, lowres, 3d, realistic, painterly, bad anatomy, bad hands, watermark",
+    summary: "质量词、年份与画风导向，负面放旧画风、畸形、兽人与水印",
+    positiveHint: "masterpiece, best quality, very aesthetic, newest, anime coloring",
+    negativeHint: "worst quality, low quality, old, early, furry, anthro, 3d, realistic, bad anatomy, watermark",
   },
   {
     key: "appearance",

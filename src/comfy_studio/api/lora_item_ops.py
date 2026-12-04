@@ -12,6 +12,7 @@ from typing import Any, cast
 from PIL import Image
 
 from comfy_kit.types import as_opt_table
+from comfy_studio.assets.models import LoraProjectItem
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora.audit import cleaned_general_tags, inspect_images
 from comfy_studio.lora.masks import (
@@ -28,6 +29,7 @@ from comfy_studio.lora.project import (
     load_project_config,
     load_raw_tags_cache,
     normalize_raw_rel_path,
+    normalize_tag,
     update_exclude_file,
 )
 
@@ -255,4 +257,91 @@ def build_plan_summary(paths: ProjectPaths) -> dict[str, Any] | None:
         "convAlpha": conv_alpha,
         "unetLr": float(opt_sec.get("unet_lr", opt_sec.get("learning_rate", 2e-4))),
         "maskedLoss": bool(training.get("masked_loss", False)),
+        "gradientCheckpointing": bool(training.get("gradient_checkpointing", True)),
+        "optimizerType": str(opt_sec.get("optimizer_type", "AdamW8bit")),
+        "scaleVPredLoss": bool(training.get("scale_v_pred_loss_like_noise_pred", False)),
     }
+
+
+def _clean_tag_inputs(tags: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in tags:
+        text = " ".join(str(raw).strip().split())
+        if not text:
+            continue
+        norm = normalize_tag(text)
+        cleaned = norm if "_" in text and norm != text.lower() else text
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(cleaned)
+    return out
+
+
+def batch_update_captions(
+    ctx: StudioContext,
+    project_name: str,
+    root: Path,
+    sha256s: Sequence[str],
+    add_tags: Sequence[str],
+    remove_tags: Sequence[str],
+) -> dict[str, Any]:
+    """Batch-add and/or remove tags across multiple LoRA items and sync prepared dataset .txt captions."""
+    cleaned_shas: list[str] = []
+    seen_shas: set[str] = set()
+    for raw_sha in sha256s:
+        s = str(raw_sha).strip()
+        if not s:
+            continue
+        sha = validate_sha(s)
+        if sha not in seen_shas:
+            seen_shas.add(sha)
+            cleaned_shas.append(sha)
+    if not cleaned_shas:
+        raise ValueError("Specify at least one valid sha256")
+
+    cleaned_add = _clean_tag_inputs(add_tags)
+    remove_norms = {normalize_tag(tag) for tag in remove_tags if str(tag).strip()}
+    if not cleaned_add and not remove_norms:
+        raise ValueError("Specify at least one tag to add or remove")
+
+    cfg = load_project_config(root)
+    blacklist = build_blacklist(cfg)
+    raw_tags = load_raw_tags_cache(root)
+    updated_count = 0
+    skipped_count = 0
+
+    with ctx.lock, AssetStore(ctx.db_path) as store:
+        ts = now()
+        for sha in cleaned_shas:
+            item = store.get_lora_item(project_name, sha)
+            if item is None:
+                skipped_count += 1
+                continue
+            if item.caption_override is not None:
+                current_tags = ws.parse_caption_tags(item.caption_override)
+            else:
+                entry = as_opt_table(raw_tags.get(sha)) or {}
+                cats = as_opt_table(entry.get("categories")) or {}
+                current_tags = cleaned_general_tags(cats, cfg, blacklist)
+
+            next_tags = [tag for tag in current_tags if normalize_tag(tag) not in remove_norms]
+            present_norms = {normalize_tag(tag) for tag in next_tags}
+            for tag in cleaned_add:
+                norm = normalize_tag(tag)
+                if norm not in present_norms:
+                    present_norms.add(norm)
+                    next_tags.append(tag)
+
+            if next_tags == current_tags and item.caption_override is not None:
+                skipped_count += 1
+                continue
+            override = ", ".join(next_tags)
+            store.upsert_lora_item(LoraProjectItem(project_name, sha, item.group_folder, override, item.excluded, ts))
+            updated_count += 1
+        if updated_count > 0:
+            store.touch_lora_project(project_name, ts)
+
+    if updated_count > 0:
+        ws.sync_prepared_captions(ctx, project_name, root)
+    return {"ok": True, "updatedCount": updated_count, "skippedCount": skipped_count}

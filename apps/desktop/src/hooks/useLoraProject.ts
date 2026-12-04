@@ -173,6 +173,17 @@ export function useLoraProject({
     }
   };
 
+  const batchUpdateTags = async (sha256s: string[], addTags: string[], removeTags: string[]) => {
+    if (!selectedName || sha256s.length === 0) {
+      return;
+    }
+    await run("batch-tags", async () => {
+      const res = await api.batchUpdateLoraTags(selectedName, { sha256s, addTags, removeTags });
+      await reloadDetailOnly(selectedName, false);
+      onNotify(t("lora.toast.batchTagsUpdated", { updated: res.updatedCount }));
+    });
+  };
+
   const saveMasks = async (sha256: string, maskRects: LoraMaskRect[]) => {
     if (!selectedName) {
       return;
@@ -278,6 +289,7 @@ export function useLoraProject({
     createProject,
     patchConfig,
     saveCaption,
+    batchUpdateTags,
     saveMasks,
     deleteItems,
     toggleExclude,

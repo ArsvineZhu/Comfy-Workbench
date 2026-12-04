@@ -7,6 +7,8 @@ import {
   FolderInput,
   ImageOff,
   ImagePlus,
+  Minus,
+  Plus,
   Square,
   Trash2,
 } from "lucide-react";
@@ -18,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
+import { splitTags } from "@/lib/tags";
 import { cn } from "@/lib/utils";
 
 export type GalleryFilter = "all" | "auto" | "masked" | "excluded";
@@ -33,6 +36,7 @@ interface LoraRawGalleryProps {
   onPickFolder: () => void;
   onToggleExclude: (relPath: string, excluded: boolean) => void;
   onDeleteItems: (items: LoraItem[]) => Promise<void>;
+  onBatchUpdateTags: (sha256s: string[], addTags: string[], removeTags: string[]) => Promise<void>;
   onSelectItem: (item: LoraItem, visibleItems: LoraItem[]) => void;
 }
 
@@ -47,13 +51,30 @@ export function LoraRawGallery({
   onPickFolder,
   onToggleExclude,
   onDeleteItems,
+  onBatchUpdateTags,
   onSelectItem,
 }: LoraRawGalleryProps) {
   const { t } = useI18n();
   const [selectMode, setSelectMode] = useState(false);
   const [selectedShas, setSelectedShas] = useState<string[]>([]);
+  const [batchTagInput, setBatchTagInput] = useState("");
   const [pendingDelete, setPendingDelete] = useState<LoraItem[] | null>(null);
   const [failedShas, setFailedShas] = useState<Set<string>>(() => new Set());
+
+  const parsedBatchTags = useMemo(() => splitTags(batchTagInput, true), [batchTagInput]);
+
+  const applyBatchTags = async (mode: "add" | "remove") => {
+    if (selectedItems.length === 0 || parsedBatchTags.length === 0) {
+      return;
+    }
+    const targetShas = selectedItems.map((item) => item.sha256);
+    await onBatchUpdateTags(
+      targetShas,
+      mode === "add" ? parsedBatchTags : [],
+      mode === "remove" ? parsedBatchTags : [],
+    );
+    setBatchTagInput("");
+  };
 
   useEffect(() => {
     setFailedShas(new Set());
@@ -193,7 +214,44 @@ export function LoraRawGallery({
         </div>
       </CardHeader>
 
-      <CardContent className="pt-3">
+      <CardContent className="pt-3 space-y-2.5">
+        {selectMode && selectedItems.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
+            <Badge variant="outline">{t("lora.gallery.batchSelectedBadge", { count: selectedItems.length })}</Badge>
+            <Input
+              value={batchTagInput}
+              disabled={busy}
+              onChange={(e) => setBatchTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void applyBatchTags("add");
+                }
+              }}
+              placeholder={t("lora.gallery.batchTagsPlaceholder")}
+              className="h-7 min-w-[200px] flex-1 text-[11px]"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || parsedBatchTags.length === 0}
+              onClick={() => void applyBatchTags("add")}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("lora.gallery.batchAddTags")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || parsedBatchTags.length === 0}
+              onClick={() => void applyBatchTags("remove")}
+            >
+              <Minus className="h-3.5 w-3.5" />
+              {t("lora.gallery.batchRemoveTags")}
+            </Button>
+          </div>
+        ) : null}
+
         {visibleItems.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--fg-muted)]">
             {items.length === 0 ? t("lora.gallery.emptyDir") : t("lora.gallery.emptyFilter")}

@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import type { ImageCandidate, ModelCandidate } from '../../../../contracts/integrations'
 import type { HostInputValue, HostTarget } from '../../../../contracts/host'
-import { freezeDocument } from '../../document/compile'
+import { freezeDocument, importRawPrompt } from '../../document/compile'
 import { createDocumentStore } from '../../document/store'
 import fixture from '../../../../fixtures/prompt-document.json'
 import { applyModelSelection, applyReference, type IntegrationHostInputs } from '../applySelection'
 import { toItemDraft } from '../candidates'
+import { useIntegrations } from '../useIntegrations'
 import { buildKeywordIndex } from '../keyword/keywordIndex'
 import dictionary from '../keyword/data/tags.json'
 import { getModelDetails, listModels } from '../loraManager/loraManagerClient'
@@ -167,5 +168,46 @@ describe('combined application', () => {
     expect(values.get('image')).toBe('prompt-ide/test_1.png [input]')
     expect(store.undo().ok).toBe(true)
     expect(values.get('image')).toBe('old.png')
+  })
+
+  test('inserts grouped scene tags with auto-created preset groups, deduplication, and single-step undo', () => {
+    const emptyDoc = importRawPrompt(
+      { positive: '', negative: '', origin: { positive: { kind: 'manual' }, negative: { kind: 'manual' } } },
+      { documentId: crypto.randomUUID(), title: 'scene-test', newId: () => crypto.randomUUID() },
+    )
+    const frozen = freezeDocument(emptyDoc, { freezeId: crypto.randomUUID(), createdAt: new Date().toISOString() })
+    const store = createDocumentStore(frozen, null, { workflowId: 'flow', nodeLocatorId: '97' })
+    const actions = useIntegrations(store)
+
+    const makeSel = (canonical: string) => ({
+      candidate: {
+        id: `scene-to-tags:${canonical}`,
+        canonical,
+        displayText: canonical,
+        category: 'General' as const,
+        source: { provider: 'scene-to-tags' as const, upstreamRevision: 'offline' },
+      },
+    })
+
+    const first = actions.insertGroupedCandidates([
+      { groupKey: 'wardrobe', polarity: 'positive', selections: [makeSel('barefoot'), makeSel('barefoot')] },
+      { groupKey: 'subject', polarity: 'positive', selections: [makeSel('1girl')] },
+      { groupKey: 'style-quality', polarity: 'negative', selections: [makeSel('blurry')] },
+    ])
+    expect(first).toEqual({ ok: true, data: { inserted: 3, createdGroups: 3 } })
+    expect(store.session.frozen.positive).toBe('1girl\nbarefoot')
+    expect(store.session.frozen.negative).toBe('blurry')
+
+    const second = actions.insertGroupedCandidates([
+      { groupKey: 'subject', polarity: 'positive', selections: [makeSel('1girl'), makeSel('solo')] },
+    ])
+    expect(second).toEqual({ ok: true, data: { inserted: 1, createdGroups: 0 } })
+    expect(store.session.frozen.positive).toBe('1girl, solo\nbarefoot')
+
+    expect(store.undo().ok).toBe(true)
+    expect(store.session.frozen.positive).toBe('1girl\nbarefoot')
+    expect(store.undo().ok).toBe(true)
+    expect(store.session.frozen.positive).toBe('')
+    expect(store.session.frozen.negative).toBe('')
   })
 })

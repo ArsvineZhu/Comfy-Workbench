@@ -291,6 +291,7 @@ class PromptIDESkinLightingGrade:
                 "sun_halation": ("FLOAT", {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "高光边缘光学暖杏红晕染"}),
                 "shadow_floor": ("FLOAT", {"default": 0.30, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "仅在暗部过死时自适应抬升黑位避免死黑"}),
                 "highlight_rolloff": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "高光肩部奶油感柔化防止死白过曝"}),
+                "reference_enabled": ("BOOLEAN", {"default": True, "tooltip": "是否启用参考图肤色匹配（纯文生图模式由模式节点自动关闭）"}),
             },
         }
 
@@ -317,11 +318,15 @@ class PromptIDESkinLightingGrade:
         sun_halation: float = 0.35,
         shadow_floor: float = 0.30,
         highlight_rolloff: float = 0.25,
+        reference_enabled: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         validate_image_batch(image)
         batch, height, width, _ = image.shape
         if not enabled or float(strength) == 0.0:
             return (image, torch.zeros((batch, height, width), dtype=torch.float32, device=image.device))
+
+        effective_ref = reference_image if reference_enabled else None
+        effective_ref_match = reference_match if reference_enabled else 0.0
 
         params = SkinGradeParams(
             strength=strength,
@@ -332,7 +337,7 @@ class PromptIDESkinLightingGrade:
             protect_l=protect_l,
             line_protect=line_protect,
             parser_backend=parser_backend,
-            reference_match=reference_match,
+            reference_match=effective_ref_match,
             tone_preset=tone_preset,
             sun_halation=sun_halation,
             shadow_floor=shadow_floor,
@@ -342,8 +347,8 @@ class PromptIDESkinLightingGrade:
         mask_frames: list[torch.Tensor] = []
         for idx in range(batch):
             ref_rgb: torch.Tensor | None = None
-            if reference_image is not None and reference_image.ndim == 4 and reference_image.shape[0] > 0:
-                ref_rgb = reference_image[min(idx, reference_image.shape[0] - 1), ..., :3]
+            if effective_ref is not None and effective_ref.ndim == 4 and effective_ref.shape[0] > 0:
+                ref_rgb = effective_ref[min(idx, effective_ref.shape[0] - 1), ..., :3]
             graded_rgb, skin_mask = grade_skin_rgb(image[idx, ..., :3], params=params, reference_hwc=ref_rgb)
             out_frames.append(attach_alpha(graded_rgb, image[idx]))
             mask_frames.append(skin_mask)

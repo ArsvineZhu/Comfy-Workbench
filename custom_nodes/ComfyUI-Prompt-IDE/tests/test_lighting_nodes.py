@@ -331,3 +331,27 @@ class TestLightingNodes(unittest.TestCase):
             reference_hwc=bright_ref,
         )
         self.assertFalse(torch.allclose(out_no_ref, out_bright_ref, atol=1e-3))
+
+        node = PromptIDESkinLightingGrade()
+        batch_src = src.unsqueeze(0)
+        batch_ref = bright_ref.unsqueeze(0)
+        disabled_out, _ = node.grade(
+            batch_src,
+            True,
+            0.8,
+            0.45,
+            0.45,
+            0.35,
+            0.30,
+            15.0,
+            0.85,
+            parser_backend="color_gate",
+            reference_image=batch_ref,
+            reference_match=0.9,
+            tone_preset="corpus_sunlit",
+            sun_halation=0.0,
+            shadow_floor=0.0,
+            highlight_rolloff=0.0,
+            reference_enabled=False,
+        )
+        self.assertTrue(torch.allclose(disabled_out[0], out_no_ref, atol=1e-5))

@@ -92,7 +92,7 @@ prompt_ide_files = [
     "workflows/erase-mask.png",
 ]
 prompt_ide_dirs = ["prompt_ide", "services", "web"]
-workflows = ["CunnyLite-EX-V1.json"]
+workflows = ["CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"]
 
 [verify]
 required_nodes = [
@@ -105,6 +105,8 @@ required_nodes = [
     "FaceDetailer",
     "UltralyticsDetectorProvider",
     "ComfyMathExpression",
+    "ModelSamplingDiscrete",
+    "RescaleCFG",
     "PromptIDE",
     "PromptIDEWorkflowModes",
     "PromptIDEImagePlacement",
@@ -113,10 +115,10 @@ required_nodes = [
     "PromptIDESkinLightingGrade",
     "PromptIDEStyleRefSanitize",
 ]
-workflows = ["CunnyLite-EX-V1.json"]
+workflows = ["CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"]
 
 [verify.required_models]
-"CheckpointLoaderSimple.ckpt_name" = ["waiIllustriousSDXL_v170.safetensors"]
+"CheckpointLoaderSimple.ckpt_name" = ["waiIllustriousSDXL_v170.safetensors", "noobai-xl-vpred-v1.0.safetensors"]
 "LoraLoader.lora_name" = ["si_illustrious_v1.safetensors", "CunnystyleV9.2.safetensors"]
 "ControlNetLoader.control_net_name" = ["openpose_noob.safetensors"]
 "IPAdapterModelLoader.ipadapter_file" = ["NoobIPA-Mark1.safetensors"]
@@ -143,6 +145,7 @@ pin_commits = true
 
 [profiles.cunnylite]
 groups = ["core", "extra_loras"]
+include = ["noobai_vpred_10"]
 
 [profiles.cunnylite-min]
 groups = ["core"]

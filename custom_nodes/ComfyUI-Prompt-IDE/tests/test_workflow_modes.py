@@ -243,3 +243,41 @@ class WorkflowModesTests(unittest.TestCase):
             self.assertNotIn(pruned, result)
         self.assertEqual(_inputs(result, "122"), {"switch": False, "on_false": ["ipa:switch", 0]})
         self.assertEqual(_inputs(result, "post_switch"), {"switch": False, "on_false": ["model", 0]})
+
+    def test_empty_mode_prunes_scene_gated_ipa_and_skin_reference_image(self) -> None:
+        graph = deepcopy(self.graph)
+        graph["35"] = node("LoadImage", image="char_ref.png")
+        graph["34"] = node("CLIPVisionLoader", clip_name="clip_vision.safetensors")
+        _inputs(graph, "ipa:apply")["image"] = ["35", 0]
+        _inputs(graph, "ipa:apply")["clip_vision"] = ["34", 0]
+        graph["121"] = node(
+            "IPAdapterAdvanced",
+            model=["ipa:switch", 0],
+            ipadapter=["ipa", 0],
+            clip_vision=["34", 0],
+            image=["scene", 0],
+            weight=0.65,
+            weight_type="style transfer",
+        )
+        graph["122"] = node("ComfySwitchNode", switch=True, on_false=["ipa:switch", 0], on_true=["121", 0])
+        graph["scene_gate"] = node("ComfySwitchNode", switch=["m", 0], on_false=["ipa:switch", 0], on_true=["122", 0])
+        graph["grade"] = node(
+            "PromptIDESkinLightingGrade",
+            image=["image", 0],
+            reference_image=["scene", 0],
+            reference_match=0.25,
+            reference_enabled=["m", 0],
+        )
+        _inputs(graph, "sample")["model"] = ["scene_gate", 0]
+        _inputs(graph, "upscale")["image"] = ["grade", 0]
+        _inputs(graph, "m").update(source="empty", ipadapter_enabled=False, wash_enabled=False, face_enabled=False)
+
+        with patch.dict(sys.modules, _nodes_modules(graph)):
+            result = normalize_production_prompt(graph)
+
+        for pruned in ("scene", "encode", "35", "ipa", "34", "ipa:apply", "121", "122"):
+            self.assertNotIn(pruned, result)
+        self.assertEqual(_inputs(result, "scene_gate"), {"switch": False, "on_false": ["ipa:switch", 0]})
+        self.assertNotIn("reference_image", _inputs(result, "grade"))
+        self.assertEqual(_inputs(result, "grade")["reference_match"], 0.0)
+        self.assertFalse(_inputs(result, "grade")["reference_enabled"])

@@ -3,14 +3,22 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { InsertTarget } from "../../../../contracts/document";
 import type { ProviderStatus, SemanticCategory, TagCandidate, TagCategory } from "../../../../contracts/integrations";
 import Icon from "../../ui/Icon.vue";
+import SegmentedControl, { type SegmentOption } from "../../ui/SegmentedControl.vue";
 import { categoryLabels } from "../candidates";
 import { searchKeywords } from "../keyword/keywordClient";
 import { relatedTags, searchSemantic } from "../semantic/semanticClient";
 import type { IntegrationActions } from "../useIntegrations";
+import SceneToTagsPanel from "./SceneToTagsPanel.vue";
 
 const props = defineProps<{ actions: IntegrationActions; insertTarget: InsertTarget | null }>();
 const emit = defineEmits<{ settings: []; showPrompt: [] }>();
 const query = defineModel<string>("query", { required: true });
+
+const panelMode = ref<"lookup" | "scene">("lookup");
+const panelModeOptions: readonly SegmentOption[] = [
+  { id: "lookup", label: "查词与关联", icon: "search" },
+  { id: "scene", label: "描述转标签", icon: "bot" },
+];
 
 const keywordCategory = ref<TagCategory | "">("");
 const candidates = ref<TagCandidate[]>([]);
@@ -136,12 +144,33 @@ function cancel() {
   loading.value = "";
 }
 
+function onSelectPanelMode(next: string) {
+  if (next === "lookup" || next === "scene") panelMode.value = next;
+}
+
 watch([query, keywordCategory], keywords, { immediate: true });
 onBeforeUnmount(cancel);
 </script>
 
 <template>
   <div class="pi-discovery" data-ax-region="tag-discovery">
+    <SegmentedControl
+      :model-value="panelMode"
+      size="sm"
+      fill
+      label="查词模式"
+      :options="panelModeOptions"
+      @update:model-value="onSelectPanelMode"
+    />
+
+    <SceneToTagsPanel
+      v-if="panelMode === 'scene'"
+      :actions="actions"
+      @settings="emit('settings')"
+      @show-prompt="emit('showPrompt')"
+    />
+
+    <template v-else>
     <form class="pi-search-form" @submit.prevent="semantics(false)">
       <label class="pi-search-input-wrap">
         <Icon name="search" :size="15" class="pi-search-icon" />
@@ -248,5 +277,6 @@ onBeforeUnmount(cancel);
         </li>
       </ul>
     </section>
+    </template>
   </div>
 </template>

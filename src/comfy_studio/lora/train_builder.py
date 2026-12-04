@@ -32,6 +32,9 @@ class TrainPlan:
     conv_alpha: int | None = None
     unet_lr: float = 2e-4
     masked_loss: bool = False
+    gradient_checkpointing: bool = True
+    optimizer_type: str = "AdamW8bit"
+    scale_v_pred_loss: bool = False
 
 
 def clear_resume_states(checkpoints_dir: Path, state_dir: Path) -> int:
@@ -92,6 +95,7 @@ def build_train_plan(
     runtime_logging_dir: str | None = None,
     out_config_dir: Path | None = None,
     image_count_override: int | None = None,
+    gpu_vram_mib: int | None = None,
     configs_dir: Path = CONFIGS_DIR,
 ) -> TrainPlan:
     paths = ProjectPaths(project_dir.resolve())
@@ -111,7 +115,11 @@ def build_train_plan(
         raise RuntimeError(f"No prepared dataset images found in {paths.dataset_subset_dir}. Run `prepare` first.")
 
     effective_batch = max(1, cfg.effective_batch)
-    batch_size = 2 if (image_count >= 2 and effective_batch >= 2) else 1
+    high_vram = gpu_vram_mib is not None and gpu_vram_mib >= 36000
+    if high_vram:
+        batch_size = max(1, min(image_count, effective_batch, 4))
+    else:
+        batch_size = 2 if (image_count >= 2 and effective_batch >= 2) else 1
     grad_accum = max(1, round(effective_batch / batch_size))
     actual_effective = batch_size * grad_accum
     steps_per_epoch = max(1, math.ceil(image_count / actual_effective))
@@ -198,9 +206,20 @@ def build_train_plan(
     opt_sec["learning_rate"] = eff_unet_lr
     opt_sec["unet_lr"] = eff_unet_lr
     opt_sec["lr_warmup_steps"] = 1 if max_train_steps_override else lr_warmup_steps
+    if high_vram:
+        opt_type = "AdamW"
+        opt_sec["optimizer_type"] = opt_type
+        opt_sec["optimizer_args"] = ["fused=True"]
+    else:
+        opt_type = str(opt_sec.get("optimizer_type", "AdamW8bit"))
 
     train_sec = dict(base_sections.get("training_arguments", {}))
+    use_grad_ckpt = False if high_vram else bool(train_sec.get("gradient_checkpointing", True))
+    train_sec["gradient_checkpointing"] = use_grad_ckpt
     train_sec["gradient_accumulation_steps"] = grad_accum
+    if is_vpred:
+        train_sec["scale_v_pred_loss_like_noise_pred"] = True
+        train_sec["noise_offset"] = 0.0
     if use_alpha_mask:
         train_sec["masked_loss"] = True
     if max_train_steps_override is not None and max_train_steps_override > 0:
@@ -248,4 +267,7 @@ def build_train_plan(
         conv_alpha=plan_conv_alpha,
         unet_lr=eff_unet_lr,
         masked_loss=use_alpha_mask,
+        gradient_checkpointing=use_grad_ckpt,
+        optimizer_type=opt_type,
+        scale_v_pred_loss=is_vpred,
     )

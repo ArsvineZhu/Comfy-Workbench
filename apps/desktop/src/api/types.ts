@@ -328,6 +328,9 @@ export interface LoraPlan {
   convAlpha?: number | null;
   unetLr?: number;
   maskedLoss?: boolean;
+  gradientCheckpointing?: boolean;
+  optimizerType?: string;
+  scaleVPredLoss?: boolean;
 }
 
 export interface LoraProjectDetail {

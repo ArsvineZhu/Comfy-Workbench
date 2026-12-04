@@ -250,6 +250,17 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  batchUpdateLoraTags: (
+    name: string,
+    payload: { sha256s: string[]; addTags?: string[]; removeTags?: string[] },
+  ) =>
+    request<{ ok: boolean; updatedCount: number; skippedCount: number }>(
+      `/api/lora/projects/${encodeURIComponent(name)}/batch-tags`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
   updateLoraMasks: (name: string, payload: { sha256: string; maskRects: LoraMaskRect[] }) =>
     request<{ ok: boolean; sha256: string; maskRects: LoraMaskRect[] }>(
       `/api/lora/projects/${encodeURIComponent(name)}/masks`,

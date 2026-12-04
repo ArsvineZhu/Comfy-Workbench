@@ -195,6 +195,15 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
     },
   ];
 
+  const llmConfig = {
+    enabled: false,
+    baseUrl: "",
+    model: "",
+    timeoutSeconds: 30,
+    hasApiKey: false,
+    apiKeyPreview: "",
+  };
+
   configureHttp(async (path, init) => {
     const url = new URL(path, "http://localhost");
     const method = (init?.method ?? "GET").toUpperCase();
@@ -307,6 +316,63 @@ export function installDevPreviewBackend(initialFreeze: FrozenPromptDocument): {
           revision: "empty",
           files: [],
           entries: [],
+        },
+      });
+    }
+    if (url.pathname === "/prompt-ide/integrations/llm/settings") {
+      if (method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          enabled?: boolean; baseUrl?: string; model?: string; apiKey?: string; clearApiKey?: boolean; timeoutSeconds?: number;
+        };
+        if (typeof body.enabled === "boolean") llmConfig.enabled = body.enabled;
+        if (typeof body.baseUrl === "string") llmConfig.baseUrl = body.baseUrl.trim();
+        if (typeof body.model === "string") llmConfig.model = body.model.trim();
+        if (typeof body.timeoutSeconds === "number") llmConfig.timeoutSeconds = body.timeoutSeconds;
+        if (body.clearApiKey) {
+          llmConfig.hasApiKey = false;
+          llmConfig.apiKeyPreview = "";
+        } else if (body.apiKey?.trim()) {
+          const trimmed = body.apiKey.trim();
+          llmConfig.hasApiKey = true;
+          llmConfig.apiKeyPreview = trimmed.length <= 8 ? "***" : `${trimmed.slice(0, 3)}...${trimmed.slice(-4)}`;
+        }
+      }
+      return Response.json({ ok: true, data: { ...llmConfig } });
+    }
+    if (url.pathname === "/prompt-ide/integrations/llm/test" && method === "POST") {
+      return Response.json({
+        ok: true,
+        data: { ok: true, latencyMs: 42, model: llmConfig.model || "mock-llm", message: "预览环境模拟连接成功。" },
+      });
+    }
+    if (url.pathname === "/prompt-ide/integrations/scene-to-tags" && method === "POST") {
+      return Response.json({
+        ok: true,
+        data: {
+          engine: "offline",
+          groups: [
+            {
+              groupKey: "subject",
+              groupTitle: "触发词与主体",
+              items: [{
+                id: "scene-to-tags:1girl", canonical: "1girl", displayText: "1girl", translation: "一个女孩",
+                category: "General", count: 8314081, score: 1.27, sourceQuery: "少女", matchKind: "alias", alternatives: [],
+              }],
+            },
+            {
+              groupKey: "wardrobe",
+              groupTitle: "服装与配饰",
+              items: [{
+                id: "scene-to-tags:barefoot", canonical: "barefoot", displayText: "barefoot", translation: "赤足",
+                category: "General", count: 497079, score: 1.22, sourceQuery: "没穿鞋", matchKind: "exact",
+                alternatives: [{ canonical: "bare_legs", translation: "光腿", category: "General", count: 120000, score: 1.05 }],
+              }],
+            },
+          ],
+          negative: [{
+            id: "scene-to-tags:blurry", canonical: "blurry", displayText: "blurry", translation: "模糊",
+            category: "General", count: 308595, score: 1.21, sourceQuery: "模糊", matchKind: "alias", alternatives: [],
+          }],
         },
       });
     }

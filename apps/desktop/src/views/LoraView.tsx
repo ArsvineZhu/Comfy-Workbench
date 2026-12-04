@@ -311,6 +311,7 @@ export function LoraView({
                 onPickFolder={() => folderInputRef.current?.click()}
                 onToggleExclude={(relPath, excluded) => void lora.toggleExclude(relPath, excluded)}
                 onDeleteItems={handleDeleteItems}
+                onBatchUpdateTags={lora.batchUpdateTags}
                 onSelectItem={(item, visibleItems) => {
                   setInspectOrder(visibleItems.map((i) => i.sha256));
                   setEditingSha(item.sha256);

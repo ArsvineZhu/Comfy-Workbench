@@ -14,9 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 import tomllib
-import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Protocol, cast
@@ -29,107 +27,6 @@ class _TorchModule(Protocol):
 VENV_DIR = pathlib.Path("/content/lora_train_venv")
 SD_SCRIPTS_DIR = pathlib.Path("/content/sd-scripts")
 TOOLCHAIN_SRC = pathlib.Path(__file__).resolve().parents[3]
-MIN_FREE_VRAM_MIB = 18000
-
-
-def _vram_free_mib() -> int:
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-            text=True,
-        ).strip()
-        return max((int(line.strip()) for line in out.splitlines() if line.strip()), default=0)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
-
-
-def _find_comfy_process() -> tuple[int, list[str], str] | None:
-    proc_root = pathlib.Path("/proc")
-    if not proc_root.is_dir():
-        return None
-    for entry in proc_root.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            raw_cmd = (entry / "cmdline").read_bytes()
-            if not raw_cmd:
-                continue
-            args = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\x00") if part]
-            if any("ComfyUI/main.py" in a or (a.endswith("/main.py") and "ComfyUI" in "".join(args)) for a in args):
-                cwd = os.readlink(entry / "cwd")
-                return int(entry.name), args, cwd
-        except OSError:
-            continue
-    return None
-
-
-def _ensure_vram_handoff() -> tuple[list[str], str] | None:
-    free_mib = _vram_free_mib()
-    if free_mib >= MIN_FREE_VRAM_MIB:
-        return None
-
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=2.0) as resp:
-            queue_data = json.loads(resp.read())
-        running = queue_data.get("queue_running", [])
-        if running:
-            raise RuntimeError("ComfyUI is currently executing generation jobs; wait for completion before training.")
-    except urllib.error.URLError:
-        pass
-
-    try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:8188/free",
-            data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5.0):
-            pass
-        time.sleep(2.0)
-    except (OSError, urllib.error.URLError):
-        pass
-
-    if _vram_free_mib() >= MIN_FREE_VRAM_MIB:
-        return None
-
-    comfy_proc = _find_comfy_process()
-    if comfy_proc is None:
-        return None
-    pid, saved_args, saved_cwd = comfy_proc
-    print(f"[run_train] Freeing GPU VRAM from ComfyUI (pid={pid}, free={_vram_free_mib()} MiB)...", flush=True)
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline:
-        if not pathlib.Path(f"/proc/{pid}").exists():
-            break
-        time.sleep(0.3)
-    if pathlib.Path(f"/proc/{pid}").exists():
-        os.kill(pid, signal.SIGKILL)
-        time.sleep(1.0)
-    for _ in range(15):
-        if _vram_free_mib() >= MIN_FREE_VRAM_MIB:
-            break
-        time.sleep(1.0)
-    print(f"[run_train] VRAM ready: {_vram_free_mib()} MiB free", flush=True)
-    return saved_args, saved_cwd
-
-
-def _restore_comfy(saved: tuple[list[str], str] | None) -> None:
-    if saved is None or _find_comfy_process() is not None:
-        return
-    args, cwd = saved
-    log_path = pathlib.Path("/content/comfyui.log")
-    print("[run_train] Restoring ComfyUI process...", flush=True)
-    with log_path.open("ab") as fh:
-        subprocess.Popen(
-            args,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=fh,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
 
 
 def _copy_if_newer(item: pathlib.Path, target: pathlib.Path) -> None:
@@ -284,13 +181,20 @@ def main() -> None:
 
     sys.path.insert(0, str(TOOLCHAIN_SRC))
     from comfy_studio.lora.project import ProjectPaths, load_project_config, persist_project_target_steps
+    from comfy_studio.lora.remote.runtime_probe import (
+        ensure_vram_handoff,
+        log_runtime_diagnostics,
+        query_gpu_info,
+        restore_comfy,
+    )
     from comfy_studio.lora.train_builder import build_train_plan, clear_resume_states
 
     proj_dir = args.project_dir.resolve()
     paths = ProjectPaths(proj_dir)
     cfg = load_project_config(proj_dir)
     model_path = resolve_model(args.drive_root.resolve(), cfg.base_model, args.model_url, args.model_sha256)
-    saved_comfy = _ensure_vram_handoff()
+    saved_comfy = ensure_vram_handoff()
+    gpu_name, gpu_total_mib = query_gpu_info()
 
     work_root = pathlib.Path("/content/lora_work") / proj_dir.name
     local_subset = work_root / "dataset" / "1_style"
@@ -318,6 +222,14 @@ def main() -> None:
         runtime_output_dir=str(local_ckpts),
         runtime_logging_dir=str(local_logs),
         out_config_dir=local_out,
+        gpu_vram_mib=gpu_total_mib or None,
+    )
+    log_runtime_diagnostics(
+        gpu_name=gpu_name,
+        gpu_total_mib=gpu_total_mib,
+        plan=plan,
+        subset_dir=local_subset,
+        venv_python=VENV_DIR / "bin" / "python",
     )
     paths.output_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(plan.train_config_path, paths.output_dir / "train_config.toml")
@@ -393,7 +305,7 @@ def main() -> None:
         syncer.join(timeout=10.0)
         _sync_all()
         print("LORA_TRAIN_SYNCED", paths.output_dir, flush=True)
-        _restore_comfy(saved_comfy)
+        restore_comfy(saved_comfy)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ async function providerStatus(signal?: AbortSignal): Promise<ApiResult<ProviderS
   return provider ? success(provider) : failure('PROVIDER_UNAVAILABLE', '无法读取中文语义检索状态。')
 }
 
-async function ensureReady(
+export async function ensureSemanticReady(
   signal?: AbortSignal,
   update?: (status: ProviderStatus) => void,
 ): Promise<ApiResult<ProviderStatus>> {
@@ -83,7 +83,7 @@ async function query(
   signal?: AbortSignal,
   update?: (status: ProviderStatus) => void,
 ): Promise<ApiResult<CandidatePage>> {
-  const ready = await ensureReady(signal, update)
+  const ready = await ensureSemanticReady(signal, update)
   if (!ready.ok) return ready
   return requestJson(`${prefix}/${operation}`, jsonRequest(input, signal))
 }

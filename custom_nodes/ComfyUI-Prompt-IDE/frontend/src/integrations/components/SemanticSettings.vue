@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import type { InstallPhase, ProviderStatus } from "../../../../contracts/integrations";
+import type { InstallPhase, LlmSettings, ProviderStatus } from "../../../../contracts/integrations";
 import Icon from "../../ui/Icon.vue";
 import { fetchCustomTagDictionary, reloadCustomTagDictionary } from "../keyword/keywordClient";
 import type { CustomTagOverlay } from "../keyword/keywordIndex";
 import { probeLoraManager } from "../loraManager/loraManagerClient";
 import { probeMajoor } from "../majoor/majoorClient";
+import { getLlmSettings, saveLlmSettings, testLlmConnection } from "../semantic/sceneClient";
 import { integrationStatus, saveSemanticSettings, semanticAction, semanticSettings, waitForStatusInterval } from "../semantic/semanticClient";
 
 const emit = defineEmits<{ close: [] }>();
@@ -21,6 +22,17 @@ const customTags = ref<CustomTagOverlay | null>(null);
 const customTagsStatus = ref("");
 const customTagsBusy = ref(false);
 const customTagsUnavailable = ref(false);
+const llmEnabled = ref(false);
+const llmBaseUrl = ref("");
+const llmModel = ref("");
+const llmApiKey = ref("");
+const llmClearKey = ref(false);
+const llmHasKey = ref(false);
+const llmKeyPreview = ref("");
+const llmTimeout = ref(30);
+const llmBusy = ref(false);
+const llmMessage = ref("");
+const llmError = ref("");
 const provider = computed(() => providers.value.find(({ id }) => id === "semantic"));
 
 const stateLabels: Record<ProviderStatus["state"], string> = {
@@ -140,8 +152,69 @@ async function loadCustomTags(reload = false) {
   }
 }
 
+function applyLlmState(data: LlmSettings) {
+  llmEnabled.value = data.enabled;
+  llmBaseUrl.value = data.baseUrl;
+  llmModel.value = data.model;
+  llmTimeout.value = data.timeoutSeconds;
+  llmHasKey.value = data.hasApiKey;
+  llmKeyPreview.value = data.apiKeyPreview;
+  llmApiKey.value = "";
+  llmClearKey.value = false;
+}
+
+async function loadLlmConfig() {
+  const result = await getLlmSettings(lifecycle.signal);
+  if (lifecycle.signal.aborted) return;
+  if (result.ok) applyLlmState(result.data);
+  else llmError.value = result.error.message;
+}
+
+async function saveLlmConfig() {
+  llmBusy.value = true;
+  llmMessage.value = "";
+  llmError.value = "";
+  const result = await saveLlmSettings({
+    enabled: llmEnabled.value,
+    baseUrl: llmBaseUrl.value,
+    model: llmModel.value,
+    timeoutSeconds: Number(llmTimeout.value) || 30,
+    ...(llmApiKey.value.trim() ? { apiKey: llmApiKey.value.trim() } : {}),
+    ...(llmClearKey.value ? { clearApiKey: true } : {}),
+  }, lifecycle.signal);
+  if (lifecycle.signal.aborted) return;
+  llmBusy.value = false;
+  if (result.ok) {
+    applyLlmState(result.data);
+    llmMessage.value = "LLM 接口配置已保存。";
+  } else {
+    llmError.value = result.error.message;
+  }
+}
+
+async function pingLlm() {
+  llmBusy.value = true;
+  llmMessage.value = "";
+  llmError.value = "";
+  const result = await testLlmConnection({
+    baseUrl: llmBaseUrl.value,
+    model: llmModel.value,
+    timeoutSeconds: Number(llmTimeout.value) || 30,
+    ...(llmApiKey.value.trim() ? { apiKey: llmApiKey.value.trim() } : {}),
+    ...(llmClearKey.value ? { clearApiKey: true } : {}),
+  }, lifecycle.signal);
+  if (lifecycle.signal.aborted) return;
+  llmBusy.value = false;
+  if (result.ok) {
+    llmMessage.value = `${result.data.message} (${result.data.latencyMs} ms)`;
+  } else {
+    llmError.value = result.error.message;
+  }
+}
+
 void poll();
 void loadCustomTags(false);
+void loadLlmConfig();
 void Promise.all([probeMajoor(lifecycle.signal), probeLoraManager(lifecycle.signal)]).then((results) => {
   if (!lifecycle.signal.aborted) extensions.value = results;
 });
@@ -221,6 +294,75 @@ onBeforeUnmount(() => lifecycle.abort());
           </div>
         </div>
       </details>
+    </section>
+
+    <section class="pie-card pi-integration-setting" aria-label="场景转标签 LLM 接口">
+      <header class="pi-setting-header">
+        <div class="pi-setting-label">
+          <h3>场景转标签 · OpenAI 兼容接口</h3>
+          <span class="pie-badge" :class="llmEnabled && llmBaseUrl && llmModel ? 'pie-badge-positive' : 'pie-badge-warning'">
+            <span class="pie-dot" />
+            {{ llmEnabled && llmBaseUrl && llmModel ? "已启用" : "仅离线规则/语义" }}
+          </span>
+        </div>
+        <label class="pi-inline-actions pi-setting-detail">
+          <input v-model="llmEnabled" type="checkbox" :disabled="llmBusy" />
+          <span>启用 LLM 语义拆解</span>
+        </label>
+      </header>
+      <p class="pi-setting-detail">
+        支持任何 OpenAI 兼容端点（如 DeepSeek、OpenAI、Ollama、vLLM）；未启用或请求失败时自动回退本地规则与 BGE-M3 检索。
+      </p>
+      <form class="pi-integration-setting" @submit.prevent="saveLlmConfig">
+        <label class="pi-integration-field">
+          <span>接口 Base URL</span>
+          <input v-model="llmBaseUrl" class="pie-mono" type="url" placeholder="https://api.openai.com/v1" :disabled="llmBusy" />
+        </label>
+        <div class="pi-inline-actions">
+          <label class="pi-integration-field pi-grow">
+            <span>模型名 (Model)</span>
+            <input v-model="llmModel" class="pie-mono" type="text" placeholder="gpt-4o-mini / qwen2.5" :disabled="llmBusy" />
+          </label>
+          <label class="pi-integration-field">
+            <span>超时 (秒)</span>
+            <input v-model.number="llmTimeout" class="pie-num" type="number" min="5" max="120" :disabled="llmBusy" />
+          </label>
+        </div>
+        <label class="pi-integration-field">
+          <span>
+            API Key
+            <template v-if="llmHasKey && !llmClearKey">（已保存：{{ llmKeyPreview }}，留空保持不变）</template>
+          </span>
+          <div class="pi-inline-actions">
+            <input
+              v-model="llmApiKey"
+              class="pie-mono pi-grow"
+              type="password"
+              autocomplete="off"
+              :placeholder="llmHasKey && !llmClearKey ? '已保存密钥（输入新密钥可覆盖）' : 'sk-...（本地 Ollama 可留空）'"
+              :disabled="llmBusy"
+            />
+            <button
+              v-if="llmHasKey"
+              type="button"
+              class="pie-quiet pi-compact-btn"
+              :aria-pressed="llmClearKey"
+              :disabled="llmBusy"
+              @click="llmClearKey = !llmClearKey"
+            >
+              {{ llmClearKey ? "取消清除" : "清除密钥" }}
+            </button>
+          </div>
+        </label>
+        <div class="pi-inline-actions">
+          <button class="pie-primary pi-compact-btn" type="submit" :disabled="llmBusy">保存配置</button>
+          <button class="pie-tonal pi-compact-btn" type="button" :disabled="llmBusy || !llmBaseUrl.trim() || !llmModel.trim()" @click="pingLlm">
+            {{ llmBusy ? "测试中…" : "测试连接" }}
+          </button>
+        </div>
+      </form>
+      <p v-if="llmError" class="pie-inline-error" role="alert">{{ llmError }}</p>
+      <p v-if="llmMessage" class="pi-muted-note" role="status">{{ llmMessage }}</p>
     </section>
 
     <section class="pie-card pi-integration-setting" aria-label="离线中文词库与自定义 CSV">

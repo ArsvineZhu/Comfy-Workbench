@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api, resolveBackendUrl } from "@/api/client";
 import type { LoraItem, LoraMaskRect, TagSearchHit } from "@/api/types";
+import { ALL_QUICK_TAGS, LoraQuickTagBar } from "@/components/LoraQuickTagBar";
 import { LoraWatermarkMaskCanvas } from "@/components/LoraWatermarkMaskCanvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,19 +23,6 @@ import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { splitTags } from "@/lib/tags";
 import { cn } from "@/lib/utils";
-
-const LIGHTING_QUICK_TAGS = [
-  "sunlight",
-  "backlighting",
-  "dappled sunlight",
-  "sunbeam",
-  "sunset",
-  "night",
-  "dim lighting",
-  "shadow",
-  "warm lighting",
-  "cool lighting",
-];
 
 interface LoraCaptionEditorDialogProps {
   open: boolean;
@@ -110,7 +98,7 @@ export function LoraCaptionEditorDialog({
   const anyDirty = captionDirty || maskDirty;
 
   const [searchHits, setSearchHits] = useState<TagSearchHit[]>([]);
-  const translationKeys = useMemo(() => [...draftTags, ...LIGHTING_QUICK_TAGS], [draftTags]);
+  const translationKeys = useMemo(() => [...draftTags, ...ALL_QUICK_TAGS], [draftTags]);
   const getTagTranslation = useTagTranslations(translationKeys, open);
 
   useEffect(() => {
@@ -477,30 +465,12 @@ export function LoraCaptionEditorDialog({
                   </div>
                 ) : null}
 
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] text-[var(--fg-muted)]">{t("lora.editor.lightingTags")}</span>
-                  {LIGHTING_QUICK_TAGS.map((tag) => {
-                    const active = tagSet.has(tag.toLowerCase());
-                    const tr = getTagTranslation(tag);
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => toggleQuickTag(tag)}
-                        className={cn(
-                          "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer",
-                          active
-                            ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-app)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]",
-                        )}
-                      >
-                        <span>{active ? `✓ ${tag}` : `+ ${tag}`}</span>
-                        {tr?.chinese ? <span className="opacity-75">{tr.chinese}</span> : null}
-                      </button>
-                    );
-                  })}
-                </div>
+                <LoraQuickTagBar
+                  tagSet={tagSet}
+                  disabled={disabled}
+                  getTagTranslation={getTagTranslation}
+                  onToggleTag={toggleQuickTag}
+                />
               </div>
 
               <div className="space-y-1">

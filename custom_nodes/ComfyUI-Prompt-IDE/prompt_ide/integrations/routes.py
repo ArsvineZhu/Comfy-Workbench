@@ -13,6 +13,15 @@ from .._types import AppRouteServerProtocol, JsonObject, is_json_dict, is_object
 from ..http import error_response, ok_response, read_json_object
 from ..storage import StorageError
 from .custom_tags import load_custom_tags
+from .danbooru_lexicon import load_lexicon
+from .llm_settings import (
+    load_llm_settings,
+    merge_llm_settings,
+    save_llm_settings,
+    serialize_llm_settings,
+    test_llm_connection,
+)
+from .scene_to_tags import resolve_scene_to_tags
 from .semantic_install import REVISION
 from .semantic_manager import IntegrationError, SemanticManager
 from .tag_taxonomy import QUERY_CATEGORIES
@@ -200,6 +209,40 @@ def register_integration_routes(server: AppRouteServerProtocol, data_root: Calla
     async def custom_tags(_request: web.Request) -> tuple[JsonObject, int]:
         return load_custom_tags(data_root() / "tags"), 200
 
+    async def get_llm_config(_request: web.Request) -> tuple[JsonObject, int]:
+        return serialize_llm_settings(load_llm_settings(data_root())), 200
+
+    async def set_llm_config(request: web.Request) -> tuple[JsonObject, int]:
+        body = await json_request(request)
+        return serialize_llm_settings(save_llm_settings(data_root(), body)), 200
+
+    async def test_llm_config(request: web.Request) -> tuple[JsonObject, int]:
+        body = await json_request(request)
+        cfg = merge_llm_settings(load_llm_settings(data_root()), body)
+        return await test_llm_connection(cfg), 200
+
+    async def scene_to_tags(request: web.Request) -> tuple[JsonObject, int]:
+        body = await json_request(request)
+        description = body.get("description")
+        if not isinstance(description, str) or not description.strip() or len(description) > 4000:
+            raise invalid("请输入 1 至 4000 字的场景描述。")
+        sensitive = body.get("includeSensitive", True)
+        if type(sensitive) is not bool:
+            raise invalid("敏感标签设置无效。")
+        use_llm = body.get("useLlm", True)
+        if type(use_llm) is not bool:
+            raise invalid("LLM 拆解开关无效。")
+        sem = semantic()
+        result = await resolve_scene_to_tags(
+            description,
+            include_sensitive=sensitive,
+            use_llm=use_llm,
+            llm_cfg=load_llm_settings(data_root()),
+            semantic=sem,
+            lexicon=load_lexicon(semantic_root=sem.root),
+        )
+        return result, 200
+
     async def discover(request: web.Request, *, related: bool) -> tuple[JsonObject, int]:
         body = await json_request(request)
         payload = adapt_query(body, related=related)
@@ -238,6 +281,10 @@ def register_integration_routes(server: AppRouteServerProtocol, data_root: Calla
         ("POST", "/search", search),
         ("POST", "/related", related),
         ("GET", "/tags/custom", custom_tags),
+        ("GET", "/llm/settings", get_llm_config),
+        ("POST", "/llm/settings", set_llm_config),
+        ("POST", "/llm/test", test_llm_config),
+        ("POST", "/scene-to-tags", scene_to_tags),
     )
     for method, path, handler in endpoints:
         server.routes.route(method, PREFIX + path)(result_handler(handler))

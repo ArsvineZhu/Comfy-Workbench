@@ -314,6 +314,20 @@ def _route(
         if raw_override is not None and not isinstance(raw_override, str):
             raise ValueError("captionOverride must be a string or null")
         return ws.update_item_caption(ctx, name, root, str(body["sha256"]), raw_override)
+    if action == "batch-tags":
+        raw_shas_val: object = body.get("sha256s") or []
+        raw_add_val: object = body.get("addTags") or []
+        raw_rem_val: object = body.get("removeTags") or []
+        if not isinstance(raw_shas_val, list) or not isinstance(raw_add_val, list) or not isinstance(raw_rem_val, list):
+            raise ValueError("sha256s, addTags, and removeTags must be lists")
+        return lora_item_ops.batch_update_captions(
+            ctx,
+            name,
+            root,
+            [str(x) for x in cast(list[object], raw_shas_val)],
+            [str(x) for x in cast(list[object], raw_add_val)],
+            [str(x) for x in cast(list[object], raw_rem_val)],
+        )
     if action == "masks":
         return lora_item_ops.update_item_masks(ctx, name, root, str(body["sha256"]), body.get("maskRects"))
     if action == "delete-items":

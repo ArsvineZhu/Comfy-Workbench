@@ -179,7 +179,6 @@ def normalize_production_prompt(
             if edge := link(inputs.get(branch)):
                 candidate_roots.add(edge[0])
 
-    candidates = ancestors(prompt, candidate_roots)
     normalized: PromptNodeMap = deepcopy(prompt)
     for node_id, node in normalized.items():
         node_in = node.get("inputs")
@@ -191,6 +190,12 @@ def normalize_production_prompt(
                 if not 0 <= edge[1] < len(outputs):
                     raise invalid(f"{node_id}.{name}", "生成模式输出不存在")
                 node_in[name] = outputs[edge[1]]
+        if node.get("class_type") == "PromptIDESkinLightingGrade" and node_in.get("reference_enabled") is False:
+            ref_edge = link(node_in.pop("reference_image", None))
+            if ref_edge and ref_edge[0] in prompt:
+                candidate_roots.add(ref_edge[0])
+            node_in["reference_match"] = 0.0
+    candidates = ancestors(prompt, candidate_roots)
     for node_id, active in resolved_switches.items():
         discard = "on_false" if active else "on_true"
         node_in = normalized[node_id].get("inputs")

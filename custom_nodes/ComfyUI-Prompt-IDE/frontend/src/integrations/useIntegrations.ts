@@ -1,13 +1,15 @@
-import type { ApiResult, DocumentStore, InsertTarget } from '../../../contracts/document'
+import type { ApiResult, DocumentStore, InsertTarget, Polarity } from '../../../contracts/document'
 import type { HostTarget } from '../../../contracts/host'
 import type { CandidateSelection, ImageCandidate, PromptPairCandidate } from '../../../contracts/integrations'
+import type { LocalBlock, PromptBlock, PromptDocument, PromptGroup } from '../document/types'
 import { freezeDocument, importRawPrompt } from '../document/compile'
-import { newId } from '../document/model'
+import { createPresetGroup, promptGroupCatalog, resolveGroupGuide } from '../document/groupCatalog'
+import { deduplicateGroupIds, descendants, lockPath, newBlock, newId, newItem, newTokenRun, pair } from '../document/model'
 import { openFrozenDocument } from '../document/registry'
 import { validateFreeze } from '../document/validate'
 import { configureAssetUrl } from '../http'
 import { applyModelSelection, applyReference, applyTriggerWords, editResult, type IntegrationHostInputs } from './applySelection'
-import { createInsertCommand } from './candidates'
+import { createInsertCommand, toItemDraft } from './candidates'
 import { failure, success } from './upstream'
 
 interface IntegrationTarget {
@@ -46,6 +48,109 @@ export function useIntegrations(store: DocumentStore) {
     insertCandidates(target: InsertTarget | null, selections: CandidateSelection[]) {
       if (!target) return failure('TARGET_MISSING', '请在编辑器选中插入目标。', { retryable: false })
       return editResult(store.dispatch(createInsertCommand(target, selections)))
+    },
+    insertGroupedCandidates(
+      entries: Array<{ groupKey: string; polarity: Polarity; selections: CandidateSelection[] }>,
+    ): ApiResult<{ inserted: number; createdGroups: number }> {
+      if (!entries.some((entry) => entry.selections.length > 0)) {
+        return success({ inserted: 0, createdGroups: 0 })
+      }
+      const nextDoc: PromptDocument = structuredClone(store.session.document)
+      const isUnlocked = (block: PromptBlock) =>
+        !descendants(nextDoc, { kind: 'block', instanceId: block.id }).some((target) => lockPath(nextDoc, target).length > 0)
+      const matchesKey = (group: PromptGroup, key: string) =>
+        resolveGroupGuide(group)?.key === key || group.categories.some((category) => category.key === key)
+
+      let fallbackBlock: LocalBlock | undefined = nextDoc.blocks.find(
+        (block): block is LocalBlock => block.kind === 'local' && isUnlocked(block),
+      )
+      let appendFallback = false
+      let inserted = 0
+      let createdGroups = 0
+
+      for (const entry of entries) {
+        if (!entry.selections.length) continue
+        let targetGroup: PromptGroup | undefined
+        for (const block of nextDoc.blocks) {
+          if (block.kind === 'local' && isUnlocked(block)) {
+            targetGroup = block.content.groups.find((group) => matchesKey(group, entry.groupKey))
+            if (targetGroup) break
+          }
+        }
+        if (!targetGroup) {
+          if (!fallbackBlock) {
+            fallbackBlock = {
+              ...newBlock(newId()),
+              kind: 'local',
+              label: null,
+              content: { groupSeparator: pair(() => '\n'), groups: [] },
+            }
+            appendFallback = true
+          }
+          const preset = promptGroupCatalog.find((item) => item.key === entry.groupKey)
+          const created = createPresetGroup(preset?.key ?? entry.groupKey, preset?.title ?? entry.groupKey)
+          deduplicateGroupIds(created, fallbackBlock.content.groups, newId)
+          const catalogOrder = new Map(promptGroupCatalog.map((item, idx) => [item.key, idx]))
+          const wantedOrder = catalogOrder.get(entry.groupKey) ?? Number.MAX_SAFE_INTEGER
+          const insertIdx = fallbackBlock.content.groups.findIndex((existing) => {
+            const key = resolveGroupGuide(existing)?.key ?? existing.categories[0]?.key ?? ''
+            return (catalogOrder.get(key) ?? Number.MAX_SAFE_INTEGER) > wantedOrder
+          })
+          if (insertIdx < 0) fallbackBlock.content.groups.push(created)
+          else fallbackBlock.content.groups.splice(insertIdx, 0, created)
+          targetGroup = created
+          createdGroups += 1
+        }
+
+        const lane = targetGroup.lanes[entry.polarity]
+        const existingTokens = new Set<string>()
+        for (const run of lane.runs) {
+          if (run.kind === 'opaque') {
+            for (const part of run.raw.split(',')) {
+              const trimmed = part.trim().toLowerCase()
+              if (trimmed) existingTokens.add(trimmed)
+            }
+          } else {
+            for (const item of run.items) {
+              if (item.raw.trim()) existingTokens.add(item.raw.trim().toLowerCase())
+              if (item.interpretation.kind === 'tag' && item.interpretation.canonical) {
+                existingTokens.add(item.interpretation.canonical.trim().toLowerCase())
+              }
+            }
+          }
+        }
+
+        const toAdd = entry.selections.filter((selection) => {
+          const canon = selection.candidate.canonical.trim().toLowerCase()
+          const rawText = (selection.insertionText ?? selection.candidate.canonical).trim().toLowerCase()
+          if (!rawText || existingTokens.has(canon) || existingTokens.has(rawText)) return false
+          existingTokens.add(canon)
+          existingTokens.add(rawText)
+          return true
+        })
+        if (!toAdd.length) continue
+
+        let targetRun = [...lane.runs].reverse().find((run) => run.kind === 'tokens' && !run.locked)
+        if (!targetRun || targetRun.kind !== 'tokens') {
+          targetRun = newTokenRun(newId(), [])
+          lane.runs.push(targetRun)
+        }
+        for (const selection of toAdd) {
+          targetRun.items.push(newItem(toItemDraft(selection), newId()))
+          inserted += 1
+        }
+      }
+
+      if (inserted === 0) {
+        return success({ inserted: 0, createdGroups: 0 })
+      }
+      if (appendFallback && fallbackBlock) {
+        nextDoc.blocks.push(fallbackBlock)
+      }
+      const outcome = editResult(
+        store.restoreSnapshot(freezeDocument(nextDoc, { freezeId: newId(), createdAt: new Date().toISOString() })),
+      )
+      return outcome.ok ? success({ inserted, createdGroups }) : outcome
     },
     reference(image: ImageCandidate, target: HostTarget, signal?: AbortSignal) {
       return host

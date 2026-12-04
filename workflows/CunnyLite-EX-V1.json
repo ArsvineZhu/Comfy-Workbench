@@ -2,7 +2,7 @@
   "id": "e4f05503-254d-440f-af31-13e24da53edb",
   "revision": 0,
   "last_node_id": 126,
-  "last_link_id": 432,
+  "last_link_id": 434,
   "nodes": [
     {
       "id": 1,
@@ -956,7 +956,9 @@
           "name": "use_scene",
           "type": "BOOLEAN",
           "links": [
-            249
+            249,
+            433,
+            434
           ]
         },
         {
@@ -1695,6 +1697,15 @@
           },
           "link": null,
           "label": "精修光影结束步"
+        },
+        {
+          "name": "scene_active",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "scene_active"
+          },
+          "link": 433,
+          "label": "启用场景光影参考"
         }
       ],
       "outputs": [
@@ -1736,7 +1747,8 @@
         "strip_accents",
         true,
         0.4,
-        1.0
+        1.0,
+        false
       ],
       "widgets_values_named": {
         "weight": 0.22,
@@ -1752,7 +1764,12 @@
         "style_weight": 0.65,
         "style_weight_type": "style transfer",
         "style_start_at": 0.0,
-        "style_end_at": 0.85
+        "style_end_at": 0.85,
+        "style_ref_mode": "strip_accents",
+        "post_style_enabled": true,
+        "post_style_weight": 0.4,
+        "post_style_end_at": 1.0,
+        "scene_active": false
       }
     },
     {
@@ -2690,6 +2707,15 @@
           },
           "link": null,
           "label": "高光奶油柔化"
+        },
+        {
+          "name": "reference_enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "reference_enabled"
+          },
+          "link": 434,
+          "label": "启用参考图肤色匹配"
         }
       ],
       "outputs": [
@@ -2724,7 +2750,8 @@
         "corpus_sunlit",
         0.35,
         0.3,
-        0.2
+        0.2,
+        false
       ]
     }
   ],
@@ -3232,6 +3259,22 @@
       125,
       10,
       "IMAGE"
+    ],
+    [
+      433,
+      98,
+      0,
+      113,
+      21,
+      "BOOLEAN"
+    ],
+    [
+      434,
+      98,
+      0,
+      125,
+      16,
+      "BOOLEAN"
     ]
   ],
   "groups": [],
@@ -7039,8 +7082,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 6,
-          "lastNodeId": 118,
-          "lastLinkId": 409,
+          "lastNodeId": 128,
+          "lastLinkId": 449,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -7073,7 +7116,8 @@
               280,
               281,
               433,
-              440
+              440,
+              448
             ],
             "localized_name": "model",
             "label": "model",
@@ -7346,6 +7390,20 @@
               660
             ],
             "label": "精修光影结束步"
+          },
+          {
+            "id": "2efe5cdd-cabf-57da-8087-d50a1f988427",
+            "name": "scene_active",
+            "type": "BOOLEAN",
+            "linkIds": [
+              444,
+              445
+            ],
+            "label": "启用场景光影参考",
+            "pos": [
+              0,
+              0
+            ]
           }
         ],
         "outputs": [
@@ -7354,7 +7412,7 @@
             "name": "output",
             "type": "MODEL",
             "linkIds": [
-              229
+              447
             ],
             "localized_name": "输出",
             "label": "model",
@@ -7368,7 +7426,7 @@
             "name": "refine_model",
             "type": "MODEL",
             "linkIds": [
-              443
+              449
             ],
             "pos": [
               3540,
@@ -7666,7 +7724,8 @@
                 "type": "MODEL",
                 "links": [
                   424,
-                  428
+                  428,
+                  446
                 ]
               }
             ],
@@ -8130,6 +8189,112 @@
             "widgets_values": [
               true
             ]
+          },
+          {
+            "id": 127,
+            "type": "ComfySwitchNode",
+            "pos": [
+              3320,
+              10
+            ],
+            "size": [
+              220,
+              78
+            ],
+            "flags": {},
+            "order": 8,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "on_false",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 446
+              },
+              {
+                "name": "on_true",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 229
+              },
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 444
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "MODEL",
+                "links": [
+                  447
+                ]
+              }
+            ],
+            "title": "scene.lighting_main",
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "widgets_values": [
+              false
+            ]
+          },
+          {
+            "id": 128,
+            "type": "ComfySwitchNode",
+            "pos": [
+              3320,
+              740
+            ],
+            "size": [
+              220,
+              78
+            ],
+            "flags": {},
+            "order": 9,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "on_false",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 448
+              },
+              {
+                "name": "on_true",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 443
+              },
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 445
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "MODEL",
+                "links": [
+                  449
+                ]
+              }
+            ],
+            "title": "scene.lighting_refine",
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "widgets_values": [
+              false
+            ]
           }
         ],
         "groups": [],
@@ -8202,8 +8367,8 @@
             "id": 229,
             "origin_id": 122,
             "origin_slot": 0,
-            "target_id": -20,
-            "target_slot": 0,
+            "target_id": 127,
+            "target_slot": 1,
             "type": "MODEL"
           },
           {
@@ -8449,6 +8614,54 @@
           {
             "id": 443,
             "origin_id": 126,
+            "origin_slot": 0,
+            "target_id": 128,
+            "target_slot": 1,
+            "type": "MODEL"
+          },
+          {
+            "id": 444,
+            "origin_id": -10,
+            "origin_slot": 21,
+            "target_id": 127,
+            "target_slot": 2,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 445,
+            "origin_id": -10,
+            "origin_slot": 21,
+            "target_id": 128,
+            "target_slot": 2,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 446,
+            "origin_id": 104,
+            "origin_slot": 0,
+            "target_id": 127,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 447,
+            "origin_id": 127,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 448,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 128,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 449,
+            "origin_id": 128,
             "origin_slot": 0,
             "target_id": -20,
             "target_slot": 1,
