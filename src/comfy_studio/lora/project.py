@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+from .quick_tags import QuickTagGroup, parse_quick_tag_groups
+
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 CONFIGS_DIR = Path(__file__).resolve().parent / "configs"
 REMOTE_DIR = Path(__file__).resolve().parent / "remote"
@@ -53,6 +55,7 @@ class ProjectConfig:
     conv_dim: int | None = None
     conv_alpha: int | None = None
     unet_lr: float | None = None
+    quick_tag_groups: tuple[QuickTagGroup, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +243,9 @@ def load_project_config(project_dir: Path) -> ProjectConfig:
         conv_dim=int(raw["conv_dim"]) if raw.get("conv_dim") is not None else None,
         conv_alpha=int(raw["conv_alpha"]) if raw.get("conv_alpha") is not None else None,
         unet_lr=float(raw["unet_lr"]) if raw.get("unet_lr") is not None else None,
+        quick_tag_groups=parse_quick_tag_groups(raw.get("quick_tag_groups"), strict=False)
+        if "quick_tag_groups" in raw
+        else None,
     )
 
 

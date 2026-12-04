@@ -11,8 +11,9 @@ import {
   X,
 } from "lucide-react";
 import { api, resolveBackendUrl } from "@/api/client";
-import type { LoraItem, LoraMaskRect, TagSearchHit } from "@/api/types";
-import { ALL_QUICK_TAGS, LoraQuickTagBar } from "@/components/LoraQuickTagBar";
+import type { LoraItem, LoraMaskRect, LoraQuickTagGroup, TagSearchHit } from "@/api/types";
+import { LoraQuickTagBar } from "@/components/LoraQuickTagBar";
+import { resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
 import { LoraWatermarkMaskCanvas } from "@/components/LoraWatermarkMaskCanvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,10 +31,12 @@ interface LoraCaptionEditorDialogProps {
   itemIndex: number;
   totalCount: number;
   busy: boolean;
+  quickTagGroups: LoraQuickTagGroup[] | null;
   onOpenChange: (open: boolean) => void;
   onNavigate: (delta: -1 | 1) => void;
   onSaveCaption: (sha256: string, captionOverride: string | null) => Promise<void>;
   onSaveMasks: (sha256: string, maskRects: LoraMaskRect[]) => Promise<void>;
+  onSaveQuickTagGroups: (next: LoraQuickTagGroup[] | null) => Promise<void> | void;
   onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
   onDeleteItem: (item: LoraItem) => Promise<void>;
   onAddToBlacklist: (tag: string) => Promise<void> | void;
@@ -61,15 +64,17 @@ export function LoraCaptionEditorDialog({
   itemIndex,
   totalCount,
   busy,
+  quickTagGroups,
   onOpenChange,
   onNavigate,
   onSaveCaption,
   onSaveMasks,
+  onSaveQuickTagGroups,
   onToggleExclude,
   onDeleteItem,
   onAddToBlacklist,
 }: LoraCaptionEditorDialogProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [draftText, setDraftText] = useState("");
   const [draftMasks, setDraftMasks] = useState<LoraMaskRect[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
@@ -98,7 +103,11 @@ export function LoraCaptionEditorDialog({
   const anyDirty = captionDirty || maskDirty;
 
   const [searchHits, setSearchHits] = useState<TagSearchHit[]>([]);
-  const translationKeys = useMemo(() => [...draftTags, ...ALL_QUICK_TAGS], [draftTags]);
+  const quickTagKeys = useMemo(
+    () => resolveProjectQuickTagGroups(quickTagGroups, locale).flatMap((group) => group.tags),
+    [quickTagGroups, locale],
+  );
+  const translationKeys = useMemo(() => [...draftTags, ...quickTagKeys], [draftTags, quickTagKeys]);
   const getTagTranslation = useTagTranslations(translationKeys, open);
 
   useEffect(() => {
@@ -466,10 +475,12 @@ export function LoraCaptionEditorDialog({
                 ) : null}
 
                 <LoraQuickTagBar
+                  groups={quickTagGroups}
                   tagSet={tagSet}
                   disabled={disabled}
                   getTagTranslation={getTagTranslation}
                   onToggleTag={toggleQuickTag}
+                  onSaveGroups={onSaveQuickTagGroups}
                 />
               </div>
 

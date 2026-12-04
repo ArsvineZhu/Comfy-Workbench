@@ -48,21 +48,33 @@ class LoraVPredAndVramTests(unittest.TestCase):
             self.assertFalse(eps_toml["model_arguments"]["v_parameterization"])
             self.assertNotIn("scale_v_pred_loss_like_noise_pred", eps_toml["training_arguments"])
 
-    def test_high_vram_a100_tier_vs_standard_tier(self) -> None:
+    def test_vram_four_tier_ladder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            proj_dir = Path(tmp) / "a100"
+            proj_dir = Path(tmp) / "vram_tiers"
             self._make_dataset(proj_dir, prediction_type="v_prediction", count=10)
 
-            a100_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=40960)
-            self.assertEqual((a100_plan.batch_size, a100_plan.grad_accum), (4, 1))
-            self.assertFalse(a100_plan.gradient_checkpointing)
-            self.assertEqual(a100_plan.optimizer_type, "AdamW")
-            a100_toml = tomllib.loads(a100_plan.train_config_path.read_text(encoding="utf-8"))
-            self.assertFalse(a100_toml["training_arguments"]["gradient_checkpointing"])
-            self.assertEqual(a100_toml["optimizer_arguments"]["optimizer_type"], "AdamW")
-            self.assertEqual(a100_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
+            ultra_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=40960)
+            self.assertEqual((ultra_plan.batch_size, ultra_plan.grad_accum), (4, 1))
+            self.assertFalse(ultra_plan.gradient_checkpointing)
+            self.assertEqual(ultra_plan.optimizer_type, "AdamW")
+            ultra_toml = tomllib.loads(ultra_plan.train_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(ultra_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
 
-            for vram in (24576, None):
+            high_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=32768)
+            self.assertEqual((high_plan.batch_size, high_plan.grad_accum), (2, 2))
+            self.assertFalse(high_plan.gradient_checkpointing)
+            self.assertEqual(high_plan.optimizer_type, "AdamW")
+            high_toml = tomllib.loads(high_plan.train_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(high_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
+
+            mid_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=23034)
+            self.assertEqual((mid_plan.batch_size, mid_plan.grad_accum), (4, 1))
+            self.assertTrue(mid_plan.gradient_checkpointing)
+            self.assertEqual(mid_plan.optimizer_type, "AdamW")
+            mid_toml = tomllib.loads(mid_plan.train_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(mid_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
+
+            for vram in (15360, None):
                 std_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=vram)
                 self.assertEqual((std_plan.batch_size, std_plan.grad_accum), (2, 2))
                 self.assertTrue(std_plan.gradient_checkpointing)

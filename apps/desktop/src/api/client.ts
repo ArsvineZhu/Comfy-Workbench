@@ -16,6 +16,7 @@ import type {
   LoraPlan,
   LoraProject,
   LoraProjectDetail,
+  LoraQuickTagGroup,
   ModelStatus,
   PromptWork,
   StudioSettings,
@@ -231,6 +232,7 @@ export const api = {
       generalThreshold?: number;
       extraBlacklist?: string[];
       keepTags?: string[];
+      quickTagGroups?: LoraQuickTagGroup[] | null;
       networkDim?: number | null;
       networkAlpha?: number | null;
       convDim?: number | null;

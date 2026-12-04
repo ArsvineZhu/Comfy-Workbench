@@ -228,6 +228,11 @@ export interface LoraMaskRect {
   h: number;
 }
 
+export interface LoraQuickTagGroup {
+  name: string;
+  tags: string[];
+}
+
 export interface LoraProject {
   name: string;
   preset: "lora" | "locon";
@@ -238,6 +243,7 @@ export interface LoraProject {
   generalThreshold?: number;
   extraBlacklist?: string[];
   keepTags?: string[];
+  quickTagGroups?: LoraQuickTagGroup[] | null;
   networkDim?: number | null;
   networkAlpha?: number | null;
   convDim?: number | null;

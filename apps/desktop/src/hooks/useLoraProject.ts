@@ -7,6 +7,7 @@ import type {
   LoraMaskRect,
   LoraProject,
   LoraProjectDetail,
+  LoraQuickTagGroup,
 } from "@/api/types";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useI18n } from "@/i18n";
@@ -140,6 +141,7 @@ export function useLoraProject({
     generalThreshold?: number;
     extraBlacklist?: string[];
     keepTags?: string[];
+    quickTagGroups?: LoraQuickTagGroup[] | null;
     networkDim?: number | null;
     networkAlpha?: number | null;
     convDim?: number | null;

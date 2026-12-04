@@ -8,6 +8,7 @@ import { LoraCapacityBar } from "@/components/LoraCapacityBar";
 import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
 import { LoraProjectToolbar } from "@/components/LoraProjectToolbar";
+import { LoraQuickTagSettingsCard } from "@/components/LoraQuickTagSettingsCard";
 import { type GalleryFilter, LoraRawGallery } from "@/components/LoraRawGallery";
 import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
 import { Badge } from "@/components/ui/badge";
@@ -300,6 +301,12 @@ export function LoraView({
                 onUpdateConfig={lora.patchConfig}
               />
 
+              <LoraQuickTagSettingsCard
+                quickTagGroups={detail.project.quickTagGroups ?? null}
+                busy={anyBusy}
+                onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next })}
+              />
+
               <LoraRawGallery
                 items={detail.items}
                 filter={galleryFilter}
@@ -427,10 +434,12 @@ export function LoraView({
         itemIndex={editingIndex}
         totalCount={activeOrder.length}
         busy={anyBusy}
+        quickTagGroups={detail?.project.quickTagGroups ?? null}
         onOpenChange={(open) => !open && setEditingSha(null)}
         onNavigate={navigateInspector}
         onSaveCaption={lora.saveCaption}
         onSaveMasks={lora.saveMasks}
+        onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next })}
         onToggleExclude={(relPath, excluded) => lora.toggleExclude(relPath, excluded, true)}
         onDeleteItem={(target) => handleDeleteItems([target])}
         onAddToBlacklist={lora.addToBlacklist}

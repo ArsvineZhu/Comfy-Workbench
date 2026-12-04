@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -83,6 +84,57 @@ class LoraBatchTagsTests(StudioTestCase):
             method="POST",
         )
         self.assertEqual(status_empty_tags, 400)
+
+    def test_per_project_quick_tag_groups_roundtrip_and_validation(self) -> None:
+        self.call("/api/lora/projects", {"name": "quick_proj", "preset": "locon", "triggerWord": ""}, method="POST")
+        root = Path(self.tmp.name) / "lora_projects" / "quick_proj"
+        paths = ProjectPaths(root)
+
+        initial = self.call("/api/lora/projects/quick_proj")
+        self.assertIsNone(initial["project"]["quickTagGroups"])
+
+        updated = self.call(
+            "/api/lora/projects/quick_proj/config",
+            {
+                "quickTagGroups": [
+                    {"name": "专属服装", "tags": ["maid_headdress", "maid headdress", "apron", ">_<"]},
+                    {"name": "特殊光影", "tags": ["chiaroscuro"]},
+                ]
+            },
+            method="POST",
+        )
+        expected = [
+            {"name": "专属服装", "tags": ["maid headdress", "apron", ">_<"]},
+            {"name": "特殊光影", "tags": ["chiaroscuro"]},
+        ]
+        self.assertEqual(updated["project"]["quickTagGroups"], expected)
+        parsed_toml = tomllib.loads(paths.config_file.read_text(encoding="utf-8"))
+        self.assertEqual(parsed_toml["quick_tag_groups"], expected)
+
+        reloaded = self.call("/api/lora/projects/quick_proj")
+        self.assertEqual(reloaded["project"]["quickTagGroups"], expected)
+
+        cleared = self.call(
+            "/api/lora/projects/quick_proj/config",
+            {"quickTagGroups": []},
+            method="POST",
+        )
+        self.assertEqual(cleared["project"]["quickTagGroups"], [])
+
+        reset = self.call(
+            "/api/lora/projects/quick_proj/config",
+            {"quickTagGroups": None},
+            method="POST",
+        )
+        self.assertIsNone(reset["project"]["quickTagGroups"])
+        self.assertNotIn("quick_tag_groups", tomllib.loads(paths.config_file.read_text(encoding="utf-8")))
+
+        status_dup, _ = self.call_raw(
+            "/api/lora/projects/quick_proj/config",
+            {"quickTagGroups": [{"name": "Pose", "tags": []}, {"name": "pose", "tags": []}]},
+            method="POST",
+        )
+        self.assertEqual(status_dup, 400)
 
 
 if __name__ == "__main__":

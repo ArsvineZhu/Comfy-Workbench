@@ -27,6 +27,7 @@ from comfy_studio.lora.project import (
     persist_project_target_steps,
     update_project_toml_keys,
 )
+from comfy_studio.lora.quick_tags import format_quick_tag_groups_toml, parse_quick_tag_groups
 
 from . import colab_auth, lora_item_ops, lora_workspace
 from .prompt_store import now
@@ -169,6 +170,11 @@ def update_project_config(
     conv_dim = _opt_int_arg(body, "convDim", cfg.conv_dim, 1, 128)
     conv_alpha = _opt_int_arg(body, "convAlpha", cfg.conv_alpha, 1, 128)
     unet_lr = _opt_lr_arg(body, "unetLr", cfg.unet_lr)
+    quick_tag_groups = (
+        parse_quick_tag_groups(body["quickTagGroups"], strict=True)
+        if "quickTagGroups" in body
+        else cfg.quick_tag_groups
+    )
 
     update_project_toml_keys(
         root,
@@ -186,6 +192,9 @@ def update_project_config(
             "conv_dim": repr(conv_dim) if conv_dim is not None else None,
             "conv_alpha": repr(conv_alpha) if conv_alpha is not None else None,
             "unet_lr": repr(unet_lr) if unet_lr is not None else None,
+            "quick_tag_groups": format_quick_tag_groups_toml(quick_tag_groups)
+            if quick_tag_groups is not None
+            else None,
         },
     )
 

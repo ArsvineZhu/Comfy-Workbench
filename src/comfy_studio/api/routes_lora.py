@@ -22,6 +22,7 @@ from comfy_studio.lora.project import (
     update_exclude_file,
     update_project_toml_keys,
 )
+from comfy_studio.lora.quick_tags import serialize_quick_tag_groups
 from comfy_studio.lora.tagger import run_lora_tagging
 from comfy_studio.lora.train_builder import build_train_plan
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
@@ -60,6 +61,7 @@ def _serialize_project(root: Path, record: LoraProjectRecord, item_count: int) -
         "convDim": cfg.conv_dim,
         "convAlpha": cfg.conv_alpha,
         "unetLr": cfg.unet_lr,
+        "quickTagGroups": serialize_quick_tag_groups(cfg.quick_tag_groups),
         "itemCount": item_count,
         "updatedAt": record.updated_at,
     }
