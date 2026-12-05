@@ -1,6 +1,6 @@
-# ComfyStudio LoRA Phase 2 Auto-Curation & Tagging Roadmap
+# Comfy Workbench Hub — LoRA Phase 2 Auto-Curation & Tagging Roadmap
 
-This document captures deferred Phase 2 automation extensions that plug into ComfyStudio's existing LoRA workbench contracts (`03_reports/raw_tags.json`, `03_reports/watermark_masks.json`, `03_reports/audit_data.json`) without modifying Phase 1's lightweight daily workflow (`PixAI ONNX` + `LoRA / LoCon` + manual quick-tag & batch editing).
+This document captures deferred Phase 2 automation extensions that plug into Comfy Workbench's Hub LoRA workbench contracts (`03_reports/raw_tags.json`, `03_reports/watermark_masks.json`, `03_reports/audit_data.json`) without modifying Phase 1's lightweight daily workflow (`PixAI ONNX` + `LoRA / LoCon` + manual quick-tag & batch editing).
 
 ## 1. Multi-Model Tag Fusion (Colab GPU Batch Stage)
 

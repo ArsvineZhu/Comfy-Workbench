@@ -207,7 +207,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(config).manage(BackendProcess(Mutex::new(child)))
         .invoke_handler(tauri::generate_handler![get_backend_config, ping_backend, read_clipboard_image_png, write_clipboard_text, capture_screen_png, open_external_url, open_local_path])
-        .build(tauri::generate_context!()).expect("error building ComfyStudio");
+        .build(tauri::generate_context!()).expect("error building Comfy Workbench");
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Ok(mut child) = handle.state::<BackendProcess>().0.lock() {

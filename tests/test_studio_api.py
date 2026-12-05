@@ -1,19 +1,24 @@
-"""Loopback integration tests for the ComfyStudio API."""
+"""Loopback integration tests for the Comfy Workbench API."""
 
 from __future__ import annotations
 
 import base64
 import json
+import threading
 import unittest
-from dataclasses import dataclass
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
-from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
+from _studio_test_helpers import StudioTestCase, sample_png_bytes
+from comfy_studio.api.server import StudioServer
+from comfy_studio.api.settings_store import read_settings, write_settings
 from comfy_studio.cli import parser
+from comfy_studio.vision.translations import TagTranslator
+from comfy_studio.vision.u2net import SubjectMask
 
 
 class ApiTests(StudioTestCase):
@@ -23,7 +28,7 @@ class ApiTests(StudioTestCase):
         )
         self.assertEqual((args.port, args.token_env), (8765, "COMFY_STUDIO_TOKEN"))
         models = self.call("/api/models/status")["models"]
-        self.assertEqual({item["id"] for item in models}, {"pixai_onnx", "pixai_config", "tag_translations", "u2net"})
+        self.assertEqual({item["id"] for item in models}, {"pixai_onnx", "pixai_config", "u2net"})
         self.assertIn("expectedBytes", models[0])
         with patch.object(
             self.server.context.model_store, "download", return_value=self.server.context.model_store.status_all()[0]
@@ -49,33 +54,42 @@ class ApiTests(StudioTestCase):
         self.assertTrue(asset["sourcePath"].startswith("assets/blobs/"))
         self.assertEqual(self.call("/api/assets")["assets"][0]["sha256"], sha)
         self.assertEqual(self.request(asset["imageUrl"], auth=False)[1], sample_png_bytes())
+        self.assertTrue(asset["thumbUrl"].startswith(f"/api/assets/{sha}/thumb?"))
+        self.assertIn("w=320", asset["thumbUrl"])
+        self.assertEqual(self.request(asset["thumbUrl"], auth=False)[0], 200)
         self.assertEqual(self.request(f"/api/assets/{sha}/image?token=bad", auth=False)[0], 401)
         self.assertEqual(self.request("/api/assets/not-a-hash")[0], 400)
         self.assertTrue(self.call(f"/api/assets/{sha}", method="DELETE")["ok"])
         self.assertEqual(self.request(asset["imageUrl"])[0], 404)
         self.assertFalse(Path(asset["resolvedPath"]).exists())
 
-    def test_vision_and_search(self) -> None:
-        asset = self.import_sample_image()
+    def test_tokenless_thumb_url_returns_200(self) -> None:
+        open_srv = StudioServer(0, data_dir=Path(self.tmp.name) / "open_thumb", token="")
+        open_th = threading.Thread(target=open_srv.serve_forever, daemon=True)
+        open_th.start()
+        self.addCleanup(self.stop_http_server, open_srv, open_th)
+        base = f"http://127.0.0.1:{open_srv.server_port}"
 
-        @dataclass
-        class Hit:
-            tag: str = "red_hair"
-            chinese: str = "红发"
-            is_nsfw: bool = False
+        asset = open_srv.context.import_bytes(sample_png_bytes((40, 32), (80, 140, 220)))
+        sha = str(asset["sha256"])
+        self.assertEqual(asset["thumbUrl"], f"/api/assets/{sha}/thumb?w=320")
+        self.assertEqual(asset["imageUrl"], f"/api/assets/{sha}/image")
+        with urllib.request.urlopen(f"{base}{asset['thumbUrl']}", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.read()[:4], b"RIFF")
+
+    def test_vision_analyze_and_translate(self) -> None:
+        asset = self.import_sample_image()
 
         def annotate(_category: str, _tag: str) -> SimpleNamespace:
             return SimpleNamespace(chinese="红发", is_nsfw=False)
 
-        def search(_query: str, limit: int = 30) -> list[Hit]:
-            return [Hit()][:limit]
-
-        translator = SimpleNamespace(annotate=annotate, search=search)
+        translator = SimpleNamespace(annotate=annotate)
         with (
             patch.object(self.server.context, "translator", return_value=translator),
             patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
             patch("comfy_studio.api.routes_core.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
-            patch("comfy_studio.vision.pixai_onnx.PixaiOnnxTagger") as tagger,
+            patch("comfy_studio.api.routes_core.PixaiOnnxTagger") as tagger,
         ):
             tagger.return_value.tag_raw.return_value = {"general": {"red_hair": 0.8, "low": 0.05}}
             detail = self.call(f"/api/vision/analyze/{asset['sha256']}", {"useSubjectMask": False, "colorCount": 3})
@@ -83,10 +97,9 @@ class ApiTests(StudioTestCase):
             self.assertEqual(len(detail["tags"]), 1)
             self.assertEqual(detail["palette"]["averageHex"], "#DC2846")
             self.assertEqual(detail["compute"]["backend"], "local")
-            self.assertEqual(self.call("/api/vision/tags/search?q=red")["items"][0]["tag"], "red_hair")
-            from comfy_studio.vision.u2net import SubjectMask
+            self.assertEqual(self.call_status("/api/vision/tags/search?q=red"), 404)
 
-            with patch("comfy_studio.vision.u2net.U2NetExtractor") as extractor:
+            with patch("comfy_studio.api.routes_core.U2NetExtractor") as extractor:
                 extractor.return_value.extract.return_value = SubjectMask(2, 2, np.ones(4, dtype=np.float32))
                 subject = self.call(f"/api/vision/analyze/{asset['sha256']}", {"useSubjectMask": True})
                 self.assertTrue(subject["palette"]["isSubject"])
@@ -117,21 +130,151 @@ class ApiTests(StudioTestCase):
             self.assertEqual(cloud["compute"]["backend"], "cloud")
             self.assertEqual(cloud["compute"]["session"], "comfy-l4")
 
-    def test_prompt_crud_and_push(self) -> None:
-        url = self.start_http_server(FakeComfyServer)
-        work = self.call(
-            "/api/prompt-hub/works",
-            {"title": "First", "positive": "sun", "negative": "rain", "notes": "note", "linkedAssets": []},
-        )["work"]
-        updated = self.call("/api/prompt-hub/works", work | {"title": "Updated"})["work"]
-        self.assertEqual(updated["createdAt"], work["createdAt"])
-        self.assertEqual(self.call("/api/prompt-hub/works")["works"][0]["title"], "Updated")
-        pushed = self.call("/api/prompt-hub/push", {"instanceUrl": url, "positive": "sun", "negative": "rain"})
-        self.assertTrue(pushed["ok"])
-        self.assertEqual(FakeComfyServer.imports[-1]["mode"], "new")
-        self.assertIn("groups:", FakeComfyServer.imports[-1]["yaml"])
-        self.call(f"/api/prompt-hub/works/{work['id']}", method="DELETE")
-        self.assertEqual(self.call("/api/prompt-hub/works")["works"], [])
+    def test_subject_mask_png_roundtrip_mask_endpoint_and_palette_only(self) -> None:
+        raw_values = np.array([0.0, 0.25, 0.5, 0.75, 1.0, 0.1], dtype=np.float32)
+        mask = SubjectMask(width=3, height=2, values=raw_values)
+        decoded = SubjectMask.from_png_bytes(mask.to_png_bytes())
+        self.assertEqual((decoded.width, decoded.height), (3, 2))
+        self.assertLess(float(np.max(np.abs(decoded.values - raw_values))), 0.01)
+
+        asset = self.import_sample_image(filename="subject.png", size=(4, 4), color=(180, 90, 60))
+        sha = str(asset["sha256"])
+        img_status_no_origin, _, img_headers_no_origin = self.request(str(asset["imageUrl"]), auth=False)
+        self.assertEqual(img_status_no_origin, 200)
+        self.assertEqual(img_headers_no_origin.get("Vary"), "Origin")
+        self.assertIsNone(img_headers_no_origin.get("Access-Control-Allow-Origin"))
+
+        img_status_cors, _, img_headers_cors = self.request(
+            str(asset["imageUrl"]), auth=False, origin="http://tauri.localhost"
+        )
+        self.assertEqual(img_status_cors, 200)
+        self.assertEqual(img_headers_cors.get("Vary"), "Origin")
+        self.assertEqual(img_headers_cors.get("Access-Control-Allow-Origin"), "http://tauri.localhost")
+
+        self.assertIsNone(asset["maskUrl"])
+        self.assertEqual(self.request(f"/api/assets/{sha}/mask")[0], 404)
+
+        def annotate_subject(_c: str, _t: str) -> SimpleNamespace:
+            return SimpleNamespace(chinese="角色", is_nsfw=False)
+
+        translator = SimpleNamespace(annotate=annotate_subject)
+        fake_mask = SubjectMask(4, 4, np.linspace(0.0, 1.0, 16, dtype=np.float32))
+        with (
+            patch.object(self.server.context, "translator", return_value=translator),
+            patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
+            patch("comfy_studio.api.routes_core.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
+            patch("comfy_studio.api.routes_core.PixaiOnnxTagger") as tagger,
+            patch("comfy_studio.api.routes_core.U2NetExtractor") as extractor,
+        ):
+            tagger.return_value.tag_raw.return_value = {"general": {"solo": 0.91}}
+            extractor.return_value.extract.return_value = fake_mask
+            analyzed = self.call(f"/api/vision/analyze/{sha}", {"useSubjectMask": True, "threshold": 0.5})
+
+        mask_url = analyzed["asset"]["maskUrl"]
+        self.assertIsInstance(mask_url, str)
+        self.assertTrue(str(mask_url).startswith(f"/api/assets/{sha}/mask?token="))
+        self.assertEqual(self.request(f"/api/assets/{sha}/mask", auth=False)[0], 401)
+
+        status, body, headers = self.request(str(mask_url), auth=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertIn("immutable", headers.get("Cache-Control", ""))
+        decoded_api_mask = SubjectMask.from_png_bytes(body)
+        self.assertEqual((decoded_api_mask.width, decoded_api_mask.height), (4, 4))
+
+        with (
+            patch.object(self.server.context, "translator", return_value=translator),
+            patch.object(self.server.context, "tag_raw_cached", side_effect=AssertionError("must not tag")),
+            patch.object(
+                self.server.context, "extract_mask_cached", side_effect=AssertionError("must not extract mask")
+            ),
+        ):
+            reparsed = self.call(
+                f"/api/vision/analyze/{sha}",
+                {"useSubjectMask": True, "threshold": 0.7, "colorCount": 4, "paletteOnly": True},
+            )
+        self.assertEqual(reparsed["compute"]["backend"], "cached")
+        self.assertTrue(reparsed["palette"]["isSubject"])
+
+        self.assertTrue(self.call(f"/api/assets/{sha}", method="DELETE")["ok"])
+        self.assertEqual(self.request(str(mask_url), auth=False)[0], 404)
+
+    def test_settings_fonts_and_tag_translate_endpoint(self) -> None:
+        settings_path = Path(self.tmp.name) / "settings.json"
+        saved = write_settings(
+            settings_path,
+            {
+                "locale": "en-US",
+                "appearance": "system",
+                "palette": "slate",
+                "accent": "indigo",
+                "uiFont": "custom",
+                "uiFontCustom": "Segoe UI",
+                "monoFont": "jetbrains",
+                "monoFontCustom": "Custom Mono",
+                "uiFontSize": "comfortable",
+                "monoFontSize": "14",
+                "tagFont": "jetbrains",
+                "tagFontCustom": "Cascadia Code",
+                "tagFontSize": "12",
+            },
+        )
+        self.assertEqual((saved["locale"], saved["palette"], saved["accent"]), ("en-US", "slate", "indigo"))
+        self.assertEqual(
+            (saved["tagFont"], saved["tagFontCustom"], saved["tagFontSize"]), ("jetbrains", "Cascadia Code", "12")
+        )
+        cleared = write_settings(settings_path, {"uiFontCustom": "", "monoFontCustom": "", "tagFontCustom": ""})
+        self.assertEqual((cleared["uiFontCustom"], cleared["monoFontCustom"], cleared["tagFontCustom"]), ("", "", ""))
+        self.assertEqual(read_settings(settings_path)["uiFontCustom"], "")
+        with self.assertRaises(ValueError):
+            write_settings(settings_path, {"palette": "neon"})
+        with self.assertRaises(ValueError):
+            write_settings(settings_path, {"tagFont": "comic_sans"})
+
+        fonts_res = self.call("/api/system/fonts")
+        self.assertIsInstance(fonts_res["fonts"], list)
+        self.assertGreater(len(fonts_res["fonts"]), 0)
+
+        real_translator = TagTranslator({"1girl": ("少女", "1girl"), "nude": ("裸体", "nude")})
+        self.assertEqual(
+            real_translator.translate_batch(["1girl", "nude", "rating:e", "unknown", " "]),
+            {
+                "1girl": {"chinese": "少女", "isNsfw": False, "group": "subject"},
+                "nude": {"chinese": "裸体", "isNsfw": True, "group": "nsfw"},
+                "rating:e": {"chinese": "", "isNsfw": True, "group": "nsfw"},
+                "unknown": {"chinese": "", "isNsfw": False, "group": "other"},
+            },
+        )
+        with patch.object(self.server.context, "translator", return_value=real_translator):
+            tr = self.call("/api/vision/tags/translate", {"tags": ["1girl", "rating:e", "nude"]})
+            self.assertEqual(tr["translations"]["1girl"]["chinese"], "少女")
+            self.assertTrue(tr["translations"]["rating:e"]["isNsfw"])
+            self.assertTrue(tr["translations"]["nude"]["isNsfw"])
+            self.assertEqual(self.call_status("/api/vision/tags/translate", {"tags": "bad"}), 400)
+
+    def test_unified_history_runs_endpoint(self) -> None:
+        asset = self.import_sample_image()
+        self.server.context.record_studio_run(
+            {
+                "submissionId": "sub-api-1",
+                "instanceKind": "local",
+                "instanceName": "本机",
+                "workflowId": "CunnyLite-EX-V1.json",
+                "state": "succeeded",
+                "title": "First",
+                "positive": "sun",
+                "negative": "rain",
+                "outputs": [{"filename": "out.png", "subfolder": "", "type": "output", "localSha256": asset["sha256"]}],
+                "raw": {"promptId": "run-1"},
+            }
+        )
+        runs = self.call("/api/history/runs")["runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual((runs[0]["title"], runs[0]["positive"]), ("First", "sun"))
+        self.assertTrue(runs[0]["outputs"][0]["localImageUrl"].startswith("/api/assets/"))
+        self.assertEqual(self.call_status("/api/history/runs/sub-api-1"), 404)
+        self.assertTrue(self.call("/api/history/runs/sub-api-1", method="DELETE")["ok"])
+        self.assertEqual(self.call("/api/history/runs")["runs"], [])
 
     def test_instance_discovery(self) -> None:
         from comfy_kit.cloud.colab_runner import SessionInfo
@@ -207,9 +350,9 @@ class ApiTests(StudioTestCase):
         self.assertEqual(tagged["failed"], 0)
         self.assertEqual(tagged["compute"]["backend"], "local")
         with (
-            patch("comfy_studio.api.routes_lora.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
+            patch("comfy_studio.services.lora_item_ops.run_colab_vision_batch", side_effect=RuntimeError("no cloud")),
             patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
-            patch("comfy_studio.vision.pixai_onnx.PixaiOnnxTagger") as tagger,
+            patch("comfy_studio.api.routes_core.PixaiOnnxTagger") as tagger,
         ):
             tagger.return_value.tag_raw.return_value = {"general": {"portrait": 0.9}}
             self.assertEqual(self.call("/api/lora/projects/style/tag", {"force": True})["newlyTagged"], 1)

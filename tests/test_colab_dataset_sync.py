@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from comfy_kit.cloud.colab_runner import ColabCliError, is_transient_transport_error
+from comfy_kit.cloud.colab_runner import is_transient_transport_error
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_io import has_remote_traceback
 from comfy_studio.api.jobs import JobManager, JobState, strip_ansi
 from comfy_studio.lora import colab_ops
@@ -333,7 +334,7 @@ class ColabDatasetSyncTests(unittest.TestCase):
             return 0, "LORA_TOOLCHAIN_SYNCED ok"
 
         with (
-            patch.object(colab_ops, "check_drive_mounted", return_value=True),
+            patch("comfy_kit.cloud.colab_runner.check_drive_mounted", return_value=True),
             patch.object(colab_ops, "upload_file") as upload,
             patch.object(colab_ops, "exec_script", side_effect=fake_exec),
         ):

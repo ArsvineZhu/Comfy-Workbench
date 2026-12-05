@@ -1,62 +1,16 @@
-"""Unit tests for GPU selection, local sync, workflow sanitization, and FineKnobs nodes."""
+"""Unit tests for GPU selection, local sync, bundled node filters, and workflow sanitization."""
 
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
-from types import ModuleType
-from typing import cast
 from unittest import mock
 
 from comfy_kit import bundled_nodes, gpu, local_env, workflow_sanitizer
 from helpers import REPO_ROOT, as_dict, as_list, load_default_cfg
-
-
-class _FakeImageTensor:
-    """Minimal 4D `[B, H, W, C]` sliceable tensor stand-in to test FineKnobs without torch."""
-
-    def __init__(self, data: list[list[list[list[float]]]]) -> None:
-        self._data = data
-
-    @property
-    def shape(self) -> tuple[int, int, int, int]:
-        return (len(self._data), len(self._data[0]), len(self._data[0][0]), len(self._data[0][0][0]))
-
-    def clone(self) -> _FakeImageTensor:
-        return _FakeImageTensor([[[list(px) for px in row] for row in img] for img in self._data])
-
-    def __getitem__(self, idx: tuple[slice, slice, slice, slice]) -> list[list[list[list[float]]]]:
-        b_s, y_s, x_s, c_s = idx
-        return [[[px[c_s] for px in row[x_s]] for row in img[y_s]] for img in self._data[b_s]]
-
-    def __setitem__(self, idx: tuple[slice, slice, slice, slice], val: list[list[list[list[float]]]]) -> None:
-        b_s, y_s, x_s, c_s = idx
-        b_idx = range(*b_s.indices(len(self._data)))
-        y_idx = range(*y_s.indices(self.shape[1]))
-        x_idx = range(*x_s.indices(self.shape[2]))
-        for bi, b in enumerate(b_idx):
-            for yi, y in enumerate(y_idx):
-                for xi, x in enumerate(x_idx):
-                    self._data[b][y][x][c_s] = val[bi][yi][xi]
-
-    def pixel(self, y: int, x: int) -> list[float]:
-        return self._data[0][y][x]
-
-
-def _load_fineknobs_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "fineknobs_test_mod", REPO_ROOT / "custom_nodes/FineKnobs/__init__.py"
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class TestLocalEnvironment(unittest.TestCase):
@@ -87,12 +41,12 @@ class TestLocalEnvironment(unittest.TestCase):
             root = pathlib.Path(tmp)
             repo = root / "kit"
             comfy = root / "host"
-            source = repo / "custom_nodes/ComfyUI-Prompt-IDE/frontend/src/main.ts"
+            source = repo / "custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_nodes.py"
             source.parent.mkdir(parents=True)
-            source.write_text("Kit source", encoding="utf-8")
-            override = comfy / "custom_nodes/ComfyUI-Prompt-IDE/frontend/src/main.ts"
+            source.write_text("# Kit source\n", encoding="utf-8")
+            override = comfy / "custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_nodes.py"
             override.parent.mkdir(parents=True)
-            override.write_text("Local edit", encoding="utf-8")
+            override.write_text("# Local edit\n", encoding="utf-8")
 
             workflows = comfy / "user/default/workflows"
             workflows.mkdir(parents=True)
@@ -106,7 +60,7 @@ class TestLocalEnvironment(unittest.TestCase):
                 sync=dataclasses.replace(cfg.sync, workflows=["dummy.json"]),
             )
             self.assertEqual(local_env.sync_from_local(cfg), ["dummy.json"])
-            self.assertEqual(source.read_text(encoding="utf-8"), "Kit source")
+            self.assertEqual(source.read_text(encoding="utf-8"), "# Kit source\n")
             self.assertTrue((repo / "workflows/dummy.json").is_file())
 
     def test_sanitize_workflow_data_and_sync_from_local_scrub_private_fields(self) -> None:
@@ -237,28 +191,18 @@ class TestLocalEnvironment(unittest.TestCase):
             comfy = pathlib.Path(tmp)
             (comfy / "main.py").touch()
             plugin = comfy / "custom_nodes/ComfyUI-Prompt-IDE"
-            old = plugin / "web/assets/old.mjs"
-            old.parent.mkdir(parents=True)
-            old.touch()
-            data = comfy / "user/prompt-ide/work.json"
-            data.parent.mkdir(parents=True)
-            data.write_text("{}", encoding="utf-8")
+            stale = plugin / "prompt_ide/obsolete.py"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("# stale", encoding="utf-8")
             test_cfg = dataclasses.replace(cfg, local=dataclasses.replace(cfg.local, comfy_root=comfy))
 
-            self.assertIn("ComfyUI-Prompt-IDE", local_env.sync_to_local(test_cfg))
-            self.assertTrue((plugin / "web/prompt-ide.js").is_file())
-            self.assertFalse(old.exists())
-            self.assertFalse((plugin / "frontend").exists())
-            self.assertTrue(data.is_file())
+            self.assertEqual(local_env.sync_to_local(test_cfg), ["ComfyUI-Prompt-IDE"])
+            self.assertTrue((plugin / "prompt_ide/workflow_nodes.py").is_file())
+            self.assertFalse(stale.exists())
             with self.assertRaisesRegex(ValueError, "over Kit source"):
                 bundled_nodes.install_bundled_nodes(test_cfg, REPO_ROOT / "custom_nodes")
 
-            # Also verify locked target fallback updates cleanly without deleting user files.
-            old.parent.mkdir(parents=True, exist_ok=True)
-            old.touch()
-            stale = plugin / "frontend/stale.ts"
-            stale.parent.mkdir(parents=True)
-            stale.write_text("stale", encoding="utf-8")
+            stale.write_text("# stale-again", encoding="utf-8")
             real_rename = pathlib.Path.rename
 
             def _locked_rename(self_path: pathlib.Path, target_path: str | pathlib.Path) -> pathlib.Path:
@@ -267,63 +211,41 @@ class TestLocalEnvironment(unittest.TestCase):
                 return real_rename(self_path, target_path)
 
             with mock.patch.object(pathlib.Path, "rename", new=_locked_rename):
-                self.assertIn("ComfyUI-Prompt-IDE", local_env.sync_to_local(test_cfg))
-            self.assertTrue((plugin / "web/prompt-ide.js").is_file())
-            self.assertTrue((plugin / "prompt_ide/library/bindings.py").is_file())
-            self.assertFalse(old.exists())
-            self.assertFalse((plugin / "frontend").exists())
-            self.assertTrue(data.is_file())
+                self.assertEqual(local_env.sync_to_local(test_cfg), ["ComfyUI-Prompt-IDE"])
+            self.assertTrue((plugin / "prompt_ide/workflow_nodes.py").is_file())
+            self.assertTrue((plugin / "prompt_ide/hooks.py").is_file())
+            self.assertFalse(stale.exists())
 
-    def test_collect_prompt_ide_excludes_non_runtime_artifacts(self) -> None:
+    def test_bundled_node_files_excludes_untracked_color_profiles_and_non_runtime_artifacts(self) -> None:
         cfg = load_default_cfg()
-        files = bundled_nodes.bundled_node_files(cfg)[bundled_nodes.PROMPT_IDE]
-        self.assertGreater(len(files), 10)
+        files = bundled_nodes.bundled_node_files(cfg)["ComfyUI-Prompt-IDE"]
         rels = [rel for _, rel in files]
         self.assertIn("__init__.py", rels)
-        self.assertIn("web/prompt-ide.js", rels)
-        forbidden = {
-            "__pycache__",
-            "node_modules",
-            "frontend",
-            "fixtures",
-            "sources",
-            "tests",
-            "dist",
-            "venv",
-            "user",
-            ".cache",
-        }
+        self.assertIn("prompt_ide/workflow_nodes.py", rels)
+        self.assertIn("workflows/erase-mask.png", rels)
         for _, rel in files:
-            self.assertEqual(set(pathlib.Path(rel).parts) & forbidden, set(), f"Forbidden path leaked: {rel}")
-            self.assertFalse(rel.endswith((".pyc", ".pyo", ".csv", ".ts")), f"Non-runtime artifact leaked: {rel}")
+            self.assertNotIn("__pycache__", pathlib.Path(rel).parts)
+            self.assertFalse(rel.endswith((".pyc", ".pyo")), f"Compiled bytecode leaked: {rel}")
+            self.assertFalse(
+                rel.startswith("prompt_ide/color_profiles/") and rel.endswith(".json"),
+                f"Untracked color profile JSON leaked: {rel}",
+            )
 
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            node_root = repo / "custom_nodes/ComfyUI-Prompt-IDE"
+            (node_root / "prompt_ide/color_profiles").mkdir(parents=True)
+            (node_root / "workflows").mkdir(parents=True)
+            (node_root / "__init__.py").write_text("# init\n", encoding="utf-8")
+            (node_root / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+            (node_root / "workflows/erase-mask.png").write_bytes(b"png")
+            (node_root / "prompt_ide/hooks.py").write_text("# hooks\n", encoding="utf-8")
+            (node_root / "prompt_ide/color_profiles/UserCustom.json").write_text('{"version": 1}', encoding="utf-8")
 
-class TestFineKnobs(unittest.TestCase):
-    def test_fine_float_and_fine_shift_image(self) -> None:
-        mod = _load_fineknobs_module()
-        mappings = cast(dict[str, object], vars(mod)["NODE_CLASS_MAPPINGS"])
-        self.assertEqual(set(mappings), {"FineFloat", "FineShiftImage"})
-
-        fine_float = mod.FineFloat()
-        self.assertEqual(mod.FineFloat.INPUT_TYPES()["required"]["value"][1]["step"], 0.01)
-        self.assertEqual(fine_float.get_value(0.25), (0.25,))
-
-        bg = _FakeImageTensor([[[[0.0], [0.0], [0.0]], [[0.0], [0.0], [0.0]], [[0.0], [0.0], [0.0]]]])
-        fg = _FakeImageTensor([[[[1.0], [2.0]], [[3.0], [4.0]]]])
-        shifter = mod.FineShiftImage()
-
-        (in_bounds,) = shifter.shift(bg, fg, 1, 1)
-        self.assertEqual(in_bounds.pixel(1, 1), [1.0])
-        self.assertEqual(in_bounds.pixel(2, 2), [4.0])
-        self.assertEqual(bg.pixel(1, 1), [0.0])
-
-        (neg_cropped,) = shifter.shift(bg, fg, -1, -1)
-        self.assertEqual(neg_cropped.pixel(0, 0), [4.0])
-        self.assertEqual(neg_cropped.pixel(1, 1), [0.0])
-
-        (off_canvas,) = shifter.shift(bg, fg, 10, 10)
-        self.assertEqual(off_canvas.pixel(0, 0), [0.0])
-        self.assertEqual(off_canvas.pixel(2, 2), [0.0])
+            isolated_cfg = dataclasses.replace(cfg, repo_root=repo)
+            isolated_rels = [rel for _, rel in bundled_nodes.bundled_node_files(isolated_cfg)["ComfyUI-Prompt-IDE"]]
+            self.assertIn("prompt_ide/hooks.py", isolated_rels)
+            self.assertNotIn("prompt_ide/color_profiles/UserCustom.json", isolated_rels)
 
 
 if __name__ == "__main__":

@@ -2,39 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Protocol, TypeGuard
-
-if TYPE_CHECKING:
-    from aiohttp import web
+from collections.abc import Callable, Sequence
+from typing import Protocol, TypeGuard
 
 type JsonObject = dict[str, object]
-type JsonScalar = str | int | float | bool | None
-type JsonValue = JsonScalar | Sequence[JsonValue] | Mapping[str, JsonValue]
 type InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
 type PromptNodeMap = dict[str, JsonObject]
-type QueueTuple = tuple[int | str, str, PromptNodeMap, JsonObject, list[str]]
-
-
-class RouteServerProtocol(Protocol):
-    @property
-    def routes(self) -> web.RouteTableDef: ...
-
-
-class AppRouteServerProtocol(RouteServerProtocol, Protocol):
-    @property
-    def app(self) -> web.Application: ...
-
-
-class PromptQueueProtocol(Protocol):
-    def get_current_queue_volatile(self) -> tuple[list[QueueTuple], list[QueueTuple]]: ...
-
-    def get_history(self) -> Mapping[str, Mapping[str, object]]: ...
-
-
-class HistoryServerProtocol(AppRouteServerProtocol, Protocol):
-    @property
-    def prompt_queue(self) -> PromptQueueProtocol: ...
 
 
 class HookServerProtocol(Protocol):

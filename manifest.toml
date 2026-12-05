@@ -2,7 +2,7 @@
 # ComfyUI, workflow, model, and runtime defaults for local installs and Google Colab.
 
 [repo]
-github = "ArsvineZhu/comfy-kit"
+github = "ArsvineZhu/Comfy-Workbench"
 release_tag = "models-v1"
 
 [runtime]
@@ -60,7 +60,7 @@ commit = "a5547db"
 recursive = true
 
 [local_custom_nodes]
-bundled = ["FineKnobs", "ComfyUI-Prompt-IDE"]
+bundled = ["ComfyUI-Prompt-IDE"]
 
 [dependencies]
 node_pip_deps = [
@@ -76,28 +76,18 @@ node_pip_deps = [
     "numpy",
     "transformers",
     "safetensors",
-    "jsonschema==4.26.0",
 ]
 
 [sync]
-prompt_ide_files = [
-    "__init__.py",
-    "pyproject.toml",
-    "requirements.txt",
-    "contracts/document.schema.json",
-    "data/tags/NOTICE.md",
-    "data/tags/LICENSE-TagComplete",
-    "data/tags/LICENSE-TagComplete-CN",
-    "data/tags/amenorira/LICENSE",
-    "workflows/erase-mask.png",
-]
-prompt_ide_dirs = ["prompt_ide", "services", "web"]
 workflows = ["CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"]
+
+[sync.bundled_nodes."ComfyUI-Prompt-IDE"]
+files = ["__init__.py", "pyproject.toml", "workflows/erase-mask.png"]
+dirs = ["prompt_ide"]
+exclude_globs = ["prompt_ide/color_profiles/*.json"]
 
 [verify]
 required_nodes = [
-    "FineFloat",
-    "FineShiftImage",
     "AnimePoseEstimator",
     "IPAdapterModelLoader",
     "IPAdapterAdvanced",
@@ -140,7 +130,6 @@ ssh_startup_timeout = 120
 stage_profile = "cunnylite"
 stage_source = "auto"
 ephemeral_output = false
-persist_prompt_ide = true
 pin_commits = true
 
 [profiles.cunnylite]

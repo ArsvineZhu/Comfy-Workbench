@@ -27,15 +27,13 @@ from helpers import REPO_ROOT, as_dict, load_default_cfg, make_range_server, sto
 class TestManifestConfig(unittest.TestCase):
     def test_manifest_models_nodes_and_remote_scripts(self) -> None:
         cfg = load_default_cfg()
-        self.assertEqual(cfg.local.mode, "managed")
-        self.assertEqual(cfg.repo.github, "ArsvineZhu/comfy-kit")
-        self.assertGreaterEqual(len(cfg.custom_nodes), 1)
-        self.assertGreaterEqual(len(cfg.verify.required_nodes), 1)
+        self.assertEqual(cfg.bundled_nodes, ["ComfyUI-Prompt-IDE"])
+        self.assertNotIn("FineFloat", cfg.verify.required_nodes)
+        self.assertNotIn("FineShiftImage", cfg.verify.required_nodes)
         self.assertIn("PromptIDEImageDesaturate", cfg.verify.required_nodes)
         self.assertIn("PromptIDELoraBlockWeight", cfg.verify.required_nodes)
         self.assertIn("PromptIDESkinLightingGrade", cfg.verify.required_nodes)
         self.assertIn("PromptIDEStyleRefSanitize", cfg.verify.required_nodes)
-        self.assertGreaterEqual(len(cfg.models), 1)
         self.assertTrue({"cunnylite", "cunnylite-min", "noobai", "all", "none"}.issubset(cfg.profiles))
         self.assertEqual(cfg.colab.stage_profile, "cunnylite")
         self.assertEqual(cfg.colab.stage_source, "auto")
@@ -80,13 +78,14 @@ class TestManifestConfig(unittest.TestCase):
                 self.assertNotIn("'", spec.release_asset)
                 self.assertNotIn(" ", spec.release_asset)
 
-        setup_payload = remote_scripts.build_setup_payload(cfg, include_fineknobs=True, include_stager=True)
-        link_payload = remote_scripts.build_link_start_payload(cfg, include_stager=True)
+        setup_payload = remote_scripts.build_setup_payload(cfg, include_stager=True)
+        link_payload = remote_scripts.build_link_start_payload(cfg)
         fetch_payload = remote_scripts.build_fetch_models_payload(cfg, verify_existing_sha256=True)
         self.assertTrue(setup_payload["stager_script"])
-        fk_path = REPO_ROOT / "custom_nodes/FineKnobs/__init__.py"
-        if fk_path.is_file():
-            self.assertEqual(setup_payload["fineknobs_fallback"], fk_path.read_text(encoding="utf-8"))
+        self.assertEqual(setup_payload["bundled_nodes"], ["ComfyUI-Prompt-IDE"])
+        self.assertEqual(link_payload["stager_script"], "")
+        self.assertEqual(link_payload["stage_models"], [])
+        self.assertIn("realesrgan_x2", {item["id"] for item in fetch_payload["hf_models"]})
         self.assertTrue(fetch_payload["drive_subdirs"])
         self.assertTrue(fetch_payload["required_check_paths"])
 
@@ -160,9 +159,16 @@ class TestManifestConfig(unittest.TestCase):
             self.assertTrue(wai_item["url"].startswith("https://hf-mirror.com/"))
 
             fetch_payload = remote_scripts.build_fetch_models_payload(cfg)
+            hf_ids = {m.id for m in cfg.models if m.source == "hf"}
             self.assertTrue(
-                all(item["url"].startswith("https://hf-mirror.com/") for item in fetch_payload["hf_models"])
+                all(
+                    item["url"].startswith("https://hf-mirror.com/")
+                    for item in fetch_payload["hf_models"]
+                    if item["id"] in hf_ids
+                )
             )
+            realesrgan = next(item for item in fetch_payload["hf_models"] if item["id"] == "realesrgan_x2")
+            self.assertTrue(realesrgan["url"].startswith("https://github.com/"))
 
             with self.assertRaises(ValueError):
                 remote_scripts.resolve_stage_models(cfg, "nonexistent_profile")

@@ -173,6 +173,52 @@ def eval_pchip(knots_x: Sequence[float], knots_y: Sequence[float], query: torch.
     )
 
 
+QUANTILE_BOUNDS: tuple[float, ...] = (0.0, 0.20, 0.40, 0.62, 0.84, 1.0)
+QUANTILE_MIDS: tuple[float, ...] = (0.10, 0.30, 0.51, 0.73, 0.92)
+
+
+def enforce_monotone_knots(knots_x: Sequence[float], raw_y: Sequence[float], min_step: float = 0.25) -> list[float]:
+    """Clamp interior knot values so the curve remains strictly increasing below `knots_x[-1]`."""
+    ys = list(raw_y)
+    for idx in range(2, len(ys) - 1):
+        floor_y = ys[idx - 1] + min_step
+        ceil_y = knots_x[-1] - (len(ys) - 1 - idx) * min_step
+        ys[idx] = max(floor_y, min(ys[idx], ceil_y))
+    return ys
+
+
+def compute_luma_quantiles(luma: torch.Tensor) -> tuple[list[float], torch.Tensor]:
+    """Return the 5 standard skin-luma quantile midpoints and 6 bucket edge values."""
+    luma_f64 = luma.to(torch.float64)
+    mids = [
+        float(val.item())
+        for val in torch.quantile(luma_f64, torch.tensor(QUANTILE_MIDS, dtype=torch.float64, device=luma.device))
+    ]
+    edges = torch.quantile(luma_f64, torch.tensor(QUANTILE_BOUNDS, dtype=torch.float64, device=luma.device))
+    return mids, edges
+
+
+def apply_pchip_lch_curves(
+    lightness: torch.Tensor,
+    chroma: torch.Tensor,
+    hue_deg: torch.Tensor,
+    *,
+    protect_l: float,
+    kx: Sequence[float],
+    ky: Sequence[float],
+    kgain: Sequence[float],
+    kdh: Sequence[float],
+    conf_lo: float,
+    conf_span: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Evaluate black-protected PCHIP luma, chroma-gain, and hue-shift curves over LCh tensors."""
+    out_luma = torch.where(lightness <= protect_l, lightness, eval_pchip(kx, ky, lightness))
+    conf = smoothstep((chroma - conf_lo) / conf_span)
+    out_chroma = chroma * torch.exp(conf * eval_pchip(kx, kgain, lightness))
+    out_hue = hue_deg + conf * eval_pchip(kx, kdh, lightness)
+    return out_luma, out_chroma, out_hue
+
+
 def grey_closing_2d(channel: torch.Tensor, kernel: int) -> torch.Tensor:
     pad = kernel // 2
     dilated = F.max_pool2d(F.pad(channel, (pad, pad, pad, pad), mode="replicate"), kernel_size=kernel, stride=1)
@@ -260,9 +306,11 @@ def apply_filmic_tone_and_halation(
         sigma1 = max(4.0, 0.008 * min_dim)
         sigma2 = max(10.0, 0.020 * min_dim)
         sun_2d = sun_core.unsqueeze(0).unsqueeze(0)
-        halo = (0.60 * gaussian_blur_2d(sun_2d, sigma=sigma1) + 0.40 * gaussian_blur_2d(sun_2d, sigma=sigma2)).squeeze(
-            0
-        ).squeeze(0)
+        halo = (
+            (0.60 * gaussian_blur_2d(sun_2d, sigma=sigma1) + 0.40 * gaussian_blur_2d(sun_2d, sigma=sigma2))
+            .squeeze(0)
+            .squeeze(0)
+        )
         mask = (1.0 - sun_core) * smoothstep((lightness - 28.0) / 24.0) * (1.0 - line_mask) * (0.45 + 0.55 * skin_mask)
         bloom_amp = sh_amt * 0.26 * halo * mask
         apricot_tint = torch.tensor((1.0, 0.44, 0.26), dtype=out_lin.dtype, device=out_lin.device).view(1, 1, 3)

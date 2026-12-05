@@ -74,10 +74,19 @@ class PromptIDEStyleRefSanitize:
                 "image": ("IMAGE",),
                 "mode": (
                     ["strip_accents", "original", "grayscale"],
-                    {"default": "strip_accents", "tooltip": "strip_accents 压制非肤色强调色；original 原图直通；grayscale 转线性灰度"},
+                    {
+                        "default": "strip_accents",
+                        "tooltip": "strip_accents 压制非肤色强调色；original 原图直通；grayscale 转线性灰度",
+                    },
                 ),
-                "accent_suppress": ("FLOAT", {"default": 0.95, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "非肤色背景/衣饰色彩压制力度"}),
-                "dark_chroma_cap": ("FLOAT", {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "暗部暖色残余色度保留上限"}),
+                "accent_suppress": (
+                    "FLOAT",
+                    {"default": 0.95, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "非肤色背景/衣饰色彩压制力度"},
+                ),
+                "dark_chroma_cap": (
+                    "FLOAT",
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "暗部暖色残余色度保留上限"},
+                ),
             }
         }
 

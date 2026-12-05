@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from comfy_kit.cloud.colab_runner import ColabCliError
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_studio.lora import colab_ops, colab_train_ops
 from comfy_studio.lora.audit import (
     assign_sdxl_bucket,
@@ -23,13 +23,15 @@ from comfy_studio.lora.audit import (
     compute_dhash,
     hamming_distance,
     inspect_images,
+    render_audit_markdown,
     run_audit,
 )
 from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.prepare import run_prepare
-from comfy_studio.lora.project import discover_raw_images, init_project, normalize_tag
+from comfy_studio.lora.project import ProjectPaths, discover_raw_images, init_project, normalize_tag
 from comfy_studio.lora.remote import run_train
 from comfy_studio.lora.train_builder import build_train_plan
+from comfy_studio.services.lora_item_ops import build_plan_summary
 
 
 def gradient(size: tuple[int, int], *, alpha: bool = False) -> Image.Image:
@@ -166,7 +168,7 @@ class LoraPipelineTests(unittest.TestCase):
 
     def test_colab_sync_upload_and_remote_extraction(self) -> None:
         with (
-            patch.object(colab_ops, "check_drive_mounted", return_value=True),
+            patch("comfy_kit.cloud.colab_runner.check_drive_mounted", return_value=True),
             patch.object(colab_ops, "upload_file") as upload,
             patch.object(colab_ops, "exec_script", return_value=(0, "synced")) as execute,
         ):
@@ -184,7 +186,7 @@ class LoraPipelineTests(unittest.TestCase):
 
     def test_colab_uses_shared_runner_and_reports_failures(self) -> None:
         with (
-            patch.object(colab_ops, "check_drive_mounted", return_value=True) as mounted,
+            patch("comfy_kit.cloud.colab_runner.check_drive_mounted", return_value=True) as mounted,
             patch.object(colab_ops, "exec_script", return_value=(0, "LORA_INIT_OK")) as execute,
         ):
             self.assertEqual(colab_ops.colab_init(session="test", project="style"), "LORA_INIT_OK")
@@ -198,10 +200,45 @@ class LoraPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ColabCliError, "exit 7"):
                 colab_ops.colab_setup(session="test")
         with (
-            patch.object(colab_ops, "check_drive_mounted", return_value=False),
+            patch("comfy_kit.cloud.colab_runner.check_drive_mounted", return_value=False),
             self.assertRaisesRegex(ColabCliError, "not mounted"),
         ):
             colab_ops.colab_init(session="test", project="style")
+
+    def test_plan_summary_honors_max_train_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            proj_dir = Path(temporary) / "lora_projects" / "plan_steps"
+            paths: ProjectPaths = init_project(proj_dir, preset="locon")
+            (paths.output_dir / "train_config.toml").write_text(
+                "[training_arguments]\n"
+                "gradient_accumulation_steps = 2\n"
+                "max_train_epochs = 20\n"
+                "max_train_steps = 350\n"
+                "masked_loss = true\n"
+                "[network_arguments]\n"
+                'network_module = "lycoris.kohya"\n'
+                "network_dim = 32\n"
+                "network_alpha = 16\n"
+                'network_args = ["conv_dim=16", "conv_alpha=8"]\n'
+                "[optimizer_arguments]\n"
+                "lr_warmup_steps = 1\n"
+                "unet_lr = 0.0002\n"
+                "[saving_arguments]\n"
+                "save_every_n_epochs = 4\n",
+                encoding="utf-8",
+            )
+            (paths.output_dir / "dataset.toml").write_text("[[datasets]]\nbatch_size = 2\n", encoding="utf-8")
+            paths.dataset_manifest_file.write_text(
+                json.dumps({"items": [{"sha256": str(i)} for i in range(40)]}),
+                encoding="utf-8",
+            )
+            summary = build_plan_summary(paths)
+            assert summary is not None
+            self.assertEqual(
+                (summary["totalSteps"], summary["stepsPerEpoch"], summary["maxTrainEpochs"]), (350, 10, 35)
+            )
+            self.assertEqual((summary["convDim"], summary["convAlpha"]), (16, 8))
+            self.assertTrue(summary["maskedLoss"])
 
     def test_build_audit_data_metrics_and_clusters(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -252,6 +289,22 @@ class LoraPipelineTests(unittest.TestCase):
             lighting_names = {item["name"] for item in data["lighting"]}
             self.assertIn("backlighting", lighting_names)
             self.assertIn("outdoors", lighting_names)
+            self.assertGreater(data["summary"]["uniqueTagCount"], 0)
+            self.assertGreater(data["summary"]["avgTagsPerImage"], 0)
+            tag_stat_names = {item["name"] for item in data["tagStats"]}
+            self.assertIn("1girl", tag_stat_names)
+            self.assertIn("dress", tag_stat_names)
+            self.assertIn("## 11. 高频词条统计", render_audit_markdown(data))
+
+            overridden = build_audit_data(
+                audits,
+                raw_tags,
+                cfg,
+                caption_overrides={audits[0].raw.sha256: "1girl, solo, sunset"},
+            )
+            self.assertEqual(overridden["summary"]["uniqueTagCount"], 3)
+            overridden_names = {item["name"] for item in overridden["tagStats"]}
+            self.assertEqual(overridden_names, {"1girl", "solo", "sunset"})
 
     def test_colab_push_dataset_uploads_and_cleans_tmp(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

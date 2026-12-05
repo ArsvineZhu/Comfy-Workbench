@@ -1,7 +1,7 @@
 # Copy to `local.toml` (gitignored) to override local paths, mirrors, or tokens.
 
 [local]
-# Set mode to "existing" to use an installed ComfyUI. Paths can be absolute or relative to the Kit checkout.
+# Set mode to "existing" to use an installed ComfyUI. Paths can be absolute or relative to the repository root.
 # mode = "existing"
 # comfy_root = "~/ComfyUI"
 # python_exe = "~/ComfyUI/.venv/bin/python"
@@ -18,7 +18,7 @@
 # hf_token = ""
 
 [github]
-# Optional read-only PAT if `gh` CLI is not logged in (needs `Contents: Read` on ArsvineZhu/comfy-kit)
+# Optional read-only PAT if `gh` CLI is not logged in (needs `Contents: Read` on ArsvineZhu/Comfy-Workbench)
 # token = ""
 
 [colab]
@@ -35,5 +35,5 @@
 # ssh_startup_timeout = 120
 
 [studio]
-# Optional portable ComfyStudio data directory (relative to this file or absolute). Defaults to `studio_data/`.
+# Optional portable Comfy Workbench data directory (relative to this file or absolute). Defaults to `studio_data/`.
 # data_dir = "studio_data"

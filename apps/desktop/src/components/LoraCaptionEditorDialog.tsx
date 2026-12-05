@@ -8,22 +8,28 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  X,
 } from "lucide-react";
-import { api, resolveBackendUrl } from "@/api/client";
-import type { LoraItem, LoraMaskRect, LoraQuickTagGroup, TagSearchHit } from "@/api/types";
+import { resolveBackendUrl } from "@/api/http";
+import type { LoraItem, LoraMaskRect, LoraQuickTagGroup } from "@/api/lora";
+import { LoraCaptionTagList } from "@/components/LoraCaptionTagList";
 import { LoraQuickTagBar } from "@/components/LoraQuickTagBar";
 import { resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
 import { LoraWatermarkMaskCanvas } from "@/components/LoraWatermarkMaskCanvas";
+import { SafeMediaFrame } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useTagTranslations } from "@/hooks/useTagTranslations";
+import { useKeywordSearch } from "@/hooks/useKeywordSearch";
+import { useShowTagTranslations, useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
-import { splitTags } from "@/lib/tags";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
+import { copyText } from "@/lib/platform";
+import { isExplicitRating, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
+import { formatTagCount, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
+import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 
 interface LoraCaptionEditorDialogProps {
   open: boolean;
@@ -40,6 +46,7 @@ interface LoraCaptionEditorDialogProps {
   onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
   onDeleteItem: (item: LoraItem) => Promise<void>;
   onAddToBlacklist: (tag: string) => Promise<void> | void;
+  onNotify?: (msg: string, tone?: "default" | "error") => void;
 }
 
 function masksEqual(a: LoraMaskRect[], b: LoraMaskRect[]): boolean {
@@ -73,8 +80,10 @@ export function LoraCaptionEditorDialog({
   onToggleExclude,
   onDeleteItem,
   onAddToBlacklist,
+  onNotify,
 }: LoraCaptionEditorDialogProps) {
   const { locale, t } = useI18n();
+  const showZh = useShowTagTranslations();
   const [draftText, setDraftText] = useState("");
   const [draftMasks, setDraftMasks] = useState<LoraMaskRect[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
@@ -102,44 +111,18 @@ export function LoraCaptionEditorDialog({
   const maskDirty = useMemo(() => !masksEqual(draftMasks, savedMasks), [draftMasks, savedMasks]);
   const anyDirty = captionDirty || maskDirty;
 
-  const [searchHits, setSearchHits] = useState<TagSearchHit[]>([]);
+  const searchTail = newTagInput.split(/[,，]/).pop()?.trim() ?? "";
+  const searchHits = useKeywordSearch(searchTail, { enabled: open, limit: 16, debounceMs: 80 });
   const quickTagKeys = useMemo(
     () => resolveProjectQuickTagGroups(quickTagGroups, locale).flatMap((group) => group.tags),
     [quickTagGroups, locale],
   );
-  const translationKeys = useMemo(() => [...draftTags, ...quickTagKeys], [draftTags, quickTagKeys]);
+  const searchHitKeys = useMemo(() => searchHits.map((hit) => hit.canonical.replaceAll("_", " ")), [searchHits]);
+  const translationKeys = useMemo(
+    () => [...draftTags, ...quickTagKeys, ...searchHitKeys],
+    [draftTags, quickTagKeys, searchHitKeys],
+  );
   const getTagTranslation = useTagTranslations(translationKeys, open);
-
-  useEffect(() => {
-    if (!open) {
-      setSearchHits([]);
-      return;
-    }
-    const tail = newTagInput.split(",").pop()?.trim() ?? "";
-    if (!tail) {
-      setSearchHits([]);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      api
-        .searchTags(tail, 8)
-        .then((res) => {
-          if (!cancelled) {
-            setSearchHits(res.items);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setSearchHits([]);
-          }
-        });
-    }, 150);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [open, newTagInput]);
 
   const persistDirty = async () => {
     if (!item || (!captionDirty && !maskDirty)) {
@@ -252,17 +235,15 @@ export function LoraCaptionEditorDialog({
       return;
     }
     setNewTagInput("");
-    setSearchHits([]);
     appendTags(items);
   };
 
-  const handlePickSearchTag = (hit: TagSearchHit) => {
-    const parts = newTagInput.split(",");
+  const handlePickSearchTag = (hit: TagCandidate) => {
+    const parts = newTagInput.split(/[,，]/);
     parts.pop();
     const prefix = parts.map((p) => p.trim()).filter(Boolean);
-    appendTags([...prefix, hit.tag]);
+    appendTags([...prefix, hit.canonical.replaceAll("_", " ")]);
     setNewTagInput("");
-    setSearchHits([]);
   };
 
   const toggleQuickTag = (tag: string) => {
@@ -284,7 +265,7 @@ export function LoraCaptionEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto space-y-3">
+      <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{t("lora.editor.title")}</DialogTitle>
@@ -298,14 +279,16 @@ export function LoraCaptionEditorDialog({
           <div className="text-[11px] text-[var(--fg-muted)]">{t("lora.editor.shortcut")}</div>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <div className="grid gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)]">
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2">
               <div className="min-w-0 truncate text-xs font-medium text-[var(--fg-primary)]">
                 {item.relPath || item.sha256.slice(0, 12)}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <Badge variant="outline">{item.groupFolder}</Badge>
+                {item.groupFolder && item.groupFolder !== "_root" && !item.relPath.startsWith(`${item.groupFolder}/`) ? (
+                  <Badge variant="outline">{item.groupFolder}</Badge>
+                ) : null}
                 <Badge variant={item.captionOverride !== null ? "blue" : "default"}>
                   {item.captionOverride !== null ? t("lora.editor.manualTag") : t("lora.editor.autoTag")}
                 </Badge>
@@ -313,13 +296,25 @@ export function LoraCaptionEditorDialog({
               </div>
             </div>
 
-            <LoraWatermarkMaskCanvas
-              imageUrl={resolveBackendUrl(item.imageUrl)}
-              alt={item.relPath}
-              rects={draftMasks}
-              disabled={disabled}
-              onChange={setDraftMasks}
-            />
+            {(() => {
+              const itemCheck = nsfwCheckForAsset(item.sha256);
+              return (
+                <SafeMediaFrame
+                  nsfwKey={itemCheck.id}
+                  check={itemCheck}
+                  explicitHint={isExplicitRating(item.rating)}
+                  className="w-full"
+                >
+                  <LoraWatermarkMaskCanvas
+                    imageUrl={resolveBackendUrl(item.imageUrl)}
+                    alt={item.relPath}
+                    rects={draftMasks}
+                    disabled={disabled}
+                    onChange={setDraftMasks}
+                  />
+                </SafeMediaFrame>
+              );
+            })()}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -368,59 +363,27 @@ export function LoraCaptionEditorDialog({
 
           <div className="flex flex-col justify-between space-y-3">
             <div className="space-y-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[var(--fg-secondary)]">
-                  <span>{t("lora.editor.tagsLabel")}</span>
-                  <Badge variant="outline" className="tabular-mono">
-                    {t("lora.gallery.wordsCount", { count: draftTags.length })}
-                  </Badge>
-                </div>
-                <div className="max-h-44 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
-                  {draftTags.length === 0 ? (
-                    <div className="py-3 text-center text-[11px] text-[var(--fg-muted)]">{t("lora.editor.noTags")}</div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {draftTags.map((tag, idx) => {
-                        const tr = getTagTranslation(tag);
-                        return (
-                          <span
-                            key={`${tag}-${idx}`}
-                            className={cn(
-                              "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5",
-                              tr?.isNsfw
-                                ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)]"
-                                : "border-[var(--border-hairline)] bg-[var(--bg-surface)]",
-                            )}
-                          >
-                            <span className="font-medium text-[var(--fg-primary)]">{tag}</span>
-                            {tr?.chinese ? <span className="text-[var(--fg-secondary)]">{tr.chinese}</span> : null}
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              title={t("lora.editor.removeTagTip")}
-                              aria-label={tag}
-                              onClick={() => removeSingleTag(idx)}
-                              className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
-                            >
-                              <X className="h-2.5 w-2.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              title={t("lora.editor.blacklistTagTip")}
-                              aria-label={`blacklist ${tag}`}
-                              onClick={() => handleBlacklistTag(tag, idx)}
-                              className="rounded p-0.5 text-[var(--geist-amber)] hover:bg-[var(--geist-amber-soft)] cursor-pointer"
-                            >
-                              <Ban className="h-2.5 w-2.5" />
-                            </button>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
+              <LoraCaptionTagList
+                draftTags={draftTags}
+                autoTags={item.autoTags ?? []}
+                disabled={disabled}
+                getTagTranslation={getTagTranslation}
+                onRemoveTag={removeSingleTag}
+                onBlacklistTag={handleBlacklistTag}
+                onCopyCaption={(mode) => {
+                  const list = mode === "original" ? (item.autoTags ?? []) : draftTags;
+                  const cleanText = list.map((s) => s.trim()).filter(Boolean).join(", ");
+                  if (!cleanText) {
+                    return;
+                  }
+                  void copyText(cleanText);
+                  onNotify?.(
+                    mode === "original"
+                      ? t("lora.editor.copiedOriginal", { count: list.length })
+                      : t("lora.editor.copiedAll", { count: list.length }),
+                  );
+                }}
+              />
 
               <div className="space-y-1.5">
                 <div className="flex gap-1.5">
@@ -449,13 +412,14 @@ export function LoraCaptionEditorDialog({
                 </div>
 
                 {searchHits.length > 0 ? (
-                  <div className="flex flex-wrap gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-1.5">
+                  <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-1.5">
                     {searchHits.map((hit) => {
-                      const norm = hit.tag.replaceAll("_", " ").toLowerCase();
-                      const added = tagSet.has(norm);
+                      const formatted = hit.canonical.replaceAll("_", " ");
+                      const added = tagSet.has(formatted.toLowerCase());
+                      const hitTr = getTagTranslation(formatted);
                       return (
                         <button
-                          key={hit.tag}
+                          key={hit.canonical}
                           type="button"
                           disabled={disabled}
                           onClick={() => handlePickSearchTag(hit)}
@@ -463,11 +427,25 @@ export function LoraCaptionEditorDialog({
                             "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer",
                             added
                               ? "border-[var(--geist-blue)]/50 bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
-                              : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--geist-blue)]",
+                              : hitTr?.isNsfw
+                                ? `${NSFW_TAG_PILL_CLASS} hover:brightness-110`
+                                : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--geist-blue)]",
                           )}
                         >
-                          <span className="font-medium">{hit.tag}</span>
-                          {hit.chinese ? <span className="text-[var(--fg-secondary)]">{hit.chinese}</span> : null}
+                          <span className="font-medium">{formatted}</span>
+                          {showZh && hit.translation ? (
+                            <span className={hitTr?.isNsfw && !added ? "opacity-80" : "text-[var(--fg-secondary)]"}>
+                              {hit.translation}
+                            </span>
+                          ) : null}
+                          {hit.aliasFrom ? (
+                            <span className="text-[10px] text-[var(--fg-muted)]">≈ {hit.aliasFrom.replaceAll("_", " ")}</span>
+                          ) : null}
+                          {hit.count > 0 ? (
+                            <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
+                              {formatTagCount(hit.count)}
+                            </span>
+                          ) : null}
                         </button>
                       );
                     })}

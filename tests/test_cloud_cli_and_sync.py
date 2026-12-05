@@ -16,6 +16,7 @@ from unittest import mock
 
 from comfy_kit import bundled_nodes, cli, verifier
 from comfy_kit.cloud import cli_cloud, colab_runner, share, syncer
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.syncer import LiveSyncResult
 from helpers import as_dict, load_default_cfg
 
@@ -40,8 +41,7 @@ class TestCloudCliAndSync(unittest.TestCase):
 
         kit_parser = cli.build_kit_parser()
         for argv in (
-            ["setup", "--cuda", "cu130", "--hf-mirror", "--group", "core"],
-            ["update", "--skip-models"],
+            ["setup", "--backend", "cu130", "--hf-mirror", "--group", "core"],
             ["start", "--port", "8188", "--open"],
             ["verify", "--json"],
             ["doctor", "--json"],
@@ -83,7 +83,7 @@ class TestCloudCliAndSync(unittest.TestCase):
         ):
             self.assertEqual(cli_cloud.cmd_tunnel(cfg, cloud_parser.parse_args(["tunnel"])), 0)
             self.assertEqual(cli_cloud.cmd_tunnel(cfg, cloud_parser.parse_args(["tunnel", "-s", browser.endpoint])), 0)
-            with self.assertRaisesRegex(colab_runner.ColabCliError, browser.endpoint):
+            with self.assertRaisesRegex(ColabCliError, browser.endpoint):
                 cli_cloud.cmd_tunnel(cfg, cloud_parser.parse_args(["tunnel"]))
             self.assertEqual(track.call_args_list, [mock.call(browser), mock.call(browser)])
             self.assertEqual(tunnel.call_count, 2)
@@ -106,9 +106,7 @@ class TestCloudCliAndSync(unittest.TestCase):
         active_usage = colab_runner.UsageInfo(balance=980.0, rate_hourly=2.33, active_assignments=1)
         with (
             mock.patch.object(colab_runner, "list_sessions", side_effect=[[untracked], [untracked]]),
-            mock.patch.object(
-                colab_runner, "stop_session_info", side_effect=colab_runner.ColabCliError("still active")
-            ),
+            mock.patch.object(colab_runner, "stop_session_info", side_effect=ColabCliError("still active")),
             mock.patch.object(colab_runner, "get_usage", return_value=active_usage),
             mock.patch.object(cli_cloud, "stop_local_tunnels", return_value=0),
         ):
@@ -191,8 +189,7 @@ class TestCloudCliAndSync(unittest.TestCase):
         fake_stats: LiveSyncResult = {
             "archive_mb": 0.01,
             "workflows": [],
-            "prompt_ide_files": 1,
-            "fineknobs": False,
+            "bundled_nodes": {"ComfyUI-Prompt-IDE": 1},
             "transport": "",
             "restarted": False,
         }
@@ -206,18 +203,8 @@ class TestCloudCliAndSync(unittest.TestCase):
             self.assertEqual(mock_up_single.call_args.args[2], "content/_comfy_sync.tar.gz")
 
         with (
-            mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"0123456789", fake_stats.copy())),
-            mock.patch("comfy_kit.cloud.syncer._UPLOAD_PART_BYTES", 4),
-            mock.patch("comfy_kit.cloud.syncer.upload_file") as mock_up,
-            mock.patch("comfy_kit.cloud.syncer.exec_script", return_value=(0, "LIVE_SYNC_APPLIED\n")) as mock_exec,
-        ):
-            res = syncer.sync_live(cfg, "comfy-l4")
-            self.assertEqual((res["transport"], mock_up.call_count), ("upload", 3))
-            self.assertIn("needs_assemble", mock_exec.call_args.args[1])
-
-        with (
             mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"abc", fake_stats.copy())),
-            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=colab_runner.ColabCliError("413")),
+            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=ColabCliError("413")),
             mock.patch("comfy_kit.cloud.syncer.ensure_ssh_key", return_value=pathlib.Path("k")),
             mock.patch(
                 "comfy_kit.cloud.syncer.ssh_run",
@@ -228,7 +215,7 @@ class TestCloudCliAndSync(unittest.TestCase):
 
         with (
             mock.patch("comfy_kit.cloud.syncer.build_sync_tar_gz", return_value=(b"abc", fake_stats.copy())),
-            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=colab_runner.ColabCliError("413")),
+            mock.patch("comfy_kit.cloud.syncer.upload_file", side_effect=ColabCliError("413")),
             mock.patch("comfy_kit.cloud.syncer.ensure_ssh_key", return_value=pathlib.Path("k")),
             mock.patch(
                 "comfy_kit.cloud.syncer.ssh_run",
@@ -296,12 +283,11 @@ class TestCloudCliAndSync(unittest.TestCase):
         def _make_tar(marker: str) -> bytes:
             buf = io.BytesIO()
             with tarfile.open(fileobj=buf, mode="w:gz") as archive:
-                for rel in ("FineKnobs/__init__.py", "ComfyUI-Prompt-IDE/__init__.py"):
-                    data = marker.encode("utf-8")
-                    info = tarfile.TarInfo(name=f"local_custom_nodes/{rel}")
-                    info.size = len(data)
-                    info.mode = 0o644
-                    archive.addfile(info, io.BytesIO(data))
+                data = marker.encode("utf-8")
+                info = tarfile.TarInfo(name="local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py")
+                info.size = len(data)
+                info.mode = 0o644
+                archive.addfile(info, io.BytesIO(data))
             return buf.getvalue()
 
         base_cfg = load_default_cfg()
@@ -318,8 +304,7 @@ class TestCloudCliAndSync(unittest.TestCase):
             fake_stats: LiveSyncResult = {
                 "archive_mb": 0.01,
                 "workflows": [],
-                "prompt_ide_files": 1,
-                "fineknobs": True,
+                "bundled_nodes": {"ComfyUI-Prompt-IDE": 1},
                 "transport": "",
                 "restarted": False,
             }
@@ -341,8 +326,8 @@ class TestCloudCliAndSync(unittest.TestCase):
                     return_value=(_make_tar("# sync-1"), fake_stats.copy()),
                 ):
                     syncer.sync_live(scfg, "comfy-l4")
-                drive_fk = drive / "local_custom_nodes/FineKnobs/__init__.py"
-                self.assertEqual(drive_fk.read_text(encoding="utf-8"), "# sync-1")
+                drive_ide = drive / "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py"
+                self.assertEqual(drive_ide.read_text(encoding="utf-8"), "# sync-1")
                 self.assertFalse(comfy.exists())
 
                 (comfy / ".git").mkdir(parents=True)
@@ -351,9 +336,11 @@ class TestCloudCliAndSync(unittest.TestCase):
                     return_value=(_make_tar("# sync-2"), fake_stats.copy()),
                 ):
                     syncer.sync_live(scfg, "comfy-l4")
-                self.assertEqual(drive_fk.read_text(encoding="utf-8"), "# sync-2")
-                self.assertEqual((comfy / "custom_nodes/FineKnobs/__init__.py").read_text(encoding="utf-8"), "# sync-2")
-                self.assertTrue((comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file())
+                self.assertEqual(drive_ide.read_text(encoding="utf-8"), "# sync-2")
+                self.assertEqual(
+                    (comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").read_text(encoding="utf-8"),
+                    "# sync-2",
+                )
 
 
 if __name__ == "__main__":

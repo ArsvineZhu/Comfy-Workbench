@@ -91,8 +91,10 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
 
     comfy_ok = (cfg.local.comfy_root / "main.py").is_file()
     py_ok = cfg.local.python_exe.is_file()
-    fk_ok = (cfg.repo_root / "custom_nodes/FineKnobs/__init__.py").is_file()
-    ide_ok = (cfg.repo_root / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file()
+    bundled_status = {
+        name: (cfg.repo_root / "custom_nodes" / name / "__init__.py").is_file() for name in cfg.bundled_nodes
+    }
+    bundled_ok = all(bundled_status.values())
 
     statuses = verify_models(cfg, group="all", full_sha256=False)
     ok_models = sum(1 for s in statuses if s.state == "OK")
@@ -109,7 +111,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
         issues.append("`git` is required for managed setup")
     if cfg.local.mode == "managed" and not uv_exe:
         issues.append("`uv` not found in PATH (required for managed mode)")
-    if not fk_ok or not ide_ok:
+    if not bundled_ok:
         issues.append("Bundled custom_nodes missing inside repo")
 
     report: dict[str, object] = {
@@ -133,8 +135,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
             "python_exe": str(cfg.local.python_exe),
             "python_ok": py_ok,
             "models_root": str(cfg.local.models_root),
-            "bundled_fineknobs_ok": fk_ok,
-            "bundled_prompt_ide_ok": ide_ok,
+            "bundled_nodes": bundled_status,
         },
         "models": {
             "ok": ok_models,
@@ -170,7 +171,8 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
     print(f"[{'OK' if colab_exe else 'INFO'}] colab  : {colab_exe or 'not installed (optional, cloud only)'}")
     print(f"[{'OK' if comfy_ok else 'INFO'}] ComfyUI: {cfg.local.comfy_root} (present={comfy_ok})")
     print(f"[{'OK' if py_ok else 'INFO'}] Python : {cfg.local.python_exe} (present={py_ok})")
-    print(f"[{'OK' if (fk_ok and ide_ok) else 'FAIL'}] Nodes  : FineKnobs={fk_ok}, Prompt-IDE={ide_ok}")
+    nodes_summary = ", ".join(f"{name}={ok}" for name, ok in bundled_status.items())
+    print(f"[{'OK' if bundled_ok else 'FAIL'}] Nodes  : {nodes_summary}")
     model_tag = "OK" if ok_models == len(statuses) else "INFO"
     print(f"[{model_tag}] Models : {ok_models}/{len(statuses)} present & size-matched")
     if port_open:

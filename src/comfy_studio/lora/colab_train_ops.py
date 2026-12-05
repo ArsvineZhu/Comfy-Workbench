@@ -10,12 +10,14 @@ from collections.abc import Callable
 from typing import Any
 
 from comfy_kit.cloud import colab_kernel, remote_scripts
-from comfy_kit.cloud.colab_runner import ColabCliError, exec_script
+from comfy_kit.cloud.colab_runner import exec_script
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_io import parse_marker_json, require_drive_mounted
 from comfy_kit.manifest import load_kit_config
 
 from .colab_remote_scripts import build_kernel_runner_code, build_poll_script, build_probe_script
 from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT
+from .train_progress import parse_train_progress
 
 
 def resolve_base_model_download(base_model: str) -> tuple[str | None, str | None]:
@@ -45,7 +47,17 @@ def probe_colab_training_readiness(
     rc, output = exec_script(session, script, timeout=30.0, stream=False)
     if rc != 0:
         raise ColabCliError(f"`colab exec -s {session}` probe failed (exit {rc}):\n{output}")
-    return parse_marker_json(output, "LORA_PROBE_BEGIN", "LORA_PROBE_END", label="probe")
+    data = parse_marker_json(output, "LORA_PROBE_BEGIN", "LORA_PROBE_END", label="probe")
+    head = str(data.pop("trainLogHead", "") or "")
+    tail = str(data.pop("trainLogTail", "") or "")
+    raw_epochs = data.get("trainTargetEpochs")
+    fallback_epochs = raw_epochs if type(raw_epochs) is int else None
+    if head or tail:
+        combined = f"{head}\n{tail}" if (head and tail) else (head or tail)
+        data["trainProgress"] = parse_train_progress(combined.splitlines(), fallback_total_epochs=fallback_epochs)
+    else:
+        data.setdefault("trainProgress", None)
+    return data
 
 
 def poll_detached_colab_train(
@@ -113,7 +125,11 @@ def _tail_until_exit(
             poll_errors += 1
             if poll_errors >= 12:
                 raise
-            time.sleep(min(5.0 * poll_errors, 15.0))
+            delay = min(5.0 * poll_errors, 15.0)
+            if cancel_event is not None and not stop_sent:
+                cancel_event.wait(delay)
+            else:
+                time.sleep(delay)
             continue
         offset = int(state.get("nextOffset", offset))
         chunk = str(state.get("chunk", ""))
@@ -132,7 +148,10 @@ def _tail_until_exit(
                 raise ColabCliError("Remote training process disappeared without recording an exit code.")
         else:
             idle_missing_polls = 0
-        time.sleep(3.0)
+        if cancel_event is not None and not stop_sent:
+            cancel_event.wait(3.0)
+        else:
+            time.sleep(3.0)
 
 
 def _cleanup_idle_kernel(session: str, kernel_id: str) -> None:

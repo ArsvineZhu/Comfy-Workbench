@@ -12,11 +12,15 @@ class TestPromptIDEImageDesaturate(unittest.TestCase):
     def test_desaturate_zero_preserves_linear_srgb_luminance_and_alpha(self) -> None:
         node = PromptIDEImageDesaturate()
         image = torch.tensor(
-            [[[
-                [1.0, 0.2, 0.4, 0.75],
-                [1.0, 0.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0, 0.5],
-            ]]],
+            [
+                [
+                    [
+                        [1.0, 0.2, 0.4, 0.75],
+                        [1.0, 0.0, 0.0, 1.0],
+                        [0.0, 0.0, 1.0, 0.5],
+                    ]
+                ]
+            ],
             dtype=torch.float32,
         )
 

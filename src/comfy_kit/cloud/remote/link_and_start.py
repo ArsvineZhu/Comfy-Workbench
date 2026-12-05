@@ -103,31 +103,37 @@ def _ensure_models_and_stager(
     drive_root: pathlib.Path,
     nvme_models_dir: pathlib.Path,
 ) -> pathlib.Path:
-    stager_script = str(cfg.get("stager_script", ""))
-    if not stager_script:
-        return drive_root / "models"
-
     work_dir = nvme_models_dir.parent
     work_dir.mkdir(parents=True, exist_ok=True)
+    stager_py = work_dir / "_nvme_stager.py"
+    cfg_json = work_dir / "_nvme_stager_cfg.json"
+    stager_script = str(cfg.get("stager_script", ""))
+
     if _is_stager_active(work_dir / ".nvme_stager.lock"):
         summary = _format_stager_status(work_dir)
         print(summary or "[stager] Background NVMe promotion already active.", flush=True)
         return nvme_models_dir
 
-    stager_py = work_dir / "_nvme_stager.py"
-    cfg_json = work_dir / "_nvme_stager_cfg.json"
-    stager_py.write_text(stager_script, encoding="utf-8")
-    stager_payload: dict[str, object] = {
-        "drive_models": str(drive_root / "models"),
-        "nvme_models": str(nvme_models_dir),
-        "stage_profile": str(cfg.get("stage_profile", "none")),
-        "stage_source": str(cfg.get("stage_source", "auto")),
-        "stage_models": cfg.get("stage_models", []),
-    }
-    cfg_json.write_text(json.dumps(stager_payload, ensure_ascii=False), encoding="utf-8")
+    if stager_script:
+        stager_py.write_text(stager_script, encoding="utf-8")
+        stager_payload: dict[str, object] = {
+            "drive_models": str(drive_root / "models"),
+            "nvme_models": str(nvme_models_dir),
+            "stage_profile": str(cfg.get("stage_profile", "none")),
+            "stage_source": str(cfg.get("stage_source", "auto")),
+            "stage_models": cfg.get("stage_models", []),
+        }
+        cfg_json.write_text(json.dumps(stager_payload, ensure_ascii=False), encoding="utf-8")
+    elif stager_py.is_file() and cfg_json.is_file():
+        loaded: object = json.loads(cfg_json.read_text(encoding="utf-8"))
+        stager_payload = (
+            {str(k): v for k, v in cast(dict[object, object], loaded).items()} if isinstance(loaded, dict) else {}
+        )
+    else:
+        return drive_root / "models"
 
     subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
-    if stager_payload["stage_profile"] != "none" and stager_payload["stage_models"]:
+    if stager_payload.get("stage_profile", "none") != "none" and stager_payload.get("stage_models"):
         log_path = work_dir / "nvme_stager.log"
         with open(log_path, "a", encoding="utf-8") as log_fh:
             subprocess.Popen(
@@ -176,7 +182,6 @@ def main() -> int:
     log_path = comfy_root.parent / "comfyui.log"
 
     ephemeral_output = bool(cfg.get("ephemeral_output", False))
-    persist_prompt_ide = bool(cfg.get("persist_prompt_ide", True))
     remote_port = _port(cfg["remote_port"])
     restart_comfy = bool(cfg.get("restart_comfyui", False))
 
@@ -206,13 +211,6 @@ def main() -> int:
     else:
         ensure_local_dir(comfy_root / "output")
         print(f"Output mode : Ephemeral local NVMe -> {comfy_root / 'output'}", flush=True)
-
-    if persist_prompt_ide:
-        link_dir(drive_root / "prompt-ide", comfy_root / "user/prompt-ide")
-        print(f"PromptIDE   : Drive persistent -> {(comfy_root / 'user/prompt-ide').resolve()}", flush=True)
-    else:
-        ensure_local_dir(comfy_root / "user/prompt-ide")
-        print(f"PromptIDE   : Ephemeral local NVMe -> {comfy_root / 'user/prompt-ide'}", flush=True)
 
     if restart_comfy:
         print(f"Stopping any running ComfyUI on port {remote_port} for restart...", flush=True)

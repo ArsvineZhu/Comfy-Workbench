@@ -1,21 +1,23 @@
 import { useEffect, useState } from "react";
 import { Globe, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
-import { api } from "@/api/client";
-import type {
-  AccentPreset,
-  AppearanceMode,
-  Locale,
-  MonoFontPreset,
-  MonoFontSize,
-  TagFontPreset,
-  TagFontSize,
-  UiFontPreset,
-  UiFontSize,
-} from "@/api/types";
+import {
+  type AccentPreset,
+  type AppearanceMode,
+  type Locale,
+  type MonoFontPreset,
+  type MonoFontSize,
+  type TagFontPreset,
+  type TagFontSize,
+  type UiFontPreset,
+  type UiFontSize,
+  systemApi,
+} from "@/api/system";
 import { FontCombobox } from "@/components/FontCombobox";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";
 import { ACCENT_SWATCHES, type AppearanceSettings, PALETTE_SWATCHES } from "@/lib/appearance";
@@ -72,7 +74,7 @@ export function AppPreferencesDialog({
       return;
     }
     let cancelled = false;
-    api
+    systemApi
       .listSystemFonts()
       .then((res) => {
         cachedSystemFonts = res.fonts;
@@ -103,29 +105,42 @@ export function AppPreferencesDialog({
             <Globe className="h-3.5 w-3.5" />
             <span>{t("prefs.section.language")}</span>
           </div>
-          <div className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3 py-2">
-            <span className="text-xs text-[var(--fg-primary)]">{t("prefs.language.label")}</span>
-            <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-              {(
-                [
-                  ["zh-CN", "prefs.language.zh"],
-                  ["en-US", "prefs.language.en"],
-                ] as Array<[Locale, MessageKey]>
-              ).map(([code, labelKey]) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => onChangePrefs({ locale: code })}
-                  className={cn(
-                    "rounded px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                    prefs.locale === code
-                      ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                      : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                  )}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
+          <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
+            <div className="flex items-center justify-between px-3 py-2">
+              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.language.label")}</span>
+              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+                {(
+                  [
+                    ["zh-CN", "prefs.language.zh"],
+                    ["en-US", "prefs.language.en"],
+                  ] as Array<[Locale, MessageKey]>
+                ).map(([code, labelKey]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onChangePrefs({ locale: code })}
+                    className={cn(
+                      "rounded px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                      prefs.locale === code
+                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                    )}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-3 py-2">
+              <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-primary)]">
+                <span>{t("prefs.tagTranslations.label")}</span>
+                <InfoTip text={t("prefs.tagTranslations.tip")} />
+              </span>
+              <Switch
+                checked={prefs.showTagTranslations !== "off"}
+                onCheckedChange={(checked) => onChangePrefs({ showTagTranslations: checked ? "on" : "off" })}
+                aria-label={t("prefs.tagTranslations.label")}
+              />
             </div>
           </div>
         </section>
@@ -394,7 +409,7 @@ export function AppPreferencesDialog({
                     className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5"
                   >
                     <span className="font-medium text-[var(--fg-primary)]">{sample.en}</span>
-                    {sample.zh && sample.zh !== sample.en ? (
+                    {prefs.showTagTranslations !== "off" && sample.zh && sample.zh !== sample.en ? (
                       <span className="text-[var(--fg-secondary)]">{sample.zh}</span>
                     ) : null}
                   </span>

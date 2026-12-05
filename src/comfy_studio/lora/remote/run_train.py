@@ -288,6 +288,7 @@ def main() -> None:
     env["PYTHONUTF8"] = "1"
     env.setdefault("TRITON_DEFAULT_FP_FUSION", "0")
     env.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     proc = subprocess.Popen(cmd, env=env)
 
     def _forward_sigterm(_signum: int, _frame: object) -> None:

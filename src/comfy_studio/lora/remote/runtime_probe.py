@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING, cast
 
+from comfy_studio.lora.train_builder import vram_tier
+
 if TYPE_CHECKING:
     from comfy_studio.lora.train_builder import TrainPlan
 
@@ -183,14 +185,7 @@ def log_runtime_diagnostics(
     venv_python: pathlib.Path,
 ) -> None:
     """Print startup GPU, optimization tier, latent cache count, and PyTorch backend summary."""
-    if gpu_total_mib >= 36000:
-        tier = "ultra-vram"
-    elif gpu_total_mib >= 28000:
-        tier = "high-vram"
-    elif gpu_total_mib >= 21000:
-        tier = "mid-vram"
-    else:
-        tier = "standard"
+    tier = vram_tier(gpu_total_mib or None)
     npz_count = sum(1 for item in subset_dir.glob("*.npz") if item.is_file()) if subset_dir.is_dir() else 0
     torch_info = _probe_venv_torch(venv_python)
     print(

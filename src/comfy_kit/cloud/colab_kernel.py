@@ -13,6 +13,7 @@ from typing import Protocol, cast
 from urllib.parse import quote
 
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError, ColabSessionRecord, create_remote_runtime, resolve_session
+from comfy_kit.types import as_opt_table, is_obj_list
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _KERNEL_GONE = frozenset({"dead", "restarting"})
@@ -28,10 +29,6 @@ class _KernelWsClient(Protocol):
 
     def execute(self, code: str, allow_stdin: bool = False) -> str: ...
     def get_iopub_msg(self, timeout: float | None = None) -> dict[str, object]: ...
-
-
-def _as_dict(value: object) -> dict[object, object]:
-    return cast(dict[object, object], value) if isinstance(value, dict) else {}
 
 
 def _kernel_api_request(
@@ -61,10 +58,9 @@ def list_kernels(session_name: str) -> list[dict[str, object]]:
         parsed: object = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ColabCliError(f"Invalid /api/kernels response for '{session_name}': {exc}") from exc
-    if not isinstance(parsed, list):
+    if not is_obj_list(parsed):
         raise ColabCliError(f"Unexpected /api/kernels payload for '{session_name}'.")
-    items = cast(list[object], parsed)
-    return [{str(k): v for k, v in table.items()} for x in items for table in (_as_dict(x),) if isinstance(x, dict)]
+    return [table for item in parsed if (table := as_opt_table(item)) is not None]
 
 
 def delete_kernel(session_name: str, kernel_id: str) -> None:
@@ -114,11 +110,12 @@ def start_background_kernel_job(
                 msg = ws.get_iopub_msg(timeout=min(1.0, left))
             except queue.Empty:
                 continue
-            hdr, content = _as_dict(msg.get("header")), _as_dict(msg.get("content"))
+            hdr = as_opt_table(msg.get("header")) or {}
+            content = as_opt_table(msg.get("content")) or {}
             msg_type = hdr.get("msg_type")
             if msg_type == "status" and content.get("execution_state") in _KERNEL_GONE:
                 raise ColabCliError(f"Kernel {content.get('execution_state')} before '{ready_marker}'.")
-            if _as_dict(msg.get("parent_header")).get("msg_id") != msg_id:
+            if (as_opt_table(msg.get("parent_header")) or {}).get("msg_id") != msg_id:
                 continue
             if msg_type == "stream" and isinstance(content.get("text"), str):
                 chunks.append(cast(str, content["text"]))
@@ -129,7 +126,7 @@ def start_background_kernel_job(
             elif msg_type == "error":
                 tb = content.get("traceback")
                 err = f"{content.get('ename', 'Error')}: {content.get('evalue', '')}"
-                detail = "".join(str(x) for x in cast(list[object], tb)) if isinstance(tb, list) else err
+                detail = "".join(str(x) for x in tb) if is_obj_list(tb) else err
                 raise ColabCliError(f"Background kernel launch failed:\n{detail.strip()}")
             elif msg_type == "status" and content.get("execution_state") == "idle":
                 raise ColabCliError(f"Background kernel exited before '{ready_marker}':\n{''.join(chunks).strip()}")

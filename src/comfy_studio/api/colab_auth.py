@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from comfy_kit.cloud import colab_runner, colab_sdk_adapter
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.ssh_tunnel import check_ssh_key_unencrypted
 from comfy_kit.host_tools import find_tool
 from comfy_kit.manifest import load_kit_config
@@ -63,7 +64,7 @@ def build_compute_preflight() -> dict[str, Any]:
     colab_err = ""
     try:
         colab_exe = colab_runner.find_colab_exe()
-    except colab_runner.ColabCliError as exc:
+    except ColabCliError as exc:
         colab_err = str(exc)
 
     ssh_exe = find_tool("ssh") or ""

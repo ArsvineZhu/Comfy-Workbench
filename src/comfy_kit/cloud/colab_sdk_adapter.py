@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -97,10 +98,9 @@ class _ColabAuthModule(Protocol):
     PUBLIC_SCOPES: object
     REMOTE_REDIRECT_URI: str
     LEGACY_TOKEN_PATH: str | pathlib.Path
-    KEYRING_SERVICE_NAME: str
-    KEYRING_USERNAME: str
 
     def get_credentials(self, config_path: str) -> object: ...
+    def clear_oauth_token(self) -> bool: ...
 
 
 def track_endpoint(endpoint: str, *, variant: str, hardware: str, shape: str) -> str:
@@ -202,10 +202,8 @@ def complete_oauth_flow(flow: Any, code: str) -> None:
 
 def clear_oauth_state() -> None:
     auth = _auth_module()
-    keyring_mod = import_module("keyring")
     with contextlib.suppress(Exception):
-        keyring_mod.delete_password(auth.KEYRING_SERVICE_NAME, auth.KEYRING_USERNAME)
-    cast(Callable[[], None], attrgetter("_remove_legacy_token")(auth))()
+        auth.clear_oauth_token()
     cfg_sessions = pathlib.Path.home() / ".config" / "colab-cli" / "sessions.json"
     if cfg_sessions.is_file():
         cfg_sessions.unlink(missing_ok=True)
@@ -271,8 +269,6 @@ def run_drivemount_interactive(
     env: dict[str, str] | None = None,
 ) -> int:
     """Run `colab drivemount` streaming output and forwarding interactive confirmation replies."""
-    import sys
-
     proc = subprocess.Popen(
         [exe, "drivemount", "-s", session],
         env=env,

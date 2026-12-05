@@ -1,5 +1,5 @@
 import { FileSliders } from "lucide-react";
-import type { LoraBaseModelOption, LoraProject } from "@/api/types";
+import type { LoraBaseModelOption, LoraProject } from "@/api/lora";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -91,7 +91,7 @@ export function LoraProjectToolbar({
 
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.config.structure")}</label>
-            <Select value={preset} onValueChange={(v) => onPresetChange(v as "lora" | "locon")}>
+            <Select value={preset} disabled={busy} onValueChange={(v) => onPresetChange(v as "lora" | "locon")}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>

@@ -16,7 +16,7 @@ from PIL import Image
 from comfy_studio.lora import colab_ops
 from comfy_studio.lora.project import init_project
 from comfy_studio.lora.remote import runtime_probe
-from comfy_studio.lora.train_builder import build_train_plan
+from comfy_studio.lora.train_builder import build_train_plan, vram_tier
 
 
 class LoraVPredAndVramTests(unittest.TestCase):
@@ -48,31 +48,27 @@ class LoraVPredAndVramTests(unittest.TestCase):
             self.assertFalse(eps_toml["model_arguments"]["v_parameterization"])
             self.assertNotIn("scale_v_pred_loss_like_noise_pred", eps_toml["training_arguments"])
 
-    def test_vram_four_tier_ladder(self) -> None:
+    def test_vram_tier_ladder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj_dir = Path(tmp) / "vram_tiers"
             self._make_dataset(proj_dir, prediction_type="v_prediction", count=10)
 
-            ultra_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=40960)
+            ultra_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=81920)
             self.assertEqual((ultra_plan.batch_size, ultra_plan.grad_accum), (4, 1))
             self.assertFalse(ultra_plan.gradient_checkpointing)
             self.assertEqual(ultra_plan.optimizer_type, "AdamW")
             ultra_toml = tomllib.loads(ultra_plan.train_config_path.read_text(encoding="utf-8"))
+            self.assertFalse(ultra_toml["training_arguments"]["gradient_checkpointing"])
             self.assertEqual(ultra_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
 
-            high_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=32768)
-            self.assertEqual((high_plan.batch_size, high_plan.grad_accum), (2, 2))
-            self.assertFalse(high_plan.gradient_checkpointing)
-            self.assertEqual(high_plan.optimizer_type, "AdamW")
-            high_toml = tomllib.loads(high_plan.train_config_path.read_text(encoding="utf-8"))
-            self.assertEqual(high_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
-
-            mid_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=23034)
-            self.assertEqual((mid_plan.batch_size, mid_plan.grad_accum), (4, 1))
-            self.assertTrue(mid_plan.gradient_checkpointing)
-            self.assertEqual(mid_plan.optimizer_type, "AdamW")
-            mid_toml = tomllib.loads(mid_plan.train_config_path.read_text(encoding="utf-8"))
-            self.assertEqual(mid_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
+            for vram in (40960, 32768, 23034):
+                high_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=vram)
+                self.assertEqual((high_plan.batch_size, high_plan.grad_accum), (4, 1))
+                self.assertTrue(high_plan.gradient_checkpointing)
+                self.assertEqual(high_plan.optimizer_type, "AdamW")
+                high_toml = tomllib.loads(high_plan.train_config_path.read_text(encoding="utf-8"))
+                self.assertTrue(high_toml["training_arguments"]["gradient_checkpointing"])
+                self.assertEqual(high_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
 
             for vram in (15360, None):
                 std_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=vram)
@@ -85,6 +81,8 @@ class LoraVPredAndVramTests(unittest.TestCase):
                 self.assertNotIn("optimizer_args", std_toml["optimizer_arguments"])
 
     def test_runtime_probe_and_toolchain_tarball_includes_runtime_probe(self) -> None:
+        self.assertEqual(vram_tier(40960), "high-vram")
+        self.assertEqual(vram_tier(81920), "ultra-vram")
         with patch("subprocess.check_output", return_value="NVIDIA A100-SXM4-40GB, 40960\nTesla T4, 15360\n"):
             self.assertEqual(runtime_probe.query_gpu_info(), ("NVIDIA A100-SXM4-40GB", 40960))
         with patch("subprocess.check_output", side_effect=subprocess.SubprocessError("no nvidia-smi")):

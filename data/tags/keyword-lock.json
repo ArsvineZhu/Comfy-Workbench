@@ -1,0 +1,62 @@
+{
+  "dictionaryRepository": "dianfangsihuo/ComfyUI-WebUI-Prompt-Bridge + amenorira/danbooru-tags-data-zh",
+  "dictionaryRevision": "00b5db390b9f67a052820251c5a7b1c1e96ddc3a+8e73f3b1c15b30f873c11a8c65d2d8264cdf0224",
+  "files": [
+    {
+      "filename": "danbooru.csv",
+      "bytes": 3518020,
+      "sha256": "f936684fa0b041e9a55d35f2052588e28d95eef8672be6829241f8b1a7214732",
+      "nonemptyRecords": 140782,
+      "license": "MIT",
+      "sourcePath": "data/a1111-sd-webui-tagcomplete/tags/danbooru.csv"
+    },
+    {
+      "filename": "Tags-zh-full-pack.csv",
+      "bytes": 310341,
+      "sha256": "47aa8d7b21eb8105362cf609a28c1ceab127c1753d715f00823b69ff0559f85f",
+      "nonemptyRecords": 10633,
+      "license": "MIT",
+      "sourcePath": "data/a1111-sd-webui-tagcomplete/tags/Tags-zh-full-pack.csv"
+    },
+    {
+      "filename": "amenorira/general.csv",
+      "bytes": 2591317,
+      "sha256": "4df46d24d61ee32b96d9aa79ae390b0c35bdd99ce15d591b617dc949e92c4240",
+      "nonemptyRecords": 30694,
+      "license": "MIT",
+      "sourcePath": "tags/general.csv"
+    },
+    {
+      "filename": "amenorira/character.csv",
+      "bytes": 4020958,
+      "sha256": "f77948b3d882641a65af37305f5a052257f841e259d7cc95c22163daa0146fe3",
+      "nonemptyRecords": 35385,
+      "license": "MIT",
+      "sourcePath": "tags/character.csv"
+    },
+    {
+      "filename": "amenorira/copyright.csv",
+      "bytes": 1254255,
+      "sha256": "704a0cb3379a26fc264ad1c4222b27ec92cc0b5592a9e40f840dbdd6d70e7db1",
+      "nonemptyRecords": 8415,
+      "license": "MIT",
+      "sourcePath": "tags/copyright.csv"
+    },
+    {
+      "filename": "amenorira/meta.csv",
+      "bytes": 55085,
+      "sha256": "e6010c10277b1ed30fcf19b6d4f2bf74d9340c18a882441796e895d25123b7d2",
+      "nonemptyRecords": 581,
+      "license": "MIT",
+      "sourcePath": "tags/meta.csv"
+    },
+    {
+      "filename": "amenorira/artist.csv",
+      "bytes": 2186153,
+      "sha256": "e49673e44e2c0a57cd3defac312d1038b9886b14f780154c82f3a8c6116f99ef",
+      "nonemptyRecords": 24882,
+      "license": "MIT",
+      "sourcePath": "tags/artist.csv"
+    }
+  ]
+}

@@ -110,14 +110,20 @@ class TestLightingNodes(unittest.TestCase):
         )
         fake_modules = {
             "folder_paths": folder_paths_mod,
-            "comfy": types.SimpleNamespace(utils=comfy_utils_mod, lora=comfy_lora_mod, lora_convert=comfy_lora_convert_mod),
+            "comfy": types.SimpleNamespace(
+                utils=comfy_utils_mod, lora=comfy_lora_mod, lora_convert=comfy_lora_convert_mod
+            ),
             "comfy.utils": comfy_utils_mod,
             "comfy.lora": comfy_lora_mod,
             "comfy.lora_convert": comfy_lora_convert_mod,
         }
         with patch.dict(sys.modules, fake_modules):
-            out_m, out_c = node.load_lora(model, clip, "hero.safetensors", 0.8, 0.5, in_weight=1.0, mid_weight=0.5, out_weight=0.25)
-            _ = node.load_lora(model, clip, "hero.safetensors", 0.8, 0.5, in_weight=1.0, mid_weight=0.5, out_weight=0.25)
+            out_m, out_c = node.load_lora(
+                model, clip, "hero.safetensors", 0.8, 0.5, in_weight=1.0, mid_weight=0.5, out_weight=0.25
+            )
+            _ = node.load_lora(
+                model, clip, "hero.safetensors", 0.8, 0.5, in_weight=1.0, mid_weight=0.5, out_weight=0.25
+            )
 
         self.assertEqual(len(load_calls), 1)
         self.assertIsInstance(out_m, _DummyPatchTarget)
@@ -355,3 +361,158 @@ class TestLightingNodes(unittest.TestCase):
             reference_enabled=False,
         )
         self.assertTrue(torch.allclose(disabled_out[0], out_no_ref, atol=1e-5))
+
+    def test_calibration_profile_auto_routing_and_night_cool_skin_detection(self) -> None:
+        from prompt_ide.color_profiles import list_profile_names
+
+        profile_payload = {
+            "version": 1,
+            "name": "test_style",
+            "strategy": "semantic",
+            "regimes": [
+                {
+                    "id": "sunlit_day",
+                    "label": "室外强光",
+                    "sampleCount": 30,
+                    "lowConfidence": False,
+                    "centroid": {
+                        "bgL50": 88.0,
+                        "bgL90": 95.0,
+                        "highlightRatio": 0.25,
+                        "ambientA": 0.0,
+                        "ambientB": 2.0,
+                        "skinL50": 84.0,
+                        "skinContrast": 18.0,
+                    },
+                    "skinAnchors": {
+                        "quantiles": [0.10, 0.30, 0.51, 0.73, 0.92],
+                        "luma": [72.0, 79.0, 84.0, 89.0, 94.0],
+                        "chroma": [20.0, 17.0, 14.0, 11.0, 8.0],
+                        "hueDeg": [38.0, 40.0, 42.0, 43.0, 44.0],
+                        "swatches": ["#C08E78", "#D8A992", "#EEBEAA", "#F6D3C3", "#FCE6DC"],
+                    },
+                    "filmic": {
+                        "blackFloorL": 12.0,
+                        "highlightCeilingL": 97.0,
+                        "shadowFloor": 0.35,
+                        "highlightRolloff": 0.25,
+                        "sunHalation": 0.50,
+                    },
+                },
+                {
+                    "id": "night_dim",
+                    "label": "夜晚暗光",
+                    "sampleCount": 20,
+                    "lowConfidence": False,
+                    "centroid": {
+                        "bgL50": 24.0,
+                        "bgL90": 32.0,
+                        "highlightRatio": 0.0,
+                        "ambientA": 0.0,
+                        "ambientB": -14.0,
+                        "skinL50": 52.0,
+                        "skinContrast": 14.0,
+                    },
+                    "skinAnchors": {
+                        "quantiles": [0.10, 0.30, 0.51, 0.73, 0.92],
+                        "luma": [42.0, 48.0, 54.0, 60.0, 66.0],
+                        "chroma": [11.0, 12.0, 11.0, 9.5, 8.0],
+                        "hueDeg": [34.0, 36.0, 38.0, 40.0, 42.0],
+                        "swatches": ["#6B5449", "#7C6257", "#8D7165", "#9D8175", "#AE9286"],
+                    },
+                    "filmic": {
+                        "blackFloorL": 4.0,
+                        "highlightCeilingL": 98.0,
+                        "shadowFloor": 0.0,
+                        "highlightRolloff": 0.10,
+                        "sunHalation": 0.0,
+                    },
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prof_dir = pathlib.Path(tmp)
+            _ = (prof_dir / "test_style.json").write_text(json.dumps(profile_payload), encoding="utf-8")
+
+            with patch.dict("os.environ", {"PROMPT_IDE_COLOR_PROFILES_DIR": str(prof_dir)}):
+                self.assertIn("test_style", list_profile_names())
+                self.assertTrue(PromptIDESkinLightingGrade.VALIDATE_INPUTS("test_style"))
+
+                night = torch.zeros((1, 48, 48, 3), dtype=torch.float32)
+                night[0, :, :] = _srgb_from_lab(24.0, 0.0, -14.0)
+                night[0, 12:24, 12:36] = _srgb_from_lab(46.0, 3.0, -4.0)
+                night[0, 24:36, 12:36] = _srgb_from_lab(58.0, 3.5, -2.5)
+
+                node = PromptIDESkinLightingGrade()
+                night_auto, night_mask = node.grade(
+                    night,
+                    True,
+                    0.85,
+                    0.45,
+                    0.45,
+                    0.35,
+                    0.0,
+                    15.0,
+                    0.85,
+                    parser_backend="color_gate",
+                    sun_halation=0.0,
+                    shadow_floor=0.0,
+                    highlight_rolloff=0.0,
+                    calibration_profile="test_style",
+                    lighting_mode="auto",
+                )
+                self.assertGreater(float(night_mask[0, 16:32, 16:32].mean().item()), 0.35)
+                night_auto_lab = linear_rgb_to_lab(srgb_to_linear(night_auto[0]))
+                self.assertLess(float(night_auto_lab[16:32, 16:32, 0].mean().item()), 65.0)
+                self.assertGreater(
+                    float(night_auto_lab[16:32, 16:32, 2].mean().item()),
+                    -1.0,
+                )
+
+                night_forced_day, _ = node.grade(
+                    night,
+                    True,
+                    0.85,
+                    0.45,
+                    0.45,
+                    0.35,
+                    0.0,
+                    15.0,
+                    0.85,
+                    parser_backend="color_gate",
+                    sun_halation=0.0,
+                    shadow_floor=0.0,
+                    highlight_rolloff=0.0,
+                    calibration_profile="test_style",
+                    lighting_mode="sunlit_day",
+                )
+                forced_lab = linear_rgb_to_lab(srgb_to_linear(night_forced_day[0]))
+                self.assertGreater(
+                    float(forced_lab[16:32, 16:32, 0].mean().item()),
+                    float(night_auto_lab[16:32, 16:32, 0].mean().item()) + 10.0,
+                )
+
+                day = torch.zeros((1, 48, 48, 3), dtype=torch.float32)
+                day[0, :, :] = _srgb_from_lab(88.0, 0.0, 2.0)
+                day[0, 12:24, 12:36] = _srgb_from_lab(68.0, 10.0, 12.0)
+                day[0, 24:36, 12:36] = _srgb_from_lab(86.0, 9.0, 8.0)
+                day_auto, _ = node.grade(
+                    day,
+                    True,
+                    0.85,
+                    0.45,
+                    0.45,
+                    0.35,
+                    0.0,
+                    15.0,
+                    0.85,
+                    parser_backend="color_gate",
+                    sun_halation=0.0,
+                    shadow_floor=0.0,
+                    highlight_rolloff=0.0,
+                    calibration_profile="test_style",
+                    lighting_mode="auto",
+                )
+                day_lab = linear_rgb_to_lab(srgb_to_linear(day_auto[0]))
+                self.assertGreater(float(day_lab[16:32, 16:32, 0].mean().item()), 74.0)

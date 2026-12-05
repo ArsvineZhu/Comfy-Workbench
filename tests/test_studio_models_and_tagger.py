@@ -15,12 +15,13 @@ from comfy_studio.assets.models import AssetRecord, AssetTagEntry
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora.project import discover_raw_images, init_project
 from comfy_studio.lora.tagger import run_lora_tagging
-from comfy_studio.vision.model_store import ModelSpec, StudioModelStore, default_data_dir
-from comfy_studio.vision.translations import TagAnnotation, TagSearchHit, TagTranslator
+from comfy_studio.paths import default_data_dir
+from comfy_studio.vision.model_store import ModelSpec, StudioModelStore
+from comfy_studio.vision.translations import TagAnnotation, TagTranslator
 
 
 class ModelStoreTests(unittest.TestCase):
-    def test_paths_status_and_local_translations(self) -> None:
+    def test_paths_status_and_model_specs(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             with patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": str(root)}):
@@ -31,38 +32,32 @@ class ModelStoreTests(unittest.TestCase):
                 self.assertEqual(default_data_dir(), root / "custom_portable")
             with (
                 patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "COMFY_KIT_LOCAL": ""}),
-                patch("comfy_studio.vision.model_store.find_repo_root", return_value=root / "repo"),
+                patch("comfy_studio.paths.find_studio_repo_root", return_value=root / "repo"),
             ):
                 self.assertEqual(default_data_dir(), root / "repo" / "studio_data")
             with (
                 patch.dict(os.environ, {"COMFY_STUDIO_DATA_DIR": "", "COMFY_KIT_LOCAL": ""}),
-                patch("comfy_studio.vision.model_store.find_repo_root", side_effect=FileNotFoundError),
+                patch("comfy_studio.paths.find_studio_repo_root", side_effect=FileNotFoundError),
             ):
                 with (
-                    patch("comfy_studio.vision.model_store.sys.frozen", True, create=True),
-                    patch("comfy_studio.vision.model_store.sys.executable", str(root / "bin" / "studio.exe")),
+                    patch("comfy_studio.paths.sys.frozen", True, create=True),
+                    patch("comfy_studio.paths.sys.executable", str(root / "bin" / "studio.exe")),
                 ):
                     self.assertEqual(default_data_dir(), root / "bin" / "studio_data")
                 with (
-                    patch("comfy_studio.vision.model_store.sys.frozen", False, create=True),
-                    patch("comfy_studio.vision.model_store.Path.cwd", return_value=root / "work"),
+                    patch("comfy_studio.paths.sys.frozen", False, create=True),
+                    patch("comfy_studio.paths.Path.cwd", return_value=root / "work"),
                 ):
                     self.assertEqual(default_data_dir(), root / "work" / "studio_data")
             store = StudioModelStore(root)
-            self.assertEqual(len(store.status_all()), 4)
+            self.assertEqual(len(store.status_all()), 3)
             self.assertEqual(store.models_dir, root / "models")
             status = store.status("pixai_onnx")
             self.assertFalse(status.installed)
             self.assertEqual(status.expected_bytes, 992_916_002)
             with self.assertRaisesRegex(FileNotFoundError, "PixAI Tagger"):
                 _ = store.resolve_path("pixai_onnx")
-            with self.assertRaisesRegex(ValueError, "no download URL"):
-                _ = store.download("tag_translations")
-            translation = store.status("tag_translations").path
-            translation.parent.mkdir(parents=True)
-            _ = translation.write_text("{}", encoding="utf-8")
-            self.assertEqual(store.download("tag_translations").path, translation)
-            self.assertEqual(store.resolve_path("tag_translations"), translation)
+            status.path.parent.mkdir(parents=True, exist_ok=True)
             _ = status.path.write_bytes(b"short")
             self.assertFalse(store.status("pixai_onnx").installed)
 
@@ -103,45 +98,78 @@ class ModelStoreTests(unittest.TestCase):
 
 
 class TranslatorTests(unittest.TestCase):
-    def test_translation_nsfw_and_bilingual_search(self) -> None:
+    def test_compact_v1_translation_annotations_and_aliases(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            translations = root / "translations.json"
-            csv_path = root / "tags_enhanced.csv"
-            entries = {
-                "long_hair": ["长发", "long_hair"],
-                "hair ornament": ["发饰", "hair_ornament"],
-                "adult pose": ["成人姿势", "canonical_adult"],
-                "rating:q": ["敏感", "rating:q"],
+            compact = root / "tags.json"
+            payload: dict[str, object] = {
+                "format": "compact-v1",
+                "revision": "test-rich",
+                "categories": ["General", "Artist", "Copyright", "Character", "Meta", "Unknown"],
+                "rows": [
+                    ["1girl", 0, 5000000, ["girl"], "一个女孩", ""],
+                    ["long_hair", 0, 1200000, [], "长发", ""],
+                    ["hair_ornament", 0, 500000, ["hair ornament"], "发饰", ""],
+                    ["nude", 0, 300000, ["completely nude"], "裸体", ""],
+                    ["amiya_(arknights)", 3, 35000, ["amiya"], "阿米娅", ""],
+                ],
             }
-            _ = translations.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
-            csv_data = (
-                "name,category,nsfw,other\n"
-                "canonical adult,general,yes,中文\n"
-                "long_hair,1,true,角色\n"
-                "hair ornament,0,false,装饰\n"
-                "another_tag,,1,中文\n"
-            )
-            _ = csv_path.write_bytes(csv_data.encode("gb18030"))
-            translator = TagTranslator.load(translations, nsfw_csv_path=csv_path)
-            self.assertEqual(translator.annotate("general", "ADULT_POSE"), TagAnnotation("成人姿势", True))
-            self.assertEqual(translator.annotate("general", "another tag"), TagAnnotation("", True))
-            self.assertEqual(translator.annotate("character", "adult pose"), TagAnnotation("成人姿势", False))
-            self.assertEqual(translator.annotate("rating", "rating:q"), TagAnnotation("敏感", True))
-            self.assertEqual(translator.annotate("rating", "rating:e"), TagAnnotation("", True))
+            _ = compact.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            translator = TagTranslator.load(compact_tags_path=compact)
             self.assertEqual(translator.annotate("general", "long hair"), TagAnnotation("长发", False))
+            self.assertEqual(translator.annotate("general", "LONG_HAIR"), TagAnnotation("长发", False))
+            self.assertEqual(translator.annotate("general", "hair_ornament"), TagAnnotation("发饰", False))
+            self.assertEqual(translator.annotate("general", "completely nude"), TagAnnotation("裸体", True))
+            self.assertEqual(translator.annotate("character", "amiya"), TagAnnotation("阿米娅", False))
+            self.assertEqual(translator.annotate("rating", "rating:q"), TagAnnotation("", True))
+            self.assertEqual(translator.annotate("rating", "rating:e"), TagAnnotation("", True))
             self.assertEqual(
-                translator.search("HAIR"),
-                [TagSearchHit("hair ornament", "发饰", False), TagSearchHit("long_hair", "长发", False)],
+                TagTranslator.load(compact_tags_path=root / "missing.json").annotate("general", "x"),
+                TagAnnotation("", False),
             )
-            self.assertEqual(translator.search("成人", 1), [TagSearchHit("adult pose", "成人姿势", True)])
-            self.assertEqual(translator.search("hair_orn"), [TagSearchHit("hair ornament", "发饰", False)])
-            self.assertEqual(translator.search("", 30), [])
-            self.assertEqual(TagTranslator.load(None, nsfw_csv_path=root / "missing.csv").search("hair"), [])
-            _ = csv_path.write_text("name,nsfw\nadult pose,yes\n", encoding="utf-8")
-            self.assertFalse(
-                TagTranslator.load(translations, nsfw_csv_path=csv_path).annotate("general", "adult pose").is_nsfw
-            )
+
+    def test_builtin_nsfw_and_group_classification(self) -> None:
+        translator = TagTranslator.load(compact_tags_path=None)
+        for nsfw_tag in ("nipples", "nude", "pussy", "no panties", "censored", "sex", "ahegao"):
+            self.assertTrue(translator.annotate("general", nsfw_tag).is_nsfw, nsfw_tag)
+        for safe_tag in (
+            "1girl",
+            "skirt",
+            "miniskirt",
+            "thighs",
+            "sweat",
+            "open clothes",
+            "on bed",
+            "bed sheet",
+            "glasses",
+            "grass",
+            "classroom",
+            "breasts",
+            "bikini",
+            "adult pose",
+        ):
+            self.assertFalse(translator.annotate("general", safe_tag).is_nsfw, safe_tag)
+
+        batch = translator.translate_batch(
+            [
+                "nipples",
+                "1girl",
+                "long hair",
+                "pleated skirt",
+                "smile",
+                "from below",
+                "sunlight",
+                "totally_unknown_misc_tag",
+            ]
+        )
+        self.assertEqual(batch["nipples"]["group"], "nsfw")
+        self.assertEqual(batch["1girl"]["group"], "subject")
+        self.assertEqual(batch["long hair"]["group"], "appearance")
+        self.assertEqual(batch["pleated skirt"]["group"], "wardrobe")
+        self.assertEqual(batch["smile"]["group"], "pose")
+        self.assertEqual(batch["from below"]["group"], "composition")
+        self.assertEqual(batch["sunlight"]["group"], "scene")
+        self.assertEqual(batch["totally_unknown_misc_tag"]["group"], "other")
 
 
 class LoraTaggingTests(unittest.TestCase):

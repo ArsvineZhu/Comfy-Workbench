@@ -12,7 +12,7 @@ from typing import TypedDict
 from comfy_kit.model_manager import resolve_model_url
 from comfy_kit.types import STAGE_SOURCES, KitConfig
 
-_BASE_DRIVE_SUBDIRS = ("input", "output", "workflows", "local_custom_nodes", "prompt-ide")
+_BASE_DRIVE_SUBDIRS = ("input", "output", "workflows", "local_custom_nodes")
 
 
 class CustomNodePayload(TypedDict):
@@ -53,8 +53,8 @@ class SetupPayload(TypedDict):
     comfyui_repo: str
     comfyui_commit: str
     custom_nodes: list[CustomNodePayload]
+    bundled_nodes: list[str]
     node_pip_deps: list[str]
-    fineknobs_fallback: str
 
 
 class LinkStartPayload(TypedDict):
@@ -66,7 +66,6 @@ class LinkStartPayload(TypedDict):
     stage_models: list[StageModelPayload]
     stager_script: str
     ephemeral_output: bool
-    persist_prompt_ide: bool
     remote_port: int
     restart_comfyui: bool
 
@@ -87,11 +86,6 @@ def read_remote_script(script_name: str) -> str:
         return resources.files("comfy_kit.cloud.remote").joinpath(script_name).read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError):
         return (pathlib.Path(__file__).resolve().parent / "remote" / script_name).read_text(encoding="utf-8")
-
-
-def _read_fineknobs_fallback(cfg: KitConfig) -> str:
-    source = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-    return source.read_text(encoding="utf-8") if source.is_file() else ""
 
 
 def resolve_hf_env(cfg: KitConfig) -> dict[str, str] | None:
@@ -152,7 +146,6 @@ def resolve_stage_models(cfg: KitConfig, profile_name: str) -> list[StageModelPa
 def build_setup_payload(
     cfg: KitConfig,
     *,
-    include_fineknobs: bool = True,
     include_stager: bool = True,
     pin_commits: bool | None = None,
     stage_profile: str | None = None,
@@ -169,24 +162,23 @@ def build_setup_payload(
         "pin_commits": cfg.colab.pin_commits if pin_commits is None else pin_commits,
         "stage_profile": resolved_profile,
         "stage_source": resolved_source,
-        "stage_models": resolve_stage_models(cfg, resolved_profile),
+        "stage_models": resolve_stage_models(cfg, resolved_profile) if include_stager else [],
         "stager_script": read_remote_script("nvme_stager.py") if include_stager else "",
         "comfyui_repo": cfg.comfyui_repo,
         "comfyui_commit": cfg.comfyui_commit,
         "custom_nodes": custom_nodes,
+        "bundled_nodes": list(cfg.bundled_nodes),
         "node_pip_deps": list(cfg.node_pip_deps),
-        "fineknobs_fallback": _read_fineknobs_fallback(cfg) if include_fineknobs else "",
     }
 
 
 def build_link_start_payload(
     cfg: KitConfig,
     *,
-    include_stager: bool = True,
+    include_stager: bool = False,
     stage_profile: str | None = None,
     stage_source: str | None = None,
     ephemeral_output: bool | None = None,
-    persist_prompt_ide: bool | None = None,
     remote_port: int | None = None,
     restart_comfyui: bool = False,
 ) -> LinkStartPayload:
@@ -197,10 +189,9 @@ def build_link_start_payload(
         "remote_nvme_models": cfg.colab.remote_nvme_models,
         "stage_profile": resolved_profile,
         "stage_source": resolved_source,
-        "stage_models": resolve_stage_models(cfg, resolved_profile),
+        "stage_models": resolve_stage_models(cfg, resolved_profile) if include_stager else [],
         "stager_script": read_remote_script("nvme_stager.py") if include_stager else "",
         "ephemeral_output": cfg.colab.ephemeral_output if ephemeral_output is None else ephemeral_output,
-        "persist_prompt_ide": cfg.colab.persist_prompt_ide if persist_prompt_ide is None else persist_prompt_ide,
         "remote_port": cfg.colab.remote_port if remote_port is None else remote_port,
         "restart_comfyui": restart_comfyui,
     }
@@ -211,6 +202,7 @@ def build_fetch_models_payload(
     *,
     verify_existing_sha256: bool = False,
 ) -> FetchModelsPayload:
+    public_models = cfg.public_models
     hf_models: list[HfModelPayload] = [
         {
             "id": m.id,
@@ -220,11 +212,11 @@ def build_fetch_models_payload(
             "bytes": m.bytes,
             "sha256": m.sha256,
         }
-        for m in cfg.hf_models
+        for m in public_models
     ]
     drive_subdirs = list(dict.fromkeys([*(m.dest for m in cfg.models), *_BASE_DRIVE_SUBDIRS]))
     required_check_paths = [
-        *(m.rel_posix for m in cfg.hf_models),
+        *(m.rel_posix for m in public_models),
         *(m.rel_posix for m in cfg.release_models if m.group == "core"),
         *(f"workflows/{wf}" for wf in cfg.sync.workflows),
         *(f"local_custom_nodes/{name}/__init__.py" for name in cfg.bundled_nodes),

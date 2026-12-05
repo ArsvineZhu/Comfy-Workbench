@@ -207,6 +207,7 @@ def build_audit_data(
     cfg: ProjectConfig,
     *,
     configs_dir: Path = CONFIGS_DIR,
+    caption_overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     blacklist = build_blacklist(cfg, configs_dir)
     lighting_vocab = load_word_list(configs_dir / "lighting_tags.txt")
@@ -219,8 +220,9 @@ def build_audit_data(
     gold_res = [a for a in active if a.short_side >= 768]
     downscale = [a for a in active if a.long_side > cfg.max_long_side]
     clusters = cluster_duplicates(audits, cfg.dhash_max_distance)
-    untagged = [a for a in active if a.raw.sha256 not in raw_tags]
-    tagged = [a for a in active if a.raw.sha256 in raw_tags]
+    override_shas: set[str] = set(caption_overrides) if caption_overrides is not None else set()
+    tagged = [a for a in active if a.raw.sha256 in raw_tags or a.raw.sha256 in override_shas]
+    untagged = [a for a in active if a.raw.sha256 not in raw_tags and a.raw.sha256 not in override_shas]
 
     bucket_counts = Counter(rec.bucket for rec in active)
     buckets = [
@@ -259,30 +261,44 @@ def build_audit_data(
     characters: list[dict[str, Any]] = []
     styles: list[dict[str, Any]] = []
     lighting: list[dict[str, Any]] = []
+    tag_stats: list[dict[str, Any]] = []
     no_lighting: list[str] = []
     tag_outliers: list[dict[str, Any]] = []
+    unique_tag_count = 0
+    avg_tags_per_image = 0.0
 
     if tagged:
         char_counts: Counter[str] = Counter()
         style_counts: Counter[str] = Counter()
         lighting_counts: Counter[str] = Counter()
+        tag_counts: Counter[str] = Counter()
+        total_tag_instances = 0
 
         for rec in tagged:
-            cats = raw_tags[rec.raw.sha256].get("categories")
-            if not isinstance(cats, dict):
+            raw_entry = raw_tags.get(rec.raw.sha256)
+            cats = raw_entry.get("categories") if isinstance(raw_entry, Mapping) else None
+            categories = cast(dict[str, object], cats) if isinstance(cats, dict) else None
+            if categories is not None:
+                chars = categories.get("character")
+                if isinstance(chars, dict):
+                    for cname, score in cast(dict[str, object], chars).items():
+                        if isinstance(score, int | float) and float(score) >= 0.40:
+                            char_counts[normalize_tag(str(cname))] += 1
+                style_map = categories.get("style")
+                if isinstance(style_map, dict):
+                    for sname, score in cast(dict[str, object], style_map).items():
+                        if isinstance(score, int | float) and float(score) >= 0.25:
+                            style_counts[normalize_tag(str(sname))] += 1
+            override = caption_overrides.get(rec.raw.sha256) if caption_overrides is not None else None
+            if override is not None:
+                cleaned = list(dict.fromkeys(normalize_tag(part) for part in override.split(",") if part.strip()))
+            elif categories is not None:
+                cleaned = cleaned_general_tags(categories, cfg, blacklist)
+            else:
                 continue
-            categories = cast(dict[str, object], cats)
-            chars = categories.get("character")
-            if isinstance(chars, dict):
-                for cname, score in cast(dict[str, object], chars).items():
-                    if isinstance(score, int | float) and float(score) >= 0.40:
-                        char_counts[normalize_tag(str(cname))] += 1
-            style_map = categories.get("style")
-            if isinstance(style_map, dict):
-                for sname, score in cast(dict[str, object], style_map).items():
-                    if isinstance(score, int | float) and float(score) >= 0.25:
-                        style_counts[normalize_tag(str(sname))] += 1
-            cleaned = cleaned_general_tags(categories, cfg, blacklist)
+            total_tag_instances += len(cleaned)
+            for tag in cleaned:
+                tag_counts[tag] += 1
             if len(cleaned) < 12 or len(cleaned) > 60:
                 tag_outliers.append({"relPath": rec.raw.rel_path, "count": len(cleaned)})
             matched_lights = [t for t in cleaned if t in lighting_vocab]
@@ -299,15 +315,21 @@ def build_audit_data(
                 "percent": _pct(cnt, len(tagged)),
                 "warn": bool(_pct(cnt, len(tagged)) > cfg.char_quota_warn_pct),
             }
-            for cname, cnt in char_counts.most_common(25)
+            for cname, cnt in char_counts.most_common()
         ]
         styles = [
             {"name": sname, "count": cnt, "percent": _pct(cnt, len(tagged))}
-            for sname, cnt in style_counts.most_common(15)
+            for sname, cnt in style_counts.most_common()
         ]
         lighting = [
-            {"name": lt, "count": cnt, "percent": _pct(cnt, len(tagged))} for lt, cnt in lighting_counts.most_common(20)
+            {"name": lt, "count": cnt, "percent": _pct(cnt, len(tagged))} for lt, cnt in lighting_counts.most_common()
         ]
+        tag_stats = [
+            {"name": tag, "count": cnt, "percent": _pct(cnt, len(tagged))}
+            for tag, cnt in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        unique_tag_count = len(tag_counts)
+        avg_tags_per_image = round(total_tag_instances / len(tagged), 1)
 
     return {
         "projectName": cfg.name,
@@ -324,6 +346,8 @@ def build_audit_data(
             "untaggedCount": len(untagged),
             "taggedCount": len(tagged),
             "lightingCoveredCount": len(tagged) - len(no_lighting),
+            "uniqueTagCount": unique_tag_count,
+            "avgTagsPerImage": avg_tags_per_image,
             "charQuotaWarnPct": cfg.char_quota_warn_pct,
             "minShortSideWarn": cfg.min_short_side_warn,
             "maxLongSide": cfg.max_long_side,
@@ -337,6 +361,7 @@ def build_audit_data(
         "characters": characters,
         "styles": styles,
         "lighting": lighting,
-        "noLightingFiles": no_lighting[:30],
-        "tagOutliers": tag_outliers[:30],
+        "tagStats": tag_stats,
+        "noLightingFiles": no_lighting,
+        "tagOutliers": tag_outliers,
     }

@@ -59,3 +59,15 @@ class LoraProjectItem:
     caption_override: str | None
     excluded: bool
     updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NsfwCacheRecord:
+    cache_key: str
+    mtime_ns: int
+    size_bytes: int
+    is_nsfw: bool
+    level: str
+    score: float
+    source: str
+    updated_at: str

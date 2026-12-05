@@ -1,20 +1,24 @@
-"""ComfyUI discovery and PromptIDE HTTP bridge."""
+"""ComfyUI instance discovery across active Colab SSH tunnels and local ports."""
 
 from __future__ import annotations
 
 import json
-import os
-import tomllib
+import threading
+import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import cast
 
-from comfy_kit.cloud.colab_runner import ColabCliError, list_sessions
+from comfy_kit.cloud.colab_runner import list_sessions
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.ssh_tunnel import discover_active_tunnels
-from comfy_kit.manifest import find_repo_root
-from comfy_kit.types import as_opt_table
 from comfy_kit.verifier import extract_combo_options
+from comfy_studio.paths import resolve_local_ports
+
+_MODEL_CACHE_TTL_S = 45.0
+_model_cache_lock = threading.Lock()
+_model_cache: dict[str, tuple[float, list[str], list[str]]] = {}
 
 
 def request_bytes(
@@ -46,98 +50,104 @@ def request_json(
     return cast(dict[str, object], decoded)
 
 
-def push_prompt(url: str, positive: str, negative: str, title: str | None, *, mode: str = "new") -> dict[str, object]:
-    import_mode = "replace" if mode == "replace" else "new"
-    yaml = (
-        f"title: {json.dumps(title or 'ComfyStudio', ensure_ascii=False)}\ngroups:\n"
-        f"  - name: Prompt\n    positive: {json.dumps(positive, ensure_ascii=False)}\n"
-        f"    negative: {json.dumps(negative, ensure_ascii=False)}\n"
-    )
-    try:
-        result = request_json(f"{url.rstrip('/')}/prompt-ide/ax/import-yaml", {"yaml": yaml, "mode": import_mode})
-        return {"ok": bool(result.get("ok")), "detail": str(result.get("workId", ""))}
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        try:
-            err_json = cast(dict[str, object], json.loads(body))
-            err = as_opt_table(err_json.get("error"))
-            msg = str(err.get("message")) if err and err.get("message") else body
-        except (ValueError, TypeError):
-            msg = body or str(exc)
-        return {"ok": False, "detail": msg}
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        return {"ok": False, "detail": str(exc)}
-
-
-def _ports() -> list[int]:
-    ports = [8188, 8189]
-    try:
-        path = Path(os.environ.get("COMFY_KIT_LOCAL") or find_repo_root() / "local.toml")
-        if path.is_file():
-            config = tomllib.loads(path.read_text(encoding="utf-8"))
-            local_sec = as_opt_table(config.get("local"))
-            port = local_sec.get("port") if local_sec else None
-            if isinstance(port, int) and 0 < port < 65536 and port not in ports:
-                ports.insert(0, port)
-    except (OSError, ValueError, TypeError):
-        pass
-    return ports
-
-
-def _inspect(instance: dict[str, object]) -> dict[str, object]:
+def _inspect(instance: dict[str, object], *, include_models: bool = True) -> dict[str, object]:
     url = str(instance["url"])
     if not url:
         return instance
+    stats_timeout = 5.0 if instance.get("kind") == "colab" else 1.5
     try:
-        stats = request_json(f"{url}/system_stats", timeout=1)
+        stats = request_json(f"{url}/system_stats", timeout=stats_timeout)
     except (OSError, ValueError, urllib.error.URLError):
         return instance
     instance.update(online=True, hardware=stats.get("devices", instance.get("hardware", [])))
+    if not include_models:
+        return instance
+    now_t = time.monotonic()
+    with _model_cache_lock:
+        cached = _model_cache.get(url)
+    if cached is not None and (now_t - cached[0]) < _MODEL_CACHE_TTL_S:
+        instance["checkpoints"] = list(cached[1])
+        instance["loras"] = list(cached[2])
+        return instance
+    ckpts: list[str] = []
+    loras: list[str] = []
     for node, field, key in (
         ("CheckpointLoaderSimple", "ckpt_name", "checkpoints"),
         ("LoraLoader", "lora_name", "loras"),
     ):
         try:
-            info = request_json(f"{url}/object_info/{node}", timeout=2)
-            instance[key] = extract_combo_options(info, node, field)
+            info = request_json(f"{url}/object_info/{node}", timeout=2.5)
+            options = extract_combo_options(info, node, field)
+            instance[key] = options
+            if key == "checkpoints":
+                ckpts = options
+            else:
+                loras = options
         except (OSError, ValueError, urllib.error.URLError):
             continue
+    if ckpts or loras:
+        with _model_cache_lock:
+            _model_cache[url] = (time.monotonic(), list(ckpts), list(loras))
     return instance
 
 
-def instances() -> list[dict[str, object]]:
-    result: list[dict[str, object]] = []
-    tunnels = discover_active_tunnels()
+def _safe_sessions() -> list[object]:
     try:
-        sessions = list_sessions()
+        return list(list_sessions())
     except (ColabCliError, OSError):
-        sessions = []
-    used_ports: set[int] = set()
-    for session in sessions:
-        port = tunnels.get(session.name)
-        if port is not None:
-            used_ports.add(port)
-        url = f"http://127.0.0.1:{port}" if port is not None else ""
-        result.append(
-            _inspect(
+        return []
+
+
+def instances(*, include_models: bool = True) -> list[dict[str, object]]:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tunnels_fut = pool.submit(discover_active_tunnels)
+        sessions_fut = pool.submit(_safe_sessions)
+        tunnels = tunnels_fut.result()
+        sessions = sessions_fut.result()
+
+        candidates: list[dict[str, object]] = []
+        used_ports: set[int] = set()
+        for session in sessions:
+            sess_name = str(getattr(session, "name", ""))
+            sess_endpoint = str(getattr(session, "endpoint", ""))
+            sess_hw = getattr(session, "hardware", [])
+            port = tunnels.get(sess_name)
+            if port is not None:
+                used_ports.add(port)
+            url = f"http://127.0.0.1:{port}" if port is not None else ""
+            candidates.append(
                 {
-                    "id": session.endpoint,
+                    "id": sess_endpoint,
                     "kind": "colab",
-                    "name": session.name,
+                    "name": sess_name,
                     "url": url,
                     "online": False,
                     "checkpoints": [],
                     "loras": [],
-                    "hardware": session.hardware,
+                    "hardware": sess_hw,
                 }
             )
-        )
-    for port in _ports():
-        if port in used_ports:
-            continue
-        url = f"http://127.0.0.1:{port}"
-        result.append(
-            _inspect(
+        for sess_name, port in tunnels.items():
+            if port in used_ports:
+                continue
+            used_ports.add(port)
+            candidates.append(
+                {
+                    "id": sess_name,
+                    "kind": "colab",
+                    "name": sess_name,
+                    "url": f"http://127.0.0.1:{port}",
+                    "online": False,
+                    "checkpoints": [],
+                    "loras": [],
+                    "hardware": [],
+                }
+            )
+        for port in resolve_local_ports():
+            if port in used_ports:
+                continue
+            url = f"http://127.0.0.1:{port}"
+            candidates.append(
                 {
                     "id": url,
                     "kind": "local",
@@ -149,5 +159,8 @@ def instances() -> list[dict[str, object]]:
                     "hardware": [],
                 }
             )
-        )
-    return result
+
+        def _probe(inst: dict[str, object]) -> dict[str, object]:
+            return _inspect(inst, include_models=include_models)
+
+        return list(pool.map(_probe, candidates))

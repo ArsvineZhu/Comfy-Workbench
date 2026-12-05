@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
-import type { Locale, LoraQuickTagGroup } from "@/api/types";
+import type { LoraQuickTagGroup } from "@/api/lora";
+import type { Locale } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
-import { mergeUniqueTags, normalizeTag, splitTags } from "@/lib/tags";
+import { NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
+import { mergeUniqueTags, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 
-export const DEFAULT_QUICK_TAG_GROUPS_ZH: readonly LoraQuickTagGroup[] = [
+const DEFAULT_QUICK_TAG_GROUPS_ZH: readonly LoraQuickTagGroup[] = [
   {
     name: "视角机位",
     tags: [
@@ -80,14 +82,14 @@ export const DEFAULT_QUICK_TAG_GROUPS_ZH: readonly LoraQuickTagGroup[] = [
   },
 ];
 
-export const DEFAULT_QUICK_TAG_GROUPS_EN: readonly LoraQuickTagGroup[] = [
+const DEFAULT_QUICK_TAG_GROUPS_EN: readonly LoraQuickTagGroup[] = [
   { name: "Camera", tags: DEFAULT_QUICK_TAG_GROUPS_ZH[0]!.tags.slice() },
   { name: "Framing", tags: DEFAULT_QUICK_TAG_GROUPS_ZH[1]!.tags.slice() },
   { name: "Pose & Gaze", tags: DEFAULT_QUICK_TAG_GROUPS_ZH[2]!.tags.slice() },
   { name: "Lighting", tags: DEFAULT_QUICK_TAG_GROUPS_ZH[3]!.tags.slice() },
 ];
 
-export function getDefaultQuickTagGroups(locale: Locale): LoraQuickTagGroup[] {
+function getDefaultQuickTagGroups(locale: Locale): LoraQuickTagGroup[] {
   const src = locale === "zh-CN" ? DEFAULT_QUICK_TAG_GROUPS_ZH : DEFAULT_QUICK_TAG_GROUPS_EN;
   return src.map((group) => ({ name: group.name, tags: [...group.tags] }));
 }
@@ -191,7 +193,7 @@ export function LoraQuickTagEditor({
     if (!activeGroup) {
       return;
     }
-    const parsed = splitTags(newTagsInput, true).map((tag) => normalizeTag(tag)).filter(Boolean);
+    const parsed = splitTags(newTagsInput, true);
     if (parsed.length === 0) {
       return;
     }
@@ -223,7 +225,7 @@ export function LoraQuickTagEditor({
     if (hasInvalidGroup) {
       return;
     }
-    const pendingTags = splitTags(newTagsInput, true).map((tag) => normalizeTag(tag)).filter(Boolean);
+    const pendingTags = splitTags(newTagsInput, true);
     const finalized = draft.map((g, idx) => ({
       name: g.name.trim(),
       tags: idx === safeIdx && pendingTags.length > 0 ? mergeUniqueTags(g.tags, pendingTags) : g.tags,
@@ -309,10 +311,17 @@ export function LoraQuickTagEditor({
                 return (
                   <span
                     key={tag}
-                    className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-1.5 py-0.5"
+                    className={cn(
+                      "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5",
+                      tr?.isNsfw
+                        ? NSFW_TAG_PILL_CLASS
+                        : "border-[var(--border-hairline)] bg-[var(--bg-app)] text-[var(--fg-primary)]",
+                    )}
                   >
-                    <span className="font-medium text-[var(--fg-primary)]">{tag}</span>
-                    {tr?.chinese ? <span className="text-[var(--fg-secondary)]">{tr.chinese}</span> : null}
+                    <span className="font-medium">{tag}</span>
+                    {tr?.chinese ? (
+                      <span className={tr?.isNsfw ? "opacity-80" : "text-[var(--fg-secondary)]"}>{tr.chinese}</span>
+                    ) : null}
                     <button
                       type="button"
                       disabled={disabled}

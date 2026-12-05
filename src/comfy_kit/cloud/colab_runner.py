@@ -15,16 +15,12 @@ from dataclasses import dataclass
 from comfy_kit.cloud import colab_sdk_adapter
 from comfy_kit.host_tools import child_session, find_tool, stop_child
 
-ColabCliError = colab_sdk_adapter.ColabCliError
-unassign_endpoint = colab_sdk_adapter.unassign_endpoint
-set_interactive_prompt_handler = colab_sdk_adapter.set_interactive_prompt_handler
 
-
-class GpuUnavailableError(ColabCliError):
+class GpuUnavailableError(colab_sdk_adapter.ColabCliError):
     """Raised when Colab rejects GPU provisioning with 503 Service Unavailable."""
 
 
-class TooManySessionsError(ColabCliError):
+class TooManySessionsError(colab_sdk_adapter.ColabCliError):
     """Raised when Colab rejects provisioning because max active sessions are in use."""
 
 
@@ -92,7 +88,9 @@ def find_colab_exe() -> str:
     found = find_tool("colab")
     if found:
         return found
-    raise ColabCliError("Install google-colab-cli with uv tool install google-colab-cli or add colab to PATH.")
+    raise colab_sdk_adapter.ColabCliError(
+        "Install google-colab-cli with uv tool install google-colab-cli or add colab to PATH."
+    )
 
 
 def _base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -142,7 +140,7 @@ def _run_colab_checked(args: list[str], *, label: str, retries: int = 2, timeout
     res = _run_capture(args, retries=retries, timeout=timeout)
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
     if res.returncode != 0:
-        raise ColabCliError(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
+        raise colab_sdk_adapter.ColabCliError(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
     return combined
 
 
@@ -168,7 +166,7 @@ def parse_usage(output: str) -> UsageInfo:
     r = _RATE_RE.search(output)
     a = _ASSIGN_RE.search(output)
     if not (b and r and a):
-        raise ColabCliError(f"Unexpected `colab usage` output:\n{output}")
+        raise colab_sdk_adapter.ColabCliError(f"Unexpected `colab usage` output:\n{output}")
     return UsageInfo(balance=float(b.group(1)), rate_hourly=float(r.group(1)), active_assignments=int(a.group(1)))
 
 
@@ -198,7 +196,7 @@ def create_session(name: str, gpu: str | None = None, retries: int | None = None
         raise GpuUnavailableError(f"GPU {gpu or 'CPU'} currently unavailable (503 Service Unavailable).")
     if _HTTP_412_RE.search(combined):
         raise TooManySessionsError("Colab active assignment limit reached (HTTP 412).")
-    raise ColabCliError(f"`colab {' '.join(args)}` failed (exit {res.returncode}):\n{combined}")
+    raise colab_sdk_adapter.ColabCliError(f"`colab {' '.join(args)}` failed (exit {res.returncode}):\n{combined}")
 
 
 def stop_session(name: str) -> None:
@@ -228,13 +226,15 @@ def stop_session_info(session: SessionInfo, *, verify_timeout_s: float = 45.0) -
     """Stop a session and verify it is actually gone before returning."""
     if session.is_tracked:
         # `colab stop` exits 0 even when local state is stale; verify server-side deletion.
-        with contextlib.suppress(ColabCliError):
+        with contextlib.suppress(colab_sdk_adapter.ColabCliError):
             stop_session(session.name)
         if wait_until_gone(session.endpoint, timeout_s=10.0):
             return
-    unassign_endpoint(session.endpoint)
+    colab_sdk_adapter.unassign_endpoint(session.endpoint)
     if not wait_until_gone(session.endpoint, timeout_s=verify_timeout_s):
-        raise ColabCliError(f"Session '{session.name}' ({session.endpoint}) is still active after stop attempts.")
+        raise colab_sdk_adapter.ColabCliError(
+            f"Session '{session.name}' ({session.endpoint}) is still active after stop attempts."
+        )
 
 
 def restart_kernel(name: str) -> None:
@@ -274,7 +274,7 @@ def mount_drive(name: str, drive_root: str) -> None:
             print("[comfy-cloud] Drive mount check failed; retrying drivemount once...", flush=True)
             time.sleep(1.0)
         else:
-            raise ColabCliError(
+            raise colab_sdk_adapter.ColabCliError(
                 f"Google Drive still not visible at {drive_root} on session '{name}' (last drivemount exit={rc})."
             )
 
@@ -296,7 +296,7 @@ def _stream_process(
         **child_session(),
     )
     if proc.stdout is None:
-        raise ColabCliError("Missing stdout pipe when streaming colab CLI process.")
+        raise colab_sdk_adapter.ColabCliError("Missing stdout pipe when streaming colab CLI process.")
     lines: list[str] = []
     ws_aborted = False
     try:
@@ -368,7 +368,7 @@ def exec_script(
                         if status_txt:
                             print(f"[comfy-cloud] Status: {status_txt.splitlines()[0]}", file=sys.stderr, flush=True)
                         restart_kernel(name)
-                    except (ColabCliError, OSError):
+                    except (colab_sdk_adapter.ColabCliError, OSError):
                         pass
                 time.sleep(delay)
                 continue
@@ -387,11 +387,5 @@ def ssh_run(
     *,
     stdin_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    exe = find_colab_exe()
-    return subprocess.run(
-        [exe, "ssh", "-s", name, "-i", str(identity), "--", remote_cmd],
-        env=_base_env(),
-        input=stdin_bytes,
-        capture_output=True,
-        check=False,
-    )
+    cmd = [find_colab_exe(), "ssh", "-s", name, "-i", str(identity), "--", remote_cmd]
+    return subprocess.run(cmd, env=_base_env(), input=stdin_bytes, capture_output=True, check=False)

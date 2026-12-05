@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { fetchBlob } from "@/api/http";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -28,11 +29,7 @@ interface MaskCache {
 }
 
 async function loadImageBitmap(url: string, signal: AbortSignal): Promise<ImageBitmap> {
-  const resp = await fetch(url, { mode: "cors", signal });
-  if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}: ${url}`);
-  }
-  const blob = await resp.blob();
+  const blob = await fetchBlob(url, { mode: "cors", signal });
   return createImageBitmap(blob);
 }
 

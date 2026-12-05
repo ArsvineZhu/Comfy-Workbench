@@ -6,6 +6,7 @@ from .models import (
     AssetTagEntry,
     LoraProjectItem,
     LoraProjectRecord,
+    NsfwCacheRecord,
     PaletteSwatch,
 )
 from .store import AssetStore
@@ -17,5 +18,6 @@ __all__ = [
     "AssetTagEntry",
     "LoraProjectItem",
     "LoraProjectRecord",
+    "NsfwCacheRecord",
     "PaletteSwatch",
 ]

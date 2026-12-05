@@ -16,7 +16,8 @@ from collections.abc import Callable
 
 import psutil
 
-from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, find_colab_exe, list_sessions
+from comfy_kit.cloud.colab_runner import exec_script, find_colab_exe, list_sessions
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.host_tools import child_session, find_tool, is_port_open, stop_child, stop_process_tree
 
 _CLEAR_REMOTE_SSH_SCRIPT = """import os, signal, subprocess, time
@@ -96,6 +97,42 @@ def check_ssh_key_unencrypted(key_path: pathlib.Path) -> bool:
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
+def build_proxy_command(session: str, key_path: pathlib.Path, *, colab_exe: str | None = None) -> str:
+    """Build an OpenSSH ProxyCommand string invoking `colab ssh --proxy-mode`."""
+    raw_exe = colab_exe or "colab"
+    exe = pathlib.Path(raw_exe).as_posix() if os.name == "nt" else raw_exe
+    key = key_path.as_posix() if os.name == "nt" else str(key_path)
+    args = [exe, "ssh", "--proxy-mode", "-s", session, "--identity", key]
+    cmd = subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
+    return cmd.replace("%", "%%")
+
+
+def extract_proxy_session(proxy: str) -> str | None:
+    """Return the Colab session name encoded in a `colab ssh --proxy-mode` ProxyCommand string."""
+    try:
+        args = shlex.split(proxy.replace("%%", "%"))
+    except ValueError:
+        return None
+    try:
+        ssh_idx = args.index("ssh")
+        proxy_idx = args.index("--proxy-mode")
+    except ValueError:
+        return None
+    if ssh_idx >= proxy_idx or "-s" not in args:
+        return None
+    idx = args.index("-s")
+    return args[idx + 1] if idx + 1 < len(args) else None
+
+
+def _ssh_null_device(ssh_exe: str) -> str:
+    if sys.platform != "win32":
+        return os.devnull
+    bin_dir = pathlib.Path(ssh_exe).parent
+    if any((bin_dir / dll).exists() for dll in ("msys-2.0.dll", "cygwin1.dll")):
+        return "/dev/null"
+    return os.devnull
+
+
 def build_ssh_cmd(
     colab_exe: str,
     session: str,
@@ -106,42 +143,23 @@ def build_ssh_cmd(
     connect_timeout: int,
 ) -> list[str]:
     ssh_exe = find_tool("ssh") or "ssh"
-    proxy_args = [colab_exe, "ssh", "--proxy-mode", "-s", session, "--identity", str(key_path)]
-    # ProxyCommand is reparsed by OpenSSH, then by the host command interpreter.
-    if os.name == "nt":
-        proxy_args[0] = pathlib.Path(colab_exe).as_posix()
-        proxy_args[-1] = key_path.as_posix()
-        proxy_cmd = subprocess.list2cmdline(proxy_args)
-    else:
-        proxy_cmd = shlex.join(proxy_args)
-    proxy_cmd = proxy_cmd.replace("%", "%%")
-    return [
-        ssh_exe,
-        "-N",
-        "-L",
-        f"{local_port}:127.0.0.1:{remote_port}",
-        "-i",
-        str(key_path),
-        "-o",
+    proxy_cmd = build_proxy_command(session, key_path, colab_exe=colab_exe)
+    options = (
         "IdentitiesOnly=yes",
-        "-o",
         "BatchMode=yes",
-        "-o",
         f"ProxyCommand={proxy_cmd}",
-        "-o",
         "StrictHostKeyChecking=no",
-        "-o",
-        f"UserKnownHostsFile={os.devnull}",
-        "-o",
+        f"UserKnownHostsFile={_ssh_null_device(ssh_exe)}",
         "ExitOnForwardFailure=yes",
-        "-o",
         f"ConnectTimeout={connect_timeout}",
-        "-o",
         "ServerAliveInterval=30",
-        "-o",
         "ServerAliveCountMax=3",
-        "root@colab-runtime",
-    ]
+    )
+    cmd = [ssh_exe, "-N", "-L", f"{local_port}:127.0.0.1:{remote_port}", "-i", str(key_path)]
+    for option in options:
+        cmd.extend(["-o", option])
+    cmd.append("root@colab-runtime")
+    return cmd
 
 
 def _iter_tunnel_processes() -> list[tuple[psutil.Process, str, int]]:
@@ -157,9 +175,9 @@ def _iter_tunnel_processes() -> list[tuple[psutil.Process, str, int]]:
             if len(forward) != 3 or forward[1] != "127.0.0.1":
                 continue
             proxy = next((arg.removeprefix("ProxyCommand=") for arg in argv if arg.startswith("ProxyCommand=")), "")
-            args = shlex.split(proxy.replace("%%", "%"))
-            if len(args) >= 5 and args[1:4] == ["ssh", "--proxy-mode", "-s"]:
-                entries.append((process, args[4], int(forward[0])))
+            session_name = extract_proxy_session(proxy)
+            if session_name is not None:
+                entries.append((process, session_name, int(forward[0])))
         except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, IndexError):
             continue
     return entries
@@ -204,12 +222,16 @@ def clear_remote_ssh_sessions(session: str) -> int:
     return 0
 
 
-def _drain_stderr(stream: object, tail: deque[str]) -> None:
+def _drain_stderr(stream: object, tail: deque[str], on_stderr: Callable[[str], None] | None = None) -> None:
     if not isinstance(stream, io.TextIOBase):
         return
     with contextlib.suppress(OSError, ValueError):
         for line in stream:
             tail.append(line)
+            if on_stderr is not None:
+                cleaned = line.rstrip("\r\n")
+                if cleaned:
+                    on_stderr(cleaned)
             sys.stderr.write(line)
             sys.stderr.flush()
 
@@ -233,22 +255,26 @@ def run_tunnel(
     reconnect: bool = False,
     max_startup_retries: int = 5,
     on_ready: Callable[[int], None] | None = None,
+    on_stderr: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> int:
     colab_exe = find_colab_exe()
     ensure_ssh_key(key_path)
     if not check_ssh_key_unencrypted(key_path):
-        print(
-            f"[comfy-cloud] ERROR: SSH key {key_path} requires a passphrase or cannot be read.",
-            file=sys.stderr,
-        )
+        msg = f"[comfy-cloud] ERROR: SSH key {key_path} requires a passphrase or cannot be read."
+        print(msg, file=sys.stderr)
+        if on_stderr is not None:
+            on_stderr(msg)
         return 1
 
     consecutive_failures = 0
     stale_429_clears = 0
     while not _wait_stop(stop_event):
         if is_port_open(local_port):
-            print(f"[comfy-cloud] ERROR: Local port {local_port} is already in use.", file=sys.stderr)
+            msg = f"[comfy-cloud] ERROR: Local port {local_port} is already in use."
+            print(msg, file=sys.stderr)
+            if on_stderr is not None:
+                on_stderr(msg)
             return 1
 
         cmd = build_ssh_cmd(colab_exe, session, key_path, local_port, remote_port, connect_timeout=connect_timeout)
@@ -265,7 +291,7 @@ def run_tunnel(
         stderr_tail: deque[str] = deque(maxlen=40)
         err_thread: threading.Thread | None = None
         if isinstance(proc.stderr, io.TextIOBase):
-            err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_tail), daemon=True)
+            err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_tail, on_stderr), daemon=True)
             err_thread.start()
 
         not_ready = False

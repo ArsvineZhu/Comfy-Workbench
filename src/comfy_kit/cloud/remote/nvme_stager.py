@@ -218,7 +218,6 @@ def download_hf_multistream(
             cdn_url = str(probe_resp.geturl())
             if status != 206 or expected_bytes <= 0 or streams <= 1 or expected_bytes <= chunk_bytes:
                 if status == 206:
-                    # Single-stream full GET directly from resolved URL when file is tiny.
                     _ = probe_resp.read(1)
                 else:
                     with open(part_path, "wb") as out_fh:

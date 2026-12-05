@@ -305,6 +305,7 @@ studio = [
     { name = "onnxruntime", marker = "sys_platform != 'win32'" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32'" },
     { name = "pillow" },
+    { name = "websocket-client" },
 ]
 
 [package.dev-dependencies]
@@ -316,12 +317,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "google-colab-cli", marker = "extra == 'cloud'", specifier = ">=0.8,<0.9" },
+    { name = "google-colab-cli", marker = "extra == 'cloud'", specifier = ">=0.8.1,<0.9" },
     { name = "numpy", marker = "extra == 'studio'", specifier = ">=1.26,<3" },
     { name = "onnxruntime", marker = "sys_platform != 'win32' and extra == 'studio'", specifier = ">=1.24" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32' and extra == 'studio'", specifier = ">=1.24" },
     { name = "pillow", marker = "extra == 'studio'", specifier = ">=10.4" },
     { name = "psutil", specifier = ">=7.0" },
+    { name = "websocket-client", marker = "extra == 'studio'", specifier = ">=1.8" },
 ]
 provides-extras = ["cloud", "studio"]
 
@@ -449,7 +451,7 @@ wheels = [
 
 [[package]]
 name = "google-colab-cli"
-version = "0.8.0"
+version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -470,9 +472,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ce/a9/d74f14aaa3429136d59a5e225df9256b765534608f17fbe47f0b9d83ae00/google_colab_cli-0.8.0.tar.gz", hash = "sha256:7cb568688e8bcde14e8b4dd2141cbd76d8d9653a956dcaf7d3b79adb6bebed5d", size = 1227974, upload-time = "2026-11-10T19:42:17.202Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/bd/254c05d73a91b85cb181d8b7e22f2a9ff1f4948cfe3444dbec9fd57120ed/google_colab_cli-0.8.1.tar.gz", hash = "sha256:1b18f3e2de60822bada959aebdf4bf576fad5afb2c6cb52f892494632a69bba6", size = 1269583, upload-time = "2026-12-05T01:30:24.32Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/c8/de81c525ebcb72e8e4f084b56b9502c1dbeeed9cead8475caa735ceb0402/google_colab_cli-0.8.0-py3-none-any.whl", hash = "sha256:5e623d0b34e6efa84ea81571d0cec60099e06aebe7ea345ec62f53e810da2ec1", size = 88173, upload-time = "2026-11-10T19:42:15.57Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/d2/0dbeb2f3951169c85f22746c886fc500aab012d3cde71333a96457addbf1/google_colab_cli-0.8.1-py3-none-any.whl", hash = "sha256:ea7cb8a6a2ec33ac02394dc7be8acd11ca1f31444e1fa529813e8298a1d0b29e", size = 95521, upload-time = "2026-12-05T01:30:23.116Z" },
 ]
 
 [[package]]

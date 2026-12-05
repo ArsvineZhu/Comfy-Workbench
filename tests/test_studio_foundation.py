@@ -18,6 +18,7 @@ from comfy_studio.assets import (
     AssetTagEntry,
     LoraProjectItem,
     LoraProjectRecord,
+    NsfwCacheRecord,
     PaletteSwatch,
 )
 from comfy_studio.vision.oklab import PaletteEntry, Rgb, analyze_image, rgb_to_oklab
@@ -85,6 +86,16 @@ class AssetStoreTests(unittest.TestCase):
             with AssetStore(path) as store:
                 self.assertEqual(store.list_lora_items(project.name), [])
                 self.assertEqual(store.get_asset(asset.sha256), asset)
+
+                batch_records = [
+                    NsfwCacheRecord("asset:one", 10, 200, False, "safe", 0.05, "pixai", first),
+                    NsfwCacheRecord("asset:two", 11, 300, True, "explicit", 0.96, "pixai", last),
+                ]
+                store.upsert_nsfw_cache_many(batch_records)
+                loaded = store.get_nsfw_cache_many(["asset:one", "asset:two"])
+                self.assertEqual(set(loaded), {"asset:one", "asset:two"})
+                self.assertFalse(loaded["asset:one"].is_nsfw)
+                self.assertEqual(loaded["asset:two"].level, "explicit")
 
 
 class ColorAnalysisTests(unittest.TestCase):

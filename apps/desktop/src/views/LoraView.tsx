@@ -1,30 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, Sparkles } from "lucide-react";
-import { api, openLocalPath } from "@/api/client";
-import type { ComfyInstance, GpuPreset, JobSnapshot, LoraItem, VisionComputeMode } from "@/api/types";
+import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, Sparkles, Tags } from "lucide-react";
+import type { ComfyInstance } from "@/api/compute";
+import type { LoraItem } from "@/api/lora";
+import type { GpuPreset, JobSnapshot, VisionComputeMode } from "@/api/system";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
 import { LoraCapacityBar } from "@/components/LoraCapacityBar";
 import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
+import { LoraColorCalibrationPanel } from "@/components/LoraColorCalibrationPanel";
 import { LoraProjectToolbar } from "@/components/LoraProjectToolbar";
-import { LoraQuickTagSettingsCard } from "@/components/LoraQuickTagSettingsCard";
+import { LoraQuickTagEditor, resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
 import { type GalleryFilter, LoraRawGallery } from "@/components/LoraRawGallery";
 import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
 import { useLoraProject } from "@/hooks/useLoraProject";
 import { type MessageKey, useI18n } from "@/i18n";
+import { canOpenLocalPath, openLocalPath } from "@/lib/platform";
 import { cn, errorMessage } from "@/lib/utils";
 
-type LoraSection = "samples" | "audit" | "train";
+type LoraSection = "samples" | "audit" | "calibration" | "train";
 
 const LORA_SECTIONS: Array<{ id: LoraSection; labelKey: MessageKey }> = [
   { id: "samples", labelKey: "lora.section.samples" },
   { id: "audit", labelKey: "lora.section.audit" },
+  { id: "calibration", labelKey: "lora.section.calibration" },
   { id: "train", labelKey: "lora.section.train" },
 ];
 
@@ -47,7 +51,7 @@ export function LoraView({
   onOpenConsole,
   onNotify,
 }: LoraViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -58,7 +62,7 @@ export function LoraView({
   const [createOpen, setCreateOpen] = useState(false);
   const [editingSha, setEditingSha] = useState<string | null>(null);
 
-  const lora = useLoraProject({ editingPaused: editingSha !== null, onNotify });
+  const lora = useLoraProject({ editingPaused: editingSha !== null, onStartJob, onNotify });
   const { detail, selectedName, effectiveBusy, anyBusy, preset, targetSteps } = lora;
 
   useEffect(() => {
@@ -74,6 +78,16 @@ export function LoraView({
   }, [inspectOrder, allItemShas, detail?.items]);
   const editingItem = detail?.items.find((i) => i.sha256 === editingSha) ?? null;
   const editingIndex = editingSha ? activeOrder.indexOf(editingSha) : -1;
+
+  const quickTagGroups = detail?.project.quickTagGroups ?? null;
+  const effectiveQuickGroups = useMemo(
+    () => resolveProjectQuickTagGroups(quickTagGroups, locale),
+    [quickTagGroups, locale],
+  );
+  const totalQuickTags = useMemo(
+    () => effectiveQuickGroups.reduce((acc, group) => acc + group.tags.length, 0),
+    [effectiveQuickGroups],
+  );
 
   const navigateInspector = (delta: -1 | 1) => {
     if (editingIndex < 0) {
@@ -104,7 +118,9 @@ export function LoraView({
   };
 
   const openDir = async (dirPath: string | undefined) => {
-    if (!dirPath) return;
+    if (!dirPath || !canOpenLocalPath()) {
+      return;
+    }
     try {
       await openLocalPath(dirPath);
     } catch (err) {
@@ -113,7 +129,7 @@ export function LoraView({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
       <input
         ref={filesInputRef}
         type="file"
@@ -189,7 +205,7 @@ export function LoraView({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {detail ? (
+          {detail && canOpenLocalPath() ? (
             <>
               {(
                 [
@@ -227,7 +243,7 @@ export function LoraView({
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto p-4">
           {section === "samples" ? (
-            <div className="mx-auto max-w-[1280px] space-y-3">
+            <div className="mx-auto max-w-[1440px] space-y-4 pb-8">
               <Card>
                 <CardContent className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -235,49 +251,22 @@ export function LoraView({
                       size="sm"
                       variant="primary"
                       disabled={anyBusy}
-                      onClick={() =>
-                        void lora.run("tag", async () => {
-                          const res = await api.tagLoraProject(selectedName, { visionCompute });
-                          await lora.reloadDetailOnly(selectedName, false);
-                          const backendTag = res.compute?.backend === "cloud" ? t("prompts.instanceCloud") : t("prompts.instanceLocal");
-                          onNotify(t("lora.toast.tagged", { backend: backendTag, added: res.newlyTagged, cached: res.cachedHits }));
-                        })
-                      }
+                      onClick={() => void lora.tagProject(visionCompute)}
                     >
-                      {effectiveBusy === "tag" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      {effectiveBusy === "tag" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
                       {t("lora.samples.tagIncremental")}
                     </Button>
 
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={anyBusy}
-                      onClick={() =>
-                        void lora.run("prepare", async () => {
-                          const res = await api.prepareLoraProject(selectedName);
-                          await lora.reloadDetailOnly(selectedName, false);
-                          void lora.loadReadiness(selectedName);
-                          onNotify(t("lora.toast.prepared", { prepared: res.preparedCount, skipped: res.skippedExcluded }));
-                        })
-                      }
-                    >
+                    <Button size="sm" variant="secondary" disabled={anyBusy} onClick={() => void lora.prepareProject()}>
                       <Layers className="h-3.5 w-3.5" />
                       {t("lora.samples.prepare")}
                     </Button>
 
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={anyBusy}
-                      onClick={() =>
-                        void lora.run("sync", async () => {
-                          const res = await api.syncLoraRaw(selectedName);
-                          await lora.reloadDetailOnly(selectedName, false);
-                          void lora.loadReadiness(selectedName);
-                          onNotify(t("lora.toast.syncedRaw", { count: res.count }));
-                        })
-                      }
-                    >
+                    <Button size="sm" variant="outline" disabled={anyBusy} onClick={() => void lora.syncRaw()}>
                       <FolderSync className="h-3.5 w-3.5" />
                       {t("lora.samples.scanDisk")}
                     </Button>
@@ -293,19 +282,38 @@ export function LoraView({
                 </CardContent>
               </Card>
 
-              <LoraTagFilterBar
-                generalThreshold={detail.project.generalThreshold ?? 0.26}
-                extraBlacklist={detail.project.extraBlacklist ?? []}
-                keepTags={detail.project.keepTags ?? []}
-                busy={anyBusy}
-                onUpdateConfig={lora.patchConfig}
-              />
+              <div className="grid gap-4 lg:grid-cols-2 items-start">
+                <LoraTagFilterBar
+                  generalThreshold={detail.project.generalThreshold ?? 0.26}
+                  extraBlacklist={detail.project.extraBlacklist ?? []}
+                  keepTags={detail.project.keepTags ?? []}
+                  busy={anyBusy}
+                  onUpdateConfig={lora.patchConfig}
+                />
 
-              <LoraQuickTagSettingsCard
-                quickTagGroups={detail.project.quickTagGroups ?? null}
-                busy={anyBusy}
-                onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next })}
-              />
+                <Card>
+                  <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Tags className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
+                      <CardTitle>{t("lora.quickTags.title")}</CardTitle>
+                    </div>
+                    <span className="tabular-mono text-[11px] text-[var(--fg-muted)]">
+                      {t("lora.quickTags.summaryBadge", {
+                        groups: effectiveQuickGroups.length,
+                        tags: totalQuickTags,
+                      })}
+                    </span>
+                  </CardHeader>
+                  <CardContent className="pt-3">
+                    <LoraQuickTagEditor
+                      groups={quickTagGroups}
+                      busy={anyBusy}
+                      compact
+                      onSave={(next) => lora.patchConfig({ quickTagGroups: next })}
+                    />
+                  </CardContent>
+                </Card>
+              </div>
 
               <LoraRawGallery
                 items={detail.items}
@@ -328,22 +336,11 @@ export function LoraView({
           ) : null}
 
           {section === "audit" ? (
-            <div className="mx-auto max-w-[1280px] space-y-3">
+            <div className="mx-auto max-w-[1440px] space-y-4 pb-8">
               <Card>
                 <CardContent className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-[var(--fg-secondary)]">{t("lora.audit.hint")}</span>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={anyBusy}
-                    onClick={() =>
-                      void lora.run("audit", async () => {
-                        await api.auditLoraProject(selectedName);
-                        await lora.reloadDetailOnly(selectedName, false);
-                        onNotify(t("lora.toast.audited"));
-                      })
-                    }
-                  >
+                  <Button size="sm" variant="primary" disabled={anyBusy} onClick={() => void lora.auditProject()}>
                     <ClipboardCheck className="h-3.5 w-3.5" />
                     {t("lora.audit.generate")}
                   </Button>
@@ -352,9 +349,22 @@ export function LoraView({
 
               <LoraAuditDashboard
                 auditData={detail.auditData}
-                auditReport={detail.auditReport}
                 items={detail.items}
                 onToggleExclude={(relPath, excluded) => void lora.toggleExclude(relPath, excluded, true)}
+              />
+            </div>
+          ) : null}
+
+          {section === "calibration" ? (
+            <div className="mx-auto max-w-[1440px] pb-8">
+              <LoraColorCalibrationPanel
+                projectName={selectedName}
+                calibration={detail.calibration}
+                items={detail.items}
+                busy={anyBusy}
+                calibrating={effectiveBusy === "calibration"}
+                onRunCalibration={lora.runCalibration}
+                onOverrideItem={lora.overrideCalibration}
               />
             </div>
           ) : null}
@@ -371,25 +381,10 @@ export function LoraView({
                 readinessLoading={lora.readinessLoading}
                 activeJob={activeJob}
                 onOpenConsole={onOpenConsole}
-                onAutoTrain={(payload) =>
-                  void lora.run("colab-auto-train", async () => {
-                    const { job } = await api.startLoraAutoTrain(selectedName, payload);
-                    onStartJob(job);
-                  })
-                }
-                onAttachTrain={(sess) =>
-                  void lora.run("colab-attach", async () => {
-                    const { job } = await api.attachLoraTrain(selectedName, { session: sess });
-                    onStartJob(job);
-                  })
-                }
+                onAutoTrain={(payload) => void lora.startAutoTrain(payload)}
+                onAttachTrain={(sess) => void lora.attachTrain(sess)}
                 onRefreshReadiness={() => void lora.loadReadiness(selectedName)}
-                onTriggerAction={(action, payload) =>
-                  void lora.run(`colab-${action}`, async () => {
-                    const { job } = await api.loraColabAction(selectedName, action, payload);
-                    onStartJob(job);
-                  })
-                }
+                onTriggerAction={(action, payload) => void lora.triggerColabAction(action, payload)}
               />
 
               <div className="space-y-4">
@@ -399,18 +394,12 @@ export function LoraView({
                   preset={preset}
                   targetSteps={targetSteps}
                   busyAction={effectiveBusy}
-                  onPresetChange={lora.setPreset}
+                  onPresetChange={(next) => {
+                    lora.setPreset(next);
+                    void lora.patchConfig({ preset: next });
+                  }}
                   onTargetStepsChange={lora.setTargetSteps}
-                  onPlan={() =>
-                    void lora.run("plan", async () => {
-                      if (targetSteps !== detail.project.targetSteps) {
-                        await api.updateLoraConfig(selectedName, { targetSteps });
-                      }
-                      const { plan } = await api.planLoraProject(selectedName, { preset, targetSteps });
-                      await lora.reloadDetailOnly(selectedName, true);
-                      onNotify(t("lora.toast.planned", { steps: plan.totalSteps }));
-                    })
-                  }
+                  onPlan={() => void lora.planProject()}
                   onPatchConfig={(patch) => void lora.patchConfig(patch)}
                 />
 
@@ -426,7 +415,12 @@ export function LoraView({
         </div>
       )}
 
-      <CreateLoraProjectDialog open={createOpen} onOpenChange={setCreateOpen} baseModels={lora.baseModels} onCreate={lora.createProject} />
+      <CreateLoraProjectDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        baseModels={lora.baseModels}
+        onCreate={lora.createProject}
+      />
 
       <LoraCaptionEditorDialog
         open={editingItem !== null}
@@ -434,7 +428,7 @@ export function LoraView({
         itemIndex={editingIndex}
         totalCount={activeOrder.length}
         busy={anyBusy}
-        quickTagGroups={detail?.project.quickTagGroups ?? null}
+        quickTagGroups={quickTagGroups}
         onOpenChange={(open) => !open && setEditingSha(null)}
         onNavigate={navigateInspector}
         onSaveCaption={lora.saveCaption}
@@ -443,6 +437,7 @@ export function LoraView({
         onToggleExclude={(relPath, excluded) => lora.toggleExclude(relPath, excluded, true)}
         onDeleteItem={(target) => handleDeleteItems([target])}
         onAddToBlacklist={lora.addToBlacklist}
+        onNotify={onNotify}
       />
     </div>
   );

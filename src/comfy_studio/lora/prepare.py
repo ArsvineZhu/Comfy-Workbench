@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from PIL import Image, ImageOps
 
-from .audit import cleaned_general_tags, inspect_images, write_audit_report
+from .audit import cleaned_general_tags, inspect_images, write_audit_bundle
 from .masks import apply_watermark_alpha_mask, load_watermark_masks
 from .project import (
     CONFIGS_DIR,
@@ -38,6 +39,7 @@ class PrepareSummary:
     audit_report_path: Path
     manifest_path: Path
     masked_count: int = 0
+    audit_data: dict[str, Any] | None = None
 
 
 def _safe_stem(rel_path: str) -> str:
@@ -67,6 +69,8 @@ def run_prepare(
     *,
     allow_untagged: bool = False,
     configs_dir: Path = CONFIGS_DIR,
+    caption_overrides: Mapping[str, str] | None = None,
+    write_audit: bool = True,
 ) -> PrepareSummary:
     paths = ProjectPaths(project_dir.resolve())
     cfg = load_project_config(project_dir)
@@ -75,12 +79,15 @@ def run_prepare(
     exclude_set = load_exclude_set(project_dir)
     audits = inspect_images(raw_images, exclude_set)
     raw_tags = load_raw_tags_cache(project_dir)
+    override_shas: set[str] = set(caption_overrides) if caption_overrides is not None else set()
 
     active = [rec for rec in audits if not rec.excluded and not rec.corrupt]
     excluded_count = sum(1 for rec in audits if rec.excluded)
     corrupt_count = sum(1 for rec in audits if not rec.excluded and rec.corrupt)
 
-    missing_tags = [rec.raw.rel_path for rec in active if rec.raw.sha256 not in raw_tags]
+    missing_tags = [
+        rec.raw.rel_path for rec in active if rec.raw.sha256 not in raw_tags and rec.raw.sha256 not in override_shas
+    ]
     if missing_tags and not allow_untagged:
         raise RuntimeError(
             f"{len(missing_tags)} active images have no raw tags yet (e.g. {missing_tags[0]}). "
@@ -118,10 +125,15 @@ def run_prepare(
             else:
                 rgb.save(out_img, format="PNG")
 
-        entry = raw_tags.get(rec.raw.sha256, {})
-        cats = entry.get("categories")
-        tags = cleaned_general_tags(cast(dict[str, object], cats) if isinstance(cats, dict) else {}, cfg, blacklist)
-        atomic_write_text(out_txt, (", ".join(tags) + "\n") if tags else "")
+        if caption_overrides is not None and rec.raw.sha256 in caption_overrides:
+            override_text = caption_overrides[rec.raw.sha256].strip()
+            tags = [part.strip() for part in override_text.split(",") if part.strip()]
+            atomic_write_text(out_txt, (override_text + "\n") if override_text else "")
+        else:
+            entry = raw_tags.get(rec.raw.sha256, {})
+            cats = entry.get("categories")
+            tags = cleaned_general_tags(cast(dict[str, object], cats) if isinstance(cats, dict) else {}, cfg, blacklist)
+            atomic_write_text(out_txt, (", ".join(tags) + "\n") if tags else "")
 
         manifest_entries.append(
             {
@@ -147,7 +159,18 @@ def run_prepare(
         },
         indent=2,
     )
-    report_path = write_audit_report(project_dir, audits, raw_tags, cfg, configs_dir=configs_dir)
+    audit_data: dict[str, Any] | None = None
+    if write_audit:
+        report_path, audit_data = write_audit_bundle(
+            project_dir,
+            audits,
+            raw_tags,
+            cfg,
+            configs_dir=configs_dir,
+            caption_overrides=caption_overrides,
+        )
+    else:
+        report_path = paths.audit_report_file
     return PrepareSummary(
         prepared_count=len(active),
         skipped_excluded=excluded_count,
@@ -157,4 +180,5 @@ def run_prepare(
         audit_report_path=report_path,
         manifest_path=paths.dataset_manifest_file,
         masked_count=masked_count,
+        audit_data=audit_data,
     )

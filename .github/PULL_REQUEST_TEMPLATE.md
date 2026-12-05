@@ -4,8 +4,6 @@
 
 ## Checklist
 
-- [ ] No model weights, `local.toml`, `input/`, `output/`, or private assets are committed
+- [ ] No model weights, `local.toml`, `input/`, `output/`, `studio_data/`, or private assets are committed
 - [ ] All `manifest.toml` hashes/byte counts match if models changed
-- [ ] `ruff check src tests` & `ruff format --check src tests` pass
-- [ ] `basedpyright --project pyproject.toml` passes (strict mode, 0 errors/warnings)
-- [ ] `python -m unittest discover -s tests -v` passes
+- [ ] `uv run python scripts/verify_repo.py` passes (Ruff, BasedPyright strict on core/scripts/Prompt-IDE, tag dictionary invariant, Python & Prompt-IDE tests, Studio desktop typecheck/test/deadcode/build, length limits)

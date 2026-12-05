@@ -11,8 +11,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-from comfy_kit.cloud.colab_runner import ColabCliError, check_drive_mounted, exec_script, ssh_run, upload_file
-from comfy_kit.cloud.remote_io import exec_checked, parse_marker_json
+from comfy_kit.cloud.colab_runner import check_drive_mounted, exec_script, ssh_run, upload_file
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
+from comfy_kit.cloud.remote_io import exec_checked, parse_marker_json, require_drive_mounted
 
 from .colab_dataset_sync import build_dataset_bundle_tar_gz, push_dataset_to_colab
 from .colab_train_ops import (
@@ -25,22 +26,20 @@ from .colab_train_ops import (
 from .project import DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, atomic_write_text, default_project_toml
 
 
-def _require_drive(session: str, drive_root: str) -> None:
-    if not check_drive_mounted(session, drive_root):
-        raise ColabCliError(f"Google Drive is not mounted at {drive_root} on session '{session}'.")
-
-
 def _exec_checked(session: str, script: str, *, timeout: float = 120.0, stream: bool = True) -> str:
     return exec_checked(session, script, timeout=timeout, stream=stream, exec_fn=exec_script)
 
 
 def build_lora_toolchain_tar_gz() -> bytes:
     lora_dir = Path(__file__).resolve().parent
+    studio_pkg_dir = lora_dir.parent
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         marker = tarfile.TarInfo("src/comfy_studio/__init__.py")
         marker.size = 0
         archive.addfile(marker, io.BytesIO())
+        for shared_name in ("paths.py", "tags.py"):
+            archive.add(studio_pkg_dir / shared_name, arcname=f"src/comfy_studio/{shared_name}", recursive=False)
         for path in sorted(lora_dir.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts and path.suffix not in {".pyc", ".pyo"}:
                 archive.add(
@@ -57,7 +56,7 @@ def colab_init(
     drive_root: str = DEFAULT_DRIVE_ROOT,
     lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
 ) -> str:
-    _require_drive(session, drive_root)
+    require_drive_mounted(session, drive_root)
     project_toml = default_project_toml(project, preset=preset)
     exclude_header = "# Put relative paths under 01_raw/ to exclude.\n"
     script = f"""import pathlib
@@ -80,7 +79,7 @@ print("LORA_INIT_OK", proj)
 
 
 def colab_sync(*, session: str, lora_root: str = DEFAULT_LORA_CLOUD_ROOT, drive_root: str = DEFAULT_DRIVE_ROOT) -> str:
-    _require_drive(session, drive_root)
+    require_drive_mounted(session, drive_root)
     archive = build_lora_toolchain_tar_gz()
     archive_sha = hashlib.sha256(archive).hexdigest()
     script = f"""import pathlib, shutil, tarfile, tempfile
@@ -123,7 +122,7 @@ else:
 
 
 def colab_setup(*, session: str, lora_root: str = DEFAULT_LORA_CLOUD_ROOT, drive_root: str = DEFAULT_DRIVE_ROOT) -> str:
-    _require_drive(session, drive_root)
+    require_drive_mounted(session, drive_root)
     setup_py = f"{lora_root}/toolchain/src/comfy_studio/lora/remote/setup_train_env.py"
     script = f"""import runpy, sys
 sys.argv = [{setup_py!r}]
@@ -160,7 +159,7 @@ def colab_pull_reports(
     lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
     drive_root: str = DEFAULT_DRIVE_ROOT,
 ) -> list[Path]:
-    _require_drive(session, drive_root)
+    require_drive_mounted(session, drive_root)
     reports_dir = f"{lora_root}/projects/{project}/03_reports"
     script = f"""import base64, gzip, json, pathlib
 rdir = pathlib.Path({reports_dir!r})
@@ -201,7 +200,7 @@ def colab_deploy_lora(
     drive_root: str = DEFAULT_DRIVE_ROOT,
     lora_root: str = DEFAULT_LORA_CLOUD_ROOT,
 ) -> str:
-    _require_drive(session, drive_root)
+    require_drive_mounted(session, drive_root)
     ckpt_dir = f"{lora_root}/projects/{project}/04_output/checkpoints"
     script = f"""import pathlib, shutil, sys
 ckpt_dir = pathlib.Path({ckpt_dir!r})

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Copy, Eye, EyeOff, Filter, Loader2, Palette, RotateCcw, Search, Sparkles, X } from "lucide-react";
-import type { AssetDetail, AssetTag } from "@/api/types";
+import { ArrowUpRight, Copy, Eye, EyeOff, Filter, Loader2, Palette, RotateCcw, Search, Sparkles, X } from "lucide-react";
+import type { AssetDetail, AssetTag } from "@/api/vision";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -26,6 +27,7 @@ interface VisionResultsPanelProps {
   analyzing: boolean;
   onAnalyze: () => void;
   onCopy: (text: string, hint: string) => void;
+  onSendToStudio?: (tags: string) => void;
 }
 
 export function VisionResultsPanel({
@@ -34,8 +36,10 @@ export function VisionResultsPanel({
   analyzing,
   onAnalyze,
   onCopy,
+  onSendToStudio,
 }: VisionResultsPanelProps) {
   const { t } = useI18n();
+  const showZh = useShowTagTranslations();
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [tagQuery, setTagQuery] = useState("");
   const [showNsfw, setShowNsfw] = useState(false);
@@ -180,6 +184,20 @@ export function VisionResultsPanel({
               <Copy className="h-3 w-3" />
               {t("vision.results.copyAll")}
             </Button>
+            {onSendToStudio ? (
+              <Button
+                size="sm"
+                variant="primary"
+                shape="pill"
+                disabled={filteredTags.length === 0}
+                onClick={() =>
+                  onSendToStudio(filteredTags.map((tag) => tag.tag.replaceAll("_", " ")).join(", "))
+                }
+              >
+                <ArrowUpRight className="h-3 w-3" />
+                {t("vision.sendToStudio")}
+              </Button>
+            ) : null}
           </div>
         </CardHeader>
 
@@ -217,7 +235,7 @@ export function VisionResultsPanel({
                   className={cn(
                     "font-tag inline-flex items-center rounded-md border transition-colors hover:border-[var(--border-strong)]",
                     item.isNsfw
-                      ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)]"
+                      ? "border-[var(--tag-nsfw-border)] bg-[var(--tag-nsfw-soft)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-app)]",
                   )}
                 >
@@ -226,8 +244,19 @@ export function VisionResultsPanel({
                     onClick={() => onCopy(item.tag.replaceAll("_", " "), t("vision.toast.copiedTag", { tag: item.tag }))}
                     className="inline-flex items-center gap-1.5 py-1 pl-2 pr-1.5 cursor-pointer"
                   >
-                    <span className="font-medium text-[var(--fg-primary)]">{item.tag}</span>
-                    {item.chinese ? <span className="text-[var(--fg-secondary)]">{item.chinese}</span> : null}
+                    <span className={cn("font-medium", item.isNsfw ? "text-[var(--tag-nsfw)]" : "text-[var(--fg-primary)]")}>
+                      {item.tag}
+                    </span>
+                    {showZh && item.chinese ? (
+                      <span
+                        className={cn(
+                          "select-none",
+                          item.isNsfw ? "text-[var(--tag-nsfw)] opacity-80" : "text-[var(--fg-secondary)]",
+                        )}
+                      >
+                        {item.chinese}
+                      </span>
+                    ) : null}
                     <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
                       {item.score.toFixed(2)}
                     </span>

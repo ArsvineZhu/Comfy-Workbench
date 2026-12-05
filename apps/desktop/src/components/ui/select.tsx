@@ -14,7 +14,7 @@ export function SelectTrigger({
   return (
     <SelectPrimitive.Trigger
       className={cn(
-        "flex h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 text-xs text-[var(--fg-primary)] hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--geist-blue)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
+        "flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 text-xs text-[var(--fg-primary)] hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
         className,
       )}
       {...props}
@@ -38,7 +38,7 @@ export function SelectContent({
         position="popper"
         sideOffset={4}
         className={cn(
-          "z-50 max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-[var(--fg-primary)] shadow-xl",
+          "surface-glass z-50 max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border p-1 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)]",
           className,
         )}
         {...props}
@@ -57,7 +57,7 @@ export function SelectItem({
   return (
     <SelectPrimitive.Item
       className={cn(
-        "relative flex w-full cursor-pointer select-none items-center rounded-sm py-1.5 pl-7 pr-2.5 text-xs outline-none data-[highlighted]:bg-[var(--bg-elevated)] data-[state=checked]:text-[var(--geist-blue)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "relative flex w-full cursor-pointer select-none items-center rounded-lg py-1.5 pl-7 pr-2.5 text-xs outline-none data-[highlighted]:bg-[var(--sidebar-active)] data-[highlighted]:text-[var(--geist-blue)] data-[state=checked]:text-[var(--geist-blue)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Eraser, ImageOff, Undo2, X } from "lucide-react";
-import type { LoraMaskRect } from "@/api/types";
+import type { LoraMaskRect } from "@/api/lora";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";

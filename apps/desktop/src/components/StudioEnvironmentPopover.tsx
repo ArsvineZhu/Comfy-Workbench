@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download, FolderOpen, HardDrive, RefreshCw, SlidersHorizontal } from "lucide-react";
-import type { JobSummary, ModelStatus, SystemInfo, VisionComputeMode } from "@/api/types";
+import type { JobSummary, ModelStatus, SystemInfo, VisionComputeMode } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";
+import { canOpenLocalPath } from "@/lib/platform";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface StudioEnvironmentPopoverProps {
@@ -74,7 +75,7 @@ export function StudioEnvironmentPopover({
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side="right" align="end" sideOffset={8} className="w-[360px] space-y-4 p-4">
+      <PopoverContent side="bottom" align="end" sideOffset={8} className="w-[360px] space-y-4 p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <HardDrive className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
@@ -97,10 +98,12 @@ export function StudioEnvironmentPopover({
             <code className="flex-1 truncate tabular-mono text-[11px] text-[var(--fg-secondary)]">
               {systemInfo?.dataDir ?? "./studio_data"}
             </code>
-            <Button size="sm" variant="secondary" onClick={onOpenDataDir}>
-              <FolderOpen className="h-3.5 w-3.5" />
-              {t("common.open")}
-            </Button>
+            {canOpenLocalPath() ? (
+              <Button size="sm" variant="secondary" onClick={onOpenDataDir}>
+                <FolderOpen className="h-3.5 w-3.5" />
+                {t("common.open")}
+              </Button>
+            ) : null}
           </div>
         </div>
 

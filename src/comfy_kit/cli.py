@@ -7,7 +7,7 @@ import sys
 
 from comfy_kit.cli_args import opt_str
 from comfy_kit.cloud.cli_cloud import CLOUD_HANDLERS
-from comfy_kit.cloud.colab_runner import ColabCliError
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.commands import (
     cmd_doctor,
     cmd_models_import,
@@ -43,7 +43,6 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_up.add_argument("--port", type=int, help="Local forwarded port (from Colab configuration)")
     p_up.add_argument("--ephemeral", action="store_true", help="Keep outputs on remote temporary disk instead of Drive")
     _add_stage_arguments(p_up)
-    p_up.add_argument("--no-persist-ide", action="store_true", help="Do not persist Prompt-IDE runs/works to Drive")
     p_up.add_argument("--no-tunnel", action="store_true", help="Stop after starting remote ComfyUI without tunneling")
     p_up.add_argument("--open", action="store_true", help="Open http://127.0.0.1:<port> in default browser once ready")
     p_up.add_argument("--share", action="store_true", help="Also open a public cloudflared tunnel until session ends")
@@ -82,7 +81,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
     p_sy.add_argument("--restart", action="store_true", help="Restart remote ComfyUI after --live sync")
     sync_scope = p_sy.add_mutually_exclusive_group()
     sync_scope.add_argument("--workflows-only", action="store_true", help="Sync only workflow JSONs")
-    sync_scope.add_argument("--plugins-only", action="store_true", help="Sync only Kit's bundled plugins")
+    sync_scope.add_argument("--plugins-only", action="store_true", help="Sync only bundled plugins")
     p_sy.add_argument("--port", type=int, help="Remote ComfyUI port for --restart (from Colab configuration)")
 
     p_fm = sub.add_parser("fetch-models", help="Download/verify public HF models on a free CPU session")
@@ -94,7 +93,7 @@ def add_cloud_subparsers(parent: argparse.ArgumentParser) -> None:
 
 
 def _add_setup_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--backend", "--cuda", choices=LOCAL_BACKENDS, help="PyTorch backend for managed setup")
+    parser.add_argument("--backend", choices=LOCAL_BACKENDS, help="PyTorch backend for managed setup")
     parser.add_argument("--hf-mirror", action="store_true", help=f"Use {HF_MIRROR_URL} for HuggingFace downloads")
     parser.add_argument("--hf-endpoint", help="Custom HuggingFace base URL")
     parser.add_argument("--group", default="all", choices=MODEL_GROUPS, help="Model group")
@@ -115,17 +114,16 @@ def _add_local_endpoint_arguments(parser: argparse.ArgumentParser) -> None:
 def build_kit_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="comfy-kit",
-        description="ComfyUI workbench for Windows, Linux, macOS, and Google Colab.",
+        description="Comfy Workbench runtime CLI for Windows, Linux, macOS, and Google Colab.",
     )
     parser.add_argument("--manifest", help="Optional path to manifest.toml")
     parser.add_argument("--local", dest="local_cfg", help="Optional path to local.toml")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_setup = sub.add_parser("setup", help="Set up local ComfyUI environment, custom nodes, workflows, and models")
+    p_setup = sub.add_parser(
+        "setup", help="Set up or sync local ComfyUI environment, custom nodes, workflows, and models"
+    )
     _add_setup_arguments(p_setup)
-
-    p_upd = sub.add_parser("update", help="Sync pinned ComfyUI, custom nodes, workflows, and models after git pull")
-    _add_setup_arguments(p_upd)
 
     p_start = sub.add_parser("start", help="Start local ComfyUI and verify readiness")
     _add_local_endpoint_arguments(p_start)
@@ -177,8 +175,8 @@ def build_kit_parser() -> argparse.ArgumentParser:
     pr_st = rel_sub.add_parser("status", help="Check release assets against manifest.toml")
     pr_st.add_argument("--json", action="store_true")
 
-    sub.add_parser("sync-from-local", help="Import selected workflows from local ComfyUI into Kit")
-    sub.add_parser("sync-to-local", help="Install Kit's bundled plugin runtime files into local ComfyUI")
+    sub.add_parser("sync-from-local", help="Import selected workflows from local ComfyUI into the repository")
+    sub.add_parser("sync-to-local", help="Install bundled plugin runtime files into local ComfyUI")
 
     p_cloud = sub.add_parser("cloud", help="Manage ComfyUI on Google Colab (alias: comfy-cloud)")
     add_cloud_subparsers(p_cloud)
@@ -191,7 +189,7 @@ def build_cloud_parser() -> argparse.ArgumentParser:
         prog="comfy-cloud",
         description="Manage ComfyUI on Google Colab with Drive storage, NVMe staging, and local OpenSSH forwarding.",
     )
-    parser.add_argument("--manifest", "--config", dest="manifest", help="Optional path to manifest.toml")
+    parser.add_argument("--manifest", dest="manifest", help="Optional path to manifest.toml")
     parser.add_argument("--local", dest="local_cfg", help="Optional path to local.toml")
     add_cloud_subparsers(parser)
     return parser
@@ -204,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = load_kit_config(manifest_path=opt_str(args, "manifest"), local_path=opt_str(args, "local_cfg"))
-        if command in {"setup", "update"}:
+        if command == "setup":
             return cmd_setup(cfg, args)
         if command == "start":
             return cmd_start(cfg, args)

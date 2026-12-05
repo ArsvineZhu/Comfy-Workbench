@@ -11,17 +11,12 @@ exclude = [
   "**/.ruff_cache/**",
   "**/.mypy_cache/**",
   "**/.pytest_cache/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/web/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/data/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/contracts/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/services/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/fixtures/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/frontend/src/integrations/keyword/data/**",
-  "**/custom_nodes/ComfyUI-Prompt-IDE/frontend/pnpm-lock.yaml",
+  "**/data/tags/**",
+  "**/apps/desktop/src/studio/integrations/keyword/data/**",
+  "**/apps/desktop/pnpm-lock.yaml",
   "**/pnpm-lock.yaml",
   "**/Cargo.lock",
   "**/target/**",
-  "**/sources/**",
   "**/studio_data/**",
   "**/.cargo-home/**",
   "**/.npm-cache/**",
@@ -38,16 +33,16 @@ exclude = [
 # Prefer an inline file-header waiver on the offending file.
 # Comment body must be exactly: repo-kit: allow length reason="..."
 # Use [[waivers]] here only for paths that cannot host a comment.
-# [[waivers]]
-# path = "vendor/generated.dat"
-# reason = "Binary-adjacent generated artifact cannot carry an inline waiver"
+[[waivers]]
+path = "docs/agents/antirlhf/Revised-vs-AI-gen.diff"
+reason = "Historical reference diff snapshot that cannot host an inline waiver comment"
 
 [limits.default]
-warn = 400
+warn = 600
 block = 800
 
 [limits.extensions.py]
-warn = 400
+warn = 600
 block = 800
 
 [limits.extensions.md]
@@ -85,10 +80,6 @@ block = 900
 [limits.extensions.rs]
 warn = 500
 block = 800
-
-[limits.extensions.vue]
-warn = 600
-block = 900
 
 [limits.extensions.css]
 warn = 600

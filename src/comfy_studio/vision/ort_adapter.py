@@ -96,7 +96,9 @@ def _runtime() -> _OrtModule:
     try:
         return cast(_OrtModule, importlib.import_module("onnxruntime"))
     except (ImportError, OSError) as exc:
-        raise OrtUnavailableError("Install the comfy-kit studio extra to use ONNX Runtime.") from exc
+        raise OrtUnavailableError(
+            "Install the Comfy Workbench studio extra (`uv sync --extra studio`) to use ONNX Runtime."
+        ) from exc
 
 
 def select_providers(prefer_gpu: bool = True) -> list[str]:

@@ -2539,6 +2539,24 @@
           },
           "link": 434,
           "label": "启用参考图肤色匹配"
+        },
+        {
+          "name": "calibration_profile",
+          "type": "COMBO",
+          "widget": {
+            "name": "calibration_profile"
+          },
+          "link": null,
+          "label": "色彩校准 Profile"
+        },
+        {
+          "name": "lighting_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "lighting_mode"
+          },
+          "link": null,
+          "label": "光影分桶模式"
         }
       ],
       "outputs": [
@@ -2574,7 +2592,9 @@
         0.35,
         0.3,
         0.2,
-        false
+        false,
+        "none",
+        "auto"
       ]
     }
   ],

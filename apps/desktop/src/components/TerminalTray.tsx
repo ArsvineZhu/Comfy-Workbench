@@ -13,8 +13,7 @@ import {
   WrapText,
   X,
 } from "lucide-react";
-import { openExternalUrl } from "@/api/client";
-import type { JobSnapshot, JobSummary } from "@/api/types";
+import type { JobSnapshot, JobSummary } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +21,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
+import { openExternalUrl } from "@/lib/platform";
 import { formatEta } from "@/lib/trainProgress";
 import { cn } from "@/lib/utils";
 
@@ -180,10 +180,10 @@ export function TerminalTray({
       aria-label={t("terminal.title")}
       style={mode === "floating" ? { height: `${floatingHeight}px` } : undefined}
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl",
+        "surface-glass flex flex-col overflow-hidden rounded-2xl border shadow-[var(--shadow-overlay)]",
         mode === "floating"
-          ? "fixed right-4 bottom-9 z-40 w-[min(780px,calc(100vw-244px))]"
-          : "fixed left-[228px] right-4 top-12 bottom-9 z-40",
+          ? "fixed right-3 sm:right-4 bottom-9 z-40 w-[min(780px,calc(100vw-24px))]"
+          : "fixed left-3 right-3 sm:left-5 sm:right-5 top-14 bottom-9 z-40",
       )}
     >
       {mode === "floating" ? (
@@ -195,7 +195,7 @@ export function TerminalTray({
         />
       ) : null}
 
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3">
         <div className="flex items-center gap-2 min-w-0">
           <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
           <span className="text-xs font-semibold shrink-0">{t("terminal.title")}</span>

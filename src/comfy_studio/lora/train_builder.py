@@ -83,12 +83,11 @@ def _count_prepared_images(dataset_subset_dir: Path) -> int:
     )
 
 
-def _vram_tier(gpu_vram_mib: int | None) -> str:
+def vram_tier(gpu_vram_mib: int | None) -> str:
+    """Classify GPU VRAM into standard (<21 GiB), high-vram (<70 GiB), or ultra-vram."""
     if gpu_vram_mib is None or gpu_vram_mib < 21000:
         return "standard"
-    if gpu_vram_mib < 28000:
-        return "mid-vram"
-    if gpu_vram_mib < 36000:
+    if gpu_vram_mib < 70000:
         return "high-vram"
     return "ultra-vram"
 
@@ -125,11 +124,9 @@ def build_train_plan(
         raise RuntimeError(f"No prepared dataset images found in {paths.dataset_subset_dir}. Run `prepare` first.")
 
     effective_batch = max(1, cfg.effective_batch)
-    tier = _vram_tier(gpu_vram_mib)
-    if tier in {"mid-vram", "ultra-vram"}:
+    tier = vram_tier(gpu_vram_mib)
+    if tier in {"high-vram", "ultra-vram"}:
         batch_size = max(1, min(image_count, effective_batch, 4))
-    elif tier == "high-vram":
-        batch_size = max(1, min(image_count, effective_batch, 2))
     else:
         batch_size = 2 if (image_count >= 2 and effective_batch >= 2) else 1
     grad_accum = max(1, round(effective_batch / batch_size))
@@ -218,7 +215,7 @@ def build_train_plan(
     opt_sec["learning_rate"] = eff_unet_lr
     opt_sec["unet_lr"] = eff_unet_lr
     opt_sec["lr_warmup_steps"] = 1 if max_train_steps_override else lr_warmup_steps
-    if tier in {"mid-vram", "high-vram", "ultra-vram"}:
+    if tier in {"high-vram", "ultra-vram"}:
         opt_type = "AdamW"
         opt_sec["optimizer_type"] = opt_type
         opt_sec["optimizer_args"] = ["fused=True"]
@@ -226,9 +223,7 @@ def build_train_plan(
         opt_type = str(opt_sec.get("optimizer_type", "AdamW8bit"))
 
     train_sec = dict(base_sections.get("training_arguments", {}))
-    use_grad_ckpt = (
-        False if tier in {"high-vram", "ultra-vram"} else bool(train_sec.get("gradient_checkpointing", True))
-    )
+    use_grad_ckpt = False if tier == "ultra-vram" else bool(train_sec.get("gradient_checkpointing", True))
     train_sec["gradient_checkpointing"] = use_grad_ckpt
     train_sec["gradient_accumulation_steps"] = grad_accum
     if is_vpred:

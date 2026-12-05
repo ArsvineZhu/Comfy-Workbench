@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
-import type { LoraProject } from "@/api/types";
+import { RotateCcw, Save, SlidersHorizontal } from "lucide-react";
+import type { LoraProject } from "@/api/lora";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Card } from "@/components/ui/card";
+import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 
@@ -23,7 +23,6 @@ interface LoraCapacityBarProps {
 
 export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }: LoraCapacityBarProps) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
   const defaultDim = 32;
   const defaultAlpha = 16;
   const defaultConvDim = 16;
@@ -109,31 +108,22 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
   };
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <Card>
-        <CollapsibleTrigger asChild>
-          <button
-            type="button"
-            className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-[var(--bg-elevated)]/60 rounded-lg cursor-pointer"
-          >
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
-              <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("lora.capacity.title")}</span>
-              <Badge variant="outline" className="tabular-mono">Dim {effDim} / Alpha {effAlpha}</Badge>
-              {activePreset === "locon" ? (
-                <Badge variant="outline" className="tabular-mono">Conv {effConvDim} / {effConvAlpha}</Badge>
-              ) : null}
-              <Badge variant="outline" className="tabular-mono">LR {effLr}</Badge>
-              <Badge variant={hasCustom ? "blue" : "default"}>
-                {hasCustom ? t("lora.capacity.customBadge") : t("lora.capacity.defaultBadge")}
-              </Badge>
-            </div>
-            <ChevronDown className={`h-4 w-4 text-[var(--fg-muted)] transition-transform ${open ? "rotate-180" : ""}`} />
-          </button>
-        </CollapsibleTrigger>
-
-        <CollapsibleContent>
-          <CardContent className="pt-3 space-y-3 border-t border-[var(--border-hairline)] text-xs">
+    <Card className="px-4 py-1">
+      <Disclosure
+        defaultOpen={false}
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2 font-semibold text-[var(--fg-primary)]">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
+            <span>{t("lora.capacity.title")}</span>
+            <Badge variant="outline" className="tabular-mono">Dim {effDim} / Alpha {effAlpha}</Badge>
+            {activePreset === "locon" ? (
+              <Badge variant="outline" className="tabular-mono">Conv {effConvDim} / {effConvAlpha}</Badge>
+            ) : null}
+            <Badge variant="outline" className="tabular-mono">LR {effLr}</Badge>
+          </span>
+        }
+        contentClassName="space-y-3 border-t border-[var(--border-hairline)] pt-3 text-xs"
+      >
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1">
                 <span className="block text-[11px] text-[var(--fg-secondary)]">Network Dim</span>
@@ -219,9 +209,7 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                 </Button>
               </div>
             </div>
-          </CardContent>
-        </CollapsibleContent>
-      </Card>
-    </Collapsible>
+      </Disclosure>
+    </Card>
   );
 }

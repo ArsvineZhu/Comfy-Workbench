@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-from comfy_kit.cloud.colab_runner import ColabCliError, exec_script
+from comfy_kit.cloud.colab_runner import exec_script
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 
 SHARE_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 

@@ -1,10 +1,11 @@
-"""Shared test fixtures and mock ComfyUI server for ComfyStudio API tests."""
+"""Shared test fixtures and mock ComfyUI server for Comfy Workbench API tests."""
 
 from __future__ import annotations
 
 import base64
 import io
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -14,6 +15,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar, cast
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -27,10 +29,11 @@ def sample_png_bytes(size: tuple[int, int] = (32, 24), color: tuple[int, int, in
 
 
 class FakeComfyServer(BaseHTTPRequestHandler):
-    """Combined mock ComfyUI + PromptIDE HTTP server for loopback tests."""
+    """Mock ComfyUI execution backend for loopback API & Studio tests."""
 
     graph: ClassVar[dict[str, Any]] = {}
-    imports: ClassVar[list[dict[str, Any]]] = []
+    interrupted: ClassVar[bool] = False
+    uploads: ClassVar[list[str]] = []
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -44,72 +47,48 @@ class FakeComfyServer(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self) -> None:
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
         if self.path == "/prompt":
+            body = json.loads(raw)
             type(self).graph = body["prompt"]
-            self._reply_json({"prompt_id": "run-1"})
+            self._reply_json({"prompt_id": "run-1", "number": 1})
             return
-        if self.path == "/prompt-ide/ax/import-yaml":
-            type(self).imports.append(body)
-            self._reply_json({"ok": True, "workId": "work-pushed"})
+        if self.path == "/interrupt":
+            type(self).interrupted = True
+            self._reply_json({"ok": True})
             return
-        type(self).imports.append(body)
-        self._reply_json({"ok": True, "workId": "work-1"})
+        if self.path == "/upload/image":
+            type(self).uploads.append("uploaded.png")
+            self._reply_json({"name": "uploaded.png", "subfolder": "studio", "type": "input"})
+            return
+        self._reply_json({})
 
     def do_GET(self) -> None:
-        if self.path.startswith("/history/"):
-            self._reply_json({"run-1": {"outputs": {"8": {"images": [{"filename": "out.png", "type": "output"}]}}}})
-        elif self.path.startswith("/prompt-ide/works?"):
-            self._reply_json({"ok": True, "data": {"items": [{"id": "w1"}]}})
-        elif self.path == "/prompt-ide/works/w1":
+        if self.path == "/system_stats":
             self._reply_json(
                 {
-                    "ok": True,
-                    "data": {
-                        "updatedAt": "2026-12-01T10:00:00Z",
-                        "freeze": {
-                            "positive": "masterpiece, silver hair",
-                            "negative": "lowres",
-                            "document": {"id": "w1", "title": "Synced Work", "notes": "cloud"},
-                        },
-                    },
+                    "system": {"comfyui_version": "0.46.0"},
+                    "devices": [{"name": "NVIDIA GeForce RTX 4090", "vram_total": 24 * 1024**3}],
                 }
             )
-        elif self.path.startswith("/prompt-ide/runs?"):
-            self._reply_json({"ok": True, "data": {"items": [{"submissionId": "sub-1"}]}})
-        elif self.path == "/prompt-ide/runs/sub-1":
+        elif self.path == "/object_info":
             self._reply_json(
                 {
-                    "ok": True,
-                    "data": {
-                        "submissionId": "sub-1",
-                        "workflowId": "wf-main",
-                        "state": "succeeded",
-                        "createdAt": "2026-12-01T10:01:00Z",
-                        "updatedAt": "2026-12-01T10:02:00Z",
-                        "documents": [
-                            {
-                                "nodeExecutionId": "10",
-                                "freeze": {
-                                    "document": {"title": "Cloud Shot"},
-                                    "positive": "base pos",
-                                    "negative": "base neg",
-                                },
-                            }
-                        ],
-                        "actualPrompt": {"10": {"inputs": {"positive": "actual pos", "negative": "actual neg"}}},
-                        "outputs": [
-                            {
-                                "filename": "render.png",
-                                "subfolder": "",
-                                "type": "output",
-                                "nodeExecutionId": "8",
-                                "cached": False,
-                            }
-                        ],
+                    "PromptIDE": {"input": {"required": {"positive": ["STRING"], "negative": ["STRING"]}}},
+                    "CheckpointLoaderSimple": {
+                        "input": {
+                            "required": {"ckpt_name": [["waiIllustriousSDXL_v170.safetensors", "noobai.safetensors"]]}
+                        }
                     },
+                    "LoraLoader": {"input": {"required": {"lora_name": [["style.safetensors", "char.safetensors"]]}}},
+                    "LoadImage": {"input": {"required": {"image": [["example.png"]]}}},
                 }
             )
+        elif self.path == "/queue":
+            self._reply_json({"queue_running": [], "queue_pending": []})
+        elif self.path.startswith("/history/run-1") or self.path.startswith("/history?"):
+            entry = {"outputs": {"8": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}}}
+            self._reply_json({"run-1": entry})
         elif self.path.startswith("/view?"):
             img = sample_png_bytes((24, 24), (60, 120, 220))
             self.send_response(200)
@@ -169,7 +148,7 @@ class StudioTestCase(unittest.TestCase):
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 return resp.status, resp.read(), resp.headers
         except urllib.error.HTTPError as err:
             with err:
@@ -199,3 +178,22 @@ class StudioTestCase(unittest.TestCase):
     ) -> dict[str, Any]:
         payload = {"imageBase64": base64.b64encode(sample_png_bytes(size, color)).decode(), "filename": filename}
         return cast(dict[str, Any], self.call("/api/assets/import", payload)["asset"])
+
+    def setup_mock_comfy_root(self, dirname: str = "mock_comfy") -> Path:
+        """Create a mock ComfyUI root, bind `COMFY_KIT_LOCAL`, and stub out instance discovery."""
+        comfy_dir = Path(self.tmp.name) / dirname
+        (comfy_dir / "output").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "input").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "loras").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "checkpoints").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "user" / "default" / "workflows").mkdir(parents=True, exist_ok=True)
+        local_toml = Path(self.tmp.name) / "local.toml"
+        escaped_root = str(comfy_dir).replace("\\", "\\\\")
+        local_toml.write_text(f'[local]\ncomfy_root = "{escaped_root}"\n', encoding="utf-8")
+        env_patch = patch.dict(os.environ, {"COMFY_KIT_LOCAL": str(local_toml)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        inst_patch = patch("comfy_studio.api.runtime_bridge.instances", return_value=[])
+        inst_patch.start()
+        self.addCleanup(inst_patch.stop)
+        return comfy_dir

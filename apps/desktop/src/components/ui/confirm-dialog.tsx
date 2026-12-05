@@ -9,7 +9,6 @@ interface ConfirmDialogProps {
   title: string;
   description: string;
   confirmLabel?: string;
-  cancelLabel?: string;
   variant?: "destructive" | "primary";
   busy?: boolean;
   onConfirm: () => void;
@@ -21,7 +20,6 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
-  cancelLabel,
   variant = "destructive",
   busy = false,
   onConfirm,
@@ -39,7 +37,7 @@ export function ConfirmDialog({
         <DialogDescription className="mt-2 whitespace-pre-line">{description}</DialogDescription>
         <div className="mt-5 flex justify-end gap-2">
           <Button size="sm" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            {cancelLabel ?? t("common.cancel")}
+            {t("common.cancel")}
           </Button>
           <Button
             size="sm"

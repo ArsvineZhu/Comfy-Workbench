@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo } from "react";
-import type { Locale } from "@/api/types";
+import type { Locale } from "@/api/system";
 import { commonEn, commonZh } from "./messages/common";
 import { computeEn, computeZh } from "./messages/compute";
 import { loraEn, loraZh } from "./messages/lora";

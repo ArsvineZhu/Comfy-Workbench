@@ -1,5 +1,5 @@
 import { RefreshCw, TerminalSquare } from "lucide-react";
-import type { LoraColabReadiness } from "@/api/types";
+import type { LoraColabReadiness } from "@/api/lora";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";

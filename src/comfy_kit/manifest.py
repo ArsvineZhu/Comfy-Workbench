@@ -10,6 +10,7 @@ import tomllib
 from comfy_kit.types import (
     LOCAL_BACKENDS,
     STAGE_SOURCES,
+    BundledNodeSyncSpec,
     ColabConfig,
     CustomNodeSpec,
     KitConfig,
@@ -192,7 +193,6 @@ def _build_colab_config(
         stage_profile=stage_profile,
         stage_source=stage_source,
         ephemeral_output=as_bool(_pick("ephemeral_output"), "colab.ephemeral_output"),
-        persist_prompt_ide=as_bool(_pick("persist_prompt_ide"), "colab.persist_prompt_ide"),
         pin_commits=as_bool(_pick("pin_commits"), "colab.pin_commits"),
     )
 
@@ -245,9 +245,20 @@ def load_kit_config(
     deps_sec = as_table(raw["dependencies"], "dependencies")
 
     sync_sec = as_table(raw["sync"], "sync")
+    raw_bundled_sync = as_table(sync_sec.get("bundled_nodes", {}), "sync.bundled_nodes")
+    bundled_sync: dict[str, BundledNodeSyncSpec] = {}
+    for name in bundled_nodes:
+        node_sync_raw = as_table(raw_bundled_sync.get(name, {}), f"sync.bundled_nodes.{name}")
+        files_list = as_str_list(node_sync_raw.get("files", ["__init__.py"]), f"sync.bundled_nodes.{name}.files")
+        dirs_list = as_str_list(node_sync_raw.get("dirs", []), f"sync.bundled_nodes.{name}.dirs")
+        excludes_list = as_str_list(node_sync_raw.get("exclude_globs", []), f"sync.bundled_nodes.{name}.exclude_globs")
+        bundled_sync[name] = BundledNodeSyncSpec(
+            files=tuple(files_list),
+            dirs=tuple(dirs_list),
+            exclude_globs=tuple(excludes_list),
+        )
     sync_cfg = SyncConfig(
-        prompt_ide_files=as_str_list(sync_sec["prompt_ide_files"], "sync.prompt_ide_files"),
-        prompt_ide_dirs=as_str_list(sync_sec["prompt_ide_dirs"], "sync.prompt_ide_dirs"),
+        bundled_nodes=bundled_sync,
         workflows=as_str_list(sync_sec["workflows"], "sync.workflows"),
     )
 

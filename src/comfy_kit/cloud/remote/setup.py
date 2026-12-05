@@ -12,6 +12,11 @@ import sys
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import cast
 
+if sys.platform != "win32":
+    import fcntl as _fcntl
+else:
+    _fcntl = None
+
 _CFG_B64 = ""
 # __INJECT_CFG__
 
@@ -55,38 +60,45 @@ def sync_local_node(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
     shutil.copytree(
         src_dir,
         dst_dir,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "node_modules"),
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
 
 
 def _stage_local_plugins_first(
     drive_root: pathlib.Path,
     stage_dir: pathlib.Path,
-    fineknobs_fallback: str,
-) -> tuple[bool, bool]:
+    bundled_nodes: list[str],
+) -> dict[str, bool]:
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    fk_ok = False
-    fk_drive = drive_root / "local_custom_nodes/FineKnobs"
-    fk_stage = stage_dir / "FineKnobs"
-    if (fk_drive / "__init__.py").exists():
-        sync_local_node(fk_drive, fk_stage)
-        fk_ok = True
-    elif fineknobs_fallback:
-        fk_stage.mkdir(parents=True, exist_ok=True)
-        (fk_stage / "__init__.py").write_text(fineknobs_fallback, encoding="utf-8")
-        fk_ok = True
+    staged: dict[str, bool] = {}
+    for name in bundled_nodes:
+        drive_node = drive_root / "local_custom_nodes" / name
+        stage_node = stage_dir / name
+        if (drive_node / "__init__.py").exists():
+            sync_local_node(drive_node, stage_node)
+            staged[name] = True
+        else:
+            staged[name] = False
+    return staged
 
-    pide_ok = False
-    pide_drive = drive_root / "local_custom_nodes/ComfyUI-Prompt-IDE"
-    pide_stage = stage_dir / "ComfyUI-Prompt-IDE"
-    if (pide_drive / "__init__.py").exists():
-        sync_local_node(pide_drive, pide_stage)
-        pide_ok = True
 
-    return fk_ok, pide_ok
+def _is_stager_active(lock_path: pathlib.Path) -> bool:
+    if _fcntl is None or not lock_path.exists():
+        return False
+    fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def _launch_background_stager(cfg: dict[str, object], drive_root: pathlib.Path, nvme_models_dir: pathlib.Path) -> None:
@@ -95,6 +107,9 @@ def _launch_background_stager(cfg: dict[str, object], drive_root: pathlib.Path, 
         return
     work_dir = nvme_models_dir.parent
     work_dir.mkdir(parents=True, exist_ok=True)
+    if _is_stager_active(work_dir / ".nvme_stager.lock"):
+        print("[stager] Background NVMe promotion already active.", flush=True)
+        return
     stager_py = work_dir / "_nvme_stager.py"
     cfg_json = work_dir / "_nvme_stager_cfg.json"
     stager_py.write_text(stager_script, encoding="utf-8")
@@ -110,7 +125,7 @@ def _launch_background_stager(cfg: dict[str, object], drive_root: pathlib.Path, 
     subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
     if stager_payload["stage_profile"] != "none" and stager_payload["stage_models"]:
         log_path = work_dir / "nvme_stager.log"
-        with open(log_path, "w", encoding="utf-8") as log_fh:
+        with open(log_path, "a", encoding="utf-8") as log_fh:
             subprocess.Popen(
                 [sys.executable, str(stager_py), str(cfg_json)],
                 stdin=subprocess.DEVNULL,
@@ -183,7 +198,7 @@ def main() -> int:
     comfy_repo = _as_str(cfg["comfyui_repo"], "comfyui_repo")
     comfy_commit = _as_str(cfg["comfyui_commit"], "comfyui_commit")
     custom_nodes = _as_node_list(cfg.get("custom_nodes"))
-    fineknobs_fallback = _as_str(cfg.get("fineknobs_fallback", ""), "fineknobs_fallback")
+    bundled_nodes = _as_str_list(cfg.get("bundled_nodes")) or ["ComfyUI-Prompt-IDE"]
     node_pip_deps = _as_str_list(cfg.get("node_pip_deps"))
 
     if not drive_root.exists():
@@ -195,7 +210,7 @@ def main() -> int:
 
     print("[1/4] Staging bundled plugins from Drive before model I/O...", flush=True)
     plugins_stage = comfy_root.parent / "_local_custom_nodes_stage"
-    fk_ok, pide_ok = _stage_local_plugins_first(drive_root, plugins_stage, fineknobs_fallback)
+    staged_plugins = _stage_local_plugins_first(drive_root, plugins_stage, bundled_nodes)
     _launch_background_stager(cfg, drive_root, nvme_models_dir)
 
     print("[2/4] Cloning ComfyUI and custom nodes in parallel...", flush=True)
@@ -255,19 +270,16 @@ def main() -> int:
         print(f"  [OK] {name} @ {node_shas[name]}", flush=True)
 
     print("[3/4] Installing bundled plugins...", flush=True)
-    for plugin_name, ok, ok_msg, miss_msg in (
-        ("FineKnobs", fk_ok, "FineKnobs (staged -> NVMe)", "FineKnobs not found on Drive and no fallback provided."),
-        ("ComfyUI-Prompt-IDE", pide_ok, "ComfyUI-Prompt-IDE (staged -> NVMe)", "ComfyUI-Prompt-IDE missing on Drive."),
-    ):
+    for plugin_name in bundled_nodes:
         src_plugin = plugins_stage / plugin_name
         dst_plugin = custom_nodes_dir / plugin_name
-        if ok and src_plugin.is_dir():
+        if staged_plugins.get(plugin_name) and src_plugin.is_dir():
             if dst_plugin.exists():
                 shutil.rmtree(dst_plugin)
             shutil.move(str(src_plugin), str(dst_plugin))
-            print(f"  [OK] {ok_msg}", flush=True)
+            print(f"  [OK] {plugin_name} (staged -> NVMe)", flush=True)
         else:
-            print(f"  [WARN] {miss_msg}", flush=True)
+            print(f"  [WARN] {plugin_name} missing on Drive.", flush=True)
     shutil.rmtree(plugins_stage, ignore_errors=True)
 
     print("[4/4] Installing core and custom-node dependencies...", flush=True)

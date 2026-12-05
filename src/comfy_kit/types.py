@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import pathlib
 from dataclasses import dataclass, field
-from typing import TypedDict, cast
+from typing import TypedDict, TypeGuard, cast
 
 LOCAL_BACKENDS = ("auto", "cpu", "mps", "cu130", "cu128")
 STAGE_SOURCES = ("auto", "drive", "hf")
 MODEL_GROUPS = ("all", "core", "extra_loras", "extra")
 HF_MIRROR_URL = "https://hf-mirror.com"
+
+
+def is_str_dict(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict) and all(isinstance(k, str) for k in cast(dict[object, object], value))
+
+
+def is_obj_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
 
 
 def as_table(value: object, ctx: str = "value") -> dict[str, object]:
@@ -136,9 +144,15 @@ class ModelProfileSpec:
 
 
 @dataclass(frozen=True)
+class BundledNodeSyncSpec:
+    files: tuple[str, ...] = ("__init__.py",)
+    dirs: tuple[str, ...] = ()
+    exclude_globs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class SyncConfig:
-    prompt_ide_files: list[str]
-    prompt_ide_dirs: list[str]
+    bundled_nodes: dict[str, BundledNodeSyncSpec]
     workflows: list[str]
 
 
@@ -181,7 +195,6 @@ class ColabConfig:
     stage_profile: str
     stage_source: str
     ephemeral_output: bool
-    persist_prompt_ide: bool
     pin_commits: bool
 
 
@@ -206,8 +219,8 @@ class KitConfig:
     colab: ColabConfig
 
     @property
-    def hf_models(self) -> list[ModelSpec]:
-        return [m for m in self.models if m.source == "hf"]
+    def public_models(self) -> list[ModelSpec]:
+        return [m for m in self.models if m.source in {"hf", "url"}]
 
     @property
     def release_models(self) -> list[ModelSpec]:
@@ -275,5 +288,4 @@ class VerifyResult:
     lora_count: int = 0
     workflows: list[str] = field(default_factory=list)
     missing_workflows: list[str] = field(default_factory=list)
-    keyword_dictionary: bool | None = None
     error: str = ""

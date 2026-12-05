@@ -1,4 +1,4 @@
-import type { JobSummary } from "@/api/types";
+import type { JobSummary } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";

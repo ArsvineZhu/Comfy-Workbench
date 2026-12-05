@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Loader2 } from "lucide-react";
-import { api, openExternalUrl } from "@/api/client";
+import { computeApi } from "@/api/compute";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
-import { copyToClipboard } from "@/lib/clipboard";
+import { copyText, openExternalUrl } from "@/lib/platform";
 import { errorMessage } from "@/lib/utils";
 
 interface GoogleAuthDialogProps {
@@ -32,7 +32,7 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
     }
     let cancelled = false;
     setLoading(true);
-    void api
+    void computeApi
       .authStart()
       .then((res) => {
         if (!cancelled) {
@@ -61,7 +61,7 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
     }
     setSubmitting(true);
     try {
-      await api.authComplete(flowId, code.trim());
+      await computeApi.authComplete(flowId, code.trim());
       onNotify(t("auth.success"));
       onOpenChange(false);
       onAuthenticated();
@@ -96,7 +96,7 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
                 size="sm"
                 variant="secondary"
                 disabled={!authUrl}
-                onClick={() => authUrl && void copyToClipboard(authUrl).then(() => onNotify(t("auth.linkCopied")))}
+                onClick={() => authUrl && void copyText(authUrl).then(() => onNotify(t("auth.linkCopied")))}
               >
                 <Copy className="h-3.5 w-3.5" />
                 {t("auth.copyLink")}

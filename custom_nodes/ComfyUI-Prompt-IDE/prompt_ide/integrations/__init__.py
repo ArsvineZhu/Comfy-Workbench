@@ -1,1 +1,0 @@
-"""Optional Prompt IDE integrations."""

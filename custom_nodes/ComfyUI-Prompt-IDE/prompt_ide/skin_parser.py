@@ -72,28 +72,68 @@ def is_clipseg_parser_dir(model_dir: pathlib.Path) -> bool:
     return model_type == "clipseg" or any("clipseg" in a for a in archs)
 
 
+def _estimate_dim_cool_compensation(
+    lightness: torch.Tensor,
+    ch_a: torch.Tensor,
+    ch_b: torch.Tensor,
+    chroma: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    h, w = lightness.shape
+    bh, bw = max(1, h // 7), max(1, w // 7)
+    border = torch.zeros((h, w), dtype=torch.bool, device=lightness.device)
+    border[:bh, :] = True
+    border[-bh:, :] = True
+    border[:, :bw] = True
+    border[:, -bw:] = True
+
+    border_sel = border & (chroma <= 55.0)
+    if not bool(border_sel.any()):
+        border_sel = border
+    bg_l50 = torch.median(lightness[border_sel])
+
+    cast_sel = border & (lightness >= 4.0) & (lightness <= 92.0) & (chroma <= 48.0)
+    if int(cast_sel.sum().item()) < 16:
+        cast_sel = (lightness >= 4.0) & (lightness <= 92.0) & (chroma <= 45.0)
+    if int(cast_sel.sum().item()) < 16:
+        zeros = torch.zeros((), dtype=lightness.dtype, device=lightness.device)
+        return zeros, zeros, zeros
+    amb_a = torch.median(ch_a[cast_sel])
+    amb_b = torch.median(ch_b[cast_sel])
+    dark_factor = ((48.0 - bg_l50) / 22.0).clamp(0.0, 1.0)
+    cool_factor = ((60.0 - bg_l50) / 14.0).clamp(0.0, 1.0) * ((-amb_b - 3.5) / 12.0).clamp(0.0, 1.0)
+    dim_cool = torch.maximum(dark_factor, cool_factor)
+    shift_a = (0.55 * dim_cool * amb_a.clamp(max=0.0)).clamp(-12.0, 0.0)
+    shift_b = (0.72 * dim_cool * amb_b.clamp(max=0.0)).clamp(-18.0, 0.0)
+    return dim_cool, shift_a, shift_b
+
+
 def compute_skin_color_gate(
     lightness: torch.Tensor,
     ch_a: torch.Tensor,
     ch_b: torch.Tensor,
     chroma: torch.Tensor,
-    hue_deg: torch.Tensor,
     *,
     has_semantic_prior: bool,
 ) -> torch.Tensor:
     """Return a `[0, 1]` warm-skin gate rejecting green hair, cool white cloth, and dark clothing."""
-    warm_hue = smoothstep((hue_deg - 6.0) / 10.0) * (1.0 - smoothstep((hue_deg - 76.0) / 14.0))
-    chroma_gate = smoothstep((chroma - 3.0) / 5.0)
+    dim_cool, shift_a, shift_b = _estimate_dim_cool_compensation(lightness, ch_a, ch_b, chroma)
+    det_a = ch_a - shift_a
+    det_b = ch_b - shift_b
+    det_c = torch.hypot(det_a, det_b)
+    det_h = torch.remainder(torch.rad2deg(torch.atan2(det_b, det_a)), 360.0)
+
+    warm_hue = smoothstep((det_h - 6.0) / 10.0) * (1.0 - smoothstep((det_h - 76.0) / 14.0))
+    chroma_gate = smoothstep((det_c - 3.0) / 5.0)
     warm_skin = warm_hue * chroma_gate
     if has_semantic_prior:
-        highlight_allow = smoothstep((lightness - 82.0) / 6.0) * (1.0 - smoothstep((-ch_b - 0.5) / 2.0)) * 0.90
+        highlight_allow = smoothstep((lightness - 82.0) / 6.0) * (1.0 - smoothstep((-det_b - 0.5) / 2.0)) * 0.90
         gate = torch.maximum(warm_skin, highlight_allow)
-        luma_floor = smoothstep((lightness - 18.0) / 12.0)
+        luma_floor = smoothstep((lightness - (18.0 - 4.0 * dim_cool)) / 12.0)
     else:
-        gate = warm_skin * smoothstep((ch_a - 0.5) / 2.2)
-        luma_floor = smoothstep((lightness - 24.0) / 12.0)
-    no_green = 1.0 - smoothstep((-ch_a - 0.5) / 2.0)
-    no_cool_blue = 1.0 - smoothstep((-ch_b - 1.2) / 2.0) * (1.0 - smoothstep((ch_a - 4.0) / 3.0))
+        gate = warm_skin * smoothstep((det_a - 0.5) / 2.2)
+        luma_floor = smoothstep((lightness - (24.0 - 8.0 * dim_cool)) / 12.0)
+    no_green = 1.0 - smoothstep((-det_a - 0.5) / 2.0)
+    no_cool_blue = 1.0 - smoothstep((-det_b - 1.2) / 2.0) * (1.0 - smoothstep((det_a - 4.0) / 3.0))
     return (gate * luma_floor * no_green * no_cool_blue).clamp(0.0, 1.0)
 
 
@@ -165,11 +205,6 @@ def _load_cached_clipseg(
     model_obj = model_from(model_dir_str, local_files_only=True)
     model_proto = _CLIPSegAdapter(model_obj).to(device=device, dtype=dtype).eval()
     return _wrap_processor(processor_obj), model_proto
-
-
-def clear_clipseg_cache() -> None:
-    """Release cached offline CLIPSeg processor and weights from device memory."""
-    _load_cached_clipseg.cache_clear()
 
 
 def _resolve_inference_device(fallback: torch.device) -> torch.device:
@@ -250,14 +285,12 @@ def compute_auto_skin_mask(
     """Compute automatic `[0, 1]` skin probability mask from semantic parsing and warm-skin gating."""
     lightness, ch_a, ch_b = lab_hwc[..., 0], lab_hwc[..., 1], lab_hwc[..., 2]
     chroma = torch.hypot(ch_a, ch_b)
-    hue_deg = torch.remainder(torch.rad2deg(torch.atan2(ch_b, ch_a)), 360.0)
     semantic = _semantic_skin_prob(rgb_hwc, lightness, parser_backend)
     color_gate = compute_skin_color_gate(
         lightness,
         ch_a,
         ch_b,
         chroma,
-        hue_deg,
         has_semantic_prior=semantic is not None,
     )
     if semantic is None:

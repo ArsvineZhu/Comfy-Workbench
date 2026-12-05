@@ -1,14 +1,14 @@
-# comfy-kit
+# Comfy Workbench
 
-comfy-kit 是一套可在本地和 Google Colab 运行的 ComfyUI 工作台，包含人像工作流、Prompt IDE 和 FineKnobs。Windows、Linux、macOS 共用同一份 [manifest.toml](manifest.toml)，其中记录了 ComfyUI 和节点的提交、工作流、模型来源及校验信息。
+Comfy Workbench 是一套可在本地和 Google Colab 运行的 ComfyUI 工作台，下含 **Studio**（提示词编排、实时预览与工作流控制）与 **Hub**（视觉分析、历史回溯、LoRA 训练与算力运维）两大部分，并随附双生产人像工作流与无头 Prompt IDE 推理节点。Windows、Linux、macOS 共用同一份 [manifest.toml](manifest.toml)，其中记录了 ComfyUI 和节点的提交、工作流、模型来源及校验信息。
 
 ## 本地运行
 
 安装 [Git](https://git-scm.com/) 后检出仓库。初始化脚本会在缺少 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时安装它。完整模型清单共 37 个文件，总计约 32.05 GiB（核心组约 15.00 GiB），请为 ComfyUI、Python 环境和生成结果另留空间。
 
 ```sh
-git clone https://github.com/ArsvineZhu/comfy-kit.git
-cd comfy-kit
+git clone https://github.com/ArsvineZhu/comfy-workbench.git
+cd comfy-workbench
 ```
 
 | 平台 | 初始化 | 启动 |
@@ -18,7 +18,7 @@ cd comfy-kit
 
 初始化默认采用 `managed` 模式，在 `runtime/` 下安装 ComfyUI 和独立 Python 环境。Windows 和 Linux 上的 NVIDIA 后端按驱动选择 `cu130` 或 `cu128`，未检测到 NVIDIA 显卡时使用 CPU。Apple Silicon 上可用 MPS 或 CPU。可通过 `setup --backend` 或 [本机配置](local.toml.example) 指定后端。Intel Mac 可以接入已经能运行的 ComfyUI 安装。
 
-启动后默认打开 `http://127.0.0.1:8188`。从 ComfyUI 的工作流列表打开已安装的工作流，或将 [workflows/](workflows/) 中的 JSON 拖入窗口。需要参考图、姿态图或遮罩时，把素材放进当前 ComfyUI 的 `input/` 并在相应节点中选择。提示词编辑、查词和生成对照见 [Prompt IDE 使用指南](custom_nodes/ComfyUI-Prompt-IDE/docs/usage.md)。
+启动后默认打开 `http://127.0.0.1:8188`。从 ComfyUI 的工作流列表打开已安装的工作流（[CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) 或 [NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json)），或直接通过 Comfy Workbench（Studio + Hub）进行提示词编排、查词、实时预览与运行对照。工作流各阶段与参数见 [人像生产工作流](custom_nodes/ComfyUI-Prompt-IDE/docs/workflow.md)，统一架构见 [Comfy Workbench 架构规格](docs/comfystudio-architecture.md)。
 
 以下 CLI 命令从仓库根目录运行，Windows、Linux、macOS 用法相同。
 
@@ -27,14 +27,14 @@ uv run --no-dev comfy-kit doctor
 uv run --no-dev comfy-kit verify
 uv run --no-dev comfy-kit models verify --sha256
 git pull
-uv run --no-dev comfy-kit update
+uv run --no-dev comfy-kit setup
 ```
 
-`doctor` 检查工具链、后端、本机路径和端口。`verify` 查询运行中的 ComfyUI，报告工作流所需的节点和模型。更新会保留同名的本机工作流，需用仓库副本覆盖时加 `--force-workflows`。
+`doctor` 检查工具链、后端、本机路径和端口。`verify` 查询运行中的 ComfyUI，报告工作流所需的节点和模型。`git pull` 后重新运行 `setup` 会同步钉住的 ComfyUI 与节点提交并保留同名的本机工作流，需用仓库副本覆盖时加 `--force-workflows`。
 
 ### 补齐模型
 
-公开模型来自清单中的下载地址，私有权重来自仓库的 `models-v1` Release。在线下载私有权重前，可用有仓库读取权限的 GitHub 账号执行 `gh auth login`，或在当前环境提供 `GH_TOKEN`。离线文件可按字节数和 SHA-256 导入，Kit 会放入清单指定的模型目录。
+公开模型来自清单中的下载地址，私有权重来自仓库的 `models-v1` Release。在线下载私有权重前，可用有仓库读取权限的 GitHub 账号执行 `gh auth login`，或在当前环境提供 `GH_TOKEN`。离线文件可按字节数和 SHA-256 导入，工具会放入清单指定的模型目录。
 
 ```sh
 uv run --no-dev comfy-kit models import "/path/to/model-files"
@@ -54,14 +54,14 @@ comfy_root = "~/ComfyUI/ComfyUI_windows_portable/ComfyUI"
 python_exe = "~/ComfyUI/ComfyUI_windows_portable/python_embeded/python.exe"
 ```
 
-Linux 或 macOS 上填写现有安装的路径和虚拟环境解释器，例如 `~/ComfyUI` 与 `~/ComfyUI/.venv/bin/python`。若模型存放在独立目录，设置 `models_root` 可让 Kit 和它启动的 ComfyUI 使用该目录。本机路径支持 `~`，相对路径以 Kit 仓库根目录为基准。
+Linux 或 macOS 上填写现有安装的路径和虚拟环境解释器，例如 `~/ComfyUI` 与 `~/ComfyUI/.venv/bin/python`。若模型存放在独立目录，设置 `models_root` 可让工具链和它启动的 ComfyUI 使用该目录。本机路径支持 `~`，相对路径以仓库根目录为基准。
 
 ```sh
 uv run --no-dev comfy-kit setup --apply-existing --skip-models
 uv run --no-dev comfy-kit start --open
 ```
 
-`--apply-existing` 安装 Kit 内置节点和工作流，继续使用现有 Python 环境。只更新内置节点时用 `sync-to-local`。将当前 ComfyUI 中编辑过的工作流带回仓库时用 `sync-from-local`，它会复制清单所列的同名 JSON 到 `workflows/`。
+`--apply-existing` 安装内置节点和工作流，继续使用现有 Python 环境。只更新内置节点时用 `sync-to-local`。将当前 ComfyUI 中编辑过的工作流带回仓库时用 `sync-from-local`，它会复制清单所列的同名 JSON 到 `workflows/`。
 
 ### 本机配置
 
@@ -77,9 +77,9 @@ uv run --no-dev comfy-kit start --open
 
 ## 在 Google Colab 运行
 
-若要直接在任意目录运行 `comfy-cloud`，可先在 Kit 根目录执行 `uv tool install --editable . --with "google-colab-cli>=0.8,<0.9"`。下面的 `uv run` 命令则直接使用当前检出的版本。
+若要直接在任意目录运行 `comfy-cloud`，可先在仓库根目录执行 `uv tool install --editable . --with "google-colab-cli>=0.8.1,<0.9"`。下面的 `uv run` 命令则直接使用当前检出的版本。
 
-在连接 Colab 的电脑上安装 OpenSSH 客户端，确认终端可以调用 `ssh` 和 `ssh-keygen`。Windows 可从 PowerShell 使用系统 OpenSSH，Linux 和 macOS 可从终端运行相同命令。首次运行 `colab whoami` 时按提示授权 Google 账号，随后运行自检并准备 Drive 暂存文件。Kit 通过 `cloud` 可选依赖安装 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli)。
+在连接 Colab 的电脑上安装 OpenSSH 客户端，确认终端可以调用 `ssh` 和 `ssh-keygen`。Windows 可从 PowerShell 使用系统 OpenSSH，Linux 和 macOS 可从终端运行相同命令。首次运行 `colab whoami` 时按提示授权 Google 账号，随后运行自检并准备 Drive 暂存文件。云端能力通过 `cloud` 可选依赖安装 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli)。
 
 ```sh
 uv run --no-dev --extra cloud colab whoami
@@ -94,7 +94,7 @@ uv run --no-dev --extra cloud comfy-cloud fetch-models
 uv run --no-dev --extra cloud comfy-cloud up -s comfy-l4 --gpu L4 --fallback A100 --port 8189 --open
 ```
 
-`fetch-models` 用 CPU 会话将公开 Hugging Face 模型下载到 Drive。`up` 在 Colab 创建或复用 GPU 会话、通过按文件软链零阻塞启动 ComfyUI 并转发到本机，同时在后台并发将当前 Profile 所需的模型预热至本地 NVMe。首次挂载 Drive 时按终端提示授权。可用 `--profile` 指定预热范围（默认 `cunnylite`，另内置 `cunnylite-min`、`noobai`、`all`、`none`），用 `--source` 选择模型线路（默认 `auto` 为公开大模型走 HF 多流直拉、中小文件与私有权重走 Drive，也可设为 `drive` 或 `hf`）。输出和 Prompt IDE 作品默认保存在 Drive。
+`fetch-models` 用 CPU 会话将公开模型（Hugging Face 与直链权重）下载到 Drive。`up` 在 Colab 创建或复用 GPU 会话、通过按文件软链零阻塞启动 ComfyUI 并转发到本机，同时在后台并发将当前 Profile 所需的模型预热至本地 NVMe。首次挂载 Drive 时按终端提示授权。可用 `--profile` 指定预热范围（默认 `cunnylite`，另内置 `cunnylite-min`、`noobai`、`all`、`none`），用 `--source` 选择模型线路（默认 `auto` 为公开大模型走 HF 多流直拉、中小文件与私有权重走 Drive，也可设为 `drive` 或 `hf`）。生成输出、输入素材与工作流默认保存在 Drive；Comfy Workbench 提示词合集与运行历史保存在本机 `studio_data/studio.sqlite3`。
 
 ```sh
 uv run --no-dev --extra cloud comfy-cloud status --port 8189
@@ -106,13 +106,13 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 如果唯一的活跃实例是在浏览器里启动的，`tunnel` 会先把它登记到本机 CLI，再连接现有 ComfyUI。有多台实例时，可传入 `status` 列出的实例端点，例如 `tunnel -s <endpoint>`。
 
-## ComfyStudio 桌面工作台
+## Comfy Workbench 界面（桌面端与浏览器模式）
 
-ComfyStudio 在同仓库下提供 Tauri v2 + React 桌面应用与 `comfy-studio` CLI，所有素材库、U²-Net 主体蒙版缓存、标签与 LoRA 工程保存在便携目录 `studio_data/`。功能涵盖中英双语界面与字体/主题定制、ONNX / Colab 主体抠图与 Oklab 取色、Prompt Hub 跨实例工作区、悬浮可锁滚任务终端、Colab 算力运维与端到端 LoRA / LoCon 训练。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
+Comfy Workbench 在同仓库下提供 Tauri v2 桌面端、浏览器 Web SPA 与 `comfy-studio` 控制面 CLI，所有合集/场景、素材库、U²-Net 主体蒙版缓存、运行历史与 LoRA 工程集中保存在便携目录 `studio_data/`。工作台分为 **Studio**（三层继承提示词编排、离线双语查词与拼写检查、纯黑实时预览舞台与工作流检查器）与 **Hub**（ONNX / Colab 视觉主体抠图与 Oklab 取色、运行历史 Diff 回溯、端到端 SDXL LoRA / LoCon 训练、Colab 算力运维与悬浮终端）。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
 
 ```sh
-.\studio.ps1       # Windows 启动桌面端（支持 .\studio.ps1 -Dev 热重载）
-./studio.sh        # Linux / macOS 启动桌面端（支持 ./studio.sh --dev 热重载）
+.\studio.ps1           # Windows 启动桌面端（-Dev 热重载，-Web 浏览器网页模式）
+./studio.sh            # Linux / macOS 启动桌面端（--dev 热重载，--web 浏览器网页模式）
 ```
 
 也可直接调用 Python 控制面 CLI：
@@ -121,7 +121,7 @@ ComfyStudio 在同仓库下提供 Tauri v2 + React 桌面应用与 `comfy-studio
 uv run --no-dev --extra cloud --extra studio comfy-studio models status
 uv run --no-dev --extra cloud --extra studio comfy-studio analyze path/to/image.png
 uv run --no-dev --extra cloud --extra studio comfy-studio lora init my_style --trigger-word "my_style"
-uv run --no-dev --extra cloud --extra studio comfy-studio serve --port 8765
+uv run --no-dev --extra cloud --extra studio comfy-studio serve --web --open
 ```
 
 ## 维护

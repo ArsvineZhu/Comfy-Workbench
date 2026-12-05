@@ -77,6 +77,10 @@ def _fc_list_fonts() -> list[str]:
 
 
 @functools.lru_cache(maxsize=1)
+def _cached_system_fonts() -> tuple[str, ...]:
+    return tuple(_win32_fonts() if sys.platform == "win32" else _fc_list_fonts())
+
+
 def list_system_fonts() -> list[str]:
     """Return deduplicated installed system font family names sorted case-insensitively."""
-    return _win32_fonts() if sys.platform == "win32" else _fc_list_fonts()
+    return list(_cached_system_fonts())

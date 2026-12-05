@@ -52,7 +52,9 @@ def fixture() -> PromptNodeMap:
         "erase": node("ImageCompositeMasked", destination=["prepare:pose", 0]),
         "prepare:erase": node("ComfySwitchNode", switch=["m", 4], on_false=["prepare:pose", 0], on_true=["erase", 0]),
         "cn": node("ControlNetLoader", control_net_name="control.safetensors"),
-        "control": node("ControlNetApplyAdvanced", control_net=["cn", 0], image=["prepare:erase", 0], strength=["float", 0]),
+        "control": node(
+            "ControlNetApplyAdvanced", control_net=["cn", 0], image=["prepare:erase", 0], strength=["float", 0]
+        ),
         "text": node("CLIPTextEncode", text="portrait"),
         "conditions:switch": node("ComfySwitchNode", switch=["m", 2], on_false=["text", 0], on_true=["control", 0]),
         "model": node("CheckpointLoaderSimple"),

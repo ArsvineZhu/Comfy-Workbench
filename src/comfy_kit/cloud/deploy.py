@@ -6,7 +6,8 @@ import sys
 import time
 import webbrowser
 
-from comfy_kit.cloud.colab_runner import ColabCliError, GpuUnavailableError, create_session, exec_script, mount_drive
+from comfy_kit.cloud.colab_runner import GpuUnavailableError, create_session, exec_script, mount_drive
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_scripts import (
     build_link_start_payload,
     build_setup_payload,
@@ -45,7 +46,6 @@ def run_remote_deploy(
     ephemeral: bool,
     stage_profile: str | None = None,
     stage_source: str | None = None,
-    no_persist_ide: bool,
     remote_port: int,
 ) -> None:
     hf_env = resolve_hf_env(cfg)
@@ -61,11 +61,10 @@ def run_remote_deploy(
 
     start_payload = build_link_start_payload(
         cfg,
-        include_stager=True,
+        include_stager=False,
         stage_profile=stage_profile,
         stage_source=stage_source,
         ephemeral_output=cfg.colab.ephemeral_output or ephemeral,
-        persist_prompt_ide=cfg.colab.persist_prompt_ide and not no_persist_ide,
         remote_port=remote_port,
     )
     start_script = render_remote_script("link_and_start.py", start_payload)
@@ -81,7 +80,6 @@ def deploy_and_tunnel(
     ephemeral: bool = False,
     stage_profile: str | None = None,
     stage_source: str | None = None,
-    no_persist_ide: bool = False,
     local_port: int | None = None,
     remote_port: int | None = None,
     no_tunnel: bool = False,
@@ -100,7 +98,6 @@ def deploy_and_tunnel(
         ephemeral=ephemeral,
         stage_profile=stage_profile,
         stage_source=stage_source,
-        no_persist_ide=no_persist_ide,
         remote_port=actual_remote_port,
     )
 

@@ -1,1 +1,1 @@
-"""Asset storage and image analysis for ComfyStudio."""
+"""Backend services for Comfy Workbench (Studio and Hub)."""

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-_PROBE_TEMPLATE = r"""import json, os, pathlib, re, subprocess, tomllib, urllib.request
+_PROBE_TEMPLATE = r"""import json, os, pathlib, subprocess, tomllib, urllib.request
 drive_root = __DRIVE_ROOT__
 base_model = __BASE_MODEL__
 work_dir = __WORK_DIR__
@@ -70,53 +70,14 @@ if proj_toml.is_file():
             target_steps = raw_st
     except Exception:
         pass
-progress = None
+train_log_head, train_log_tail = "", ""
 log_p = w / "train.log"
 if log_p.is_file():
     size = log_p.stat().st_size
     with log_p.open("rb") as fh:
-        head_txt = fh.read(min(size, 8192)).decode("utf-8", errors="replace")
+        train_log_head = fh.read(min(size, 8192)).decode("utf-8", errors="replace")
         fh.seek(max(0, size - 131072))
-        tail_txt = fh.read(131072).decode("utf-8", errors="replace")
-    resumed, resume_base = False, 0
-    cur_ep, tot_ep = None, target_epochs
-    sess_step, tot_steps, sec_per_it, avr_loss = 0, 0, None, None
-    m_res = re.search(r"\[run_train\] Resuming .*\(step (\d+)/(\d+)\)\s*->\s*epoch (\d+)", head_txt)
-    if m_res:
-        resumed, resume_base, cur_ep = True, int(m_res.group(1)), int(m_res.group(3))
-    combined_txt = head_txt + "\n" + tail_txt
-    for seg in re.split(r"[\r\n]+", combined_txt):
-        m_ep = re.match(r"^\s*epoch (\d+)/(\d+)\b", seg)
-        if m_ep:
-            cur_ep, tot_ep = int(m_ep.group(1)), int(m_ep.group(2))
-        m_tot = re.search(r"total optimization steps[^:]*:\s*(\d+)", seg)
-        if m_tot:
-            tot_steps = int(m_tot.group(1))
-        m_st = re.search(r"steps:\s*\d+%\|[^|]*\|\s*(\d+)/(\d+)\s*\[([^\]]*)\]", seg)
-        if m_st:
-            sess_step, tot_steps = int(m_st.group(1)), int(m_st.group(2))
-            inner = m_st.group(3)
-            m_sp = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(s/it|it/s)", inner)
-            if m_sp:
-                val = float(m_sp.group(1))
-                sec_per_it = val if m_sp.group(2) == "s/it" else (1.0 / val if val > 0 else None)
-            m_ls = re.search(r"avr_loss=([0-9.eE+-]+)", inner)
-            if m_ls:
-                avr_loss = float(m_ls.group(1))
-    ep_inc = re.findall(r"epoch is incremented\.[\s\S]{0,120}?\bepoch:\s*(\d+)", combined_txt)
-    if ep_inc:
-        cur_ep = int(ep_inc[-1])
-    if tot_steps > 0 or cur_ep is not None or sess_step > 0:
-        cum = min(tot_steps, resume_base + sess_step) if tot_steps > 0 else resume_base + sess_step
-        pct = round(100.0 * cum / tot_steps, 1) if tot_steps > 0 else 0.0
-        eta = round(max(0, tot_steps - cum) * sec_per_it) if sec_per_it is not None and tot_steps > 0 else None
-        progress = {
-            "resumed": resumed, "resumeBaseStep": resume_base, "sessionStep": sess_step,
-            "cumulativeStep": cum, "totalSteps": tot_steps, "currentEpoch": cur_ep,
-            "totalEpochs": tot_ep, "percent": pct,
-            "secPerIt": round(sec_per_it, 3) if sec_per_it is not None else None,
-            "avrLoss": avr_loss, "etaSeconds": eta,
-        }
+        train_log_tail = fh.read(131072).decode("utf-8", errors="replace")
 print("LORA_PROBE_BEGIN")
 print(json.dumps({
     "sessionOnline": True, "driveMounted": drive_ok, "venvReady": venv_ok, "sdScriptsReady": sd_ok,
@@ -124,7 +85,8 @@ print(json.dumps({
     "vramUsedMiB": used_mib, "vramFreeMiB": free_mib, "vramTotalMiB": total_mib,
     "comfyRunning": comfy_running, "comfyQueueRunning": comfy_queue,
     "trainRunning": train_running, "trainPid": train_pid, "remoteCheckpoints": ckpts,
-    "trainTargetEpochs": target_epochs, "trainTargetSteps": target_steps, "trainProgress": progress,
+    "trainTargetEpochs": target_epochs, "trainTargetSteps": target_steps,
+    "trainLogHead": train_log_head, "trainLogTail": train_log_tail,
 }))
 print("LORA_PROBE_END")
 """

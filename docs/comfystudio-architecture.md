@@ -1,43 +1,30 @@
-# ComfyStudio 统一跨平台架构规格
+# Comfy Workbench 统一跨平台架构规格
 
-`ComfyStudio` 以 `comfy-kit` 单一仓库为唯一源码真相源，将 ComfyUI 实例运维、Prompt IDE 与提示词历史、跨平台视觉打标与主体取色、以及 LoRA 数据集管理与 Colab 后台训练收拢在同一工程底座中，支持 Windows、macOS 与 Linux。本仓库面向自用个人工作流，推行破坏性更新策略，不保留历史接口兼容层或流程内数据迁移脚本。
+**Comfy Workbench** 以单一仓库为源码真相源，将创作空间 **Studio** 与运维工坊 **Hub** 统一收拢在同一全栈应用中，既支持 Tauri v2 桌面端，也支持通过 `comfy-studio serve --web --open` 直接在桌面与移动浏览器运行；ComfyUI 本机与 Colab 实例收敛为纯粹的无头执行后端。
 
 ## 1. 仓库模块化职责
 
 | 模块 | 职责边界与实现 |
 | --- | --- |
-| `src/comfy_kit/` | 本地与 Google Colab CLI、37 模型 SHA-256 清单、安全节点同步、SSH 隧道、Jupyter 内核控制、NVMe 分级预热 |
-| `src/comfy_studio/` | 统一 Python 控制平面，包含内容寻址资产库与蒙版缓存、ONNX Runtime 视觉流水线、LoRA 工程与 Colab 独立训练编排、本地回环 HTTP API |
-| `apps/desktop/` | Tauri v2 原生桌面壳与 React 19 + TypeScript + Tailwind CSS v4 桌面工作台，含分离式样式/结构/多语言文案与独立悬浮终端 |
-| `custom_nodes/ComfyUI-Prompt-IDE/` | Vue 3 + TypeScript 节点前端、提示词 AST 编译、双语词库与 AX 协作协议，构建产物输出至 `web/` 并在本地及云端 ComfyUI 中独立运行 |
-| `custom_nodes/FineKnobs/` | 精度滑块与图像偏移辅助节点（`FineFloat`、`FineShiftImage`） |
+| `src/comfy_kit/` | 本地与 Google Colab CLI、37 模型 SHA-256 清单、声明式节点同步、SSH 隧道、Jupyter 内核控制、NVMe 分级预热 |
+| `src/comfy_studio/` | 统一 Python 控制平面：唯一 SQLite WAL 入口 `db.py`、`paths.py`、`tags.py`、`services/` 业务编排（LoRA 工作区/校准/自动训练、NSFW 媒体、算力运维、Studio 运行）、`studio/` 合集存储与 ComfyUI WebSocket/SSE 桥接、`assets/` 内容寻址资产库、`vision/` ONNX Runtime 视觉流水线、`lora/` 纯算法与云端训练、精简 `api/` 路由与 Web SPA 静态托管 |
+| `apps/desktop/` | 统一 React 19 + TypeScript + Tailwind CSS v4 + Radix UI 全栈前端（同时面向 Tauri v2 与 Web 浏览器），采用 Apple HIG / DESIGN.md / Darwin UI 原语构建 Studio 与 `views/HubShell.tsx` 承载的 Hub 双空间，内含离线双语词典与拼写检查 Web Worker，经 `src/api/{http,system,vision,history,compute,lora,studioEvents}.ts`、`src/studio/api.ts`、`src/hooks/` 与 `src/lib/{nsfw,storage,tagNormalize}.ts` 组织通信与状态 |
+| `custom_nodes/ComfyUI-Prompt-IDE/` | 唯一内置的无头推理节点包（7 个 ComfyUI 节点 + `PromptIDEWorkflowModes` `on_prompt` Hook），不含前端代码、Web 资源或提示词数据库 |
 
-## 2. 便携存储与内容寻址资产库
+## 2. 双运行时与便携存储
 
-- 数据目录默认为仓库根目录 `studio_data/`，可通过 `COMFY_STUDIO_DATA_DIR` 或 `local.toml` 中的 `[studio].data_dir` 重定向，不向用户系统盘写入业务资产。
-- 本地 SQLite 数据库 `studio.sqlite3` 启用 WAL 与外键约束，由 `AssetStore` 统一封装访问（唯一允许直接导入 `sqlite3` 的模块），以图片内容 SHA-256 作为 `assets` 表主键完成媒体去重存储。
-- U²-Net 推理输出的 8 位灰度主体蒙版持久缓存于 `studio_data/assets/masks/{sha}.png`，通过 `GET /api/assets/{sha}/mask` 与不可变缓存头提供，调节主体阈值时可使用 `paletteOnly: true` 毫秒级复用缓存蒙版重算 Oklab 色板。
-- LoRA 工程目录、逐图人工覆写 `caption_override`、水印遮罩框选 `mask_rects`、黑名单与容量配置存入 `lora_projects`、`lora_project_items` 与各工程目录的 `project.toml`。
+- **统一控制面服务**：`StudioServer` 除 JSON/二进制接口外，托管 `apps/desktop/dist/` 作为浏览器的单页应用入口；鉴权支持 Tauri Bearer 令牌、`#token=` 首屏引导、`?token=` HttpOnly Strict Cookie 重定向，以及仅用于 `<img src>` 与 `EventSource` 的媒体/SSE 查询令牌。
+- **实时预览与运行归档**：`ComfyEventBridge` 通过标准 ComfyUI HTTP 与 `/ws` 监听执行状态及二进制潜空间预览帧，转为 `/api/studio/events` 的 `event: comfy` SSE 流，并在每次生成结束后自动抓取成图写入 `studio.sqlite3` `runs` 与 `assets`。
+- **统一词库管线**：`data/tags/` 经 `scripts/build_tag_dictionary.py` 生成单一 `compact-v1` `apps/desktop/src/studio/integrations/keyword/data/tags.json`，同时供 Studio Web Worker 检索/拼写校验与 Hub 翻译使用；用户白名单以 `studio_data/tags/user_whitelist.csv` 持久化。
 
-## 3. Tauri v2 与 React 桌面工作台
+## 3. Studio 与 Hub 前端设计系统
 
-- `apps/desktop/src-tauri/` 负责拉起并看护后端守护进程（失败错误信息透传给前端，stderr 写入 `studio_data/backend-stderr.log`）、非阻塞健康检查、生成随机 Bearer 鉴权令牌、原生剪贴板与屏幕截图，以及安全规范化本地路径（剥离 Windows 盘符长路径前缀 `\\?\`）。
-- `apps/desktop/src/` 采用固定 212px 左侧源列表导航边栏、保持四视图挂载的切换容器与 28px 底部状态栏，遵循 macOS / Apple HIG 控件固有宽度与分栏视觉规范：
-  - `VisionView`：三栏工作区，左侧缩略图胶片条、居中 `VisionSubjectCanvas`（客户端 Canvas 实时阈值抠图与蒙版叠加）及结果面板、右侧参数检视栏。
-  - `PromptHistoryView`：主从分栏对照跨实例运行历史与本地作品，支持词汇 Diff 与标签补全。
-  - `LoraView`：按「样本与标注」「审计与质检」「云端训练」三段工作流组织 LoRA 标注、角标水印遮罩、健康审计、训练容量调节与 Colab 编排。
-  - `ComputeView`：顶部四联环境与配额概览条，搭配非对称双栏 Colab 控制面、在线实例列表与本机 ComfyUI 备用抽屉。
-- 应用层关注点彻底分离：样式拆分为 `styles/{index,tokens,base}.css` 与 `lib/appearance.ts`（支持 4 种表面色调、5 种强调色、独立的正文字体与等宽代码字体/字号定制）；所有界面文案收敛在 `src/i18n/` 中英双语强类型词典并通过 `AppPreferencesDialog` 实时切换；后台任务输出收敛到支持顶部拖拽改高、窗口最大化及上滑智能锁滚的独立悬浮 `TerminalTray`。
+- **Apple HIG 材质与层序**：半透明磨砂 `.surface-glass` 严格限定于顶部 44px 导航条、模态框、Popover 快捷面板、下拉/右键菜单与悬浮 `TerminalTray`；内容卡片、词条标签与表单使用高对比实体语义表面；纯黑 `#000000`（`.surface-stage`）专门承托实时预览画布与全屏看图灯箱；数值、步数与计时采用等宽 `tabular-nums`。
+- **Studio (`/studio`)**：左侧可折叠合集与场景导航条，中间聚焦三层继承提示词编排、自然语言配词、本地图库与模型触发词库，右侧为纯黑实时预览舞台、`QuickModelPopover` / `QuickParamsPopover` 快捷浮层及可切换的工作流检查器。
+- **Hub (`/hub/*`)**：可折叠 212px 源列表边栏组织 **VisionView**（U²-Net/Oklab/Tagger 与一键发送标签到 Studio）、**RunHistoryView**（运行记录对照、词汇 Diff 与在 Studio 中重新打开）、**LoraView**（LoRA/LoCon 数据集、CIELAB 色彩校准与 Colab 训练）、**ComputeView**（Colab/本机节点管理与网页访问入口）。
 
-## 4. Python 控制平面与云端训练架构
+## 4. 工程门禁与架构边界
 
-- `src/comfy_kit/cloud/colab_sdk_adapter.py` 是唯一允许导入 `google-colab-cli` (`colab_cli`) 内部接口的边界模块；`remote_io.py` 与 `colab_kernel.py` 提供共享的 ANSI 清洗、异常堆栈检测、分块断点上传、Drive 挂载检查与 Jupyter 内核管理。
-- `src/comfy_studio/vision/` 调度 ONNX Runtime 执行提供器（DirectML / CoreML / CUDA / CPU）与云端 Colab 批量打标，云端和本机均统一生成 `SubjectMask` 灰度蒙版。
-- `src/comfy_studio/lora/` 保持核心算法与远端辅助模块自包含（不依赖 `comfy_kit` 与上层 API），由 `train_progress.py` 在服务端统一解析 `sd-scripts` 训练进度、续训步数、速度与剩余时间并在 `JobManager.snapshot()` 返回。
-- `src/comfy_studio/api/` 暴露仅监听 `127.0.0.1` 的 HTTP 控制面，启动时以随机 Bearer 令牌校验每次本地调用。
-
-## 5. 工程门禁与架构边界
-
-- `comfy_kit` 与 `comfy_studio` 严禁导入 `custom_nodes/ComfyUI-Prompt-IDE/prompt_ide`；`colab_cli` 仅限 `colab_sdk_adapter.py` 导入；`sqlite3` 仅限 `assets/store.py` 导入；纯 `comfy_studio/lora` 算法模块不反向依赖 `comfy_kit` / `api` / `assets`。边界由 `tests/test_architecture_boundaries.py` AST 检查强制门禁。
-- 核心 Python 代码与单元测试均须通过严格模式 `basedpyright` 与 `ruff` 检查，不使用 `# type: ignore` 或 `# pyright: ignore`。
-- 文件行数限制配置于 `.config/arsvine-skills/length.toml`，统一由 `scripts/verify_repo.py` 校验并通过桌面端 `fallow dead-code` 门禁。
+- `comfy_kit` 与 `comfy_studio` 严禁导入 `prompt_ide`（工作流模式裁剪一致性由 `tests/test_workflow_modes_parity.py` 保障）；`colab_cli` 仅限 `src/comfy_kit/cloud/colab_sdk_adapter.py` 导入；`sqlite3` 仅限 `src/comfy_studio/db.py` 导入与连接；`local.toml` 解析仅限 `src/comfy_kit/manifest.py` 与 `src/comfy_studio/paths.py`；`src/` 中禁止任何运行期 `ALTER TABLE` / `PRAGMA table_info` 迁移逻辑；纯 `src/comfy_studio/lora/` 算法模块不反向依赖 `comfy_kit`、`api`、`assets` 或 `services`。所有边界由 `tests/test_architecture_boundaries.py` AST 检查强制门禁。
+- 核心 Python、全部 `scripts/*.py` 与 `custom_nodes/ComfyUI-Prompt-IDE/` 均须通过严格模式 `basedpyright` 与 `ruff`；前端须通过 `tsc --noEmit`、`vitest run`（含 `apps/desktop/src/architecture.test.ts` 前端依赖/结构门禁）、`knip` 无死代码检查与 `vite build`。
+- 文件行数限制配置于 `.config/arsvine-skills/length.toml`，统一由 `scripts/verify_repo.py` 校验。

@@ -1,4 +1,4 @@
-"""Sync slim ComfyUI-Prompt-IDE, FineKnobs, and workflows from repo to Drive staging or live Colab VM."""
+"""Sync bundled nodes and workflows from repo to Drive staging or live Colab VM."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ import tarfile
 import tempfile
 from typing import TypedDict
 
-from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files, install_bundled_nodes
-from comfy_kit.cloud.colab_runner import ColabCliError, exec_script, ssh_run, upload_file
-from comfy_kit.cloud.remote_io import upload_chunked_or_ssh
+from comfy_kit.bundled_nodes import bundled_node_files, install_bundled_nodes
+from comfy_kit.cloud.colab_runner import exec_script, ssh_run, upload_file
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_scripts import build_link_start_payload, render_remote_script
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
 from comfy_kit.types import KitConfig, as_table
@@ -24,21 +24,18 @@ from comfy_kit.workflow_sanitizer import sanitize_workflow_data, sanitize_workfl
 class StagingSyncResult(TypedDict):
     staging_root: str
     workflows: list[str]
-    prompt_ide_files: int
-    prompt_ide_mb: float
-    fineknobs: bool
+    bundled_nodes: dict[str, int]
+    nodes_mb: float
 
 
 class LiveSyncResult(TypedDict):
     archive_mb: float
     workflows: list[str]
-    prompt_ide_files: int
-    fineknobs: bool
+    bundled_nodes: dict[str, int]
     transport: str
     restarted: bool
 
 
-_UPLOAD_PART_BYTES = 4 * 1024 * 1024
 _REMOTE_TMP_TAR = "/tmp/_comfy_sync.tar.gz"  # noqa: S108 — remote Linux Colab path, never evaluated on host
 
 
@@ -72,13 +69,12 @@ def sync_to_staging(cfg: KitConfig, *, workflows_only: bool = False, plugins_onl
             else:
                 shutil.copy2(source, dst)
 
-    prompt_ide = nodes.get(PROMPT_IDE, [])
+    total_bytes = sum(file.stat().st_size for files in nodes.values() for file, _ in files)
     return {
         "staging_root": str(staging),
         "workflows": [name for _, name, _ in wf_files],
-        "prompt_ide_files": len(prompt_ide),
-        "prompt_ide_mb": round(sum(file.stat().st_size for file, _ in prompt_ide) / (1024 * 1024), 2),
-        "fineknobs": "FineKnobs" in nodes,
+        "bundled_nodes": {name: len(files) for name, files in nodes.items()},
+        "nodes_mb": round(total_bytes / (1024 * 1024), 2),
     }
 
 
@@ -112,8 +108,7 @@ def build_sync_tar_gz(
     return raw, {
         "archive_mb": round(len(raw) / (1024 * 1024), 2),
         "workflows": [name for _, name, _ in wf_files],
-        "prompt_ide_files": len(nodes.get(PROMPT_IDE, [])),
-        "fineknobs": "FineKnobs" in nodes,
+        "bundled_nodes": {name: len(files) for name, files in nodes.items()},
         "transport": "",
         "restarted": False,
     }
@@ -122,16 +117,16 @@ def build_sync_tar_gz(
 def _remote_extract_script(
     drive_root: str,
     comfy_root: str,
+    bundled_nodes: list[str],
     workflows_only: bool,
     *,
     tar_path: str = _REMOTE_TMP_TAR,
     expected_sha256: str = "",
-    cleanup_paths: list[str] | None = None,
 ) -> str:
-    extra_cleanups = cleanup_paths or []
     return f"""import hashlib, pathlib, shutil, tarfile, tempfile
 drive_root = pathlib.Path({drive_root!r})
 comfy_root = pathlib.Path({comfy_root!r})
+bundled_nodes = {bundled_nodes!r}
 workflows_only = {workflows_only!r}
 tar_path = pathlib.Path({tar_path!r})
 expected_sha256 = {expected_sha256!r}
@@ -160,7 +155,7 @@ if not workflows_only:
     dst_parents = [drive_root / "local_custom_nodes"]
     if (comfy_root / ".git").exists() or (comfy_root / "main.py").is_file():
         dst_parents.append(comfy_root / "custom_nodes")
-    for node_name in ("FineKnobs", "ComfyUI-Prompt-IDE"):
+    for node_name in bundled_nodes:
         src_node = tmp_dir / "local_custom_nodes" / node_name
         if not src_node.is_dir():
             continue
@@ -183,32 +178,8 @@ if not workflows_only:
 
 shutil.rmtree(tmp_dir, ignore_errors=True)
 tar_path.unlink(missing_ok=True)
-for extra_path in {extra_cleanups!r}:
-    pathlib.Path(extra_path).unlink(missing_ok=True)
 print("LIVE_SYNC_APPLIED")
 """
-
-
-def _build_multipart_extract_script(
-    part_fs_paths: list[str],
-    tar_target: str,
-    extract_py: str,
-    expected_sha256: str,
-) -> str:
-    assemble = f"""import hashlib, pathlib
-part_paths = [pathlib.Path(p) for p in {part_fs_paths!r}]
-target = pathlib.Path({tar_target!r})
-expected = {expected_sha256!r}
-needs_assemble = True
-if target.is_file() and expected:
-    if hashlib.sha256(target.read_bytes()).hexdigest() == expected:
-        needs_assemble = False
-if needs_assemble:
-    with open(target, "wb") as out_fh:
-        for p in part_paths:
-            out_fh.write(p.read_bytes())
-"""
-    return assemble + extract_py
 
 
 def _upload_via_colab_upload(
@@ -216,54 +187,26 @@ def _upload_via_colab_upload(
     tar_bytes: bytes,
     drive_root: str,
     comfy_root: str,
+    bundled_nodes: list[str],
     workflows_only: bool,
     expected_sha256: str,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="comfy_sync_") as tmp:
-        tmp_dir = pathlib.Path(tmp)
-        if len(tar_bytes) <= _UPLOAD_PART_BYTES:
-            local_tar = tmp_dir / "_comfy_sync.tar.gz"
-            local_tar.write_bytes(tar_bytes)
-            print(
-                f"[comfy-cloud] Uploading sync archive ({len(tar_bytes) / (1024 * 1024):.2f} MB) via colab upload...",
-                flush=True,
-            )
-            upload_file(session, local_tar, "content/_comfy_sync.tar.gz", max_retries=2)
-            script = _remote_extract_script(
-                drive_root,
-                comfy_root,
-                workflows_only,
-                tar_path="/content/_comfy_sync.tar.gz",
-                expected_sha256=expected_sha256,
-            )
-        else:
-            part_fs_paths = upload_chunked_or_ssh(
-                session,
-                tar_bytes,
-                part_prefix="_comfy_sync",
-                part_bytes=_UPLOAD_PART_BYTES,
-                remote_tmp_path=_REMOTE_TMP_TAR,
-                upload_fn=upload_file,
-                ssh_run_fn=ssh_run,
-                log_prefix="[comfy-cloud]",
-                progress_cb=lambda idx, total, size: print(
-                    f"[comfy-cloud] Uploading sync archive part {idx}/{total} ({size / (1024 * 1024):.2f} MB)...",
-                    flush=True,
-                ),
-            )
-            if part_fs_paths is None:
-                raise ColabCliError("Multipart upload returned no part paths.")
-            tar_target = _REMOTE_TMP_TAR
-            extract_py = _remote_extract_script(
-                drive_root,
-                comfy_root,
-                workflows_only,
-                tar_path=tar_target,
-                expected_sha256=expected_sha256,
-                cleanup_paths=part_fs_paths,
-            )
-            script = _build_multipart_extract_script(part_fs_paths, tar_target, extract_py, expected_sha256)
-
+        local_tar = pathlib.Path(tmp) / "_comfy_sync.tar.gz"
+        local_tar.write_bytes(tar_bytes)
+        print(
+            f"[comfy-cloud] Uploading sync archive ({len(tar_bytes) / (1024 * 1024):.2f} MB) via colab upload...",
+            flush=True,
+        )
+        upload_file(session, local_tar, "content/_comfy_sync.tar.gz", max_retries=2)
+    script = _remote_extract_script(
+        drive_root,
+        comfy_root,
+        bundled_nodes,
+        workflows_only,
+        tar_path="/content/_comfy_sync.tar.gz",
+        expected_sha256=expected_sha256,
+    )
     rc, out = exec_script(session, script, timeout=180, max_retries=2, stream=True)
     if rc != 0 or "LIVE_SYNC_APPLIED" not in out:
         raise ColabCliError(f"Remote extraction after colab upload failed: {out}")
@@ -310,6 +253,7 @@ def sync_live(
 ) -> LiveSyncResult:
     tar_bytes, stats = build_sync_tar_gz(cfg, workflows_only=workflows_only, plugins_only=plugins_only)
     digest = hashlib.sha256(tar_bytes).hexdigest()
+    node_names = list(cfg.bundled_nodes)
 
     try:
         _upload_via_colab_upload(
@@ -317,6 +261,7 @@ def sync_live(
             tar_bytes,
             cfg.colab.drive_root,
             cfg.colab.remote_comfy_root,
+            node_names,
             workflows_only,
             digest,
         )
@@ -326,6 +271,7 @@ def sync_live(
         extract_py = _remote_extract_script(
             cfg.colab.drive_root,
             cfg.colab.remote_comfy_root,
+            node_names,
             workflows_only,
             tar_path=_REMOTE_TMP_TAR,
             expected_sha256=digest,
@@ -346,7 +292,7 @@ def sync_live(
     if restart:
         payload = build_link_start_payload(
             cfg,
-            include_stager=True,
+            include_stager=False,
             remote_port=port or cfg.colab.remote_port,
             restart_comfyui=True,
         )

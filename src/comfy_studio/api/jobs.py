@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TextIO, cast
 
-from comfy_kit.cloud import colab_runner
+from comfy_kit.cloud.colab_sdk_adapter import set_interactive_prompt_handler
 from comfy_kit.cloud.remote_io import strip_ansi
 from comfy_studio.lora.train_progress import parse_train_progress
 
@@ -156,7 +156,7 @@ class JobManager:
             out_router, err_router = _ensure_routers()
             prev_out = out_router.set_sink(append)
             prev_err = err_router.set_sink(append)
-            prev_prompt = colab_runner.set_interactive_prompt_handler(handle_prompt)
+            prev_prompt = set_interactive_prompt_handler(handle_prompt)
             try:
                 res = fn(log_line, job.cancel_event)
                 with self._lock:
@@ -172,7 +172,7 @@ class JobManager:
                     job.status = "cancelled" if job.cancel_event.is_set() else "failed"
                     job.finished_at = datetime.now(UTC).isoformat()
             finally:
-                colab_runner.set_interactive_prompt_handler(prev_prompt)
+                set_interactive_prompt_handler(prev_prompt)
                 out_router.set_sink(prev_out)
                 err_router.set_sink(prev_err)
 

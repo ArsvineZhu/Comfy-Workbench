@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
@@ -12,8 +11,11 @@ import torch.nn.functional as F
 from ._types import InputSpec
 from .color import (
     apply_filmic_tone_and_halation,
+    apply_pchip_lch_curves,
     attach_alpha,
     compress_chroma_to_linear_srgb,
+    compute_luma_quantiles,
+    enforce_monotone_knots,
     eval_pchip,
     gaussian_blur_2d,
     grey_closing_2d,
@@ -23,6 +25,7 @@ from .color import (
     srgb_to_linear,
     validate_image_batch,
 )
+from .color_profiles import list_profile_names, load_color_profile, resolve_profile_target
 from .skin_parser import compute_auto_skin_mask
 
 
@@ -43,6 +46,8 @@ class SkinGradeParams:
     sun_halation: float = 0.35
     shadow_floor: float = 0.30
     highlight_rolloff: float = 0.25
+    calibration_profile: str = "none"
+    lighting_mode: str = "auto"
 
 
 def compute_line_protection_mask(lightness: torch.Tensor, protect_l: float, line_protect: float) -> torch.Tensor:
@@ -54,9 +59,7 @@ def compute_line_protection_mask(lightness: torch.Tensor, protect_l: float, line
     darkness = 1.0 - smoothstep((l_2d - 35.0) / 25.0)
     line_score = ((ridge / 14.0) * darkness * max(0.0, min(1.0, float(line_protect)))).clamp(0.0, 1.0)
     core = (line_score > 0.55).to(dtype=lightness.dtype)
-    fringe = (F.max_pool2d(F.pad(core, (1, 1, 1, 1), mode="replicate"), kernel_size=3, stride=1) > 0.0) & (
-        ridge > 2.5
-    )
+    fringe = (F.max_pool2d(F.pad(core, (1, 1, 1, 1), mode="replicate"), kernel_size=3, stride=1) > 0.0) & (ridge > 2.5)
     line_mask = torch.where(
         fringe,
         torch.maximum(line_score, torch.full_like(line_score, 0.75 * line_protect)),
@@ -66,14 +69,34 @@ def compute_line_protection_mask(lightness: torch.Tensor, protect_l: float, line
     return torch.maximum(near_black, line_mask).squeeze(0).squeeze(0).clamp(0.0, 1.0)
 
 
-def _enforce_monotone_knots(knots_x: Sequence[float], raw_y: Sequence[float], min_step: float = 0.25) -> list[float]:
-    ys = list(raw_y)
-    # Endpoints 0.0 and protect_l remain exact identity anchors; constrain interior knots below L*=100.
-    for idx in range(2, len(ys) - 1):
-        floor_y = ys[idx - 1] + min_step
-        ceil_y = knots_x[-1] - (len(ys) - 1 - idx) * min_step
-        ys[idx] = max(floor_y, min(ys[idx], ceil_y))
-    return ys
+def _apply_sss_edge(
+    lightness: torch.Tensor,
+    luma_new: torch.Tensor,
+    chroma: torch.Tensor,
+    chroma_new: torch.Tensor,
+    hue_new: torch.Tensor,
+    skin_alpha: torch.Tensor,
+    *,
+    protect_l: float,
+    sss_edge: float,
+    edge_hue_shift: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if sss_edge <= 0.0:
+        return luma_new, chroma_new, hue_new
+    lit = smoothstep((lightness - 86.0) / 6.0)
+    glow_raw = gaussian_blur_2d((lit * (skin_alpha > 0.25).to(lightness.dtype)).unsqueeze(0).unsqueeze(0), sigma=5.0)
+    edge_band = (glow_raw.squeeze(0).squeeze(0) * (1.0 - lit) * smoothstep((lightness - 42.0) / 18.0) * 3.5).clamp(
+        0.0, 1.0
+    )
+    luma_out = torch.where(
+        lightness <= protect_l,
+        luma_new,
+        (luma_new + 3.5 * sss_edge * edge_band).clamp(protect_l, 99.5),
+    )
+    chroma_conf = smoothstep((chroma - 2.0) / 4.0)
+    chroma_out = chroma_new * torch.exp(0.28 * sss_edge * edge_band * chroma_conf)
+    hue_out = hue_new + edge_hue_shift * sss_edge * edge_band * chroma_conf
+    return luma_out, chroma_out, hue_out
 
 
 def _parametric_grade_lch(
@@ -94,7 +117,7 @@ def _parametric_grade_lch(
         bell = 4.0 * u * math.pow(1.0 - u, 1.45)
         raw_y.append(min(81.5, lx + float(params.shadow_lift) * 24.0 * bell))
     raw_y.extend([82.0, 100.0])
-    knots_y = _enforce_monotone_knots(knots_x, raw_y)
+    knots_y = enforce_monotone_knots(knots_x, raw_y)
 
     luma_target = torch.where(
         (lightness <= protect_l) | (lightness >= 82.0),
@@ -121,26 +144,17 @@ def _parametric_grade_lch(
     )
     chroma_gain = torch.exp(float(params.shadow_chroma) * 0.58 * shadow_band * color_conf)
 
-    luma_new = luma_target
-    chroma_new = chroma * chroma_gain
-    hue_new = hue_deg + warm_delta * color_conf
-
-    sss_edge = float(params.sss_edge)
-    if sss_edge > 0.0:
-        lit = smoothstep((lightness - 86.0) / 6.0)
-        glow_raw = gaussian_blur_2d((lit * (skin_alpha > 0.25).to(lightness.dtype)).unsqueeze(0).unsqueeze(0), sigma=5.0)
-        edge_band = (glow_raw.squeeze(0).squeeze(0) * (1.0 - lit) * smoothstep((lightness - 42.0) / 18.0) * 3.5).clamp(
-            0.0, 1.0
-        )
-        luma_new = torch.where(
-            lightness <= protect_l,
-            luma_new,
-            (luma_new + 3.5 * sss_edge * edge_band).clamp(protect_l, 99.5),
-        )
-        chroma_new = chroma_new * torch.exp(0.28 * sss_edge * edge_band * smoothstep((chroma - 2.0) / 4.0))
-        hue_new = hue_new + edge_hue_shift * sss_edge * edge_band * smoothstep((chroma - 2.0) / 4.0)
-
-    return luma_new, chroma_new, hue_new
+    return _apply_sss_edge(
+        lightness,
+        luma_target,
+        chroma,
+        chroma * chroma_gain,
+        hue_deg + warm_delta * color_conf,
+        skin_alpha,
+        protect_l=protect_l,
+        sss_edge=float(params.sss_edge),
+        edge_hue_shift=edge_hue_shift,
+    )
 
 
 def _reference_anchors(
@@ -161,12 +175,8 @@ def _reference_anchors(
     if float(torch.median(r_luma).item()) < 65.0:
         return None
 
-    q_bounds = [0.0, 0.20, 0.40, 0.62, 0.84, 1.0]
-    q_mids = torch.tensor([0.10, 0.30, 0.51, 0.73, 0.92], dtype=torch.float64, device=src_lab.device)
-    s_qs = [float(val.item()) for val in torch.quantile(s_luma.to(torch.float64), q_mids)]
-    r_qs = [float(val.item()) for val in torch.quantile(r_luma.to(torch.float64), q_mids)]
-    s_edges = torch.quantile(s_luma.to(torch.float64), torch.tensor(q_bounds, dtype=torch.float64, device=src_lab.device))
-    r_edges = torch.quantile(r_luma.to(torch.float64), torch.tensor(q_bounds, dtype=torch.float64, device=ref_lab.device))
+    s_qs, s_edges = compute_luma_quantiles(s_luma)
+    r_qs, r_edges = compute_luma_quantiles(r_luma)
 
     sx: list[float] = []
     ry: list[float] = []
@@ -197,8 +207,15 @@ def _reference_anchors(
     if len(sx) < 2 or sx[0] <= protect_l + 0.25 or sx[-1] >= 99.5:
         return None
     kx = [0.0, float(protect_l), *sx, 100.0]
-    ky = _enforce_monotone_knots(kx, [0.0, float(protect_l), *ry, 100.0])
+    ky = enforce_monotone_knots(kx, [0.0, float(protect_l), *ry, 100.0])
     return kx, ky, [0.0, 0.0, *cgains, 0.0], [0.0, 0.0, *dhues, 0.0]
+
+
+def _scale_filmic_knob(user_val: float, default_val: float, calibrated_val: float) -> float:
+    val = max(0.0, min(1.0, float(user_val)))
+    if val == 0.0:
+        return 0.0
+    return max(0.0, min(1.0, calibrated_val * (val / default_val)))
 
 
 def grade_skin_rgb(
@@ -226,9 +243,54 @@ def grade_skin_rgb(
     alpha = (skin_mask * (1.0 - line_mask) * s).clamp(0.0, 1.0)
     active = (alpha > 1e-4) & (lightness > protect_l)
 
+    shadow_floor = float(cfg.shadow_floor)
+    highlight_rolloff = float(cfg.highlight_rolloff)
+    sun_halation = float(cfg.sun_halation)
+    profile = load_color_profile(cfg.calibration_profile) if cfg.calibration_profile != "none" else None
+    resolved_prof = (
+        resolve_profile_target(
+            lab,
+            skin_mask,
+            profile,
+            protect_l=protect_l,
+            lighting_mode=cfg.lighting_mode,
+        )
+        if profile is not None
+        else None
+    )
+
     blended_linear = linear_orig
     if bool(torch.any(active)):
-        p_luma, p_chroma, p_hue = _parametric_grade_lch(lightness, chroma, hue_deg, skin_mask, cfg)
+        if resolved_prof is not None:
+            prof_luma, prof_chroma, prof_hue = apply_pchip_lch_curves(
+                lightness,
+                chroma,
+                hue_deg,
+                protect_l=protect_l,
+                kx=resolved_prof.kx,
+                ky=resolved_prof.ky,
+                kgain=resolved_prof.kgain,
+                kdh=resolved_prof.kdh,
+                conf_lo=1.5,
+                conf_span=4.5,
+            )
+            edge_shift = -4.5 if cfg.tone_preset == "coral_sss" else 2.5
+            p_luma, p_chroma, p_hue = _apply_sss_edge(
+                lightness,
+                prof_luma,
+                chroma,
+                prof_chroma,
+                prof_hue,
+                skin_mask,
+                protect_l=protect_l,
+                sss_edge=float(cfg.sss_edge),
+                edge_hue_shift=edge_shift,
+            )
+            shadow_floor = _scale_filmic_knob(cfg.shadow_floor, 0.30, resolved_prof.shadow_floor)
+            highlight_rolloff = _scale_filmic_knob(cfg.highlight_rolloff, 0.25, resolved_prof.highlight_rolloff)
+            sun_halation = _scale_filmic_knob(cfg.sun_halation, 0.35, resolved_prof.sun_halation)
+        else:
+            p_luma, p_chroma, p_hue = _parametric_grade_lch(lightness, chroma, hue_deg, skin_mask, cfg)
 
         ref_blend = max(0.0, min(1.0, float(cfg.reference_match)))
         if reference_hwc is not None and ref_blend > 0.0:
@@ -238,10 +300,18 @@ def grade_skin_rgb(
             anchors = _reference_anchors(lab, skin_mask, ref_lab, ref_mask, protect_l)
             if anchors is not None:
                 kx, ky, kgain, kdh = anchors
-                ref_luma = torch.where(lightness <= protect_l, lightness, eval_pchip(kx, ky, lightness))
-                conf = smoothstep((chroma - 2.0) / 6.0)
-                ref_chroma = chroma * torch.exp(conf * eval_pchip(kx, kgain, lightness))
-                ref_hue = hue_deg + conf * eval_pchip(kx, kdh, lightness)
+                ref_luma, ref_chroma, ref_hue = apply_pchip_lch_curves(
+                    lightness,
+                    chroma,
+                    hue_deg,
+                    protect_l=protect_l,
+                    kx=kx,
+                    ky=ky,
+                    kgain=kgain,
+                    kdh=kdh,
+                    conf_lo=2.0,
+                    conf_span=6.0,
+                )
                 p_luma = p_luma * (1.0 - ref_blend) + ref_luma * ref_blend
                 p_chroma = p_chroma * (1.0 - ref_blend) + ref_chroma * ref_blend
                 diff_h = ((ref_hue - p_hue + 180.0) % 360.0) - 180.0
@@ -258,9 +328,9 @@ def grade_skin_rgb(
         skin_mask,
         line_mask,
         strength=s,
-        shadow_floor=cfg.shadow_floor,
-        highlight_rolloff=cfg.highlight_rolloff,
-        sun_halation=cfg.sun_halation,
+        shadow_floor=shadow_floor,
+        highlight_rolloff=highlight_rolloff,
+        sun_halation=sun_halation,
     )
     out_rgb = linear_to_srgb(blended_linear).to(dtype=rgb_hwc.dtype)
     return out_rgb, (skin_mask * (1.0 - line_mask)).clamp(0.0, 1.0)
@@ -275,23 +345,101 @@ class PromptIDESkinLightingGrade:
             "required": {
                 "image": ("IMAGE",),
                 "enabled": ("BOOLEAN", {"default": False, "tooltip": "开启肌肤光色与次表面散射校正"}),
-                "strength": ("FLOAT", {"default": 0.75, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "整体校色混合强度"}),
-                "shadow_lift": ("FLOAT", {"default": 0.45, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "提亮肤色暗部（消除偏暗死灰）"}),
-                "shadow_warmth": ("FLOAT", {"default": 0.45, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": "向肤色阴影注入桃粉暖红散射"}),
-                "shadow_chroma": ("FLOAT", {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "提升肤色阴影色彩饱和与通透度"}),
-                "sss_edge": ("FLOAT", {"default": 0.30, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "明暗交界次表面散射红润边缘"}),
-                "protect_l": ("FLOAT", {"default": 15.0, "min": 0.0, "max": 35.0, "step": 0.5, "tooltip": "极暗线稿不提亮的明度保护阈值"}),
-                "line_protect": ("FLOAT", {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "细暗线稿与眼部轮廓锐度保护"}),
-                "parser_backend": (["auto", "clipseg", "color_gate"], {"default": "auto", "tooltip": "皮肤区域识别引擎（推荐 auto 自动优先 CLIPSeg）"}),
+                "strength": (
+                    "FLOAT",
+                    {"default": 0.75, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "整体校色混合强度"},
+                ),
+                "shadow_lift": (
+                    "FLOAT",
+                    {"default": 0.45, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "提亮肤色暗部（消除偏暗死灰）"},
+                ),
+                "shadow_warmth": (
+                    "FLOAT",
+                    {"default": 0.45, "min": -1.0, "max": 1.0, "step": 0.01, "tooltip": "向肤色阴影注入桃粉暖红散射"},
+                ),
+                "shadow_chroma": (
+                    "FLOAT",
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "提升肤色阴影色彩饱和与通透度"},
+                ),
+                "sss_edge": (
+                    "FLOAT",
+                    {"default": 0.30, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "明暗交界次表面散射红润边缘"},
+                ),
+                "protect_l": (
+                    "FLOAT",
+                    {"default": 15.0, "min": 0.0, "max": 35.0, "step": 0.5, "tooltip": "极暗线稿不提亮的明度保护阈值"},
+                ),
+                "line_protect": (
+                    "FLOAT",
+                    {"default": 0.85, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "细暗线稿与眼部轮廓锐度保护"},
+                ),
+                "parser_backend": (
+                    ["auto", "clipseg", "color_gate"],
+                    {"default": "auto", "tooltip": "皮肤区域识别引擎（推荐 auto 自动优先 CLIPSeg）"},
+                ),
             },
             "optional": {
                 "reference_image": ("IMAGE",),
-                "reference_match": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "向参考图肤色亮部/阴影分布对齐的权重"}),
-                "tone_preset": (["corpus_sunlit", "coral_sss"], {"default": "corpus_sunlit", "tooltip": "corpus_sunlit 高光阳光肌预设；coral_sss 强桃粉次表面散射"}),
-                "sun_halation": ("FLOAT", {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "高光边缘光学暖杏红晕染"}),
-                "shadow_floor": ("FLOAT", {"default": 0.30, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "仅在暗部过死时自适应抬升黑位避免死黑"}),
-                "highlight_rolloff": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "高光肩部奶油感柔化防止死白过曝"}),
-                "reference_enabled": ("BOOLEAN", {"default": True, "tooltip": "是否启用参考图肤色匹配（纯文生图模式由模式节点自动关闭）"}),
+                "reference_match": (
+                    "FLOAT",
+                    {
+                        "default": 0.0,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.01,
+                        "tooltip": "向参考图肤色亮部/阴影分布对齐的权重",
+                    },
+                ),
+                "tone_preset": (
+                    ["corpus_sunlit", "coral_sss"],
+                    {"default": "corpus_sunlit", "tooltip": "corpus_sunlit 高光阳光肌预设；coral_sss 强桃粉次表面散射"},
+                ),
+                "sun_halation": (
+                    "FLOAT",
+                    {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "高光边缘光学暖杏红晕染"},
+                ),
+                "shadow_floor": (
+                    "FLOAT",
+                    {
+                        "default": 0.30,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.05,
+                        "tooltip": "仅在暗部过死时自适应抬升黑位避免死黑",
+                    },
+                ),
+                "highlight_rolloff": (
+                    "FLOAT",
+                    {
+                        "default": 0.25,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.05,
+                        "tooltip": "高光肩部奶油感柔化防止死白过曝",
+                    },
+                ),
+                "reference_enabled": (
+                    "BOOLEAN",
+                    {"default": True, "tooltip": "是否启用参考图肤色匹配（纯文生图模式由模式节点自动关闭）"},
+                ),
+                "calibration_profile": (
+                    ["none", *list_profile_names()],
+                    {"default": "none", "tooltip": "多图语料 CIELAB 色彩校准 Profile（none 使用内置预设）"},
+                ),
+                "lighting_mode": (
+                    [
+                        "auto",
+                        "sunlit_day",
+                        "soft_indoor",
+                        "warm_sunset",
+                        "night_dim",
+                        "cluster_0",
+                        "cluster_1",
+                        "cluster_2",
+                        "cluster_3",
+                    ],
+                    {"default": "auto", "tooltip": "auto 按生成图光影自动平滑匹配；也可锁定单个光影桶"},
+                ),
             },
         }
 
@@ -299,6 +447,12 @@ class PromptIDESkinLightingGrade:
     RETURN_NAMES = ("IMAGE", "SKIN_MASK")
     FUNCTION = "grade"
     CATEGORY = "Prompt IDE"
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, calibration_profile: str = "none") -> bool | str:
+        if calibration_profile == "none" or load_color_profile(calibration_profile) is not None:
+            return True
+        return f"找不到色彩校准 Profile：{calibration_profile}"
 
     def grade(
         self,
@@ -319,6 +473,8 @@ class PromptIDESkinLightingGrade:
         shadow_floor: float = 0.30,
         highlight_rolloff: float = 0.25,
         reference_enabled: bool = True,
+        calibration_profile: str = "none",
+        lighting_mode: str = "auto",
     ) -> tuple[torch.Tensor, torch.Tensor]:
         validate_image_batch(image)
         batch, height, width, _ = image.shape
@@ -342,6 +498,8 @@ class PromptIDESkinLightingGrade:
             sun_halation=sun_halation,
             shadow_floor=shadow_floor,
             highlight_rolloff=highlight_rolloff,
+            calibration_profile=calibration_profile,
+            lighting_mode=lighting_mode,
         )
         out_frames: list[torch.Tensor] = []
         mask_frames: list[torch.Tensor] = []

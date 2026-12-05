@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { RotateCcw, Settings2 } from "lucide-react";
-import type { LoraQuickTagGroup, TagTranslationEntry } from "@/api/types";
+import type { LoraQuickTagGroup } from "@/api/lora";
+import type { TagTranslationEntry } from "@/api/vision";
 import { LoraQuickTagEditor, resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
+import { NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { cn } from "@/lib/utils";
 
 interface LoraQuickTagBarProps {
@@ -39,24 +41,30 @@ export function LoraQuickTagBar({
   return (
     <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1">
-          {resolved.map((category) => (
-            <button
-              key={category.name}
-              type="button"
-              disabled={disabled || editing}
-              onClick={() => setActiveName(category.name)}
-              className={cn(
-                "rounded border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                !editing && current?.name === category.name
-                  ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-              )}
-            >
-              {category.name}
-            </button>
-          ))}
-        </div>
+        {editing ? (
+          <span className="text-[11px] font-medium text-[var(--fg-secondary)]">
+            {t("lora.quickTags.title")}
+          </span>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1">
+            {resolved.map((category) => (
+              <button
+                key={category.name}
+                type="button"
+                disabled={disabled}
+                onClick={() => setActiveName(category.name)}
+                className={cn(
+                  "rounded border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                  current?.name === category.name
+                    ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                )}
+              >
+                {category.name}
+              </button>
+            ))}
+          </div>
+        )}
 
         <Button
           size="sm"
@@ -109,7 +117,9 @@ export function LoraQuickTagBar({
                     "font-tag inline-flex items-center gap-1 rounded border px-1.5 py-0.5 cursor-pointer",
                     active
                       ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]",
+                      : tr?.isNsfw
+                        ? `${NSFW_TAG_PILL_CLASS} hover:brightness-110`
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]",
                   )}
                 >
                   <span>{active ? `✓ ${tag}` : `+ ${tag}`}</span>

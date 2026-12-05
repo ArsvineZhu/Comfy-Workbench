@@ -8,7 +8,8 @@ import type {
   TagFontPreset,
   UiFontPreset,
   UiFontSize,
-} from "@/api/types";
+} from "@/api/system";
+import { readStorageJson, writeStorageJson } from "@/lib/storage";
 
 export type AppearanceSettings = Pick<
   StudioSettings,
@@ -25,7 +26,9 @@ export type AppearanceSettings = Pick<
   | "tagFont"
   | "tagFontCustom"
   | "tagFontSize"
->;
+> & {
+  showTagTranslations: "on" | "off";
+};
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   locale: "zh-CN",
@@ -41,6 +44,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   tagFont: "ui",
   tagFontCustom: "",
   tagFontSize: "11",
+  showTagTranslations: "on",
 };
 
 const STORAGE_KEY = "comfystudio.appearance.v1";
@@ -99,12 +103,32 @@ function resolveEffectiveDark(mode: AppearanceMode): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
+export function appearanceEquals(a: AppearanceSettings, b: AppearanceSettings): boolean {
+  return (
+    a.locale === b.locale &&
+    a.appearance === b.appearance &&
+    a.palette === b.palette &&
+    a.accent === b.accent &&
+    a.uiFont === b.uiFont &&
+    a.uiFontCustom === b.uiFontCustom &&
+    a.monoFont === b.monoFont &&
+    a.monoFontCustom === b.monoFontCustom &&
+    a.uiFontSize === b.uiFontSize &&
+    a.monoFontSize === b.monoFontSize &&
+    a.tagFont === b.tagFont &&
+    a.tagFontCustom === b.tagFontCustom &&
+    a.tagFontSize === b.tagFontSize &&
+    a.showTagTranslations === b.showTagTranslations
+  );
+}
+
 export function applyAppearance(prefs: AppearanceSettings): void {
   const root = document.documentElement;
   const isDark = resolveEffectiveDark(prefs.appearance);
   root.classList.toggle("dark", isDark);
   root.dataset.palette = prefs.palette;
   root.dataset.accent = prefs.accent;
+  root.dataset.tagTranslations = prefs.showTagTranslations ?? "on";
   root.lang = prefs.locale;
 
   const uiStack =
@@ -152,27 +176,16 @@ export function extractAppearance(settings: StudioSettings): AppearanceSettings 
     tagFont: settings.tagFont,
     tagFontCustom: settings.tagFontCustom,
     tagFontSize: settings.tagFontSize,
+    showTagTranslations: settings.showTagTranslations === "off" ? "off" : "on",
   };
 }
 
 export function loadCachedAppearance(): AppearanceSettings {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return DEFAULT_APPEARANCE;
-    }
-    const parsed = JSON.parse(raw) as Partial<AppearanceSettings>;
-    const locale: Locale = parsed.locale === "en-US" ? "en-US" : "zh-CN";
-    return { ...DEFAULT_APPEARANCE, ...parsed, locale };
-  } catch {
-    return DEFAULT_APPEARANCE;
-  }
+  const parsed = readStorageJson<Partial<AppearanceSettings>>(STORAGE_KEY, {});
+  const locale: Locale = parsed.locale === "en-US" ? "en-US" : "zh-CN";
+  return { ...DEFAULT_APPEARANCE, ...parsed, locale };
 }
 
 export function saveCachedAppearance(prefs: AppearanceSettings): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota/sandbox errors.
-  }
+  writeStorageJson(STORAGE_KEY, prefs);
 }

@@ -99,10 +99,28 @@ class PromptIDELoraBlockWeight:
                 "model": ("MODEL",),
                 "clip": ("CLIP",),
                 "lora_name": (_available_loras(), {"tooltip": "选择 LoRA 文件"}),
-                "strength_model": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01, "tooltip": "整体 UNet LoRA 强度"}),
-                "strength_clip": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01, "tooltip": "文本编码器 CLIP LoRA 强度"}),
-                "in_weight": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05, "tooltip": "IN 输入层（构图与局部特征）权重"}),
-                "mid_weight": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05, "tooltip": "MID 中间层（主体结构）权重"}),
+                "strength_model": (
+                    "FLOAT",
+                    {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01, "tooltip": "整体 UNet LoRA 强度"},
+                ),
+                "strength_clip": (
+                    "FLOAT",
+                    {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01, "tooltip": "文本编码器 CLIP LoRA 强度"},
+                ),
+                "in_weight": (
+                    "FLOAT",
+                    {
+                        "default": 1.0,
+                        "min": 0.0,
+                        "max": 2.0,
+                        "step": 0.05,
+                        "tooltip": "IN 输入层（构图与局部特征）权重",
+                    },
+                ),
+                "mid_weight": (
+                    "FLOAT",
+                    {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05, "tooltip": "MID 中间层（主体结构）权重"},
+                ),
                 "out_weight": (
                     "FLOAT",
                     {

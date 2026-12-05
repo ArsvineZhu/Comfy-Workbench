@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from comfy_kit.cloud.colab_runner import ColabCliError, SessionInfo, exec_script, list_sessions, upload_file
+from comfy_kit.cloud.colab_runner import SessionInfo, exec_script, list_sessions, upload_file
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_io import parse_marker_json, pick_session
 from comfy_studio.vision.model_store import vision_model_specs_payload
 

@@ -1,489 +1,483 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Cloud, FileText, FolderOpen, Layers, Loader2, Palette, Sliders, Terminal } from "lucide-react";
-import { api, getBackendConfig, openLocalPath, pingBackend } from "@/api/client";
-import type {
-  ComputeStatus,
-  JobSnapshot,
-  JobSummary,
-  ModelStatus,
-  StudioSettings,
-  StudioTab,
-  SystemInfo,
-  VisionComputeMode,
-} from "@/api/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Cpu,
+  Layers,
+  Loader2,
+  PanelLeft,
+  SlidersHorizontal,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
+import { formatErrorNotice } from "@/api/http";
+import {
+  type AppSpace,
+  type HubTab,
+  type JobSnapshot,
+  type VisionComputeMode,
+  systemApi,
+} from "@/api/system";
 import { AppPreferencesDialog } from "@/components/AppPreferencesDialog";
+import { ErrorDetailDialog } from "@/components/ErrorDetailDialog";
+import { InstancePickerPopover } from "@/components/InstancePickerPopover";
+import { NsfwShieldToggle } from "@/components/SafeImage";
 import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
 import { TerminalTray, type TerminalTrayMode } from "@/components/TerminalTray";
+import { Button } from "@/components/ui/button";
+import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { I18nProvider, type MessageKey, useI18n } from "@/i18n";
+import { useBackendRuntime } from "@/hooks/useBackendRuntime";
+import { useJobPoller } from "@/hooks/useJobPoller";
+import { NsfwGuardProvider } from "@/hooks/useNsfwGuard";
+import { TagTranslationDisplayProvider } from "@/hooks/useTagTranslations";
+import { I18nProvider, useI18n } from "@/i18n";
 import {
   type AppearanceSettings,
   applyAppearance,
-  extractAppearance,
   loadCachedAppearance,
-  saveCachedAppearance,
 } from "@/lib/appearance";
-import { copyToClipboard } from "@/lib/clipboard";
-import { cn, errorMessage } from "@/lib/utils";
-import { ComputeView } from "@/views/ComputeView";
-import { LoraView } from "@/views/LoraView";
-import { PromptHistoryView } from "@/views/PromptHistoryView";
-import { VisionView } from "@/views/VisionView";
+import { canOpenLocalPath, copyText, openLocalPath, readBrowserBootstrapToken } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import { StudioWorkspace } from "@/studio/components/StudioWorkspace";
+import type { StudioInboundDraft } from "@/studio/contracts/document";
+import { HubShell } from "@/views/HubShell";
 
-const NAV_TABS: Array<{ id: StudioTab; labelKey: MessageKey; icon: typeof Palette }> = [
-  { id: "vision", labelKey: "nav.vision", icon: Palette },
-  { id: "prompts", labelKey: "nav.prompts", icon: FileText },
-  { id: "lora", labelKey: "nav.lora", icon: Layers },
-  { id: "compute", labelKey: "nav.compute", icon: Cloud },
-];
+function parseRoute(pathname: string): { space: AppSpace; hubTab: HubTab } {
+  const clean = pathname.replace(/\/+$/, "") || "/studio";
+  if (clean.startsWith("/hub")) {
+    const seg = clean.slice(4).replace(/^\/+/, "");
+    if (seg === "history" || seg === "lora" || seg === "compute" || seg === "vision") {
+      return { space: "hub", hubTab: seg };
+    }
+    return { space: "hub", hubTab: "vision" };
+  }
+  return { space: "studio", hubTab: "vision" };
+}
+
+function buildRoutePath(space: AppSpace, hubTab: HubTab): string {
+  return space === "studio" ? "/studio" : `/hub/${hubTab}`;
+}
 
 export function App() {
   const [prefs, setPrefs] = useState<AppearanceSettings>(() => loadCachedAppearance());
 
   useEffect(() => {
+    readBrowserBootstrapToken();
     applyAppearance(prefs);
-    if (prefs.appearance !== "system") {
-      return;
-    }
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = () => applyAppearance(prefs);
-    media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
   }, [prefs]);
 
   return (
     <I18nProvider locale={prefs.locale}>
-      <StudioShell prefs={prefs} onUpdatePrefsState={setPrefs} />
+      <TagTranslationDisplayProvider enabled={prefs.showTagTranslations !== "off"}>
+        <TooltipProvider>
+          <AppShell prefs={prefs} onPrefsChange={setPrefs} />
+        </TooltipProvider>
+      </TagTranslationDisplayProvider>
     </I18nProvider>
   );
 }
 
-function StudioShell({
+function AppShell({
   prefs,
-  onUpdatePrefsState,
+  onPrefsChange,
 }: {
   prefs: AppearanceSettings;
-  onUpdatePrefsState: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
+  onPrefsChange: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
 }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<StudioTab>("vision");
-  const [online, setOnline] = useState(false);
-  const [spawnError, setSpawnError] = useState<string | null>(null);
-  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const [models, setModels] = useState<ModelStatus[]>([]);
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [computeStatus, setComputeStatus] = useState<ComputeStatus | null>(null);
-  const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
-  const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
-  const [prefsOpen, setPrefsOpen] = useState(false);
-  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ text: string; tone: "default" | "error" } | null>(null);
-
-  const toastTimer = useRef<number | null>(null);
-  const jobOffsetRef = useRef(0);
-  const syncedSettingsRef = useRef(false);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimer.current !== null) {
-        window.clearTimeout(toastTimer.current);
-      }
-    };
-  }, []);
-
-  const updateActiveJob = useCallback(
-    (next: JobSnapshot | null | ((prev: JobSnapshot | null) => JobSnapshot | null)) => {
-      setActiveJob((prev) => {
-        const resolved = typeof next === "function" ? next(prev) : next;
-        jobOffsetRef.current = resolved?.nextOffset ?? 0;
-        return resolved;
-      });
-    },
+  const initialRoute = useMemo(
+    () => parseRoute(typeof window !== "undefined" ? window.location.pathname : "/studio"),
     [],
   );
 
-  const notify = useCallback((text: string, tone: "default" | "error" = "default") => {
-    setToast({ text, tone });
-    if (toastTimer.current !== null) {
-      window.clearTimeout(toastTimer.current);
+  const [space, setSpace] = useState<AppSpace>(initialRoute.space);
+  const [hubTab, setHubTab] = useState<HubTab>(initialRoute.hubTab);
+  const [hubVisited, setHubVisited] = useState(() => initialRoute.space === "hub");
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 960,
+  );
+  const [studioRailToggleTick, setStudioRailToggleTick] = useState(0);
+  const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [inboundDraft, setInboundDraft] = useState<StudioInboundDraft | null>(null);
+  const [banner, setBanner] = useState<{
+    id: number;
+    msg: string;
+    tone: "default" | "error";
+    detail?: string;
+  } | null>(null);
+  const [bannerHovered, setBannerHovered] = useState(false);
+  const [errorDetail, setErrorDetail] = useState<{ message: string; detail?: string } | null>(null);
+  const [backendReady, setBackendReady] = useState(false);
+
+  const bannerSeqRef = useRef(0);
+  const refreshAllRef = useRef<() => Promise<void>>(() => Promise.resolve());
+
+  useEffect(() => {
+    if (!banner || bannerHovered || errorDetail !== null) {
+      return;
     }
-    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
+    const timeoutMs = banner.tone === "error" ? 12000 : 4200;
+    const timer = window.setTimeout(() => setBanner(null), timeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [banner, bannerHovered, errorDetail]);
+
+  const notify = useCallback((msg: string, tone: "default" | "error" = "default", detail?: string) => {
+    bannerSeqRef.current += 1;
+    setBannerHovered(false);
+    setBanner({ id: bannerSeqRef.current, msg, tone, ...(detail ? { detail } : {}) });
   }, []);
 
-  const refreshEnvironment = useCallback(async () => {
-    try {
-      const cfg = await getBackendConfig().catch(() => null);
-      if (cfg?.spawnError) {
-        setSpawnError(cfg.spawnError);
-      }
-      const alive = await pingBackend();
-      if (!alive) {
-        setOnline(false);
-        return;
-      }
-      const [sysRes, mdlRes, jobRes] = await Promise.all([
-        api.getSystemInfo(),
-        api.getModelsStatus(),
-        api.listJobs(),
-      ]);
-      setOnline(true);
-      setSpawnError(null);
-      setSystemInfo(sysRes);
-      if (!syncedSettingsRef.current) {
-        syncedSettingsRef.current = true;
-        const loaded = extractAppearance(sysRes.settings);
-        onUpdatePrefsState(loaded);
-        saveCachedAppearance(loaded);
-      }
-      setModels(mdlRes.models);
-      setJobs(jobRes.jobs);
-      void api
-        .getComputeStatus()
-        .then((comp) => setComputeStatus(comp))
-        .catch(() => undefined);
-    } catch {
-      setOnline(false);
-    }
-  }, [onUpdatePrefsState]);
+  const jobPoller = useJobPoller(() => {
+    void refreshAllRef.current();
+  });
 
-  useEffect(() => {
-    void refreshEnvironment();
-    const intervalMs = online ? 15000 : 400;
-    const timer = window.setInterval(() => void refreshEnvironment(), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [online, refreshEnvironment]);
-
-  useEffect(() => {
-    const jobId = activeJob?.id;
-    const jobStatus = activeJob?.status;
-    if (!jobId || jobStatus !== "running") {
-      return;
-    }
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const delta = await api.getJob(jobId, jobOffsetRef.current);
-        if (cancelled) {
-          return;
-        }
-        jobOffsetRef.current = delta.nextOffset;
-        updateActiveJob((prev) =>
-          prev && prev.id === delta.id ? { ...delta, lines: [...prev.lines, ...delta.lines] } : delta,
-        );
-        if (delta.status !== "running") {
-          void refreshEnvironment();
-          notify(
-            delta.status === "succeeded"
-              ? t("job.completed", { label: delta.label })
-              : delta.error || t("job.ended", { label: delta.label }),
-            delta.status === "succeeded" ? "default" : "error",
-          );
-        }
-      } catch {
-        // Ignore transient poll errors while backend finishes streaming.
-      }
-    };
-    const timer = window.setInterval(() => void poll(), 1100);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [activeJob?.id, activeJob?.status, notify, refreshEnvironment, t, updateActiveJob]);
-
-  const handleUpdateSettings = async (patch: Partial<StudioSettings>, silent = false) => {
-    try {
-      const { settings } = await api.updateSettings(patch);
-      setSystemInfo((prev) => (prev ? { ...prev, settings } : prev));
-      setComputeStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              defaultTarget: settings.computeTarget,
-              defaultGpu: settings.defaultGpu,
-              defaultStageProfile: settings.defaultStageProfile,
-            }
-          : prev,
-      );
-      if (!silent) {
-        notify(t("status.settingsSaved"));
-      }
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    }
-  };
-
-  const handleChangePrefs = (patch: Partial<AppearanceSettings>) => {
-    onUpdatePrefsState((prev) => {
-      const next = { ...prev, ...patch };
-      saveCachedAppearance(next);
-      return next;
-    });
-    void handleUpdateSettings(patch, true);
-  };
-
-  const handleStartJob = useCallback(
-    (job: JobSnapshot) => {
-      updateActiveJob(job);
-      setTerminalMode((prev) => (prev === "expanded" ? "expanded" : "floating"));
+  const runtime = useBackendRuntime({
+    space,
+    prefs,
+    onPrefsChange,
+    activeJobIdRef: jobPoller.activeJobIdRef,
+    onDiscoverRunningJob: jobPoller.selectJobId,
+    onNotify: notify,
+    messages: {
+      modelsDone: t("env.modelsDone"),
+      instanceSwitched: (name) => t("instance.switched", { name }),
+      instanceOffline: t("instance.offline"),
     },
-    [updateActiveJob],
+  });
+  refreshAllRef.current = runtime.refreshAll;
+
+  useEffect(() => {
+    if (runtime.backendOnline) {
+      setBackendReady(true);
+    }
+  }, [runtime.backendOnline]);
+
+  const navigateTo = useCallback(
+    (nextSpace: AppSpace, nextHubTab: HubTab = hubTab) => {
+      setSpace(nextSpace);
+      setHubTab(nextHubTab);
+      if (nextSpace === "hub") {
+        setHubVisited(true);
+      }
+      if (typeof window !== "undefined") {
+        const targetPath = buildRoutePath(nextSpace, nextHubTab);
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({ space: nextSpace, hubTab: nextHubTab }, "", targetPath);
+        }
+      }
+    },
+    [hubTab],
   );
 
-  const handleSelectTerminalJob = async (jobId: string) => {
-    try {
-      const snap = await api.getJob(jobId, 0);
-      updateActiveJob(snap);
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    }
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseRoute(window.location.pathname);
+      setSpace(parsed.space);
+      setHubTab(parsed.hubTab);
+      if (parsed.space === "hub") {
+        setHubVisited(true);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+        return;
+      }
+      if (event.key === "1") {
+        event.preventDefault();
+        navigateTo("studio");
+      } else if (event.key === "2") {
+        event.preventDefault();
+        navigateTo("hub", hubTab);
+      } else if (event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setTerminalMode((m) => (m === "closed" ? "floating" : "closed"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hubTab, navigateTo]);
+
+  const handleStartJob = (job: JobSnapshot) => {
+    jobPoller.attachJob(job);
+    setTerminalMode((m) => (m === "closed" ? "floating" : m));
+    runtime.refreshJobsList();
   };
 
-  const handleDownloadModel = async (id: string) => {
-    setDownloadingModelId(id);
-    try {
-      await api.downloadModel(id);
-      await refreshEnvironment();
-      notify(t("env.modelsDone"));
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    } finally {
-      setDownloadingModelId(null);
-    }
+  const sendDraftToStudio = (draft: Omit<StudioInboundDraft, "id">) => {
+    setInboundDraft({ ...draft, id: crypto.randomUUID() });
+    navigateTo("studio");
   };
 
-  const handleCancelJob = async (jobId: string) => {
-    try {
-      const snap = await api.cancelJob(jobId);
-      updateActiveJob(snap);
-      notify(t("job.cancelSent"));
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    }
-  };
+  const spaceOptions: SegmentedOption<AppSpace>[] = [
+    { value: "studio", label: t("space.studio"), icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { value: "hub", label: t("space.hub"), icon: <Layers className="h-3.5 w-3.5" /> },
+  ];
 
-  const handleSubmitJobInput = async (jobId: string, text = "\n") => {
-    try {
-      const snap = await api.sendJobInput(jobId, text);
-      updateActiveJob((prev) => (prev && prev.id === snap.id ? { ...snap, lines: prev.lines } : snap));
-      notify(t("job.inputSubmitted"));
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    }
-  };
-
-  const handleOpenDataDir = async () => {
-    if (!systemInfo?.dataDir) {
-      return;
-    }
-    try {
-      await openLocalPath(systemInfo.dataDir);
-    } catch (err) {
-      notify(errorMessage(err), "error");
-    }
-  };
-
-  const openConsole = () => setTerminalMode((m) => (m === "expanded" ? "expanded" : "floating"));
-  const runningCount = jobs.filter((job) => job.status === "running").length;
+  const runningJobs = runtime.jobs.filter((j) => j.status === "running").length;
 
   return (
-    <TooltipProvider delayDuration={200}>
-      <div className="flex h-screen overflow-hidden bg-[var(--bg-app)] text-[var(--fg-primary)]">
-        <aside className="flex w-[212px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
-          <div className="flex h-11 items-center justify-between px-3.5 border-b border-[var(--border-hairline)]">
-            <div className="flex items-center gap-2 min-w-0">
-              <img src="/app-icon.svg" alt={t("app.name")} className="h-6 w-6 shrink-0 rounded-[5px]" />
-              <span className="truncate text-xs font-semibold tracking-tight">{t("app.name")}</span>
-            </div>
-            <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">v0.3</span>
-          </div>
-
-          <nav className="flex-1 space-y-1 p-2.5" aria-label={t("app.workspace")}>
-            <div className="px-2 pb-1 text-[10px] font-medium tracking-wider text-[var(--fg-muted)]">
-              {t("app.workspace")}
-            </div>
-            {NAV_TABS.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                    active
-                      ? "bg-[var(--sidebar-active)] text-[var(--fg-primary)]"
-                      : "text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--fg-primary)]",
-                  )}
-                >
-                  <Icon
-                    className={cn("h-4 w-4 shrink-0", active ? "text-[var(--geist-blue)]" : "text-[var(--fg-muted)]")}
-                    strokeWidth={1.7}
-                  />
-                  <span className="truncate">{t(item.labelKey)}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="space-y-1 border-t border-[var(--border-hairline)] p-2.5">
-            <StudioEnvironmentPopover
-              online={online}
-              systemInfo={systemInfo}
-              models={models}
-              jobs={jobs}
-              downloadingModelId={downloadingModelId}
-              onOpenDataDir={() => void handleOpenDataDir()}
-              onChangeVisionCompute={(mode: VisionComputeMode) => void handleUpdateSettings({ visionCompute: mode })}
-              onDownloadModel={(id) => void handleDownloadModel(id)}
-              onRefresh={() => void refreshEnvironment()}
-            />
-
-            <button
-              type="button"
-              onClick={() => setPrefsOpen(true)}
-              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+    <NsfwGuardProvider>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--fg-primary)]">
+        <header className="surface-glass sticky top-0 z-30 flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t("shell.toggleSidebar")}
+              onClick={() => {
+                if (space === "hub") {
+                  setSidebarOpen((v) => !v);
+                } else {
+                  setStudioRailToggleTick((v) => v + 1);
+                }
+              }}
             >
-              <Sliders className="h-3.5 w-3.5 shrink-0" />
-              <span className="font-medium truncate">{t("status.prefsButton")}</span>
-            </button>
+              <PanelLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-xs font-semibold tracking-tight text-[var(--fg-primary)] truncate">
+              {t("app.name")}
+            </span>
           </div>
-        </aside>
 
-        <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-          <main className="flex-1 min-h-0 overflow-hidden">
-            {!systemInfo ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <div className="flex items-center gap-2 text-xs text-[var(--fg-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>{t("status.connecting")}</span>
-                </div>
-                {spawnError ? (
-                  <div className="max-w-md rounded-md border border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] px-3 py-2 text-xs text-[var(--geist-red)]">
-                    {spawnError}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
+          <SegmentedControl
+            value={space}
+            onValueChange={(next) => navigateTo(next, hubTab)}
+            options={spaceOptions}
+            aria-label={t("space.switchLabel")}
+          />
+
+          <div className="flex items-center gap-1.5 min-w-0">
+            <InstancePickerPopover
+              instancesState={runtime.instancesState}
+              onRefresh={() => void runtime.refreshInstances(true)}
+              onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
+              onOpenCompute={() => navigateTo("hub", "compute")}
+            />
+            <div className="hidden md:block w-36">
+              <StudioEnvironmentPopover
+                online={runtime.backendOnline}
+                systemInfo={runtime.systemInfo}
+                models={runtime.models}
+                jobs={runtime.jobs}
+                downloadingModelId={runtime.downloadingModelId}
+                onOpenDataDir={() => {
+                  if (canOpenLocalPath() && runtime.systemInfo?.dataDir) {
+                    void openLocalPath(runtime.systemInfo.dataDir);
+                  }
+                }}
+                onChangeVisionCompute={(mode: VisionComputeMode) =>
+                  void runtime.handleUpdateSettings({ visionCompute: mode })
+                }
+                onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
+                onRefresh={() => void runtime.refreshAll()}
+              />
+            </div>
+            <NsfwShieldToggle />
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t("status.prefsButton")}
+              onClick={() => setPrefsOpen(true)}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </header>
+
+        {banner ? (
+          <div
+            role={banner.tone === "error" ? "alert" : "status"}
+            onMouseEnter={() => setBannerHovered(true)}
+            onMouseLeave={() => setBannerHovered(false)}
+            className={cn(
+              "fixed bottom-10 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
+              banner.tone === "error"
+                ? "border-[var(--geist-red)]/40 bg-[var(--bg-surface)]/95 text-[var(--geist-red)]"
+                : "border-[var(--geist-blue)]/35 bg-[var(--bg-surface)]/95 text-[var(--fg-primary)]",
+            )}
+          >
+            {banner.tone === "error" ? (
               <>
-                <div className={tab === "vision" ? "h-full min-h-0 overflow-hidden" : "hidden"}>
-                  <VisionView defaultVisionCompute={systemInfo.settings.visionCompute} onNotify={notify} />
-                </div>
-                <div className={tab === "prompts" ? "h-full min-h-0 overflow-hidden" : "hidden"}>
-                  <PromptHistoryView instances={computeStatus?.instances ?? []} onNotify={notify} />
-                </div>
-                <div className={tab === "lora" ? "h-full min-h-0 overflow-hidden" : "hidden"}>
-                  <LoraView
-                    instances={computeStatus?.instances ?? []}
-                    visionCompute={systemInfo.settings.visionCompute}
-                    defaultGpu={systemInfo.settings.defaultGpu}
-                    activeJob={activeJob}
-                    onStartJob={handleStartJob}
-                    onOpenConsole={openConsole}
-                    onNotify={notify}
-                  />
-                </div>
-                <div className={tab === "compute" ? "h-full min-h-0 overflow-hidden" : "hidden"}>
-                  <ComputeView
-                    status={computeStatus}
-                    activeJob={activeJob}
-                    onRefreshStatus={refreshEnvironment}
-                    onUpdateSettings={(patch) => handleUpdateSettings(patch)}
-                    onStartJob={handleStartJob}
-                    onOpenConsole={openConsole}
-                    onNotify={notify}
-                  />
+                <button
+                  type="button"
+                  onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
+                  className="min-w-0 flex-1 text-left line-clamp-3 break-words hover:underline cursor-pointer"
+                  title="点击查看完整错误详情"
+                >
+                  {banner.msg}
+                </button>
+                <div className="flex shrink-0 items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    className="text-[11px] font-medium text-[var(--geist-blue)] hover:underline cursor-pointer"
+                    onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
+                  >
+                    查看详情
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    onClick={() => setBanner(null)}
+                  >
+                    {t("common.close")}
+                  </button>
                 </div>
               </>
-            )}
-          </main>
-
-          <footer className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 text-[11px] text-[var(--fg-secondary)]">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="inline-flex items-center gap-1.5 shrink-0" title={spawnError ?? undefined}>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-2 w-2 rounded-full",
-                    online ? "bg-[var(--geist-green)]" : spawnError ? "bg-[var(--geist-red)]" : "bg-[var(--geist-amber)]",
-                  )}
-                />
-                <span>{online ? t("status.online") : spawnError ? t("status.spawnFailed") : t("status.offline")}</span>
-              </span>
-
-              <button
-                type="button"
-                onClick={() => setTerminalMode((m) => (m === "closed" ? "floating" : "closed"))}
-                className={cn(
-                  "inline-flex items-center gap-1.5 border-l border-[var(--border-hairline)] pl-3 hover:text-[var(--fg-primary)] transition-colors truncate cursor-pointer",
-                  terminalMode !== "closed" && "text-[var(--geist-blue)]",
-                )}
-              >
-                {activeJob?.status === "running" ? (
-                  <Loader2 className="h-3 w-3 animate-spin text-[var(--geist-blue)] shrink-0" />
-                ) : (
-                  <Terminal className="h-3 w-3 shrink-0" />
-                )}
-                <span className="truncate">
-                  {activeJob?.status === "running"
-                    ? `${activeJob.label}${
-                        activeJob.trainProgress?.totalSteps
-                          ? ` · ${activeJob.trainProgress.cumulativeStep}/${activeJob.trainProgress.totalSteps}`
-                          : ""
-                      }`
-                    : runningCount > 0
-                      ? t("status.bgJobs", { count: runningCount })
-                      : t("terminal.toggle")}
-                </span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-3 min-w-0">
-              {toast ? (
-                <span
-                  title={toast.text}
-                  className={cn(
-                    "max-w-[520px] truncate font-medium",
-                    toast.tone === "error" ? "text-[var(--geist-red)]" : "text-[var(--fg-primary)]",
-                  )}
-                >
-                  {toast.text}
-                </span>
-              ) : null}
-
-              {systemInfo?.dataDir ? (
+            ) : (
+              <>
+                <span className="truncate">{banner.msg}</span>
                 <button
                   type="button"
-                  onClick={() => void handleOpenDataDir()}
-                  className="inline-flex shrink-0 items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
-                  title={systemInfo.dataDir}
+                  className="shrink-0 text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  onClick={() => setBanner(null)}
                 >
-                  <FolderOpen className="h-3 w-3" />
-                  <span>{t("status.workspaceDir")}</span>
+                  {t("common.close")}
                 </button>
-              ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {runtime.spawnError ? (
+          <div className="m-6 flex items-center gap-3 rounded-xl border border-[var(--geist-red)]/40 bg-[var(--geist-red-soft)] p-4 text-xs text-[var(--geist-red)]">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{runtime.spawnError}</span>
+          </div>
+        ) : !backendReady ? (
+          <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>正在启动本地服务…</span>
+          </div>
+        ) : (
+          <>
+            <div className={cn("flex flex-1 flex-col min-h-0 overflow-hidden", space !== "studio" && "hidden")}>
+              <StudioWorkspace
+                railToggleTick={studioRailToggleTick}
+                activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
+                inboundDraft={inboundDraft}
+                onConsumeInboundDraft={() => setInboundDraft(null)}
+                onNotify={notify}
+              />
             </div>
-          </footer>
-        </div>
+            {hubVisited ? (
+              <div className={cn("flex flex-1 flex-col min-h-0 overflow-hidden", space !== "hub" && "hidden")}>
+                <HubShell
+                  hubTab={hubTab}
+                  isVisible={space === "hub"}
+                  sidebarOpen={sidebarOpen}
+                  backendOnline={runtime.backendOnline}
+                  systemInfo={runtime.systemInfo}
+                  computeStatus={runtime.computeStatus}
+                  models={runtime.models}
+                  jobs={runtime.jobs}
+                  activeJob={jobPoller.activeJob}
+                  downloadingModelId={runtime.downloadingModelId}
+                  onSelectTab={(tab) => navigateTo("hub", tab)}
+                  onSendDraftToStudio={sendDraftToStudio}
+                  onUpdateSettings={runtime.handleUpdateSettings}
+                  onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
+                  onStartJob={handleStartJob}
+                  onOpenConsole={() => setTerminalMode("floating")}
+                  onRefreshAll={runtime.refreshAll}
+                  onNotify={notify}
+                />
+              </div>
+            ) : null}
+          </>
+        )}
+
+        <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--fg-muted)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full",
+                runtime.backendOnline ? "bg-[var(--geist-green)]" : "bg-[var(--geist-amber)]",
+              )}
+            />
+            <span className="truncate">
+              {runtime.backendOnline
+                ? t("status.online")
+                : runtime.connecting
+                  ? t("status.connecting")
+                  : t("status.offline")}
+            </span>
+            {runtime.instancesState?.active.online ? (
+              <span className="hidden sm:inline-flex items-center gap-1 text-[var(--fg-secondary)] tabular-mono truncate">
+                <Cpu className="h-3 w-3" />
+                {runtime.instancesState.active.name}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden lg:inline text-[10px] text-[var(--fg-quaternary)] tabular-mono">
+              Ctrl+1 Studio · Ctrl+2 Hub · Ctrl+K {t("terminal.title")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTerminalMode((m) => (m === "closed" ? "floating" : "closed"))}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer tabular-mono"
+            >
+              <Terminal className="h-3 w-3" />
+              <span>{runningJobs > 0 ? t("status.bgJobs", { count: runningJobs }) : t("terminal.title")}</span>
+            </button>
+          </div>
+        </footer>
 
         <TerminalTray
           mode={terminalMode}
-          job={activeJob}
-          jobs={jobs}
+          job={jobPoller.activeJob}
+          jobs={runtime.jobs}
           onModeChange={setTerminalMode}
-          onSelectJob={(id) => void handleSelectTerminalJob(id)}
-          onCancel={(id) => void handleCancelJob(id)}
-          onCopy={(text) => void copyToClipboard(text).then(() => notify(t("terminal.logCopied")))}
-          onSubmitInput={(id, text) => void handleSubmitJobInput(id, text)}
+          onSelectJob={(id) => {
+            jobPoller.selectJobId(id);
+            setTerminalMode((m) => (m === "closed" ? "floating" : m));
+          }}
+          onCancel={(id) =>
+            void systemApi
+              .cancelJob(id)
+              .then(() => runtime.refreshAll())
+              .catch((e) => {
+                const notice = formatErrorNotice(e);
+                notify(notice.message, "error", notice.detail);
+              })
+          }
+          onCopy={(text) => {
+            void copyText(text);
+            notify(t("common.copied"));
+          }}
+          onSubmitInput={(id, text) =>
+            void systemApi.sendJobInput(id, text).catch((e) => {
+              const notice = formatErrorNotice(e);
+              notify(notice.message, "error", notice.detail);
+            })
+          }
         />
 
         <AppPreferencesDialog
           open={prefsOpen}
           onOpenChange={setPrefsOpen}
           prefs={prefs}
-          onChangePrefs={handleChangePrefs}
+          onChangePrefs={runtime.handlePrefsPatch}
+        />
+
+        <ErrorDetailDialog
+          open={errorDetail !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setErrorDetail(null);
+            }
+          }}
+          message={errorDetail?.message ?? ""}
+          detail={errorDetail?.detail}
         />
       </div>
-    </TooltipProvider>
+    </NsfwGuardProvider>
   );
 }

@@ -17,13 +17,13 @@ from PIL import Image
 
 from _studio_test_helpers import StudioTestCase
 from comfy_kit.cloud import colab_runner
-from comfy_studio.api import lora_workspace as ws
 from comfy_studio.assets.models import AssetRecord
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.lora import colab_ops
 from comfy_studio.lora.masks import MaskRect, apply_watermark_alpha_mask
 from comfy_studio.lora.project import ProjectPaths, init_project
 from comfy_studio.lora.train_builder import build_train_plan, clear_resume_states
+from comfy_studio.services import lora_workspace as ws
 
 
 def _rgba_pixel(img: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -61,9 +61,9 @@ class LoraWorkbenchTests(StudioTestCase):
 
         # Simulate stale asset row in _tag_project finally block never resurrecting dead files
         with (
-            patch("comfy_studio.api.routes_lora.run_colab_vision_batch", side_effect=RuntimeError("offline")),
+            patch("comfy_studio.services.lora_item_ops.run_colab_vision_batch", side_effect=RuntimeError("offline")),
             patch.object(self.server.context.model_store, "resolve_path", return_value=Path("model")),
-            patch("comfy_studio.vision.pixai_onnx.PixaiOnnxTagger") as tagger,
+            patch("comfy_studio.api.routes_core.PixaiOnnxTagger") as tagger,
         ):
             tagger.return_value.tag_raw.return_value = {"general": {"1girl": 0.95}}
             with self.server.context.lock, AssetStore(self.server.context.db_path) as store:
@@ -277,7 +277,7 @@ class LoraWorkbenchTests(StudioTestCase):
             stack.enter_context(patch.object(colab_ops, "colab_push_dataset", return_value="OK"))
             stack.enter_context(
                 patch(
-                    "comfy_studio.api.lora_auto_train.probe_colab_training_readiness",
+                    "comfy_studio.services.lora_auto_train.probe_colab_training_readiness",
                     return_value={"venvReady": True, "sdScriptsReady": True},
                 )
             )

@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from comfy_kit.cloud import colab_runner
-from comfy_kit.cloud.colab_runner import ColabCliError, SessionInfo
+from comfy_kit.cloud.colab_runner import SessionInfo
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _IPYTHON_TRACEBACK_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")

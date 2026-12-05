@@ -219,7 +219,4 @@ def normalize_production_prompt(
         if not isinstance(class_type, str) or class_type not in node_mappings:
             preserve.add(node_id)
     needed = ancestors(normalized, preserve)
-    return {
-        node_id: node for node_id, node in normalized.items()
-        if node_id not in candidates or node_id in needed
-    }
+    return {node_id: node for node_id, node in normalized.items() if node_id not in candidates or node_id in needed}

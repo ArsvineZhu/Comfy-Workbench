@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import Protocol, cast
 
-from comfy_kit.cloud.colab_runner import ColabCliError
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_io import has_remote_traceback, parse_marker_json, upload_chunked_or_ssh
 from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key
 from comfy_kit.manifest import load_kit_config

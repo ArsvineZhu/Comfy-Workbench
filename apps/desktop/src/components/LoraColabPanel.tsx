@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, CloudUpload, Loader2, PackageCheck, Play, Rocket, Terminal, Wrench } from "lucide-react";
-import type { ComfyInstance, GpuPreset, JobSnapshot, LoraColabReadiness, LoraPlan } from "@/api/types";
-import { JobStatusBadge } from "@/components/JobStatusBadge";
+import { CloudUpload, Loader2, PackageCheck, Play, Rocket, Wrench } from "lucide-react";
+import type { ComfyInstance } from "@/api/compute";
+import type { LoraColabReadiness, LoraPlan } from "@/api/lora";
+import type { GpuPreset, JobSnapshot } from "@/api/system";
+import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -73,7 +75,6 @@ export function LoraColabPanel({
   const [customSession, setCustomSession] = useState(false);
   const [resume, setResume] = useState(false);
   const [checkpointName, setCheckpointName] = useState("");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmMode, setConfirmMode] = useState<"auto" | "train" | null>(null);
 
   useEffect(() => {
@@ -212,18 +213,8 @@ export function LoraColabPanel({
           </div>
         </div>
 
-        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="flex w-full items-center justify-between rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3 py-1.5 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer"
-            >
-              <span>{t("loraColab.advancedToggle")}</span>
-              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`} />
-            </button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <div className="mt-2 space-y-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-3">
+        <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3">
+          <Disclosure defaultOpen={false} title={t("loraColab.advancedToggle")} contentClassName="space-y-2.5 pt-2 pb-3">
               <div className="space-y-1">
                 <label className="text-[11px] text-[var(--fg-secondary)]">{t("loraColab.checkpointLabel")}</label>
                 <Input
@@ -284,26 +275,11 @@ export function LoraColabPanel({
                   </Button>
                 </ActionTip>
               </div>
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
+          </Disclosure>
+        </div>
 
         {activeJob && activeJob.kind.startsWith("lora-") ? (
-          <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3 py-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              {activeJob.status === "running" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--geist-blue)] shrink-0" />
-              ) : (
-                <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
-              )}
-              <span className="truncate font-medium text-[var(--fg-primary)]">{activeJob.label}</span>
-              <JobStatusBadge status={activeJob.status} />
-            </div>
-            <Button size="sm" variant="secondary" onClick={onOpenConsole}>
-              <Terminal className="h-3 w-3" />
-              {t("job.openConsole")}
-            </Button>
-          </div>
+          <ActiveJobBanner job={activeJob} onOpenConsole={onOpenConsole} />
         ) : null}
       </CardContent>
 

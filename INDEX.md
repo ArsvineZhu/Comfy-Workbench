@@ -1,44 +1,43 @@
-# comfy-kit 仓库索引
+# Comfy Workbench 仓库索引
 
-本仓库采用三层结构，根目录负责安装与云端部署，内置节点位于 `custom_nodes/`。
+Comfy Workbench 采用统一控制面与无头 ComfyUI 执行架构，前端工作台分为 **Studio** 与 **Hub** 两部分：核心 CLI 与云端部署位于 `src/comfy_kit/`，工作台控制面位于 `src/comfy_studio/`，统一前端与 Tauri 壳位于 `apps/desktop/`，无头自定义推理节点位于 `custom_nodes/ComfyUI-Prompt-IDE/`。
 
 ## 顶层目录与入口
 
-- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、5 个依赖节点提交与 2 个内置节点目录（FineKnobs、ComfyUI-Prompt-IDE）、37 个模型（合计 32.05 GiB，核心组 15.00 GiB）、同步清单与云端预热 Profile。
+- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、5 个远端依赖节点提交与 1 个内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型（合计 32.05 GiB，核心组 15.00 GiB）、声明式 `[sync.bundled_nodes]` 清单与云端预热 Profile。
 - [local.toml.example](local.toml.example) — 本机配置模板（被 Git 忽略的 `local.toml` 从此复制）。
 - [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 初始化本地运行环境。
 - [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 服务。
-- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动 ComfyStudio 桌面工作台或 `comfy-studio` CLI。
-- [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) — Canonical 生产工作流（含 9 个子图）。
-- [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md) — ComfyStudio 跨平台架构与集成设计。
+- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动 Comfy Workbench 桌面端或浏览器网页模式（`-Web` / `--web`）。
+- [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) & [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json) — 随仓库分发的两套生产工作流（分别为 9 个与 8 个子图）。
+- [data/tags/](data/tags/) & [scripts/build_tag_dictionary.py](scripts/build_tag_dictionary.py) — 15.5 万 Danbooru 双语词库源与 `compact-v1` 构建脚本。
+- [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md) — Comfy Workbench（Studio & Hub）统一架构与双端集成设计。
 
-## Kit 核心与云端模块（`src/comfy_kit/`）
+## 运维与云端工具链（`src/comfy_kit/`）
 
-- `cli.py` / `cli_args.py` / `commands.py` — `comfy-kit` 与 `comfy-cloud` 命令解析与分发。
-- `manifest.py` / `types.py` — `manifest.toml` 读取与强类型定义。
-- `local_env.py` / `bundled_nodes.py` / `workflow_sanitizer.py` — 本地环境配置、内置节点同步、工作流剥离与导出。
+- `cli.py` / `cli_args.py` / `commands.py` — `comfy-kit` 与 `comfy-cloud` 命令解析与本地命令分发。
+- `manifest.py` / `types.py` — `manifest.toml` 与 `local.toml` 读取、强类型契约及共享 JSON/TOML 收窄辅助函数。
+- `local_env.py` / `bundled_nodes.py` / `workflow_sanitizer.py` — 本地环境管理、声明式内置节点同步、工作流隐私清洗与导出。
 - `model_manager.py` / `release_manager.py` / `verifier.py` / `gpu.py` / `host_tools.py` — 模型下载、SHA-256 校验、GitHub Release 发布与宿主验证。
-- `cloud/cli_cloud.py` / `cloud/colab_runner.py` / `cloud/colab_sdk_adapter.py` / `cloud/colab_kernel.py` / `cloud/remote_io.py` — Colab 会话调度、Jupyter 内核保活与控制、`google-colab-cli` SDK 隔离层及远端输出/传输公共工具。
-- `cloud/deploy.py` / `cloud/syncer.py` / `cloud/ssh_tunnel.py` / `cloud/share.py` — Drive 同步、SSH 端口转发与临时链接。
-- `cloud/remote_scripts.py` + `cloud/remote/{setup,fetch_hf_models,nvme_stager,link_and_start}.py` — 远端 Colab VM 部署脚本、HF 多流拉取与 NVMe 分级预热。
+- `cloud/` — Colab 会话调度与 SDK 适配（`colab_sdk_adapter.py`、`colab_runner.py`、`colab_kernel.py`）、部署与同步（`deploy.py`、`syncer.py`、`remote_io.py`、`remote_scripts.py`）、SSH 隧道与公网分享（`ssh_tunnel.py`、`share.py`）及远端脚本 `remote/{setup,fetch_hf_models,nvme_stager,link_and_start}.py`。
 
-## ComfyStudio 控制面与桌面应用（`src/comfy_studio/` & `apps/desktop/`）
+## Comfy Workbench 控制面与前端（`src/comfy_studio/` & `apps/desktop/`）
 
-- `src/comfy_studio/assets/` — SHA-256 去重 SQLite WAL 资产库（原图、U²-Net 灰度主体蒙版 PNG、标签、Oklab 色板、跨实例归档与 Prompt 作品、LoRA 项目索引）。
-- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配（DirectML / CoreML / CUDA / CPU）、PixAI Tagger v1.0、U²-Net 主体提取与蒙版持久化、Oklab 主色聚类与中英词典 / NSFW 标注。
-- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、增量打标、数据集审计（`audit_data.py` + `audit.py`）、预处理与水印蒙版叠加、训练计划与进度解析（`train_builder.py` / `train_progress.py`）、`colab_ops` / `colab_dataset_sync` / `colab_train_ops` 独立后台训练与分块断点同步。
-- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 本地回环 HTTP 控制面（`server.py`、`routes_core.py`、`routes_compute.py`、`routes_lora.py`、`lora_workspace.py`、`lora_item_ops.py`、`lora_auto_train.py`、`runtime_bridge.py`、`jobs.py`、`colab_auth.py`、`settings_store.py`）与 `comfy-studio` CLI。
-- [apps/desktop/](apps/desktop/) — Tauri v2 原生壳与 React 19 + TypeScript + Tailwind CSS v4 桌面工作台（左侧导航边栏与底部状态栏、多语言 `i18n`、可定制外观色调与正文字体/等宽终端字体、U²-Net 主体预览画布 `VisionSubjectCanvas`、独立可缩放防锁滚悬浮终端 `TerminalTray`）。
+- `src/comfy_studio/{db,paths,tags}.py` — 共享基础设施：唯一 `sqlite3` WAL 连接与 schema 管理（`db.py`）、`local.toml` 与本机 ComfyUI 路径解析（`paths.py`）、共享标签规范化（`tags.py`）。
+- `src/comfy_studio/services/` — 业务服务层：`lora_workspace.py`、`lora_item_ops.py`、`lora_auto_train.py`、`lora_calibration.py`、`media_nsfw.py`、`compute_manager.py`、`studio_runner.py`。
+- `src/comfy_studio/studio/` — Studio 领域与持久化：v2 合集/场景/预设校验（`validation.py`）与存储（`store.py`、`prompt_store.py`）、ComfyUI WebSocket/SSE 事件桥与运行归档（`comfy_bridge.py`）、LiteGraph 编译与工作流模式（`workflows/`）、本地图库/元数据/模型扫描（`media/`）、语义冲突规则/自定义白名单/OpenAI 兼容配词（`intelligence/`）。
+- `src/comfy_studio/assets/` — SHA-256 去重资产库（原图、U²-Net 灰度主体蒙版 PNG、标签、Oklab 色板、运行历史与 LoRA 项目索引）。
+- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配、PixAI Tagger、U²-Net 主体提取、Oklab 主色聚类与 NSFW 脱敏守卫。
+- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、打标、数据集审计、CIELAB 色彩校准、预处理与 Colab 训练编排。
+- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 精简 HTTP 路由与控制面入口（`/api/studio/*`、`/api/history/*`、`/api/assets/*`、`/api/vision/*`、`/api/lora/*`、`/api/compute/*`）、SSE 实时流 `/api/studio/events` 与浏览器 SPA 静态托管。
+- [apps/desktop/](apps/desktop/) — 统一 React 19 + TypeScript + Tailwind CSS v4 + Radix UI 全栈前端（Tauri v2 与 Web 双端共享）：Studio（`src/studio/api.ts`、合集/场景编排、离线双语词典与拼写检查 Web Worker、纯黑实时预览舞台与工作流检查器）、Hub（`src/views/HubShell.tsx`）、统一 HTTP 与领域 API（`src/api/{http,system,vision,history,compute,lora,studioEvents}.ts`）、共享 Hooks（`src/hooks/{useBackendRuntime,useJobPoller,useDebouncedKeepaliveSave,useKeywordSearch}.ts`）、工具层（`src/lib/{nsfw,storage,tagNormalize}.ts`）与前端边界测试（`src/architecture.test.ts`）。
 
-## 内置节点包
+## 无头推理节点包（`custom_nodes/`）
 
-- [custom_nodes/FineKnobs/](custom_nodes/FineKnobs/) — Precision 滑块与偏移辅助节点（`FineFloat`、`FineShiftImage`）。
-- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 提示词 IDE，详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md) 与 [AX 模式操作手册](custom_nodes/ComfyUI-Prompt-IDE/docs/ax-agent-manual.md)。
+- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 纯无头推理节点包（7 个 ComfyUI 节点 + `PromptIDEWorkflowModes` `on_prompt` Hook），详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
 ## 测试与仓库治理
 
-- [tests/](tests/) — Kit 核心测试、Colab 远端脚本单测、ComfyStudio 控制面单测（共享 `_studio_test_helpers.py`）与 [架构边界测试](tests/test_architecture_boundaries.py)。
-- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库统一验收脚本（Ruff、BasedPyright strict、Kit 单测、Prompt IDE 与桌面端前后端校验、行长检查）。
-- [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml) — 代码文件长度上限治理配置。
-- [.github/workflows/ci.yml](.github/workflows/ci.yml) — GitHub Actions CI 工作流。
-- [GLOSSARY.md](GLOSSARY.md) — 核心领域术语表。
+- [tests/](tests/) — 运维与云端核心测试、Comfy Workbench 底座与接口单测（含 `test_studio_foundation.py`、`test_studio_unified.py` 等）、模式裁剪一致性单测（`test_workflow_modes_parity.py`）与架构边界 AST 门禁（`test_architecture_boundaries.py`）。
+- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库一键验收脚本（Ruff、核心/脚本/Prompt-IDE BasedPyright strict、词典构建校验、Python 与 Prompt-IDE 单测、桌面端 Typecheck/Vitest/Knip/Build、文件长度治理）。
+- [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml) & [.github/workflows/ci.yml](.github/workflows/ci.yml) — 行数门禁与 GitHub Actions CI 配置。

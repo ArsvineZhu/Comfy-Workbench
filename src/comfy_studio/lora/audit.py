@@ -151,6 +151,14 @@ def render_audit_markdown(data: Mapping[str, Any]) -> str:
             lines.extend(f"- `{o['relPath']}`: {o['count']} 个标签" for o in outliers)
             lines.append("")
 
+        tag_stats = cast(list[dict[str, Any]], data.get("tagStats") or [])
+        if tag_stats:
+            unique_cnt = int(summary.get("uniqueTagCount", len(tag_stats)))
+            avg_cnt = float(summary.get("avgTagsPerImage", 0.0))
+            lines.extend([f"## 11. 高频词条统计 (共 {unique_cnt} 词\uff0c均 {avg_cnt:.1f} 词/图)", ""])
+            lines.extend(f"- `{ts['name']}`: {ts['count']} 张 ({ts['percent']:.1f}%)" for ts in tag_stats[:30])
+            lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -161,9 +169,10 @@ def write_audit_bundle(
     cfg: ProjectConfig,
     *,
     configs_dir: Path = CONFIGS_DIR,
+    caption_overrides: Mapping[str, str] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     paths = ProjectPaths(project_dir.resolve())
-    data = build_audit_data(audits, raw_tags, cfg, configs_dir=configs_dir)
+    data = build_audit_data(audits, raw_tags, cfg, configs_dir=configs_dir, caption_overrides=caption_overrides)
     atomic_write_text(paths.audit_report_file, render_audit_markdown(data))
     return paths.audit_report_file, data
 
@@ -175,8 +184,11 @@ def write_audit_report(
     cfg: ProjectConfig,
     *,
     configs_dir: Path = CONFIGS_DIR,
+    caption_overrides: Mapping[str, str] | None = None,
 ) -> Path:
-    report_path, _data = write_audit_bundle(project_dir, audits, raw_tags, cfg, configs_dir=configs_dir)
+    report_path, _data = write_audit_bundle(
+        project_dir, audits, raw_tags, cfg, configs_dir=configs_dir, caption_overrides=caption_overrides
+    )
     return report_path
 
 

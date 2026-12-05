@@ -46,6 +46,7 @@ Desktop.ini
 # Prompt-IDE transient user state
 custom_nodes/ComfyUI-Prompt-IDE/user/
 custom_nodes/ComfyUI-Prompt-IDE/.cache/
+custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/color_profiles/*.json
 
 # Local CodeGraph index
 .codegraph/

@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import re
-import threading
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
+
+from comfy_studio.paths import (
+    atomic_write_json as atomic_write_json,
+)
+from comfy_studio.paths import (
+    atomic_write_text as atomic_write_text,
+)
+from comfy_studio.paths import (
+    safe_rel_path,
+)
+from comfy_studio.tags import normalize_lora_tag as normalize_tag
 
 from .quick_tags import QuickTagGroup, parse_quick_tag_groups
 
@@ -20,12 +28,6 @@ CONFIGS_DIR = Path(__file__).resolve().parent / "configs"
 REMOTE_DIR = Path(__file__).resolve().parent / "remote"
 DEFAULT_DRIVE_ROOT = "/content/drive/MyDrive/ComfyUI_Cloud"
 DEFAULT_LORA_CLOUD_ROOT = f"{DEFAULT_DRIVE_ROOT}/lora_training"
-
-_WHITESPACE_RE = re.compile(r"\s+")
-_KAOMOJI_RE = re.compile(
-    r"^(?:[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]_+[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]"
-    r"|[:;=8xX]['\"\-]?[)D(\[\]pPoO3/\\|*])$"
-)
 
 _DEFAULT_EXCLUDE_HEADER = (
     "# List relative paths under 01_raw/ (e.g. char_a/dup_02.png) or exact filenames to exclude.\n"
@@ -103,16 +105,6 @@ class ProjectPaths:
         object.__setattr__(self, "watermark_masks_file", root / "03_reports" / "watermark_masks.json")
 
 
-def normalize_tag(raw: str) -> str:
-    """Convert underscored Danbooru tags to WAI-friendly space form while preserving kaomoji."""
-    cleaned = _WHITESPACE_RE.sub(" ", raw.strip().lower())
-    if not cleaned or _KAOMOJI_RE.fullmatch(cleaned):
-        return cleaned
-    if "_" in cleaned and any(ch.isalpha() for ch in cleaned):
-        return _WHITESPACE_RE.sub(" ", cleaned.replace("_", " ")).strip()
-    return cleaned
-
-
 def load_word_list(path: Path) -> set[str]:
     if not path.is_file():
         return set()
@@ -129,18 +121,6 @@ def build_blacklist(cfg: ProjectConfig, configs_dir: Path = CONFIGS_DIR) -> set[
     blacklist.update(normalize_tag(item) for item in cfg.extra_blacklist if item.strip())
     keep = {normalize_tag(item) for item in cfg.keep_tags if item.strip()}
     return blacklist - keep
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
-
-
-def atomic_write_json(path: Path, payload: object, *, indent: int | None = None) -> None:
-    dumped = json.dumps(payload, ensure_ascii=False, indent=indent) + "\n"
-    atomic_write_text(path, dumped)
 
 
 def infer_prediction_type(base_model: str, explicit: str | None = None) -> str:
@@ -281,21 +261,7 @@ def persist_project_target_steps(project_dir: Path, target_steps: int) -> None:
 
 def normalize_raw_rel_path(raw_rel: str, raw_dir: Path | None = None) -> tuple[str, Path | None]:
     """Normalize a relative `01_raw/` path and verify containment when `raw_dir` is provided."""
-    stripped = raw_rel.strip().replace("\\", "/")
-    if not stripped or stripped.startswith("/") or Path(stripped).is_absolute() or ".." in Path(stripped).parts:
-        raise ValueError("Invalid relative path")
-    norm = stripped
-    while norm.startswith("./"):
-        norm = norm[2:]
-    if not norm or ".." in Path(norm).parts:
-        raise ValueError("Invalid relative path")
-    if raw_dir is None:
-        return norm, None
-    raw_root = raw_dir.resolve()
-    candidate = (raw_root / norm).resolve()
-    if candidate == raw_root or not candidate.is_relative_to(raw_root):
-        raise ValueError("Relative path escapes 01_raw")
-    return norm, candidate
+    return safe_rel_path(raw_rel, root=raw_dir)
 
 
 def update_exclude_file(project_dir: Path, rel_paths: Iterable[str], *, exclude: bool) -> None:

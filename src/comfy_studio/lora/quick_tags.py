@@ -8,11 +8,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from comfy_studio.tags import normalize_lora_tag
+
 _WHITESPACE_RE = re.compile(r"\s+")
-_KAOMOJI_RE = re.compile(
-    r"^(?:[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]_+[a-z0-9^<>+=\-@*;:'\".,/|\\!?~`]"
-    r"|[:;=8xX]['\"\-]?[)D(\[\]pPoO3/\\|*])$"
-)
 _MAX_GROUPS = 24
 _MAX_GROUP_NAME_LEN = 64
 _MAX_TAGS_PER_GROUP = 100
@@ -22,15 +20,6 @@ _MAX_TAGS_PER_GROUP = 100
 class QuickTagGroup:
     name: str
     tags: tuple[str, ...]
-
-
-def _normalize_quick_tag(raw: str) -> str:
-    cleaned = _WHITESPACE_RE.sub(" ", raw.strip().lower())
-    if not cleaned or _KAOMOJI_RE.fullmatch(cleaned):
-        return cleaned
-    if "_" in cleaned and any(ch.isalpha() for ch in cleaned):
-        return _WHITESPACE_RE.sub(" ", cleaned.replace("_", " ")).strip()
-    return cleaned
 
 
 def parse_quick_tag_groups(raw: object, *, strict: bool = True) -> tuple[QuickTagGroup, ...] | None:
@@ -86,7 +75,7 @@ def parse_quick_tag_groups(raw: object, *, strict: bool = True) -> tuple[QuickTa
                 if strict:
                     raise ValueError(f"Quick tag category '{name}' tags must be strings")
                 continue
-            tag = _normalize_quick_tag(item)
+            tag = normalize_lora_tag(item)
             if tag and tag not in seen_tags:
                 seen_tags.add(tag)
                 tags.append(tag)

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import urllib.request
 from contextlib import ExitStack
@@ -23,10 +24,12 @@ from PIL import Image
 from _studio_test_helpers import StudioTestCase
 from comfy_kit.cloud import colab_runner, colab_sdk_adapter
 from comfy_studio.api import colab_auth
-from comfy_studio.lora import colab_ops, colab_remote_scripts
-from comfy_studio.lora.project import infer_prediction_type, init_project, persist_project_target_steps
+from comfy_studio.api.jobs import JobManager
+from comfy_studio.lora import colab_ops, colab_remote_scripts, colab_train_ops
+from comfy_studio.lora.project import ProjectPaths, infer_prediction_type, init_project, persist_project_target_steps
 from comfy_studio.lora.remote import run_train
 from comfy_studio.lora.train_builder import build_train_plan
+from comfy_studio.lora.train_progress import parse_train_progress
 
 
 class _FakeHttpResp:
@@ -211,7 +214,7 @@ class ZeroSetupApiTests(StudioTestCase):
             self.assertTrue(self.call("/api/compute/auth/logout", {}, method="POST")["ok"])
 
         key_path = Path(self.tmp.name) / "colab_ed25519"
-        with patch("comfy_studio.api.routes_compute.ensure_ssh_key", return_value=key_path) as mk:
+        with patch("comfy_studio.services.compute_manager.ensure_ssh_key", return_value=key_path) as mk:
             res = self.call("/api/compute/ssh-key", {}, method="POST")
             self.assertTrue(res["ok"])
             self.assertEqual(res["path"], str(key_path))
@@ -295,7 +298,7 @@ class ZeroSetupApiTests(StudioTestCase):
                 ("colab_deploy_lora", "deploy", "OK"),
             ):
                 stack.enter_context(patch.object(colab_ops, op_name, side_effect=_stub(tag, val)))
-            auto_mod = "comfy_studio.api.lora_auto_train.probe_colab_training_readiness"
+            auto_mod = "comfy_studio.services.lora_auto_train.probe_colab_training_readiness"
             stack.enter_context(patch(auto_mod, return_value={"venvReady": False, "sdScriptsReady": False}))
             job = self.call(
                 "/api/lora/projects/style_auto/colab/auto-train", {"gpu": "L4", "targetSteps": 100}, method="POST"
@@ -346,12 +349,26 @@ class ZeroSetupApiTests(StudioTestCase):
             )
             log_file = work / "train.log"
             log_file.write_text(log_text, encoding="utf-8")
-            probe_s = colab_remote_scripts.build_probe_script(
-                work_dir=str(work), proj_dir=str(proj), drive_root=str(root), base_model="base.safetensors"
-            )
-            probe_out = subprocess.check_output([sys.executable, "-c", probe_s], text=True)
-            probe = json.loads(probe_out.split("LORA_PROBE_BEGIN\n", 1)[1].split("\nLORA_PROBE_END", 1)[0])
+
+            def _exec_local_probe(_session: str, script: str, **_kwargs: object) -> tuple[int, str]:
+                return 0, subprocess.check_output([sys.executable, "-c", script], text=True)
+
+            with (
+                patch.object(
+                    colab_train_ops,
+                    "build_probe_script",
+                    return_value=colab_remote_scripts.build_probe_script(
+                        work_dir=str(work), proj_dir=str(proj), drive_root=str(root), base_model="base.safetensors"
+                    ),
+                ),
+                patch.object(colab_train_ops, "exec_script", side_effect=_exec_local_probe),
+            ):
+                probe = colab_train_ops.probe_colab_training_readiness(
+                    session="s1", base_model="base.safetensors", project="demo"
+                )
             self.assertEqual((probe["trainTargetEpochs"], probe["trainTargetSteps"]), (54, 1600))
+            self.assertNotIn("trainLogHead", probe)
+            self.assertNotIn("trainLogTail", probe)
             prog = probe["trainProgress"]
             self.assertEqual((prog["resumed"], prog["resumeBaseStep"], prog["sessionStep"]), (True, 1023, 405))
             self.assertEqual((prog["cumulativeStep"], prog["totalSteps"], prog["currentEpoch"]), (1428, 1674, 47))
@@ -361,6 +378,139 @@ class ZeroSetupApiTests(StudioTestCase):
             self.assertIn("[run_train] Resuming demo-000033-state", poll["chunk"])
             self.assertIn("epoch 47/54", poll["chunk"])
             self.assertEqual(poll["nextOffset"], log_file.stat().st_size)
+
+    def test_train_progress_parser_and_job_snapshot(self) -> None:
+        lines = [
+            "[run_train] Resuming demo-000010-state: epoch 10/40 (step 300/1200) -> epoch 11",
+            "2026-12-03 01:21:42 INFO     epoch is incremented. current_epoch: dataset.py:551",
+            "                             12, epoch: 13",
+            "steps:  25%|██▌ | 225/1200 [10:00<15:00,  2.00it/s, avr_loss=0.0642]",
+        ]
+        prog = parse_train_progress(lines, fallback_total_epochs=40)
+        assert prog is not None
+        self.assertTrue(prog["resumed"])
+        self.assertEqual(
+            (prog["resumeBaseStep"], prog["sessionStep"], prog["cumulativeStep"], prog["totalSteps"]),
+            (300, 225, 525, 1200),
+        )
+        self.assertEqual((prog["currentEpoch"], prog["totalEpochs"]), (13, 40))
+        self.assertAlmostEqual(float(prog["secPerIt"]), 0.5, places=4)
+        self.assertAlmostEqual(float(prog["avrLoss"]), 0.0642, places=4)
+        self.assertEqual(prog["etaSeconds"], 338)
+
+        mgr = JobManager()
+        done = threading.Event()
+
+        def train_fn(_log: object, _stop: threading.Event) -> dict[str, object]:
+            print("epoch 2/10")
+            print("steps: 50%|█████| 50/100 [01:00<01:00, 1.20s/it, avr_loss=0.0500]")
+            done.set()
+            return {"ok": True}
+
+        train_job = mgr.start("lora-train", "Train", train_fn)
+        self.assertTrue(done.wait(timeout=3))
+        for _ in range(30):
+            snap = mgr.snapshot(str(train_job["id"]))
+            if snap["status"] != "running":
+                assert snap["trainProgress"] is not None
+                self.assertEqual(snap["trainProgress"]["cumulativeStep"], 50)
+                break
+            threading.Event().wait(0.02)
+
+        sync_done = threading.Event()
+
+        def sync_fn(_log: object, _stop: threading.Event) -> dict[str, object]:
+            sync_done.set()
+            return {"ok": True}
+
+        sync_job = mgr.start("colab-sync", "Sync", sync_fn)
+        self.assertTrue(sync_done.wait(timeout=3))
+        for _ in range(30):
+            sync_snap = mgr.snapshot(str(sync_job["id"]))
+            if sync_snap["status"] != "running":
+                self.assertIsNone(sync_snap["trainProgress"])
+                break
+            threading.Event().wait(0.02)
+
+    def test_high_step_plan_state_pruning_and_auto_train_gpu_matching(self) -> None:
+        proj_dir = Path(self.tmp.name) / "lora_projects" / "high_steps"
+        init_project(proj_dir, name="high_steps", preset="locon")
+
+        plan_120 = build_train_plan(proj_dir, preset="locon", target_steps=3600, image_count_override=120)
+        self.assertEqual(
+            (plan_120.max_train_epochs, plan_120.total_steps, plan_120.save_every_n_epochs), (120, 3600, 10)
+        )
+        cfg_120 = tomllib.loads(plan_120.train_config_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg_120["saving_arguments"]["save_last_n_epochs_state"], 2)
+
+        plan_100 = build_train_plan(proj_dir, preset="locon", target_steps=3600, image_count_override=100)
+        self.assertEqual(
+            (plan_100.max_train_epochs, plan_100.total_steps, plan_100.save_every_n_epochs), (144, 3600, 12)
+        )
+
+        self.call("/api/lora/projects", {"name": "a100_gpu", "preset": "locon", "triggerWord": ""}, method="POST")
+        a100_root = Path(self.tmp.name) / "lora_projects" / "a100_gpu"
+        a100_paths = ProjectPaths(a100_root)
+        raw_grp = a100_paths.raw_dir / "default"
+        raw_grp.mkdir(parents=True, exist_ok=True)
+        img_file = raw_grp / "sample.png"
+        Image.new("RGB", (64, 64), (120, 140, 180)).save(img_file)
+        sha = hashlib.sha256(img_file.read_bytes()).hexdigest()
+        a100_paths.raw_tags_file.write_text(
+            json.dumps({"images": {sha: {"categories": {"general": {"1girl": 0.9}}}}}),
+            encoding="utf-8",
+        )
+
+        l4_sess = colab_runner.SessionInfo(name="comfy-l4", endpoint="ep-l4", hardware="L4", shape="Std", variant="GPU")
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(colab_runner, "list_sessions", return_value=[l4_sess]))
+            create_mock = stack.enter_context(patch.object(colab_runner, "create_session", return_value="OK"))
+            stop_mock = stack.enter_context(patch.object(colab_runner, "stop_session_info", return_value="OK"))
+            stack.enter_context(patch.object(colab_runner, "check_drive_mounted", return_value=True))
+            stack.enter_context(patch.object(colab_ops, "colab_sync", return_value="OK"))
+            stack.enter_context(patch.object(colab_ops, "colab_init", return_value="OK"))
+            stack.enter_context(patch.object(colab_ops, "colab_push_dataset", return_value="OK"))
+            stack.enter_context(
+                patch(
+                    "comfy_studio.services.lora_auto_train.probe_colab_training_readiness",
+                    return_value={"venvReady": True, "sdScriptsReady": True},
+                )
+            )
+            train_mock = stack.enter_context(patch.object(colab_ops, "start_detached_colab_train", return_value="DONE"))
+            stack.enter_context(patch.object(colab_ops, "colab_deploy_lora", return_value="OK"))
+
+            job = self.call(
+                "/api/lora/projects/a100_gpu/colab/auto-train",
+                {"gpu": "A100", "targetSteps": 100},
+                method="POST",
+            )["job"]
+            snap: dict[str, Any] = {}
+            for _ in range(60):
+                snap = self.call(f"/api/jobs/{job['id']}?offset=0")
+                if snap.get("status") != "running":
+                    break
+                threading.Event().wait(0.05)
+
+            self.assertEqual(snap.get("status"), "succeeded", snap.get("error"))
+            create_mock.assert_called_once_with("comfy-a100", gpu="A100")
+            stop_mock.assert_not_called()
+            self.assertEqual(train_mock.call_args.kwargs["session"], "comfy-a100")
+
+            job2 = self.call(
+                "/api/lora/projects/a100_gpu/colab/auto-train",
+                {"gpu": "A100", "session": "comfy-l4", "targetSteps": 100},
+                method="POST",
+            )["job"]
+            snap2: dict[str, Any] = {}
+            for _ in range(60):
+                snap2 = self.call(f"/api/jobs/{job2['id']}?offset=0")
+                if snap2.get("status") != "running":
+                    break
+                threading.Event().wait(0.05)
+
+            self.assertEqual(snap2.get("status"), "succeeded", snap2.get("error"))
+            stop_mock.assert_called_once_with(l4_sess)
+            create_mock.assert_any_call("comfy-l4", gpu="A100")
 
 
 if __name__ == "__main__":

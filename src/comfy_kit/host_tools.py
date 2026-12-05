@@ -16,12 +16,25 @@ import psutil
 
 
 def find_tool(name: str) -> str | None:
+    env_bins = list(
+        dict.fromkeys(
+            directory
+            for directory in (
+                str(Path(sys.executable).absolute().parent),
+                sysconfig.get_path("scripts") or "",
+            )
+            if directory
+        )
+    )
+    if env_bins:
+        found = shutil.which(name, path=os.pathsep.join(env_bins))
+        if found:
+            return found
     found = shutil.which(name)
     if found:
         return found
     user_scripts = sysconfig.get_path("scripts", scheme=sysconfig.get_preferred_scheme("user"))
     bins = [
-        sysconfig.get_path("scripts"),
         os.environ.get("UV_TOOL_BIN_DIR", ""),
         os.environ.get("XDG_BIN_HOME", ""),
         str(Path.home() / ".local" / "bin"),

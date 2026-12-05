@@ -1,12 +1,32 @@
 from __future__ import annotations
 
+import importlib
 from dataclasses import fields
 
 import torch
 
-from ._types import InputSpec
+from ._types import InputSpec, JsonObject
 from .color import REC709_LUMA_WEIGHTS, attach_alpha, linear_to_srgb, srgb_to_linear, validate_image_batch
 from .workflow_modes import ModeValues, compute_modes
+
+
+class PromptIDE:
+    @classmethod
+    def INPUT_TYPES(cls) -> dict[str, dict[str, tuple[str, JsonObject]]]:
+        return {
+            "required": {
+                name: ("STRING", {"default": "", "multiline": True, "dynamicPrompts": False})
+                for name in ("positive", "negative")
+            }
+        }
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("positive", "negative")
+    FUNCTION = "emit"
+    CATEGORY = "Prompt IDE"
+
+    def emit(self, positive: str, negative: str) -> tuple[str, str]:
+        return positive, negative
 
 
 class PromptIDEWorkflowModes:
@@ -15,7 +35,10 @@ class PromptIDEWorkflowModes:
         return {
             "required": {
                 "source": (["scene", "empty"], {"default": "scene", "tooltip": "scene 使用场景图，empty 从空画布生成"}),
-                "pose_source": (["estimated", "drawn"], {"default": "estimated", "tooltip": "estimated 自动提取，drawn 使用手画骨骼"}),
+                "pose_source": (
+                    ["estimated", "drawn"],
+                    {"default": "estimated", "tooltip": "estimated 自动提取，drawn 使用手画骨骼"},
+                ),
                 "controlnet_enabled": ("BOOLEAN", {"default": True}),
                 "ipadapter_enabled": ("BOOLEAN", {"default": True}),
                 "mask_erase_enabled": ("BOOLEAN", {"default": True}),
@@ -59,7 +82,7 @@ class PromptIDEImagePlacement:
     CATEGORY = "Prompt IDE"
 
     def place(self, background: torch.Tensor, image: torch.Tensor, x: int, y: int) -> tuple[torch.Tensor]:
-        import comfy.utils
+        comfy_utils = importlib.import_module("comfy.utils")
 
         if background.ndim != 4 or image.ndim != 4:
             raise ValueError("背景和骨骼图都必须使用 B×H×W×C 的 IMAGE 格式")
@@ -74,7 +97,7 @@ class PromptIDEImagePlacement:
         dx1, dy1 = min(x + src_w, dst_w), min(y + src_h, dst_h)
         result = background.clone()
         if dx1 > dx0 and dy1 > dy0:
-            repeat_fn: object = getattr(comfy.utils, "repeat_to_batch_size", None)
+            repeat_fn: object = getattr(comfy_utils, "repeat_to_batch_size", None)
             if not callable(repeat_fn):
                 raise RuntimeError("comfy.utils.repeat_to_batch_size is unavailable")
             repeated = repeat_fn(image, batch)
@@ -82,7 +105,7 @@ class PromptIDEImagePlacement:
                 raise TypeError("repeat_to_batch_size must return a Tensor")
             aligned = repeated.to(device=background.device, dtype=background.dtype)
             sx0, sy0 = dx0 - x, dy0 - y
-            result[:, dy0:dy1, dx0:dx1, :] = aligned[:, sy0:sy0 + dy1 - dy0, sx0:sx0 + dx1 - dx0, :]
+            result[:, dy0:dy1, dx0:dx1, :] = aligned[:, sy0 : sy0 + dy1 - dy0, sx0 : sx0 + dx1 - dx0, :]
         return (result,)
 
 

@@ -11,4 +11,12 @@ if [ ! -x "$uv_bin" ]; then
     exit 1
 fi
 
-exec "$uv_bin" run --project "$repo" --no-dev --locked comfy-kit --manifest "$repo/manifest.toml" start --open "$@"
+open_flag="--open"
+for arg in "$@"; do
+    if [ "$arg" = "--no-open" ]; then
+        open_flag=""
+        break
+    fi
+done
+
+exec "$uv_bin" run --project "$repo" --no-dev --locked comfy-kit --manifest "$repo/manifest.toml" start ${open_flag:+"$open_flag"} "$@"

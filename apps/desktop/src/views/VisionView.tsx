@@ -1,36 +1,34 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, Clipboard, ImagePlus, ZoomIn } from "lucide-react";
-import { api, captureScreenPng, readClipboardImagePng, resolveBackendUrl } from "@/api/client";
-import type { AssetDetail, AssetSummary, LoraProject, VisionComputeMode } from "@/api/types";
+import { Camera, Clipboard, ImagePlus } from "lucide-react";
+import { resolveBackendUrl } from "@/api/http";
+import { type LoraProject, loraApi } from "@/api/lora";
+import type { VisionComputeMode } from "@/api/system";
+import { type AssetDetail, type AssetSummary, visionApi } from "@/api/vision";
+import { SafeImage } from "@/components/SafeImage";
 import { ScreenCropModal } from "@/components/ScreenCropModal";
+import { VisionAddToLoraDialog, VisionPreviewCard, VisionZoomDialog } from "@/components/VisionDialogs";
 import { VisionInspector } from "@/components/VisionInspector";
 import { VisionResultsPanel } from "@/components/VisionResultsPanel";
-import { type SubjectPreviewMode, VisionSubjectCanvas } from "@/components/VisionSubjectCanvas";
+import type { SubjectPreviewMode } from "@/components/VisionSubjectCanvas";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
-import { type MessageKey, useI18n } from "@/i18n";
-import { copyToClipboard } from "@/lib/clipboard";
+import { useI18n } from "@/i18n";
 import { ensurePngDataUrl, isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
-import { cn, errorMessage, formatBytes } from "@/lib/utils";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
+import { canCaptureScreen, captureScreenPng, copyText, readClipboardImagePng } from "@/lib/platform";
+import { cn, errorMessage } from "@/lib/utils";
 
 interface VisionViewProps {
+  isActive?: boolean;
   defaultVisionCompute: VisionComputeMode;
+  onSendToStudio?: (tags: string) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; labelKey: MessageKey }> = [
-  { id: "original", labelKey: "vision.mode.original" },
-  { id: "cutout", labelKey: "vision.mode.cutout" },
-  { id: "overlay", labelKey: "vision.mode.overlay" },
-];
-
-export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) {
+export function VisionView({ isActive = true, defaultVisionCompute, onSendToStudio, onNotify }: VisionViewProps) {
   const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [assets, setAssets] = useState<AssetSummary[]>([]);
@@ -61,13 +59,17 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
 
   const loadAssets = async (preferSha?: string) => {
     try {
-      const [{ assets: list }, { projects: loraList }] = await Promise.all([api.listAssets(), api.listLoraProjects()]);
+      const [{ assets: list }, { projects: loraList }] = await Promise.all([
+        visionApi.listAssets(),
+        loraApi.listProjects(),
+      ]);
       setAssets(list);
       setProjects(loraList);
       if (loraList[0] && !targetProject) {
         setTargetProject(loraList[0].name);
       }
-      const nextSha = preferSha ?? (list.some((a) => a.sha256 === selectedSha) ? selectedSha : list[0]?.sha256 ?? null);
+      const nextSha =
+        preferSha ?? (list.some((a) => a.sha256 === selectedSha) ? selectedSha : list[0]?.sha256 ?? null);
       setSelectedSha(nextSha);
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -84,7 +86,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       return;
     }
     let cancelled = false;
-    api
+    visionApi
       .getAssetDetail(selectedSha)
       .then((res) => {
         if (!cancelled) {
@@ -104,7 +106,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   const importDataUrl = async (dataUrl: string, filename: string) => {
     setImporting(true);
     try {
-      const { asset } = await api.importAssetBase64(dataUrl, filename);
+      const { asset } = await visionApi.importAssetBase64(dataUrl, filename);
       await loadAssets(asset.sha256);
       onNotify(t("vision.toast.imported"));
     } catch (err) {
@@ -118,6 +120,9 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   pasteImportRef.current = importDataUrl;
 
   useEffect(() => {
+    if (!isActive) {
+      return;
+    }
     const onPaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
       if (!items) {
@@ -136,7 +141,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, []);
+  }, [isActive]);
 
   const handleClipboardButton = async () => {
     try {
@@ -178,7 +183,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       let lastSha: string | undefined;
       for (const file of list) {
         const dataUrl = await readFileAsDataUrl(file);
-        const { asset } = await api.importAssetBase64(dataUrl, file.name);
+        const { asset } = await visionApi.importAssetBase64(dataUrl, file.name);
         lastSha = asset.sha256;
       }
       await loadAssets(lastSha);
@@ -206,7 +211,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
     }
     setAnalyzing(true);
     try {
-      const res = await api.analyzeAsset(selectedSha, {
+      const res = await visionApi.analyzeAsset(selectedSha, {
         threshold,
         colorCount,
         useSubjectMask: useMask,
@@ -240,7 +245,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       return;
     }
     try {
-      await api.deleteAsset(selectedSha);
+      await visionApi.deleteAsset(selectedSha);
       setSelectedSha(null);
       await loadAssets();
       onNotify(t("vision.toast.deleted"));
@@ -254,7 +259,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
       return;
     }
     try {
-      await api.addLoraItem(targetProject, {
+      await loraApi.addItem(targetProject, {
         sha256: selectedSha,
         groupFolder: targetGroup.trim() || "default",
       });
@@ -266,7 +271,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   };
 
   const handleCopy = async (text: string, hint: string) => {
-    await copyToClipboard(text);
+    await copyText(text);
     onNotify(hint);
   };
 
@@ -278,7 +283,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
   return (
     <div
       className={cn(
-        "flex h-full flex-col overflow-hidden transition-colors",
+        "flex flex-1 flex-col min-h-0 overflow-hidden transition-colors",
         dragActive && "ring-2 ring-inset ring-[var(--geist-blue)]",
       )}
       onDragOver={(e) => {
@@ -320,10 +325,12 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
             <Clipboard className="h-3.5 w-3.5" />
             {t("vision.clipboard")}
           </Button>
-          <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
-            <Camera className="h-3.5 w-3.5" />
-            {t("vision.captureScreen")}
-          </Button>
+          {canCaptureScreen() ? (
+            <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
+              <Camera className="h-3.5 w-3.5" />
+              {t("vision.captureScreen")}
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -346,9 +353,10 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         </div>
       ) : (
         <div className="flex flex-1 min-h-0 overflow-hidden">
-          <aside className="w-[92px] shrink-0 overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/50 p-2 space-y-2">
+          <aside className="w-[92px] shrink-0 min-h-0 overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/50 p-2 space-y-2">
             {assets.map((asset) => {
               const selected = asset.sha256 === selectedSha;
+              const check = nsfwCheckForAsset(asset.sha256);
               return (
                 <button
                   key={asset.sha256}
@@ -361,9 +369,14 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
                       : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
                   )}
                 >
-                  <img
-                    src={resolveBackendUrl(asset.imageUrl)}
+                  <SafeImage
+                    src={resolveBackendUrl(asset.thumbUrl ?? `/api/assets/${encodeURIComponent(asset.sha256)}/thumb?w=160`)}
                     crossOrigin="anonymous"
+                    nsfwKey={check.id}
+                    check={check}
+                    knownVerdict={asset.nsfw ?? null}
+                    showBadge={false}
+                    loading="lazy"
                     alt={asset.sha256}
                     className="h-full w-full object-cover"
                   />
@@ -378,59 +391,16 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
             })}
           </aside>
 
-          <section className="flex-1 min-w-0 overflow-y-auto p-4 space-y-4">
+          <section className="flex-1 min-w-0 min-h-0 overflow-y-auto p-4 space-y-4">
             {activeAsset ? (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
-                    {PREVIEW_MODES.map((item) => {
-                      const disabled = item.id !== "original" && !resolvedMaskUrl;
-                      const active = effectivePreviewMode === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          disabled={disabled}
-                          title={disabled ? t("vision.mode.disabledHint") : undefined}
-                          onClick={() => setPreviewMode(item.id)}
-                          className={cn(
-                            "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                            active
-                              ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                              : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                          )}
-                        >
-                          {t(item.labelKey)}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex items-center gap-2 text-[11px] tabular-mono text-[var(--fg-secondary)]">
-                    <span>
-                      {activeAsset.width}×{activeAsset.height} · {formatBytes(activeAsset.sizeBytes)}
-                    </span>
-                    <Button
-                      size="icon-sm"
-                      variant="outline"
-                      onClick={() => setPreviewZoomOpen(true)}
-                      aria-label={t("vision.zoomPreview")}
-                    >
-                      <ZoomIn className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="h-[340px] w-full overflow-hidden rounded-lg border border-[var(--border-hairline)]">
-                  <VisionSubjectCanvas
-                    imageUrl={resolveBackendUrl(activeAsset.imageUrl)}
-                    maskUrl={resolvedMaskUrl}
-                    mode={effectivePreviewMode}
-                    threshold={threshold}
-                    alt={activeAsset.sha256}
-                  />
-                </div>
-              </div>
+              <VisionPreviewCard
+                asset={activeAsset}
+                maskUrl={resolvedMaskUrl}
+                mode={effectivePreviewMode}
+                threshold={threshold}
+                onModeChange={setPreviewMode}
+                onZoom={() => setPreviewZoomOpen(true)}
+              />
             ) : null}
 
             <VisionResultsPanel
@@ -439,6 +409,7 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
               analyzing={analyzing}
               onAnalyze={() => void runAnalyze(false)}
               onCopy={(text, hint) => void handleCopy(text, hint)}
+              onSendToStudio={onSendToStudio}
             />
           </section>
 
@@ -474,78 +445,26 @@ export function VisionView({ defaultVisionCompute, onNotify }: VisionViewProps) 
         }}
       />
 
-      <Dialog open={previewZoomOpen} onOpenChange={setPreviewZoomOpen}>
-        <DialogContent className="max-w-5xl p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
-            <DialogTitle>{t("vision.zoomTitle")}</DialogTitle>
-            {resolvedMaskUrl ? (
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
-                {PREVIEW_MODES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setPreviewMode(item.id)}
-                    className={cn(
-                      "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                      effectivePreviewMode === item.id
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    {t(item.labelKey)}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-          {activeAsset ? (
-            <div className="mt-2 h-[74vh] overflow-hidden rounded-lg border border-[var(--border-hairline)]">
-              <VisionSubjectCanvas
-                imageUrl={resolveBackendUrl(activeAsset.imageUrl)}
-                maskUrl={resolvedMaskUrl}
-                mode={effectivePreviewMode}
-                threshold={threshold}
-                alt={activeAsset.sha256}
-              />
-            </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <VisionZoomDialog
+        open={previewZoomOpen}
+        onOpenChange={setPreviewZoomOpen}
+        asset={activeAsset}
+        maskUrl={resolvedMaskUrl}
+        mode={effectivePreviewMode}
+        threshold={threshold}
+        onModeChange={setPreviewMode}
+      />
 
-      <Dialog open={loraDialogOpen} onOpenChange={setLoraDialogOpen}>
-        <DialogContent className="max-w-sm space-y-3">
-          <DialogTitle>{t("vision.loraDialog.title")}</DialogTitle>
-          <div className="space-y-2 text-xs">
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">{t("vision.loraDialog.project")}</label>
-              <Select value={targetProject} onValueChange={setTargetProject}>
-                <SelectTrigger>
-                  <SelectValue placeholder={t("vision.loraDialog.projectPlaceholder")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map((p) => (
-                    <SelectItem key={p.name} value={p.name}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--fg-secondary)]">{t("vision.loraDialog.group")}</label>
-              <Input value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder="default" />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button variant="ghost" onClick={() => setLoraDialogOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button variant="primary" disabled={!targetProject} onClick={handleAddToLora}>
-              {t("vision.loraDialog.confirmAdd")}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <VisionAddToLoraDialog
+        open={loraDialogOpen}
+        onOpenChange={setLoraDialogOpen}
+        projects={projects}
+        targetProject={targetProject}
+        targetGroup={targetGroup}
+        onChangeProject={setTargetProject}
+        onChangeGroup={setTargetGroup}
+        onConfirm={() => void handleAddToLora()}
+      />
 
       <ConfirmDialog
         open={confirmDeleteOpen}

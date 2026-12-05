@@ -1,0 +1,578 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Boxes, FileText, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import type { ControlValue } from "@/api/history";
+import { Button } from "@/components/ui/button";
+import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
+import { Sidebar } from "@/components/ui/sidebar";
+import { errorMessage } from "@/lib/utils";
+import type { StudioInboundDraft, TagToken } from "@/studio/contracts/document";
+import type { SceneToTagsResponse } from "@/studio/contracts/intelligence";
+import { createSection, createToken, tokensFromRaw } from "@/studio/document/model";
+import { normalizeTokenKey } from "@/studio/document/raw";
+import { usePromptIntelligence } from "@/studio/hooks/usePromptIntelligence";
+import { useStudioState } from "@/studio/hooks/useStudioState";
+import { useWorkflowRunner } from "@/studio/hooks/useWorkflowRunner";
+import {
+  findCharacterLoraControl,
+  findCharacterStrengthControl,
+  findStyleLoraControl,
+  findWorkflowControl,
+} from "@/studio/lib/workflowControls";
+import {
+  type RestoreRunPayload,
+  buildSwappedCharacterCollection,
+} from "@/studio/lib/workflowState";
+import { BundleModal } from "./BundleModal";
+import { CollectionRail } from "./CollectionRail";
+import { NativeGalleryView } from "./NativeGalleryView";
+import { NativeModelLibrary } from "./NativeModelLibrary";
+import { PresetLibraryModal } from "./PresetLibraryModal";
+import { PreviewStage } from "./PreviewStage";
+import { SceneWorkspace } from "./SceneWorkspace";
+import { SwapCharacterModal } from "./SwapCharacterModal";
+import { TagDiscoveryPanel } from "./TagDiscoveryPanel";
+import { WorkflowInspector } from "./WorkflowInspector";
+
+type StudioSubView = "compose" | "discover" | "gallery" | "models";
+
+interface StudioWorkspaceProps {
+  railToggleTick: number;
+  activeInstanceUrl?: string;
+  inboundDraft: StudioInboundDraft | null;
+  onConsumeInboundDraft: () => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+}
+
+const SUBVIEW_OPTIONS: SegmentedOption<StudioSubView>[] = [
+  { value: "compose", label: "提示词编排", icon: <FileText className="h-3.5 w-3.5" /> },
+  { value: "discover", label: "配词与词典", icon: <Sparkles className="h-3.5 w-3.5" /> },
+  { value: "gallery", label: "图库", icon: <ImageIcon className="h-3.5 w-3.5" /> },
+  { value: "models", label: "模型库", icon: <Boxes className="h-3.5 w-3.5" /> },
+];
+
+const QUICK_PARAM_KEYS = ["width", "height", "steps", "cfg", "denoise", "sampler_name", "scheduler"] as const;
+
+export function StudioWorkspace({
+  railToggleTick,
+  activeInstanceUrl,
+  inboundDraft,
+  onConsumeInboundDraft,
+  onNotify,
+}: StudioWorkspaceProps) {
+  const [subView, setSubView] = useState<StudioSubView>("compose");
+  const [railOpen, setRailOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 1024,
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [bundleOpen, setBundleOpen] = useState(false);
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const consumedDraftIdRef = useRef("");
+  const onConsumeRef = useRef(onConsumeInboundDraft);
+  onConsumeRef.current = onConsumeInboundDraft;
+
+  useEffect(() => {
+    if (railToggleTick > 0) {
+      setRailOpen((v) => !v);
+    }
+  }, [railToggleTick]);
+
+  const studio = useStudioState(onNotify);
+
+  const runner = useWorkflowRunner({
+    activeCollection: studio.activeCollection,
+    activeScene: studio.activeScene,
+    onUpdateCollection: studio.updateCollection,
+    onUpdateSceneById: studio.updateSceneById,
+    onNotify,
+  });
+
+  const intel = usePromptIntelligence({
+    compiled: studio.compiled,
+    lintEnabled: studio.activeCollection?.lintEnabled ?? true,
+    onNotify,
+  });
+
+  const handleRestoreRun = useCallback(
+    (payload: RestoreRunPayload) => {
+      setSubView("compose");
+      void studio.restoreRunAsScene(payload, runner.getControlsForWorkflow).catch((err) => {
+        onNotify(errorMessage(err), "error");
+      });
+    },
+    [onNotify, runner.getControlsForWorkflow, studio.restoreRunAsScene],
+  );
+
+  useEffect(() => {
+    if (!inboundDraft || studio.loading || consumedDraftIdRef.current === inboundDraft.id) {
+      return;
+    }
+    consumedDraftIdRef.current = inboundDraft.id;
+    setSubView("compose");
+    const shouldRestoreRun =
+      inboundDraft.source === "history" ||
+      Boolean(inboundDraft.overrides) ||
+      Boolean(inboundDraft.inputAssets) ||
+      inboundDraft.seedUsed !== undefined;
+    const task = shouldRestoreRun
+      ? studio.restoreRunAsScene(
+          {
+            title: inboundDraft.title,
+            positive: inboundDraft.positive,
+            negative: inboundDraft.negative,
+            workflowName: inboundDraft.workflowName,
+            overrides: inboundDraft.overrides,
+            inputAssets: inboundDraft.inputAssets,
+            seedUsed: inboundDraft.seedUsed,
+            batchSize: inboundDraft.batchSize,
+          },
+          runner.getControlsForWorkflow,
+        )
+      : studio.importInboundScene(inboundDraft);
+    void task
+      .then(() => onConsumeRef.current())
+      .catch((err) => onNotify(errorMessage(err), "error"));
+  }, [
+    inboundDraft,
+    onNotify,
+    runner.getControlsForWorkflow,
+    studio.importInboundScene,
+    studio.loading,
+    studio.restoreRunAsScene,
+  ]);
+
+  const insertTagsIntoActiveScene = (rawTags: string[], targetTitle?: string) => {
+    const cleanTags = rawTags.map((t) => t.trim()).filter(Boolean);
+    if (cleanTags.length === 0) {
+      return;
+    }
+    studio.updateActiveScene((scene) => {
+      const additions = cleanTags.map((raw) => createToken(raw, { kind: "search", provider: "studio" }));
+      if (targetTitle) {
+        const matchIdx = scene.sections.findIndex((s) => s.title === targetTitle);
+        if (matchIdx >= 0) {
+          return {
+            ...scene,
+            sections: scene.sections.map((s, idx) =>
+              idx === matchIdx ? { ...s, tokens: [...s.tokens, ...additions] } : s,
+            ),
+          };
+        }
+        return { ...scene, sections: [...scene.sections, createSection(targetTitle, additions)] };
+      }
+      const first = scene.sections[0];
+      if (!first) {
+        return { ...scene, sections: [createSection("基础词条", additions)] };
+      }
+      return {
+        ...scene,
+        sections: [{ ...first, tokens: [...first.tokens, ...additions] }, ...scene.sections.slice(1)],
+      };
+    });
+    onNotify(`已添加 ${cleanTags.length} 个词条到当前场景`);
+  };
+
+  const insertTriggerWordsToCollection = (rawTags: string[]) => {
+    const cleanTags = rawTags.map((t) => t.trim()).filter(Boolean);
+    if (cleanTags.length === 0 || !studio.activeCollection) {
+      return;
+    }
+    const existingKeys = new Set(
+      studio.activeCollection.shared.triggers.map((t) => normalizeTokenKey(t.raw)).filter(Boolean),
+    );
+    const additions: TagToken[] = [];
+    for (const raw of cleanTags) {
+      const key = normalizeTokenKey(raw);
+      if (key && existingKeys.has(key)) {
+        continue;
+      }
+      if (key) {
+        existingKeys.add(key);
+      }
+      additions.push(createToken(raw, { kind: "model-trigger", modelName: "studio" }));
+    }
+    if (additions.length === 0) {
+      onNotify("触发词已存在于合集共享层");
+      return;
+    }
+    studio.updateCollection((cur) => ({
+      ...cur,
+      shared: {
+        ...cur.shared,
+        triggers: [...cur.shared.triggers, ...additions],
+      },
+    }));
+    onNotify(`已添加 ${additions.length} 个触发词到合集共享层`);
+  };
+
+  const applySceneGroups = (res: SceneToTagsResponse) => {
+    studio.updateActiveScene((scene) => {
+      const nextSections = scene.sections.slice();
+      for (const grp of res.groups) {
+        const tokens = grp.items.map((item) =>
+          createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }),
+        );
+        if (tokens.length === 0) {
+          continue;
+        }
+        const existingIdx = nextSections.findIndex((s) => s.title === grp.groupTitle);
+        if (existingIdx >= 0) {
+          const cur = nextSections[existingIdx];
+          if (cur) {
+            nextSections[existingIdx] = { ...cur, tokens: [...cur.tokens, ...tokens] };
+          }
+        } else {
+          nextSections.push(createSection(grp.groupTitle, tokens));
+        }
+      }
+      const negAdditions = res.negative.map((item) =>
+        createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }),
+      );
+      return { ...scene, sections: nextSections, negative: [...scene.negative, ...negAdditions] };
+    });
+    setSubView("compose");
+    onNotify("已将配词结果导入当前场景");
+  };
+
+  const handleApplyParamsToCollectionDefaults = () => {
+    const patch: Record<string, ControlValue> = {};
+    for (const name of QUICK_PARAM_KEYS) {
+      const ctrl = findWorkflowControl(runner.controls, name);
+      if (!ctrl) {
+        continue;
+      }
+      const val = runner.values[ctrl.key];
+      if (val !== undefined) {
+        patch[ctrl.key] = val;
+      }
+    }
+    if (Object.keys(patch).length === 0) {
+      return;
+    }
+    runner.patchValues(patch, { targetScope: "collection" });
+    onNotify("已将当前采样与画幅参数设为合集默认");
+  };
+
+  const handleRun = () => {
+    if (!studio.compiled) {
+      return;
+    }
+    void runner.runPrompt({
+      positive: studio.compiled.positive,
+      negative: studio.compiled.negative,
+      collectionId: studio.activeCollection?.id ?? null,
+      collectionTitle: studio.activeCollection?.title ?? null,
+      sceneId: studio.activeScene?.id ?? null,
+      sceneTitle: studio.activeScene?.title ?? null,
+      title: `${studio.activeCollection?.title ?? "Studio"} · ${studio.activeScene?.title ?? "Run"}`,
+    });
+  };
+
+  const charLoraCtrl = findCharacterLoraControl(runner.controls);
+  const charStrCtrl = findCharacterStrengthControl(runner.controls);
+  const currentCharacterLora =
+    (charLoraCtrl ? String(runner.values[charLoraCtrl.key] ?? "") : "") ||
+    studio.activeCollection?.modelBinding?.characterLora?.name ||
+    "";
+  const currentCharacterStrengthRaw = charStrCtrl
+    ? runner.values[charStrCtrl.key]
+    : studio.activeCollection?.modelBinding?.characterLora?.strength;
+  const currentCharacterStrength =
+    typeof currentCharacterStrengthRaw === "number" && Number.isFinite(currentCharacterStrengthRaw)
+      ? currentCharacterStrengthRaw
+      : 1;
+
+  if (studio.loading && !studio.activeCollection) {
+    return (
+      <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        <span>加载 Studio 工作区…</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-1 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-h-0">
+      <Sidebar
+        open={railOpen}
+        className="w-full lg:w-[236px] max-h-72 lg:max-h-none border-r-0 lg:border-r border-b lg:border-b-0"
+      >
+        <CollectionRail
+          collections={studio.collections}
+          activeCollection={studio.activeCollection}
+          saving={studio.saving}
+          dirty={studio.dirty}
+          onSelectCollection={(id) => void studio.selectCollection(id)}
+          onCreateCollection={() =>
+            void studio.createNewCollection("新建合集").catch((e) => onNotify(errorMessage(e), "error"))
+          }
+          onDuplicateCollection={() =>
+            void studio.duplicateCollection().catch((e) => onNotify(errorMessage(e), "error"))
+          }
+          onOpenSwapCharacter={() => setSwapModalOpen(true)}
+          onDeleteCollection={(id) =>
+            void studio.removeCollection(id).catch((e) => onNotify(errorMessage(e), "error"))
+          }
+          onSelectScene={(sceneId) => studio.updateCollection((cur) => ({ ...cur, activeSceneId: sceneId }))}
+          onAddScene={() => studio.addScene(`场景 ${(studio.activeCollection?.scenes.length ?? 0) + 1}`)}
+          onDuplicateScene={studio.duplicateScene}
+          onDeleteScene={studio.deleteScene}
+          onOpenPresets={() => setPresetsOpen(true)}
+          onOpenBundle={() => setBundleOpen(true)}
+        />
+      </Sidebar>
+
+      <div className="flex flex-1 flex-col min-w-0 min-h-[480px] lg:min-h-0">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-app)] px-4 py-2 shrink-0 overflow-x-auto">
+          <SegmentedControl
+            size="sm"
+            value={subView}
+            onValueChange={setSubView}
+            options={SUBVIEW_OPTIONS}
+            aria-label="Studio 子视图"
+          />
+          {studio.activeCollection ? (
+            <span className="hidden sm:inline text-xs font-medium text-[var(--fg-muted)] truncate">
+              {studio.activeCollection.title}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-hidden">
+          {subView === "compose" ? (
+            studio.activeCollection && studio.activeScene && studio.compiled ? (
+              <SceneWorkspace
+                collection={studio.activeCollection}
+                scene={studio.activeScene}
+                compiled={studio.compiled}
+                presets={studio.presetSummaries}
+                workflows={runner.workflows}
+                controls={runner.controls}
+                values={runner.values}
+                translations={intel.translations}
+                diagnostics={intel.diagnostics}
+                lintRules={intel.lintRules}
+                canUndo={studio.canUndo}
+                canRedo={studio.canRedo}
+                onUndo={studio.undo}
+                onRedo={studio.redo}
+                onChangeCollection={studio.updateCollection}
+                onPatchModelValues={(patch) => runner.patchValues(patch, { targetScope: "collection" })}
+                onUpdateScene={studio.updateActiveScene}
+                onWhitelistTag={intel.whitelistTag}
+                onSaveLintRules={intel.saveLintRules}
+                onOpenPresets={() => setPresetsOpen(true)}
+                onOpenSwapCharacter={() => setSwapModalOpen(true)}
+                onNotify={onNotify}
+              />
+            ) : studio.loading ? (
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>加载 Studio 工作区…</span>
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <div className="text-xs font-medium text-[var(--fg-secondary)]">加载合集或工作区失败</div>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="primary" onClick={() => void studio.reload()}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    重试加载
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      void studio.createNewCollection("新建合集").catch((e) => onNotify(errorMessage(e), "error"))
+                    }
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    新建合集
+                  </Button>
+                </div>
+              </div>
+            )
+          ) : null}
+
+          {subView === "discover" ? (
+            <TagDiscoveryPanel
+              llmSettings={intel.llmSettings}
+              onSaveLlmSettings={intel.saveLlmSettings}
+              onTestLlm={intel.testLlmConnection}
+              onSceneToTags={intel.sceneToTags}
+              onInsertTags={insertTagsIntoActiveScene}
+              onApplySceneGroups={applySceneGroups}
+              onNotify={onNotify}
+            />
+          ) : null}
+
+          {subView === "gallery" ? (
+            <NativeGalleryView
+              onSendPromptToScene={(pos, neg) => {
+                studio.updateActiveScene((scene) => ({
+                  ...scene,
+                  sections: [
+                    ...scene.sections,
+                    createSection("图库提取", tokensFromRaw(pos, { kind: "import", source: "gallery" })),
+                  ],
+                  negative: [...scene.negative, ...tokensFromRaw(neg, { kind: "import", source: "gallery" })],
+                }));
+                setSubView("compose");
+                onNotify("已将图片元数据提示词追加到当前场景");
+              }}
+              onRestoreRunParams={handleRestoreRun}
+              onUseAsWorkflowInput={(val, sha256) => {
+                const imgField =
+                  runner.controls.find(
+                    (c) =>
+                      c.kind === "image" &&
+                      !runner.inputAssets[c.key] &&
+                      !String(runner.values[c.key] ?? "").trim(),
+                  ) ?? runner.controls.find((c) => c.kind === "image");
+                if (imgField) {
+                  runner.patchImageInput(imgField.key, val, sha256);
+                  onNotify(`已填充到「${imgField.label}」`);
+                } else {
+                  runner.setBindingValue("reference", val, {
+                    targetScope: "scene",
+                    inputAssetPatch: sha256 ? { reference: sha256 } : undefined,
+                  });
+                }
+              }}
+              onNotify={onNotify}
+            />
+          ) : null}
+
+          {subView === "models" ? (
+            <NativeModelLibrary
+              activeInstanceUrl={activeInstanceUrl}
+              onInsertTags={insertTriggerWordsToCollection}
+              onBindModelToWorkflow={(target, relPath) => {
+                if (target === "checkpoint") {
+                  runner.setBindingValue("checkpoint", relPath, { targetScope: "collection" });
+                  return;
+                }
+                if (target === "characterLora") {
+                  const ctrl = findCharacterLoraControl(runner.controls);
+                  runner.patchValues({ [ctrl ? ctrl.key : "characterLora"]: relPath }, { targetScope: "collection" });
+                  return;
+                }
+                const ctrl = findStyleLoraControl(runner.controls);
+                runner.patchValues({ [ctrl ? ctrl.key : "styleLora"]: relPath }, { targetScope: "collection" });
+              }}
+              onNotify={onNotify}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      <div className="w-full lg:w-[370px] xl:w-[430px] shrink-0 min-h-[380px] lg:min-h-0 border-t lg:border-t-0">
+        <PreviewStage
+          workflows={runner.workflows}
+          selectedWorkflow={runner.selectedWorkflow}
+          onSelectWorkflow={runner.setSelectedWorkflow}
+          controls={runner.controls}
+          values={runner.values}
+          inputAssets={runner.inputAssets}
+          onPatchValues={runner.patchValues}
+          onPatchImage={runner.patchImageInput}
+          onApplyParamsToCollectionDefaults={handleApplyParamsToCollectionDefaults}
+          randomSeed={runner.randomSeed}
+          onChangeRandomSeed={runner.setRandomSeed}
+          batchSize={runner.batchSize}
+          onChangeBatchSize={runner.setBatchSize}
+          inspectorOpen={inspectorOpen}
+          onToggleInspector={() => setInspectorOpen((v) => !v)}
+          submitting={runner.submitting}
+          running={runner.running}
+          sseConnected={runner.sseConnected}
+          progress={runner.progress}
+          livePreviewUrl={runner.livePreviewUrl}
+          completedImages={runner.completedImages}
+          onRun={handleRun}
+          onInterrupt={() => void runner.interrupt()}
+          onInsertTriggerWord={(tag) => insertTriggerWordsToCollection([tag])}
+          compiledPositive={studio.compiled?.positive}
+          lastRunTrace={runner.lastRunTrace}
+          onPinSeed={(seed) => {
+            runner.setRandomSeed(false);
+            runner.setBindingValue("seed", seed, { targetScope: "scene" });
+          }}
+          onRestoreRun={(params) =>
+            handleRestoreRun({
+              title: runner.lastRunTrace?.title || params.sceneTitle || "生成记录",
+              positive: runner.lastRunTrace?.positive ?? studio.compiled?.positive ?? "",
+              negative: runner.lastRunTrace?.negative ?? studio.compiled?.negative ?? "",
+              workflowName: params.workflowName || null,
+              overrides: params.overrides,
+              inputAssets: params.inputAssets,
+              seedUsed: typeof params.seedUsed === "number" ? params.seedUsed : undefined,
+              batchSize: params.batchSize,
+            })
+          }
+          onNotify={onNotify}
+        />
+      </div>
+
+      {inspectorOpen ? (
+        <div className="w-full lg:w-[290px] shrink-0 min-h-[300px] lg:min-h-0 border-t lg:border-t-0">
+          <WorkflowInspector
+            controls={runner.controls}
+            values={runner.values}
+            provenanceByKey={runner.provenanceByKey}
+            inputAssets={runner.inputAssets}
+            onPatchValues={runner.patchValues}
+            onPatchImage={runner.patchImageInput}
+            onResetOverride={runner.resetControl}
+            onPromoteToCollection={(key) => {
+              runner.promoteControlToCollection(key);
+              onNotify("已设为合集共享参数");
+            }}
+            onNotify={onNotify}
+          />
+        </div>
+      ) : null}
+
+      <PresetLibraryModal
+        open={presetsOpen}
+        onOpenChange={setPresetsOpen}
+        presets={studio.presetSummaries}
+        presetsById={studio.presetsById}
+        activePresetId={studio.activeCollection?.basePresetId ?? null}
+        onSelectPresetForCollection={(id) => studio.updateCollection((cur) => ({ ...cur, basePresetId: id }))}
+        onSavePreset={studio.savePresetItem}
+        onDeletePreset={studio.removePreset}
+        onNotify={onNotify}
+      />
+
+      <BundleModal
+        open={bundleOpen}
+        onOpenChange={setBundleOpen}
+        collections={studio.collections}
+        presets={studio.presetSummaries}
+        onExportBundle={studio.exportBundle}
+        onImportBundle={studio.importBundle}
+        onNotify={onNotify}
+      />
+
+      {studio.activeCollection ? (
+        <SwapCharacterModal
+          open={swapModalOpen}
+          onOpenChange={setSwapModalOpen}
+          collection={studio.activeCollection}
+          controls={runner.controls}
+          currentCharacterLora={currentCharacterLora}
+          currentCharacterStrength={currentCharacterStrength}
+          onConfirm={async (opts) => {
+            if (!studio.activeCollection) {
+              return;
+            }
+            const swapped = buildSwappedCharacterCollection(studio.activeCollection, runner.controls, opts);
+            await studio.createCustomCollection(swapped);
+            onNotify(`已创建换角合集「${swapped.title}」`);
+          }}
+          onNotify={onNotify}
+        />
+      ) : null}
+    </div>
+  );
+}

@@ -1,1 +1,1 @@
-"""Image analysis and ONNX inference for ComfyStudio."""
+"""Image analysis and ONNX inference for Comfy Workbench."""

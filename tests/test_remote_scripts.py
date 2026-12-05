@@ -26,8 +26,6 @@ class RemoteScriptsTests(unittest.TestCase):
             comfy = root / "ComfyUI"
             nvme_models = root / "models_nvme"
             (drive / "models").mkdir(parents=True)
-            (drive / "local_custom_nodes/FineKnobs").mkdir(parents=True)
-            (drive / "local_custom_nodes/FineKnobs/__init__.py").write_text("# fk", encoding="utf-8")
             (drive / "local_custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
             (drive / "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# ide", encoding="utf-8")
 
@@ -53,8 +51,8 @@ class RemoteScriptsTests(unittest.TestCase):
                 "custom_nodes": [
                     {"name": "NodeA", "repo": "https://example.com/NodeA.git", "commit": "111", "recursive": False}
                 ],
-                "node_pip_deps": ["kornia", "jsonschema==4.26.0"],
-                "fineknobs_fallback": "",
+                "bundled_nodes": ["ComfyUI-Prompt-IDE"],
+                "node_pip_deps": ["kornia"],
                 "stager_script": "# stager",
                 "stage_profile": "cunnylite",
                 "stage_source": "auto",
@@ -68,7 +66,6 @@ class RemoteScriptsTests(unittest.TestCase):
                 mock.patch.object(remote_setup.shutil, "which", return_value="/usr/local/bin/uv"),
             ):
                 self.assertEqual(remote_setup.main(), 0)
-            self.assertTrue((comfy / "custom_nodes/FineKnobs/__init__.py").is_file())
             self.assertTrue((comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file())
             self.assertEqual(popen_mock.call_count, 1)
             self.assertTrue(any("--skeleton-only" in c for c in recorded_runs))
@@ -98,14 +95,14 @@ class RemoteScriptsTests(unittest.TestCase):
             drive = root / "drive"
             comfy = root / "ComfyUI"
             (drive / "models").mkdir(parents=True)
-            (drive / "local_custom_nodes/FineKnobs").mkdir(parents=True)
-            (drive / "local_custom_nodes/FineKnobs/__init__.py").write_text("# fk-from-drive", encoding="utf-8")
             (drive / "local_custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
-            (drive / "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# ide", encoding="utf-8")
+            (drive / "local_custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text(
+                "# ide-from-drive", encoding="utf-8"
+            )
 
             # Simulate prior live sync writing into /content/ComfyUI before git clone ever ran.
-            (comfy / "custom_nodes/FineKnobs").mkdir(parents=True)
-            (comfy / "custom_nodes/FineKnobs/__init__.py").write_text("# stale", encoding="utf-8")
+            (comfy / "custom_nodes/ComfyUI-Prompt-IDE").mkdir(parents=True)
+            (comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").write_text("# stale", encoding="utf-8")
 
             def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 _ = kwargs
@@ -126,8 +123,8 @@ class RemoteScriptsTests(unittest.TestCase):
                 "comfyui_repo": "https://example.com/ComfyUI.git",
                 "comfyui_commit": "abc123",
                 "custom_nodes": [],
+                "bundled_nodes": ["ComfyUI-Prompt-IDE"],
                 "node_pip_deps": [],
-                "fineknobs_fallback": "",
                 "stager_script": "",
             }
             with (
@@ -139,10 +136,9 @@ class RemoteScriptsTests(unittest.TestCase):
                 self.assertEqual(remote_setup.main(), 0)
             self.assertTrue((comfy / ".git").is_dir())
             self.assertEqual(
-                (comfy / "custom_nodes/FineKnobs/__init__.py").read_text(encoding="utf-8"),
-                "# fk-from-drive",
+                (comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").read_text(encoding="utf-8"),
+                "# ide-from-drive",
             )
-            self.assertTrue((comfy / "custom_nodes/ComfyUI-Prompt-IDE/__init__.py").is_file())
 
     def test_link_and_start_wait_loop_and_stager_lock_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,7 +166,6 @@ class RemoteScriptsTests(unittest.TestCase):
                 ) as stats,
                 mock.patch.object(link_and_start, "stop_existing_comfy") as stop,
                 mock.patch.object(link_and_start.subprocess, "Popen") as spawn,
-                mock.patch.dict("os.environ", {"RESTART_COMFYUI": "1"}),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
                 self.assertEqual(link_and_start.main(), 0)
@@ -196,10 +191,10 @@ class RemoteScriptsTests(unittest.TestCase):
                 self.assertEqual(link_and_start.main(), 0)
             self.assertGreaterEqual(sleep_mock.call_count, 2)
 
-            cfg_stager = {**cfg, "stager_script": "# stager"}
+            # Without stager_script in payload, link_and_start reuses active or on-disk stager files.
             with (
-                mock.patch.object(link_and_start, "_load_cfg", return_value=cfg_stager),
-                mock.patch.object(link_and_start, "link_dir"),
+                mock.patch.object(link_and_start, "_load_cfg", return_value=cfg),
+                mock.patch.object(link_and_start, "link_dir") as link_mock,
                 mock.patch.object(link_and_start, "check_stats", return_value={"devices": []}),
                 mock.patch.object(link_and_start, "_is_stager_active", return_value=True),
                 mock.patch.object(link_and_start.subprocess, "run") as run_mock,
@@ -208,6 +203,24 @@ class RemoteScriptsTests(unittest.TestCase):
                 self.assertEqual(link_and_start.main(), 0)
             run_mock.assert_not_called()
             popen_mock.assert_not_called()
+            self.assertEqual(link_mock.call_args_list[0].args, (root / "models", comfy / "models"))
+
+            (root / "_nvme_stager.py").write_text("# existing stager", encoding="utf-8")
+            (root / "_nvme_stager_cfg.json").write_text(
+                json.dumps({"stage_profile": "cunnylite", "stage_models": [{"id": "wai"}]}),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(link_and_start, "_load_cfg", return_value=cfg),
+                mock.patch.object(link_and_start, "link_dir"),
+                mock.patch.object(link_and_start, "check_stats", return_value={"devices": []}),
+                mock.patch.object(link_and_start, "_is_stager_active", return_value=False),
+                mock.patch.object(link_and_start.subprocess, "run") as run_mock,
+                mock.patch.object(link_and_start.subprocess, "Popen") as popen_mock,
+            ):
+                self.assertEqual(link_and_start.main(), 0)
+            self.assertEqual(run_mock.call_count, 1)
+            self.assertEqual(popen_mock.call_count, 1)
 
     def test_fetch_hf_models_cross_host_auth_strip_and_dynamic_lists(self) -> None:
         payload = b"hf-model-content" * 8

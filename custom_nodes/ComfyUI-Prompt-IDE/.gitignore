@@ -5,7 +5,6 @@ __pycache__/
 .pytest_cache/
 dist/
 *.egg-info/
-frontend/node_modules/
-*.zip
 .DS_Store
 Thumbs.db
+prompt_ide/color_profiles/*.json

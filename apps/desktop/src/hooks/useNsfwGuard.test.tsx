@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
+import { NsfwGuardProvider, NsfwVerdictStore, useNsfwGuard } from "./useNsfwGuard";
+import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
+
+describe("NsfwVerdictStore", () => {
+  it("notifies only listeners subscribed to the updated key", () => {
+    const store = new NsfwVerdictStore(async () => ({ results: {} }));
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+
+    const unsubA = store.subscribeKey("asset:a", listenerA);
+    const unsubB = store.subscribeKey("asset:b", listenerB);
+
+    store.seedVerdict("asset:a", { isNsfw: true, level: "explicit", score: 0.95, source: "pixai" });
+
+    expect(listenerA).toHaveBeenCalledTimes(1);
+    expect(listenerB).not.toHaveBeenCalled();
+
+    unsubA();
+    unsubB();
+  });
+
+  it("does not permanently stall after StrictMode pause -> activate cycle", async () => {
+    vi.useFakeTimers();
+    try {
+      const checkBatch = vi.fn(async (items: NsfwCheckItem[]) => {
+        const results: Record<string, NsfwVerdict> = {};
+        for (const item of items) {
+          results[item.id] = { isNsfw: false, level: "safe", score: 0.05, source: "fast_visual" };
+        }
+        return { results };
+      });
+      const store = new NsfwVerdictStore(checkBatch);
+
+      store.requestCheck({ id: "asset:1", sha256: "1" });
+      store.pause();
+      store.activate();
+
+      await vi.advanceTimersByTimeAsync(25);
+      expect(checkBatch).toHaveBeenCalledTimes(1);
+      expect(store.getVerdict("asset:1")?.source).toBe("fast_visual");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes items queued while another batch is already in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseFirst!: () => void;
+      const firstPromise = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const calls: string[][] = [];
+      const checkBatch = vi.fn(async (items: NsfwCheckItem[]) => {
+        calls.push(items.map((i) => i.id));
+        if (calls.length === 1) {
+          await firstPromise;
+        }
+        const results: Record<string, NsfwVerdict> = {};
+        for (const item of items) {
+          results[item.id] = { isNsfw: false, level: "safe", score: 0.02, source: "fast_visual" };
+        }
+        return { results };
+      });
+
+      const store = new NsfwVerdictStore(checkBatch);
+      store.requestCheck({ id: "asset:first", sha256: "first" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(calls).toEqual([["asset:first"]]);
+
+      store.requestCheck({ id: "asset:second", sha256: "second" });
+      releaseFirst();
+      await vi.advanceTimersByTimeAsync(30);
+
+      expect(calls).toEqual([["asset:first"], ["asset:second"]]);
+      expect(store.getVerdict("asset:second")?.level).toBe("safe");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never caches error verdicts so items can retry cleanly", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const checkBatch = vi.fn(async (items: NsfwCheckItem[]) => {
+        attempt += 1;
+        const results: Record<string, NsfwVerdict> = {};
+        for (const item of items) {
+          results[item.id] =
+            attempt === 1
+              ? { isNsfw: false, level: "safe", score: 0, source: "error" }
+              : { isNsfw: true, level: "explicit", score: 0.9, source: "pixai" };
+        }
+        return { results };
+      });
+
+      const store = new NsfwVerdictStore(checkBatch);
+      store.requestCheck({ id: "asset:retry", sha256: "retry" });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(store.getVerdict("asset:retry")).toBeUndefined();
+
+      store.requestCheck({ id: "asset:retry", sha256: "retry" });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(store.getVerdict("asset:retry")?.isNsfw).toBe(true);
+      expect(checkBatch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("upgrades fast_visual verdicts when live pixai verdict arrives", () => {
+    const store = new NsfwVerdictStore(async () => ({ results: {} }));
+    const listener = vi.fn();
+    store.subscribeKey("asset:live", listener);
+
+    store.seedVerdict("asset:live", { isNsfw: false, level: "safe", score: 0.1, source: "fast_visual" });
+    expect(store.getVerdict("asset:live")?.isNsfw).toBe(false);
+
+    store.seedVerdict("asset:live", { isNsfw: true, level: "explicit", score: 0.98, source: "pixai" });
+    expect(store.getVerdict("asset:live")?.isNsfw).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Lower-confidence verdict must NOT downgrade pixai verdict
+    store.seedVerdict("asset:live", { isNsfw: false, level: "safe", score: 0.1, source: "fast_visual" });
+    expect(store.getVerdict("asset:live")?.isNsfw).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("NsfwGuardProvider", () => {
+  it("defaults blurEnabled to true and toggles purely in session state without settings API calls", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    function Probe() {
+      const { blurEnabled, toggleBlur } = useNsfwGuard();
+      return (
+        <button type="button" data-blur={String(blurEnabled)} onClick={toggleBlur}>
+          {blurEnabled ? "on" : "off"}
+        </button>
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <NsfwGuardProvider>
+            <Probe />
+          </NsfwGuardProvider>,
+        );
+      });
+
+      const button = host.querySelector("button");
+      expect(button?.getAttribute("data-blur")).toBe("true");
+
+      await act(async () => {
+        button?.click();
+      });
+      expect(button?.getAttribute("data-blur")).toBe("false");
+
+      await act(async () => {
+        button?.click();
+      });
+      expect(button?.getAttribute("data-blur")).toBe("true");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+});

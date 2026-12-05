@@ -12,15 +12,18 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { resolveBackendUrl } from "@/api/client";
-import type { LoraItem } from "@/api/types";
+import { resolveBackendUrl } from "@/api/http";
+import type { LoraItem } from "@/api/lora";
+import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
-import { splitTags } from "@/lib/tags";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
+import { isExplicitRating } from "@/lib/tagGroups";
+import { splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 
 export type GalleryFilter = "all" | "auto" | "masked" | "excluded";
@@ -124,7 +127,6 @@ export function LoraRawGallery({
       <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle>{t("lora.gallery.title")}</CardTitle>
-          <Badge variant="outline">{t("lora.itemCount", { count: items.length })}</Badge>
           <div className="flex flex-wrap items-center gap-1">
             {filterOptions.map((opt) => (
               <button
@@ -257,11 +259,12 @@ export function LoraRawGallery({
             {items.length === 0 ? t("lora.gallery.emptyDir") : t("lora.gallery.emptyFilter")}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 max-h-[380px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
             {visibleItems.map((item) => {
               const selected = selectedSet.has(item.sha256);
               const imgFailed = failedShas.has(item.sha256);
               const maskCount = item.maskRects?.length ?? 0;
+              const itemCheck = nsfwCheckForAsset(item.sha256);
               return (
                 <div
                   key={item.sha256}
@@ -287,15 +290,20 @@ export function LoraRawGallery({
                         : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
                   )}
                 >
-                  <div className="relative h-28 w-full bg-[var(--bg-surface)]">
+                  <div className="relative h-28 w-full overflow-hidden bg-[var(--bg-surface)]">
                     {imgFailed ? (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[10px] text-[var(--fg-muted)]">
                         <ImageOff className="h-5 w-5" />
                         <span>{t("lora.gallery.missingImg")}</span>
                       </div>
                     ) : (
-                      <img
-                        src={resolveBackendUrl(item.imageUrl)}
+                      <SafeImage
+                        src={resolveBackendUrl(`/api/assets/${encodeURIComponent(item.sha256)}/thumb?w=320`)}
+                        nsfwKey={itemCheck.id}
+                        check={itemCheck}
+                        explicitHint={isExplicitRating(item.rating)}
+                        allowReveal
+                        loading="lazy"
                         alt={item.relPath}
                         onError={() =>
                           setFailedShas((prev) => {
@@ -351,22 +359,26 @@ export function LoraRawGallery({
                     )}
                   </div>
                   <div className="space-y-1 p-1.5">
-                    <div className="truncate text-[10px] font-medium text-[var(--fg-primary)]">
+                    <div
+                      title={item.relPath || item.sha256}
+                      className="truncate text-[10px] font-medium text-[var(--fg-primary)]"
+                    >
                       {item.relPath || item.sha256.slice(0, 8)}
                     </div>
-                    <div className="flex items-center justify-between gap-1">
-                      <Badge variant="outline">{item.groupFolder}</Badge>
-                      <div className="flex items-center gap-1">
-                        {maskCount > 0 ? (
-                          <Badge variant="red">{t("lora.gallery.maskBadge", { count: maskCount })}</Badge>
-                        ) : null}
-                        {item.captionOverride !== null ? (
-                          <Badge variant="blue">{t("lora.gallery.manualBadge")}</Badge>
-                        ) : null}
-                        <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
-                          {t("lora.gallery.wordsCount", { count: item.tagCount ?? item.tagsPreview.length })}
-                        </span>
-                      </div>
+                    <div className="scroll-x-hidden flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap">
+                      {maskCount > 0 ? (
+                        <Badge variant="red" className="shrink-0">
+                          {t("lora.gallery.maskBadge", { count: maskCount })}
+                        </Badge>
+                      ) : null}
+                      {item.captionOverride !== null ? (
+                        <Badge variant="blue" className="shrink-0">
+                          {t("lora.gallery.manualBadge")}
+                        </Badge>
+                      ) : null}
+                      <span className="ml-auto shrink-0 tabular-mono text-[10px] text-[var(--fg-muted)]">
+                        {t("lora.gallery.wordsCount", { count: item.tagCount ?? item.tagsPreview.length })}
+                      </span>
                     </div>
                   </div>
                 </div>

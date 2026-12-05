@@ -1,5 +1,5 @@
 import { FolderPlus, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
-import type { VisionComputeMode } from "@/api/types";
+import type { VisionComputeMode } from "@/api/system";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
@@ -48,7 +48,7 @@ export function VisionInspector({
   const { t } = useI18n();
 
   return (
-    <aside className="w-[276px] shrink-0 overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3.5 space-y-4">
+    <aside className="w-[276px] shrink-0 min-h-0 overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3.5 space-y-4">
       <div className="space-y-3">
         <div className="text-[11px] font-semibold tracking-tight text-[var(--fg-primary)]">
           {t("vision.inspector.displayGroup")}

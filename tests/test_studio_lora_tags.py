@@ -66,6 +66,8 @@ class LoraTagManagementTests(StudioTestCase):
         detail_1 = self.call("/api/lora/projects/tag_mgr")
         items_by_sha = {item["sha256"]: item for item in detail_1["items"]}
         item1 = items_by_sha[sha1]
+        self.assertEqual(item1["rating"], "rating:e")
+        self.assertEqual(items_by_sha[sha2]["rating"], "rating:s")
         self.assertEqual(len(item1["tagsPreview"]), 12)
         # 16 valid_tag_* + censored = 17; sunlight (<0.26) and blacklisted terms are omitted.
         self.assertEqual(item1["tagCount"], 17)
@@ -140,6 +142,7 @@ class LoraTagManagementTests(StudioTestCase):
 
         detail_3 = self.call("/api/lora/projects/tag_mgr")
         item2_override = next(i for i in detail_3["items"] if i["sha256"] == sha2)
+        self.assertEqual(item2_override["rating"], "rating:s")
         self.assertEqual(item2_override["tagCount"], 4)
         self.assertEqual(item2_override["tags"], ["1girl", "solo", "rim light", "dramatic shadow"])
 

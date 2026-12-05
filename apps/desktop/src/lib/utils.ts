@@ -19,7 +19,24 @@ export function formatBytes(bytes: number): string {
   return `${idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatTime(iso: string | null | undefined): string {
+export function formatDurationMs(durationMs?: number | null): string | null {
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
+    return null;
+  }
+  if (durationMs < 1000) {
+    return `${Math.round(durationMs)}ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+export function shortModelName(raw?: string | null): string {
+  if (!raw) {
+    return "";
+  }
+  return raw.split(/[\\/]/).pop() ?? raw;
+}
+
+export function formatTime(iso: string | null | undefined, locale?: string): string {
   if (!iso) {
     return "--";
   }
@@ -27,7 +44,7 @@ export function formatTime(iso: string | null | undefined): string {
   if (Number.isNaN(parsed.getTime())) {
     return iso;
   }
-  return parsed.toLocaleString("zh-CN", {
+  return parsed.toLocaleString(locale, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -43,5 +60,5 @@ export function errorMessage(err: unknown): string {
   if (typeof err === "string") {
     return err;
   }
-  return "操作失败";
+  return "Request failed";
 }

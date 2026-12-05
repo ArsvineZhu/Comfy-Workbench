@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [Alias("Cuda")]
     [string]$Backend,
     [string]$Group,
     [switch]$HfMirror,

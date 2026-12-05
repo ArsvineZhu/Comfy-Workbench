@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import urllib.error
 from email.message import Message
 from unittest import mock
 
+from comfy_kit import host_tools
 from comfy_kit.cloud import colab_kernel, colab_runner, colab_sdk_adapter, ssh_tunnel
 from helpers import load_default_cfg
 
@@ -45,7 +47,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             ("TooManyAssignments: limit reached", colab_runner.TooManySessionsError),
             ("HTTP 412 Precondition Failed", colab_runner.TooManySessionsError),
             # Bare substrings inside endpoint ids must not trigger 503/412 classification.
-            ("failed for gpu-l4-s-503abc and id=41299", colab_runner.ColabCliError),
+            ("failed for gpu-l4-s-503abc and id=41299", colab_sdk_adapter.ColabCliError),
         ]
         for msg, exc_type in cases:
             with (
@@ -140,7 +142,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             ) as mock_fail,
             mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
         ):
-            with self.assertRaises(colab_runner.ColabCliError):
+            with self.assertRaises(colab_sdk_adapter.ColabCliError):
                 colab_runner.list_sessions()
             self.assertEqual(mock_fail.call_count, 1)
 
@@ -169,7 +171,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         untracked = colab_runner.SessionInfo("?", "ep-1", "L4", "Standard", "GPU")
         with (
             mock.patch("comfy_kit.cloud.colab_runner.stop_session") as mock_cli_stop,
-            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch("comfy_kit.cloud.colab_sdk_adapter.unassign_endpoint") as mock_unassign,
             mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", return_value=True),
         ):
             colab_runner.stop_session_info(untracked)
@@ -179,7 +181,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         tracked = colab_runner.SessionInfo("comfy-l4", "ep-2", "L4", "Standard", "GPU")
         with (
             mock.patch("comfy_kit.cloud.colab_runner.stop_session") as mock_cli_stop,
-            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch("comfy_kit.cloud.colab_sdk_adapter.unassign_endpoint") as mock_unassign,
             mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]) as mock_wait,
         ):
             colab_runner.stop_session_info(tracked)
@@ -188,17 +190,19 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         self.assertEqual(mock_wait.call_count, 2)
 
         with (
-            mock.patch("comfy_kit.cloud.colab_runner.stop_session", side_effect=colab_runner.ColabCliError("boom")),
-            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint") as mock_unassign,
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.stop_session", side_effect=colab_sdk_adapter.ColabCliError("boom")
+            ),
+            mock.patch("comfy_kit.cloud.colab_sdk_adapter.unassign_endpoint") as mock_unassign,
             mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", side_effect=[False, True]),
         ):
             colab_runner.stop_session_info(tracked)
         mock_unassign.assert_called_once_with("ep-2")
 
         with (
-            mock.patch("comfy_kit.cloud.colab_runner.unassign_endpoint"),
+            mock.patch("comfy_kit.cloud.colab_sdk_adapter.unassign_endpoint"),
             mock.patch("comfy_kit.cloud.colab_runner.wait_until_gone", return_value=False),
-            self.assertRaises(colab_runner.ColabCliError),
+            self.assertRaises(colab_sdk_adapter.ColabCliError),
         ):
             colab_runner.stop_session_info(untracked)
 
@@ -242,12 +246,62 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             sys.modules,
             {"colab_cli": pkg_mod, "colab_cli.auth": auth_mod, "colab_cli.client": client_mod},
         ):
-            colab_runner.unassign_endpoint("gpu-l4-s-x")
+            colab_sdk_adapter.unassign_endpoint("gpu-l4-s-x")
 
         url = "https://colab.research.google.com/tun/m/unassign/gpu-l4-s-x"
         self.assertEqual(
             calls, [(url, "GET", None, {}), (url, "POST", {"X-Goog-Colab-Token": "tok123"}, {"data": b"{}"})]
         )
+
+    def test_clear_oauth_state_calls_clear_oauth_token_and_removes_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            sessions_file = home / ".config" / "colab-cli" / "sessions.json"
+            sessions_file.parent.mkdir(parents=True)
+            sessions_file.write_text("{}", encoding="utf-8")
+
+            auth_mod = types.ModuleType("colab_cli.auth")
+            clear_token = mock.Mock(side_effect=[True, RuntimeError("keyring backend unavailable")])
+            vars(auth_mod)["clear_oauth_token"] = clear_token
+            pkg_mod = types.ModuleType("colab_cli")
+            vars(pkg_mod)["__path__"] = []
+
+            with (
+                mock.patch.dict(sys.modules, {"colab_cli": pkg_mod, "colab_cli.auth": auth_mod}),
+                mock.patch.object(colab_sdk_adapter.pathlib.Path, "home", return_value=home),
+            ):
+                colab_sdk_adapter.clear_oauth_state()
+                self.assertFalse(sessions_file.exists())
+                sessions_file.write_text("{}", encoding="utf-8")
+                colab_sdk_adapter.clear_oauth_state()
+                self.assertFalse(sessions_file.exists())
+            self.assertEqual(clear_token.call_count, 2)
+
+    def test_find_tool_prefers_active_python_env_over_global_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env_dir = root / "venv_scripts"
+            global_dir = root / "global_bin"
+            env_dir.mkdir()
+            global_dir.mkdir()
+            exe_name = "colab.exe" if os.name == "nt" else "colab"
+            env_colab = env_dir / exe_name
+            global_colab = global_dir / exe_name
+            env_colab.write_text("", encoding="utf-8")
+            global_colab.write_text("", encoding="utf-8")
+            if os.name != "nt":
+                env_colab.chmod(0o755)
+                global_colab.chmod(0o755)
+
+            with (
+                mock.patch.object(host_tools.sys, "executable", str(env_dir / "python")),
+                mock.patch.object(host_tools.sysconfig, "get_path", return_value=str(env_dir)),
+                mock.patch.dict(os.environ, {"PATH": str(global_dir)}, clear=False),
+            ):
+                found = host_tools.find_tool("colab")
+                self.assertIsNotNone(found)
+                self.assertEqual(pathlib.Path(str(found)).resolve(), env_colab.resolve())
+                self.assertEqual(pathlib.Path(colab_runner.find_colab_exe()).resolve(), env_colab.resolve())
 
     def test_ssh_cmd_stop_and_tunnel_lifecycle(self) -> None:
         cfg = load_default_cfg()
@@ -264,22 +318,51 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         self.assertIn("BatchMode=yes", joined)
         self.assertIn("ExitOnForwardFailure=yes", joined)
         self.assertIn("8188:127.0.0.1:8188", joined)
+        self.assertIn("tools/colab ssh --proxy-mode -s comfy-l4 --identity keys/colab_ed25519", joined)
         self.assertIn("root@colab-runtime", joined)
 
-        def ssh_proc(port: int, session: str) -> mock.Mock:
+        proxy_with_percent = ssh_tunnel.build_proxy_command(
+            "sess%1",
+            pathlib.Path("C:/my keys/id"),
+            colab_exe="C:/Program Files/Colab/colab.exe",
+        )
+        self.assertIn("sess%%1", proxy_with_percent)
+        self.assertEqual(ssh_tunnel.extract_proxy_session(proxy_with_percent), "sess%1")
+        self.assertEqual(
+            ssh_tunnel.extract_proxy_session(
+                '"C:/Program Files/Py/python.exe" -m colab_cli.cli ssh --proxy-mode -s py-sess --identity "C:/k/id"'
+            ),
+            "py-sess",
+        )
+        self.assertIsNone(ssh_tunnel.extract_proxy_session("colab --proxy-mode ssh -s wrong-order"))
+
+        with (
+            mock.patch.object(colab_runner, "find_colab_exe", return_value="tools/colab"),
+            mock.patch.object(colab_runner.subprocess, "run") as run_ssh,
+        ):
+            _ = colab_runner.ssh_run("comfy-l4", pathlib.Path("keys/colab_ed25519"), "echo hi", stdin_bytes=b"in")
+        self.assertEqual(
+            run_ssh.call_args.args[0],
+            ["tools/colab", "ssh", "-s", "comfy-l4", "-i", str(pathlib.Path("keys/colab_ed25519")), "--", "echo hi"],
+        )
+        self.assertEqual(run_ssh.call_args.kwargs["input"], b"in")
+
+        def ssh_proc(port: int, session: str, proxy_cmd: str | None = None) -> mock.Mock:
             proc = mock.Mock()
             proc.name.return_value = "ssh"
+            cmd_text = proxy_cmd or f"colab ssh --proxy-mode -s {session} --identity key"
             proc.cmdline.return_value = [
                 "ssh",
                 "-L",
                 f"{port}:127.0.0.1:8188",
                 "-o",
-                f"ProxyCommand=colab ssh --proxy-mode -s {session} --identity key",
+                f"ProxyCommand={cmd_text}",
                 "root@colab-runtime",
             ]
             return proc
 
-        active = ssh_proc(9191, "first")
+        spaced = '"C:/Program Files/Colab/colab.exe" ssh --proxy-mode -s first --identity "C:/my keys/id"'
+        active = ssh_proc(9191, "first", spaced)
         with (
             mock.patch.object(
                 ssh_tunnel.psutil,
@@ -288,6 +371,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             ),
             mock.patch.object(ssh_tunnel, "stop_process_tree") as stop,
         ):
+            self.assertEqual(ssh_tunnel.discover_active_tunnels(), {"first": 19191, "second": 9191})
             self.assertEqual(ssh_tunnel.stop_local_tunnels(9191, "first"), 1)
             stop.assert_called_once_with(active)
 

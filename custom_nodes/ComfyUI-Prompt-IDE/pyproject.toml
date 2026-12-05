@@ -1,29 +1,24 @@
 [project]
 name = "comfyui-prompt-ide"
 version = "1.0.0"
-description = "A prompt editor and native portrait workflow for ComfyUI"
+description = "Headless inference nodes and mode pruning hooks for ComfyUI workflows"
 requires-python = ">=3.12"
-dependencies = ["jsonschema==4.26.0"]
+dependencies = []
 
 [tool.comfy]
-DisplayName = "ComfyUI Prompt IDE"
+DisplayName = "ComfyUI Prompt IDE Nodes"
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-exclude = ["frontend", "web", "dist", "data", "sources"]
+exclude = ["dist"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "PERF", "PIE", "RUF", "T20", "ANN"]
 ignore = ["E501", "RUF001"]
 
-[tool.ruff.lint.per-file-ignores]
-"scripts/*.py" = ["T201"]
-"services/semantic/*.py" = ["T201"]
-
 [tool.basedpyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["__init__.py", "prompt_ide", "scripts", "tests"]
-# services/semantic runs inside its own isolated runtime virtualenv with separate dependencies.
-exclude = ["frontend", "web", "dist", "services/semantic"]
+include = ["__init__.py", "prompt_ide", "tests"]
+exclude = ["dist"]

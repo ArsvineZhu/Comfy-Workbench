@@ -20,7 +20,6 @@ _DEFAULT_DRIVE_SUBDIRS = (
     "output",
     "workflows",
     "local_custom_nodes",
-    "prompt-ide",
 )
 
 
@@ -142,7 +141,7 @@ def main() -> int:
             print(f"[REDO] {save_as} SHA256 mismatch: {actual_sha} != {expected_sha}", flush=True)
 
         part_path = tmp_dir / (save_as + ".part")
-        tmp_drive = dest_path.with_suffix(dest_path.suffix + ".part")
+        tmp_drive = dest_path.with_name(dest_path.name + ".part")
         if part_path.exists():
             part_path.unlink()
 

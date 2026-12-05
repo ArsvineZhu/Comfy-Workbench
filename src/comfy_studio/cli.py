@@ -1,4 +1,4 @@
-"""Command-line entry point for the ComfyStudio backend."""
+"""Command-line entry point for the Comfy Workbench backend (Studio and Hub)."""
 
 from __future__ import annotations
 
@@ -6,22 +6,29 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from comfy_studio.api import routes_lora
 from comfy_studio.api.routes_core import StudioContext, camel
 from comfy_studio.api.server import serve
 from comfy_studio.lora import colab_ops
+from comfy_studio.lora.color_calibration import calibrate_folder, publish_color_profile
+from comfy_studio.lora.train_builder import build_train_plan
+from comfy_studio.paths import atomic_write_json
+from comfy_studio.services import lora_calibration, lora_item_ops
+from comfy_studio.services import lora_workspace as ws
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="comfy-studio")
+    root = argparse.ArgumentParser(prog="comfy-studio", description="Comfy Workbench backend CLI (Studio and Hub).")
     root.add_argument("--data-dir", type=Path)
     commands = root.add_subparsers(dest="command", required=True)
     server = commands.add_parser("serve")
     server.add_argument("--port", type=int, default=0)
-    server.add_argument("--host", choices=["127.0.0.1"], default="127.0.0.1")
+    server.add_argument("--host", default="127.0.0.1")
+    server.add_argument("--web", action="store_true")
+    server.add_argument("--open", action="store_true")
     server.add_argument("--token-env", default="COMFY_STUDIO_TOKEN")
     models = commands.add_parser("models").add_subparsers(dest="action", required=True)
     models.add_parser("status")
@@ -32,12 +39,18 @@ def parser() -> argparse.ArgumentParser:
     analyze.add_argument("--no-subject-mask", action="store_true")
     analyze.add_argument("--threshold", type=float, default=0.5)
     analyze.add_argument("--color-count", type=int, default=5)
+    cal = commands.add_parser("calibrate")
+    cal.add_argument("folder", type=Path)
+    cal.add_argument("--name")
+    cal.add_argument("--strategy", choices=["semantic", "cluster"], default="semantic")
+    cal.add_argument("--clusters", type=int, default=3)
+    cal.add_argument("--out", type=Path)
     lora = commands.add_parser("lora").add_subparsers(dest="action", required=True)
     init = lora.add_parser("init")
     init.add_argument("name")
     init.add_argument("--preset", choices=["lora", "locon"], default="locon")
     init.add_argument("--trigger-word", default="")
-    for name in ("audit", "tag", "prepare", "plan-train"):
+    for name in ("audit", "tag", "prepare", "plan-train", "calibrate"):
         action = lora.add_parser(name)
         action.add_argument("name")
         if name == "tag":
@@ -45,6 +58,11 @@ def parser() -> argparse.ArgumentParser:
         if name == "plan-train":
             action.add_argument("--preset", choices=["lora", "locon"])
             action.add_argument("--target-steps", type=int)
+        if name == "calibrate":
+            action.add_argument("--strategy", choices=["semantic", "cluster"], default="semantic")
+            action.add_argument("--clusters", type=int, default=3)
+            action.add_argument("--force", action="store_true")
+            action.add_argument("--reset-overrides", action="store_true")
     for name in (
         "colab-init",
         "colab-sync",
@@ -70,18 +88,10 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def execute(args: argparse.Namespace) -> Any:
-    if args.command == "serve":
-        serve(args.port, data_dir=args.data_dir, token=os.environ.get(args.token_env, ""))
-        return None
-    ctx = StudioContext(args.data_dir)
+def _execute_with_ctx(ctx: StudioContext, args: argparse.Namespace) -> Any:
     if args.command == "models":
         if args.action == "status":
-            from dataclasses import asdict
-
             return {"models": [camel(asdict(item)) for item in ctx.model_store.status_all()]}
-        from dataclasses import asdict
-
         return {"model": camel(asdict(ctx.model_store.download(args.id)))}
     if args.command == "analyze":
         asset = ctx.import_bytes(args.image.read_bytes())
@@ -89,30 +99,71 @@ def execute(args: argparse.Namespace) -> Any:
             asset["sha256"],
             {"useSubjectMask": not args.no_subject_mask, "threshold": args.threshold, "colorCount": args.color_count},
         )
+    if args.command == "calibrate":
+        profile_name = args.name or args.folder.resolve().name
+        workspace = calibrate_folder(
+            args.folder,
+            profile_name=profile_name,
+            strategy=args.strategy,
+            cluster_count=args.clusters,
+        )
+        profile = cast(dict[str, Any], workspace["profile"])
+        published = publish_color_profile(profile, targets=lora_calibration.resolve_publish_dirs(ctx))
+        if args.out is not None:
+            out_path = args.out.resolve()
+            atomic_write_json(out_path, profile, indent=2)
+            published.append(out_path)
+        return {"profile": profile, "publishedPaths": [str(p) for p in published]}
     if args.action == "init":
         return {
-            "project": routes_lora.create_project(
+            "project": ws.create_project(
                 ctx, {"name": args.name, "preset": args.preset, "triggerWord": args.trigger_word}
             )
         }
-    if args.action in {"audit", "tag", "prepare", "plan-train"}:
-        action = "plan" if args.action == "plan-train" else args.action
-        body = {
-            "force": getattr(args, "force", False),
-            "preset": getattr(args, "preset", None),
-            "targetSteps": getattr(args, "target_steps", None),
-        }
-        return routes_lora.route(ctx, "POST", f"/api/lora/projects/{args.name}/{action}", body)
     if args.action == "colab-sync":
         return colab_ops.colab_sync(session=args.session)
     if args.action == "colab-setup":
         return colab_ops.colab_setup(session=args.session)
-    name = routes_lora.slug(args.name)
+
+    name = ws.slug(args.name)
+    if args.action in {"audit", "tag", "prepare", "plan-train", "calibrate"}:
+        ws.project_info(ctx, name)
+        root = ws.project_path(ctx, name)
+        if args.action == "audit":
+            report_text, audit_data = ws.run_and_cache_audit(
+                root, caption_overrides=ws.load_caption_overrides(ctx, name)
+            )
+            return {"auditReport": report_text, "auditData": audit_data}
+        if args.action == "tag":
+            return lora_item_ops.tag_project(ctx, name, root, {"force": bool(getattr(args, "force", False))})
+        if args.action == "prepare":
+            return lora_item_ops.prepare(ctx, name)
+        if args.action == "calibrate":
+            return lora_calibration.run_project_calibration(
+                ctx,
+                name,
+                root,
+                {
+                    "strategy": args.strategy,
+                    "clusterCount": args.clusters,
+                    "force": bool(args.force),
+                    "resetOverrides": bool(args.reset_overrides),
+                },
+            )
+        plan = build_train_plan(
+            root,
+            preset=cast(str | None, getattr(args, "preset", None)),
+            target_steps=cast(int | None, getattr(args, "target_steps", None)),
+        )
+        result = camel(asdict(plan))
+        result.pop("datasetConfigPath")
+        return {"plan": result}
+
     if args.action == "colab-init":
         return colab_ops.colab_init(session=args.session, project=name, preset=args.preset)
     if args.action == "colab-push-dataset":
         return colab_ops.colab_push_dataset(
-            session=args.session, project=name, local_project_dir=routes_lora.project_path(ctx, name)
+            session=args.session, project=name, local_project_dir=ws.project_path(ctx, name)
         )
     if args.action == "colab-train":
         return colab_ops.start_detached_colab_train(
@@ -122,10 +173,28 @@ def execute(args: argparse.Namespace) -> Any:
         return [
             str(path)
             for path in colab_ops.colab_pull_reports(
-                session=args.session, project=name, local_project_dir=routes_lora.project_path(ctx, name)
+                session=args.session, project=name, local_project_dir=ws.project_path(ctx, name)
             )
         ]
     return colab_ops.colab_deploy_lora(session=args.session, project=name, checkpoint_name=args.checkpoint_name)
+
+
+def execute(args: argparse.Namespace) -> Any:
+    if args.command == "serve":
+        port = 8765 if (args.web and args.port == 0) else args.port
+        serve(
+            port,
+            host=args.host,
+            data_dir=args.data_dir,
+            token=os.environ.get(args.token_env, ""),
+            open_browser=bool(args.open),
+        )
+        return None
+    ctx = StudioContext(args.data_dir)
+    try:
+        return _execute_with_ctx(ctx, args)
+    finally:
+        ctx.close()
 
 
 def main() -> int:

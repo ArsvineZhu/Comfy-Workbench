@@ -8,9 +8,10 @@ import sys
 from collections.abc import Callable
 from dataclasses import asdict
 
-from comfy_kit.bundled_nodes import PROMPT_IDE, bundled_node_files
+from comfy_kit.bundled_nodes import bundled_node_files
 from comfy_kit.cli_args import arg_bool, arg_int, opt_int, opt_str
 from comfy_kit.cloud import colab_runner, remote_scripts
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.deploy import deploy_and_tunnel, reserve_gpu_session
 from comfy_kit.cloud.remote_io import find_session
 from comfy_kit.cloud.share import print_share_banner, start_share_tunnel
@@ -99,7 +100,6 @@ def cmd_up(cfg: KitConfig, args: argparse.Namespace) -> int:
         ephemeral=arg_bool(args, "ephemeral"),
         stage_profile=stage_profile,
         stage_source=stage_source,
-        no_persist_ide=arg_bool(args, "no_persist_ide"),
         local_port=local_port,
         remote_port=cfg.colab.remote_port,
         no_tunnel=no_tunnel,
@@ -157,7 +157,7 @@ def cmd_tunnel(cfg: KitConfig, args: argparse.Namespace) -> int:
         colab_runner.list_sessions(), opt_str(args, "session"), default_name=cfg.colab.session, allow_untracked=True
     )
     if selected is None:
-        raise colab_runner.ColabCliError(err)
+        raise ColabCliError(err)
 
     local_port = arg_int(args, "port", cfg.colab.local_port)
     remote_port = arg_int(args, "remote_port", cfg.colab.remote_port)
@@ -254,7 +254,7 @@ def cmd_down(cfg: KitConfig, args: argparse.Namespace) -> int:
         try:
             colab_runner.stop_session_info(s)
             stopped.append(s.name)
-        except colab_runner.ColabCliError as exc:
+        except ColabCliError as exc:
             print(f"[comfy-cloud] ERROR: {exc}", file=sys.stderr)
             failed.append(s.name)
 
@@ -290,7 +290,7 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
         )
         print(
             f"[comfy-cloud] Live sync -> '{selected.name}' via {info['transport']} "
-            f"(archive={info['archive_mb']} MB, prompt_ide_files={info['prompt_ide_files']}, "
+            f"(archive={info['archive_mb']} MB, bundled_nodes={info['bundled_nodes']}, "
             f"workflows={info['workflows']}, restarted={info['restarted']})"
         )
         return 0
@@ -298,8 +298,8 @@ def cmd_sync(cfg: KitConfig, args: argparse.Namespace) -> int:
     st_info = sync_to_staging(cfg, workflows_only=wf_only, plugins_only=plugins_only)
     print(
         f"[comfy-cloud] Staging updated at {st_info['staging_root']} "
-        f"(prompt_ide_files={st_info['prompt_ide_files']} / {st_info['prompt_ide_mb']} MB, "
-        f"fineknobs={st_info['fineknobs']}, workflows={st_info['workflows']})"
+        f"(bundled_nodes={st_info['bundled_nodes']} / {st_info['nodes_mb']} MB, "
+        f"workflows={st_info['workflows']})"
     )
     return 0
 
@@ -333,7 +333,7 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
     for tool_name, hint in (("colab", None), ("ssh", "OpenSSH client not found in PATH")):
         try:
             exe = colab_runner.find_colab_exe() if tool_name == "colab" else find_tool(tool_name)
-        except colab_runner.ColabCliError as exc:
+        except ColabCliError as exc:
             print(f"[FAIL] {tool_name:7s}: {exc}")
             issues += 1
             continue
@@ -353,21 +353,18 @@ def cmd_doctor(cfg: KitConfig, args: argparse.Namespace) -> int:
             f"[OK] auth     : balance={usage.balance:.2f} CU, rate={usage.rate_hourly:.2f}/hr, "
             f"sessions={[s.name for s in sessions]}"
         )
-    except (colab_runner.ColabCliError, OSError, ValueError) as exc:
+    except (ColabCliError, OSError, ValueError) as exc:
         print(f"[FAIL] auth   : {exc}")
         issues += 1
 
     try:
-        pide_files = bundled_node_files(cfg).get(PROMPT_IDE, [])
-        total_mb = sum(src.stat().st_size for src, _ in pide_files) / (1024 * 1024)
-        print(f"[OK] promptIDE: {len(pide_files)} runtime files ({total_mb:.2f} MB) from repo")
+        nodes_map = bundled_node_files(cfg)
+        for node_name, files in nodes_map.items():
+            total_mb = sum(src.stat().st_size for src, _ in files) / (1024 * 1024)
+            print(f"[OK] {node_name}: {len(files)} runtime files ({total_mb:.2f} MB) from repo")
     except OSError as exc:
-        print(f"[FAIL] promptIDE: {exc}")
+        print(f"[FAIL] nodes  : {exc}")
         issues += 1
-
-    fk_file = cfg.repo_root / "custom_nodes/FineKnobs/__init__.py"
-    print(f"[{'OK' if fk_file.is_file() else 'FAIL'}] FineKnobs: {fk_file}")
-    issues += 0 if fk_file.is_file() else 1
 
     port = arg_int(args, "port", cfg.colab.local_port)
     print(
