@@ -57,7 +57,7 @@ jobs:
         working-directory: custom_nodes/ComfyUI-Prompt-IDE
         run: |
           uv run --no-sync --project ../.. ruff check __init__.py prompt_ide tests
-          uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch --with basedpyright basedpyright --project pyproject.toml
+          uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch --with numpy --with basedpyright basedpyright --project pyproject.toml
           PYTHONPATH=. uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch python -m unittest discover -s tests -v
 
   studio-desktop:

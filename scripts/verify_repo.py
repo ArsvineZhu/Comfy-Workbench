@@ -165,6 +165,8 @@ def _prompt_ide_checks(py_venv: str, torch_py: Path | None) -> list[tuple[str, l
                 "--with",
                 "torch",
                 "--with",
+                "numpy",
+                "--with",
                 "basedpyright",
                 "basedpyright",
                 "--project",
