@@ -159,6 +159,24 @@ def _validate_scene_workflow(raw: object, label: str) -> None:
         raise StudioApiError("INVALID_DOCUMENT", f"{label}.batchSize 必须是 1 到 16 之间的整数或 null。")
 
 
+def _validate_scene_folders(raw: object) -> set[str]:
+    if not is_object_list(raw):
+        raise StudioApiError("INVALID_DOCUMENT", "sceneFolders 必须是数组。")
+    ids: set[str] = set()
+    for folder in raw:
+        if not is_json_dict(folder):
+            raise StudioApiError("INVALID_DOCUMENT", "场景文件夹必须是对象。")
+        _require_keys(folder, {"id", "title"}, {"id", "title"}, "SceneFolder")
+        folder_id = validate_uuid(folder["id"], "folder.id")
+        if folder["id"] != folder_id or folder_id in ids:
+            raise StudioApiError("INVALID_DOCUMENT", "场景文件夹 ID 重复或格式不正确。")
+        title = folder["title"]
+        if not isinstance(title, str) or not title.strip():
+            raise StudioApiError("INVALID_DOCUMENT", "场景文件夹名称不能为空。")
+        ids.add(folder_id)
+    return ids
+
+
 def validate_collection(value: object) -> JsonObject:
     _check_finite_json(value, "collection")
     if not is_json_dict(value):
@@ -177,7 +195,7 @@ def validate_collection(value: object) -> JsonObject:
         "lintEnabled",
         "defaultSceneSections",
     }
-    _require_keys(value, required, required | {"workflowParams"}, "PromptCollection")
+    _require_keys(value, required, required | {"workflowParams", "sceneFolders"}, "PromptCollection")
     if value["kind"] != "prompt-ide.collection" or value["schemaVersion"] != 2:
         raise StudioApiError("INVALID_DOCUMENT", "不支持的合集版本或类型。")
     _ = validate_uuid(value["id"], "collection.id")
@@ -215,6 +233,7 @@ def validate_collection(value: object) -> JsonObject:
     if not is_object_list(default_secs) or not all(isinstance(s, str) and len(s) >= 1 for s in default_secs):
         raise StudioApiError("INVALID_DOCUMENT", "defaultSceneSections 必须是非空字符串数组。")
 
+    folder_ids = _validate_scene_folders(value.get("sceneFolders", []))
     scenes = value["scenes"]
     if not is_object_list(scenes):
         raise StudioApiError("INVALID_DOCUMENT", "scenes 必须是数组。")
@@ -224,7 +243,7 @@ def validate_collection(value: object) -> JsonObject:
         _require_keys(
             scene,
             {"id", "title", "sections", "override", "negative", "updatedAt"},
-            {"id", "title", "note", "sections", "override", "negative", "updatedAt", "workflow"},
+            {"id", "title", "note", "folderId", "labels", "sections", "override", "negative", "updatedAt", "workflow"},
             "PromptScene",
         )
         _ = validate_uuid(scene["id"], "scene.id")
@@ -232,6 +251,12 @@ def validate_collection(value: object) -> JsonObject:
             raise StudioApiError("INVALID_DOCUMENT", "scene.title 或 updatedAt 无效。")
         if "note" in scene and not isinstance(scene["note"], str):
             raise StudioApiError("INVALID_DOCUMENT", "scene.note 必须是字符串。")
+        folder_id = scene.get("folderId")
+        if folder_id is not None and (not isinstance(folder_id, str) or folder_id not in folder_ids):
+            raise StudioApiError("INVALID_DOCUMENT", "场景所属的文件夹不存在。")
+        labels = scene.get("labels", [])
+        if not is_object_list(labels) or not all(isinstance(label, str) and label.strip() for label in labels):
+            raise StudioApiError("INVALID_DOCUMENT", "场景标签必须是非空字符串组成的数组。")
         if scene.get("workflow") is not None:
             _validate_scene_workflow(scene["workflow"], "scene.workflow")
         _validate_token_list(scene["negative"], "scene.negative")

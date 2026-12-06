@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { Archive, BookOpen, Copy, FolderPlus, Layers, Plus, Settings2, Trash2, Users } from "lucide-react";
+import { Archive, BookOpen, FolderPlus, Layers, Settings2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { SearchInput } from "@/components/ui/search-input";
+import { CompactSearchInput } from "@/components/ui/search-input";
 import { cn, shortModelName } from "@/lib/utils";
 import type { CollectionSummary, PromptCollection } from "@/studio/contracts/document";
 import { useI18n } from "@/i18n";
+import { CollectionScenes } from "./CollectionScenes";
 
 interface CollectionRailProps {
   collections: CollectionSummary[];
@@ -18,8 +19,9 @@ interface CollectionRailProps {
   onDuplicateCollection: () => void;
   onOpenSwapCharacter: () => void;
   onDeleteCollection: (id: string) => void;
+  onChangeCollection: (updater: (collection: PromptCollection) => PromptCollection) => void;
   onSelectScene: (sceneId: string) => void;
-  onAddScene: () => void;
+  onAddScene: (folderId?: string) => void;
   onDuplicateScene: (sceneId: string) => void;
   onDeleteScene: (sceneId: string) => void;
   onOpenPresets: () => void;
@@ -37,6 +39,7 @@ export function CollectionRail({
   onDuplicateCollection,
   onOpenSwapCharacter,
   onDeleteCollection,
+  onChangeCollection,
   onSelectScene,
   onAddScene,
   onDuplicateScene,
@@ -58,15 +61,17 @@ export function CollectionRail({
   return (
     <div className="flex h-full flex-col bg-[var(--bg-sidebar)] backdrop-blur-md">
       <div className="p-2.5 space-y-2 border-b border-[var(--border-hairline)]">
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span className="mr-auto text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
             {t("studio.collectionsScenes")}
           </span>
           <span className="text-[10px] tabular-mono text-[var(--fg-quaternary)]">
             {saving ? t("studio.saving") : dirty ? t("studio.waitingToSync") : t("studio.saved")}
           </span>
+          <search className="contents" aria-label={t("studio.filterCollections")}>
+            <CompactSearchInput value={query} onValueChange={setQuery} label={t("studio.filterCollections")} />
+          </search>
         </div>
-        <SearchInput value={query} onValueChange={setQuery} placeholder={t("studio.filterCollections")} />
         <div className="flex items-center gap-1">
           <Button size="sm" variant="secondary" className="flex-1" onClick={onCreateCollection}>
             <FolderPlus className="h-3.5 w-3.5" />
@@ -144,69 +149,17 @@ export function CollectionRail({
         </div>
 
         {activeCollection ? (
-          <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-                {t("studio.scenesPrefix")}{activeCollection.scenes.length})
-              </span>
-              <div className="flex items-center gap-0.5">
-                <Button size="icon-sm" variant="ghost" title={t("studio.swapCollectionAction")} onClick={onOpenSwapCharacter}>
-                  <Users className="h-3 w-3" />
-                </Button>
-                <Button size="icon-sm" variant="ghost" title={t("studio.duplicateCollection")} onClick={onDuplicateCollection}>
-                  <Copy className="h-3 w-3" />
-                </Button>
-                <Button size="icon-sm" variant="ghost" title={t("studio.newScene")} onClick={onAddScene}>
-                  <Plus className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-
-            <div className="space-y-0.5">
-              {activeCollection.scenes.map((scene) => {
-                const active = activeCollection.activeSceneId === scene.id;
-                return (
-                  <div
-                    key={scene.id}
-                    className={cn(
-                      "group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors",
-                      active
-                        ? "bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium shadow-[var(--shadow-card)] border border-[var(--border-hairline)]"
-                        : "text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectScene(scene.id)}
-                      className="min-w-0 flex-1 truncate text-left cursor-pointer"
-                    >
-                      {scene.title}
-                    </button>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
-                      <button
-                        type="button"
-                        aria-label={t("studio.duplicateScene")}
-                        onClick={() => onDuplicateScene(scene.id)}
-                        className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                      >
-                        <Copy className="h-3 w-3" />
-                      </button>
-                      {activeCollection.scenes.length > 1 ? (
-                        <button
-                          type="button"
-                          aria-label={t("studio.deleteScene")}
-                          onClick={() => onDeleteScene(scene.id)}
-                          className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <CollectionScenes
+            key={activeCollection.id}
+            collection={activeCollection}
+            onChange={onChangeCollection}
+            onSelectScene={onSelectScene}
+            onAddScene={onAddScene}
+            onDuplicateScene={onDuplicateScene}
+            onDeleteScene={onDeleteScene}
+            onDuplicateCollection={onDuplicateCollection}
+            onOpenSwapCharacter={onOpenSwapCharacter}
+          />
         ) : null}
       </div>
     </div>

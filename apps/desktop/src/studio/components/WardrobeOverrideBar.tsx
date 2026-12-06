@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Shirt, Trash2 } from "lucide-react";
+import { Shirt } from "lucide-react";
+import { ExpandableField } from "@/components/ui/expandable-field";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { cn } from "@/lib/utils";
 import type { SceneOverride, WardrobeMode } from "@/studio/contracts/document";
@@ -8,6 +9,7 @@ import { createToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 import { QuickAddInput } from "./QuickAddInput";
+import { TokenPopover } from "./TokenPopover";
 import { useI18n } from "@/i18n";
 
 interface WardrobeOverrideBarProps {
@@ -98,65 +100,30 @@ export function WardrobeOverrideBar({
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1.5">
-            {override.wardrobeTokens.map((token) => {
-              const tr = translations.get(stripWeightFromRaw(token.raw));
-              const issues = diagnosticsByTokenId?.get(token.id) ?? [];
-              const hasError = issues.some((d) => d.severity === "error");
-              const hasWarn = issues.some((d) => d.severity === "warning");
-              return (
-                <div
-                  key={token.id}
-                  data-token-id={token.id}
-                  title={issues.length > 0 ? issues.map((d) => d.message).join("；") : undefined}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-shadow",
-                    !token.enabled
-                      ? "border-[var(--border-hairline)] bg-[var(--bg-elevated)] opacity-55 line-through"
-                      : hasError
-                        ? "border-[var(--geist-red)]/50 bg-[var(--geist-red-soft)]"
-                        : hasWarn
-                          ? "border-[var(--geist-amber)]/50 bg-[var(--geist-amber-soft)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-elevated)]",
-                    highlightedTokenId === token.id &&
-                      "ring-2 ring-amber-400 ring-offset-2 ring-offset-[var(--bg-surface)]",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange({
-                        ...override,
-                        wardrobeTokens: override.wardrobeTokens.map((t) =>
-                          t.id === token.id ? { ...t, enabled: !t.enabled } : t,
-                        ),
-                      })
-                    }
-                    className="font-mono text-[var(--fg-primary)] cursor-pointer"
-                  >
-                    {token.raw}
-                  </button>
-                  {tr ? <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span> : null}
-                  <button
-                    type="button"
-                    aria-label={t("studio.removeWardrobeTag")}
-                    onClick={() =>
-                      onChange({
-                        ...override,
-                        wardrobeTokens: override.wardrobeTokens.filter((t) => t.id !== token.id),
-                      })
-                    }
-                    className="text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
+            {override.wardrobeTokens.map((token) => (
+              <TokenPopover
+                key={token.id}
+                token={token}
+                translation={translations.get(stripWeightFromRaw(token.raw))}
+                issues={diagnosticsByTokenId?.get(token.id)}
+                highlighted={highlightedTokenId === token.id}
+                onUpdate={(patch) => onChange({
+                  ...override,
+                  wardrobeTokens: override.wardrobeTokens.map((item) => item.id === token.id ? { ...item, ...patch } : item),
+                })}
+                onDelete={() => onChange({
+                  ...override,
+                  wardrobeTokens: override.wardrobeTokens.filter((item) => item.id !== token.id),
+                })}
+              />
+            ))}
           </div>
-          <QuickAddInput
-            placeholder={override.wardrobeMode === "replace" ? t("studio.replaceWardrobeInput") : t("studio.appendWardrobeInput")}
-            onAddRaw={addTokens}
-          />
+          <ExpandableField label={t("studio.addWardrobeTag")}>
+            <QuickAddInput
+              placeholder={override.wardrobeMode === "replace" ? t("studio.replaceWardrobeInput") : t("studio.appendWardrobeInput")}
+              onAddRaw={addTokens}
+            />
+          </ExpandableField>
         </div>
       )}
     </div>

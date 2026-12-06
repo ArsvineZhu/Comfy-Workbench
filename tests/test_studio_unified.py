@@ -117,12 +117,25 @@ class UnifiedStudioTests(StudioTestCase):
         )
         self.assertEqual(status, 409)
 
+        folder_id = str(uuid4())
+        organized = _sample_collection(cid, preset_id=pid)
+        organized["title"] = "Renamed"
+        organized["sceneFolders"] = [{"id": folder_id, "title": "Outdoor scenes"}]
+        organized["scenes"][0].update(folderId=folder_id, labels=["Night", "Wide shot"])
         updated = self.call(
             f"/api/studio/collections/{cid}",
-            {"collection": _sample_collection(cid, preset_id=pid) | {"title": "Renamed"}, "expectedRevision": rev},
+            {"collection": organized, "expectedRevision": rev},
             method="PUT",
         )
-        self.assertEqual(updated["collection"]["title"], "Renamed")
+        self.assertEqual(updated["collection"], organized)
+        self.assertEqual(
+            self.call_status(
+                f"/api/studio/collections/{cid}",
+                {"collection": organized | {"sceneFolders": []}},
+                method="PUT",
+            ),
+            400,
+        )
 
         self.assertEqual(self.call_status("/api/studio/collections/not-a-uuid"), 400)
         self.assertEqual(self.call_status("/api/studio/collections", {"collection": {"bad": 1}}), 400)
@@ -134,6 +147,10 @@ class UnifiedStudioTests(StudioTestCase):
         res_copy = self.call("/api/studio/collections/import", {"bundle": bundle, "collisions": "copy"})
         self.assertEqual(len(res_copy["imported"]), 2)
         self.assertEqual(len(self.call("/api/studio/collections")["items"]), 2)
+        copied_id = next(item["id"] for item in res_copy["imported"] if item["kind"] == "collection")
+        copied = self.call(f"/api/studio/collections/{copied_id}")["collection"]
+        self.assertEqual(copied["sceneFolders"], organized["sceneFolders"])
+        self.assertEqual(copied["scenes"], organized["scenes"])
 
         self.assertTrue(self.call(f"/api/studio/collections/{cid}", method="DELETE")["ok"])
         self.assertTrue(self.call(f"/api/studio/presets/{pid}", method="DELETE")["ok"])

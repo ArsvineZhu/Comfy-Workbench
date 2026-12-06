@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Redo2, Trash2, Undo2 } from "lucide-react";
+import { Plus, Redo2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ExpandableField } from "@/components/ui/expandable-field";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
 import type {
   PromptCollection,
   PromptScene,
@@ -22,6 +21,7 @@ import { InheritedContextStrip } from "./InheritedContextStrip";
 import { LintRulesModal } from "./LintRulesModal";
 import { QuickAddInput } from "./QuickAddInput";
 import { TagSectionCard } from "./TagSectionCard";
+import { TokenPopover } from "./TokenPopover";
 import { WardrobeOverrideBar } from "./WardrobeOverrideBar";
 import { useI18n } from "@/i18n";
 
@@ -334,60 +334,24 @@ export function SceneWorkspace({
           </div>
           {scene.negative.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
-              {scene.negative.map((token) => {
-                const tr = translations.get(stripWeightFromRaw(token.raw));
-                const issues = diagnosticsByTokenId.get(token.id) ?? [];
-                const hasError = issues.some((d) => d.severity === "error");
-                const hasWarn = issues.some((d) => d.severity === "warning");
-                return (
-                  <span
-                    key={token.id}
-                    data-token-id={token.id}
-                    title={issues.length > 0 ? issues.map((d) => d.message).join("；") : undefined}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-shadow",
-                      !token.enabled
-                        ? "border-[var(--geist-red)]/30 bg-[var(--geist-red-soft)] opacity-55 line-through"
-                        : hasError
-                          ? "border-[var(--geist-red)]/60 bg-[var(--geist-red-soft)]"
-                          : hasWarn
-                            ? "border-[var(--geist-amber)]/60 bg-[var(--geist-amber-soft)]"
-                            : "border-[var(--geist-red)]/30 bg-[var(--geist-red-soft)]",
-                      highlightedTokenId === token.id &&
-                        "ring-2 ring-amber-400 ring-offset-2 ring-offset-[var(--bg-surface)]",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateScene((cur) => ({
-                          ...cur,
-                          negative: cur.negative.map((t) =>
-                            t.id === token.id ? { ...t, enabled: !t.enabled } : t,
-                          ),
-                        }))
-                      }
-                      className="font-mono cursor-pointer"
-                    >
-                      {token.raw}
-                    </button>
-                    {tr ? <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span> : null}
-                    <button
-                      type="button"
-                      aria-label={t("studio.removeNegativeTag")}
-                      onClick={() =>
-                        onUpdateScene((cur) => ({
-                          ...cur,
-                          negative: cur.negative.filter((t) => t.id !== token.id),
-                        }))
-                      }
-                      className="text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </span>
-                );
-              })}
+              {scene.negative.map((token) => (
+                <TokenPopover
+                  key={token.id}
+                  token={token}
+                  negative
+                  translation={translations.get(stripWeightFromRaw(token.raw))}
+                  issues={diagnosticsByTokenId.get(token.id)}
+                  highlighted={highlightedTokenId === token.id}
+                  onUpdate={(patch) => onUpdateScene((cur) => ({
+                    ...cur,
+                    negative: cur.negative.map((item) => item.id === token.id ? { ...item, ...patch } : item),
+                  }))}
+                  onDelete={() => onUpdateScene((cur) => ({
+                    ...cur,
+                    negative: cur.negative.filter((item) => item.id !== token.id),
+                  }))}
+                />
+              ))}
             </div>
           ) : null}
           <ExpandableField label={t("studio.addSceneNegative")}>

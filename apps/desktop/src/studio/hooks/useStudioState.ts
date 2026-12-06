@@ -391,10 +391,13 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   );
 
   const addScene = useCallback(
-    (title: string) => {
+    (title: string, folderId?: string) => {
       commitCollectionChange((col) => {
         const t = tRef.current;
         const scene = createScene(title.trim() || t("studio.numberedScene", { count: col.scenes.length + 1 }), col.defaultSceneSections, t);
+        if (folderId && col.sceneFolders?.some((folder) => folder.id === folderId)) {
+          scene.folderId = folderId;
+        }
         return { ...col, activeSceneId: scene.id, scenes: [...col.scenes, scene] };
       });
     },

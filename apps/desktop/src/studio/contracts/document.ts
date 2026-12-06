@@ -60,11 +60,18 @@ export interface PromptScene {
   id: string;
   title: string;
   note?: string;
+  folderId?: string | null;
+  labels?: string[];
   sections: TagSection[];
   override: SceneOverride;
   negative: TagToken[];
   workflow?: SceneWorkflowState;
   updatedAt: string;
+}
+
+export interface SceneFolder {
+  id: string;
+  title: string;
 }
 
 export interface PromptCollection {
@@ -78,6 +85,7 @@ export interface PromptCollection {
   workflowParams?: Record<string, ControlValue>;
   shared: CollectionShared;
   activeSceneId: string | null;
+  sceneFolders?: SceneFolder[];
   scenes: PromptScene[];
   lintEnabled: boolean;
   defaultSceneSections: string[];

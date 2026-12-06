@@ -299,12 +299,6 @@ export function TagSectionCard({
           </span>
         ) : (
           section.tokens.map((token) => {
-            const stripped = stripWeightFromRaw(token.raw);
-            const tr = translations.get(stripped);
-            const weight = parseWeightFromRaw(token.raw).weight;
-            const issues = diagnosticsByTokenId.get(token.id) ?? [];
-            const hasError = issues.some((d) => d.severity === "error");
-            const hasWarn = issues.some((d) => d.severity === "warning");
             const isBeingDragged = draggingToken?.tokenId === token.id;
             const isInsertBefore = dropBeforeTokenId === token.id && !isBeingDragged;
 
@@ -355,42 +349,17 @@ export function TagSectionCard({
                   >
                     <TokenPopover
                       token={token}
-                      translation={tr}
+                      translation={translations.get(stripWeightFromRaw(token.raw))}
+                      issues={diagnosticsByTokenId.get(token.id)}
+                      highlighted={highlightedTokenId === token.id}
+                      draggable={Boolean(onDragStartToken)}
                       sections={allSections}
                       currentSectionId={section.id}
                       onUpdate={(patch) => updateToken(token.id, patch)}
                       onMoveToSection={(targetId) => onMoveTokenToSection(token.id, targetId)}
                       onMoveToWardrobe={() => onMoveTokenToWardrobe(token.id)}
                       onDelete={() => removeToken(token.id)}
-                    >
-                      <button
-                        type="button"
-                        data-token-id={token.id}
-                        title={issues.length > 0 ? issues.map((d) => d.message).join("；") : undefined}
-                        className={cn(
-                          "font-tag inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-left transition-all cursor-grab active:cursor-grabbing",
-                          !token.enabled
-                            ? "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--fg-muted)] line-through opacity-60"
-                            : hasError
-                              ? "border-[var(--geist-red)]/50 bg-[var(--geist-red-soft)] text-[var(--fg-primary)]"
-                              : hasWarn
-                                ? "border-[var(--geist-amber)]/50 bg-[var(--geist-amber-soft)] text-[var(--fg-primary)]"
-                                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--border-strong)]",
-                          highlightedTokenId === token.id &&
-                            "ring-2 ring-amber-400 ring-offset-2 ring-offset-[var(--bg-surface)]",
-                        )}
-                      >
-                        <span className="font-mono text-[11px]">{token.redacted ? "•••" : stripped}</span>
-                        {tr && !token.redacted ? (
-                          <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span>
-                        ) : null}
-                        {weight !== null ? (
-                          <span className="rounded bg-[var(--geist-blue-soft)] px-1 text-[10px] tabular-mono text-[var(--geist-blue)]">
-                            {weight}×
-                          </span>
-                        ) : null}
-                      </button>
-                    </TokenPopover>
+                    />
                   </div>
                 </ContextMenuTrigger>
                 <ContextMenuContent>

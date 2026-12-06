@@ -327,8 +327,9 @@ export function StudioWorkspace({
           onDeleteCollection={(id) =>
             void studio.removeCollection(id).catch((e) => onNotify(errorMessage(e), "error"))
           }
+          onChangeCollection={studio.updateCollection}
           onSelectScene={(sceneId) => studio.updateCollection((cur) => ({ ...cur, activeSceneId: sceneId }))}
-          onAddScene={() => studio.addScene(t("studio.numberedScene", { count: (studio.activeCollection?.scenes.length ?? 0) + 1 }))}
+          onAddScene={(folderId) => studio.addScene("", folderId)}
           onDuplicateScene={studio.duplicateScene}
           onDeleteScene={studio.deleteScene}
           onOpenPresets={() => setPresetsOpen(true)}
