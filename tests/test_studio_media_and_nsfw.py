@@ -257,6 +257,38 @@ class StudioMediaAndNsfwTests(StudioTestCase):
         self.assertTrue(check_res["p1"]["isNsfw"])
         self.assertFalse(check_res["p2"]["isNsfw"])
 
+    def test_archived_outputs_identify_pose_and_final_and_use_separate_visual_verdict(self) -> None:
+        pose_sha = self.import_sample_image(size=(24, 42), color=(1, 2, 3))["sha256"]
+        final_sha = self.import_sample_image(size=(48, 84), color=(20, 90, 180))["sha256"]
+        self.server.context.record_studio_run(
+            {
+                "submissionId": "stage-run",
+                "workflowId": "e4f05503-254d-440f-af31-13e24da53edb",
+                "outputs": [
+                    {"filename": "mask.png", "type": "temp", "nodeExecutionId": "24", "localSha256": pose_sha},
+                    {"filename": "base.png", "type": "output", "nodeExecutionId": "75", "localSha256": final_sha},
+                    {"filename": "result.png", "type": "output", "nodeExecutionId": "77", "localSha256": final_sha},
+                ],
+            }
+        )
+        res = self.call(
+            "/api/media/nsfw/check",
+            {
+                "items": [
+                    {"id": "prompt", "sha256": pose_sha, "promptText": "nude"},
+                    {"id": "pixels", "sha256": pose_sha, "imageOnly": True},
+                ]
+            },
+        )["results"]
+        self.assertTrue(res["prompt"]["isNsfw"])
+        self.assertFalse(res["pixels"]["isNsfw"])
+        for run in (self.call("/api/history/runs/stage-run"), self.call("/api/history/runs")["runs"][0]):
+            outputs = run["outputs"]
+            self.assertEqual([out["stage"] for out in outputs], ["pose", "base", "final"])
+            self.assertNotIn("nsfw", outputs[0])
+            self.assertEqual((outputs[2]["width"], outputs[2]["height"]), (48, 84))
+            self.assertGreater(outputs[2]["sizeBytes"], 0)
+
     def test_nsfw_pixai_refinement_broadcasts_sse_event_and_batches_cache(self) -> None:
         asset = self.import_sample_image(filename="refine_me.png", size=(48, 48), color=(40, 80, 140))
         sha = str(asset["sha256"])
@@ -324,7 +356,10 @@ class StudioMediaAndNsfwTests(StudioTestCase):
                 "hardware": None,
             }
         ]
-        with patch("comfy_studio.api.runtime_bridge.instances", return_value=fake_inst):
+        with (
+            patch("comfy_studio.api.runtime_bridge.instances", return_value=fake_inst),
+            patch.object(FakeComfyServer, "job_status", "in_progress"),
+        ):
             self.call("/api/studio/instance?refresh=1")
             run_resp = self.call(
                 "/api/studio/workflows/TraceTest.json/run",
@@ -347,9 +382,7 @@ class StudioMediaAndNsfwTests(StudioTestCase):
             self.assertEqual(runs_running[0]["submissionId"], run_resp["submissionId"])
             self.assertEqual(runs_running[0]["state"], "running")
 
-            self.server.context.comfy_bridge.handle_ws_message(
-                json.dumps({"type": "executing", "data": {"node": None, "prompt_id": "run-1"}})
-            )
+            FakeComfyServer.job_status = "completed"
             deadline = time.monotonic() + 5.0
             finished_run: dict[str, object] | None = None
             while time.monotonic() < deadline:

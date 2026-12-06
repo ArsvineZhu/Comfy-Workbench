@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Layers, RotateCcw } from "lucide-react";
 import type { ControlValue } from "@/api/history";
+import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,12 +11,17 @@ import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
 import type { ControlProvenance } from "@/studio/lib/workflowState";
 import { WorkflowImageInputCard } from "./WorkflowImageInputCard";
+import { type MessageKey, useI18n } from "@/i18n";
 
 interface WorkflowInspectorProps {
   controls: WorkflowControlField[];
   values: Record<string, ControlValue>;
   provenanceByKey?: Record<string, ControlProvenance>;
   inputAssets?: Record<string, string>;
+  activeInstanceUrl?: string;
+  randomSeed: boolean;
+  onChangeRandomSeed: (value: boolean) => void;
+  onApplyParamsToCollectionDefaults: () => void;
   onPatchValues: (patch: Record<string, ControlValue>) => void;
   onPatchImage: (key: string, val: string, sha256?: string | null) => void;
   onResetOverride?: (key: string, layer: "scene" | "collection") => void;
@@ -23,12 +29,12 @@ interface WorkflowInspectorProps {
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-const GROUP_TITLES: Record<string, string> = {
-  sampling: "采样器与尺寸",
-  models: "模型与 LoRA",
-  references: "参考与姿态控制",
-  postprocess: "高清放大与精修",
-  other: "其他节点参数",
+const GROUP_TITLES: Readonly<Partial<Record<string, MessageKey>>> = {
+  sampling: "studio.samplingAndSize",
+  models: "studio.modelsAndLora",
+  references: "studio.referencePose",
+  postprocess: "studio.upscaleAndRefine",
+  other: "studio.otherControls",
 };
 
 const GROUP_ORDER = ["sampling", "models", "references", "postprocess", "other"];
@@ -38,12 +44,17 @@ export function WorkflowInspector({
   values,
   provenanceByKey,
   inputAssets,
+  activeInstanceUrl,
+  randomSeed,
+  onChangeRandomSeed,
+  onApplyParamsToCollectionDefaults,
   onPatchValues,
   onPatchImage,
   onResetOverride,
   onPromoteToCollection,
   onNotify,
 }: WorkflowInspectorProps) {
+  const { t } = useI18n();
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const visible = controls.filter((c) => showAdvanced || !c.advanced);
@@ -78,13 +89,13 @@ export function WorkflowInspector({
               : "bg-[var(--bg-elevated)] text-[var(--fg-muted)]",
           )}
         >
-          {provenance === "scene" ? "场景" : "合集"}
+          {provenance === "scene" ? t("studio.sceneScope") : t("studio.collectionScope")}
         </span>
         {provenance === "scene" && field.kind !== "image" && onPromoteToCollection ? (
           <button
             type="button"
-            title="设为合集共享"
-            aria-label={`将 ${field.label} 设为合集共享`}
+            title={t("studio.useAsCollectionDefault")}
+            aria-label={t("studio.shareControl", { field: field.label })}
             onClick={() => onPromoteToCollection(field.key)}
             className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--geist-blue)] cursor-pointer"
           >
@@ -94,8 +105,8 @@ export function WorkflowInspector({
         {onResetOverride ? (
           <button
             type="button"
-            title={provenance === "scene" ? "恢复继承值" : "恢复工作流默认"}
-            aria-label={`重置 ${field.label}`}
+            title={provenance === "scene" ? t("studio.restoreInherited") : t("studio.restoreWorkflowDefault")}
+            aria-label={t("studio.resetControl", { field: field.label })}
             onClick={() => onResetOverride(field.key, provenance)}
             className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
           >
@@ -109,16 +120,16 @@ export function WorkflowInspector({
   return (
     <div className="flex h-full flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] backdrop-blur-md">
       <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5 shrink-0">
-        <span className="text-xs font-semibold text-[var(--fg-primary)]">工作流检查器</span>
+        <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("studio.workflowInspector")}</span>
         <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer">
-          <span>高级参数</span>
+          <span>{t("studio.advanced")}</span>
           <Switch checked={showAdvanced} onCheckedChange={setShowAdvanced} />
         </label>
       </div>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-2 space-y-1">
         {orderedGroups.length === 0 ? (
-          <div className="py-6 text-center text-xs text-[var(--fg-muted)]">当前工作流无暴露控件</div>
+          <div className="py-6 text-center text-xs text-[var(--fg-muted)]">{t("studio.noWorkflowControls")}</div>
         ) : (
           orderedGroups.map((group) => {
             const fields = grouped.get(group) ?? [];
@@ -126,9 +137,20 @@ export function WorkflowInspector({
               <Disclosure
                 key={group}
                 defaultOpen={group === "sampling" || group === "models"}
-                title={GROUP_TITLES[group] ?? group}
+                title={GROUP_TITLES[group] ? t(GROUP_TITLES[group]) : group}
               >
                 <div className="space-y-2.5">
+                  {group === "sampling" ? (
+                    <div className="space-y-2 border-b border-[var(--border-hairline)] pb-2">
+                      <label className="flex items-center justify-between text-xs text-[var(--fg-secondary)]">
+                        <span>{t("studio.randomSeed")}</span>
+                        <Switch checked={randomSeed} onCheckedChange={onChangeRandomSeed} />
+                      </label>
+                      <Button size="sm" variant="ghost" onClick={onApplyParamsToCollectionDefaults}>
+                        {t("studio.applySamplingDefaults")}
+                      </Button>
+                    </div>
+                  ) : null}
                   {fields.map((field) => {
                     const current = values[field.key] ?? field.value;
                     const provenanceActions = renderProvenanceActions(field);
@@ -183,6 +205,7 @@ export function WorkflowInspector({
                           field={field}
                           value={String(current)}
                           assetSha256={inputAssets?.[field.key]}
+                          activeInstanceUrl={activeInstanceUrl}
                           headerExtra={provenanceActions}
                           disabledHint={isControlDisabled(field, controls, values)}
                           onChange={(val, sha) => onPatchImage(field.key, val, sha)}

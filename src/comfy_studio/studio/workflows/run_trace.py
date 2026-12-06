@@ -90,6 +90,7 @@ def build_run_params_snapshot(
     for field in controls:
         key = str(field.get("key") or "")
         label = str(field.get("label") or key)
+        label_en = str(field.get("labelEn") or label)
         group = str(field.get("group") or "other")
         kind = str(field.get("kind") or "string")
         bkey = str(field.get("bindingKey") or "")
@@ -102,6 +103,7 @@ def build_run_params_snapshot(
             {
                 "key": key,
                 "label": label,
+                "labelEn": label_en,
                 "group": group,
                 "kind": kind,
                 "value": val if val is not None else "",
@@ -139,13 +141,19 @@ def build_run_params_snapshot(
             clean_val = val.strip()
             enabled_by = field.get("enabledBy")
             enabled = bool(value_by_key.get(enabled_by, True)) if isinstance(enabled_by, str) else True
-            img_entry: JsonObject = {"key": key, "label": label, "value": clean_val, "enabled": enabled}
+            img_entry: JsonObject = {
+                "key": key,
+                "label": label,
+                "labelEn": label_en,
+                "value": clean_val,
+                "enabled": enabled,
+            }
             sha = resolved_input_assets.get(key)
             if sha:
                 img_entry["sha256"] = sha
             input_images.append(img_entry)
         elif kind == "boolean" and val is True:
-            active_flags.append({"key": key, "label": label, "value": True})
+            active_flags.append({"key": key, "label": label, "labelEn": label_en, "value": True})
 
     fb_ckpt, fb_loras, fb_samp, _ = extract_prompt_summary_fields(compiled)
     if checkpoint is None:

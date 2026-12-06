@@ -3,6 +3,7 @@ import { AlertCircle, Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/platform";
+import { useI18n } from "@/i18n";
 
 interface ErrorDetailDialogProps {
   open: boolean;
@@ -19,6 +20,7 @@ export function ErrorDetailDialog({
   message,
   detail,
 }: ErrorDetailDialogProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -64,12 +66,12 @@ export function ErrorDetailDialog({
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{title}</span>
           </DialogTitle>
-          <DialogDescription>以下为完整错误信息与返回细节，可直接选中或复制排查。</DialogDescription>
+          <DialogDescription>{t("studio.errorDetailsDescription")}</DialogDescription>
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
           <div className="select-text whitespace-pre-wrap break-words rounded-lg border border-[var(--geist-red)]/30 bg-[var(--geist-red-soft)]/50 px-3 py-2.5 text-xs leading-relaxed text-[var(--fg-primary)]">
-            {trimmedMessage || "发生未知错误"}
+            {trimmedMessage || t("studio.unknownError")}
           </div>
 
           {hasSeparateDetail ? (
@@ -82,10 +84,10 @@ export function ErrorDetailDialog({
         <div className="flex items-center justify-end gap-2 border-t border-[var(--border-hairline)] pt-3 shrink-0">
           <Button size="sm" variant="secondary" onClick={() => void handleCopy()}>
             {copied ? <Check className="h-3.5 w-3.5 text-[var(--geist-green)]" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? "已复制" : "复制完整信息"}</span>
+            <span>{copied ? t("studio.copied") : t("studio.copyErrorDetails")}</span>
           </Button>
           <Button size="sm" variant="primary" shape="pill" onClick={() => onOpenChange(false)}>
-            关闭
+            {t("studio.close")}
           </Button>
         </div>
       </DialogContent>

@@ -4,7 +4,7 @@ import type { LintRulesDocument } from "@/studio/contracts/intelligence";
 import { compileCollectionScene } from "./compile";
 import { createHistory, pushHistory, redoHistory, undoHistory } from "./history";
 import { lintCompiledPrompt } from "./lint";
-import { createCollection, createPreset, createSection, createToken, moveTokenInSections } from "./model";
+import { createCollection, createPreset, createSection, createToken, moveTokenInSections, moveTokenToWardrobe } from "./model";
 import { applyWeightToRaw, normalizeTokenKey, parseWeightFromRaw, splitRawPrompt } from "./raw";
 
 describe("prompt raw syntax and weights", () => {
@@ -146,5 +146,23 @@ describe("lint rules, diagnostics, and undo history", () => {
 
     const missingTarget = moveTokenInSections(reordered, b1.id, s2.id, "non-existent");
     expect(missingTarget[1]?.tokens.map((t) => t.id)).toEqual([b1.id, a2.id]);
+  });
+
+  it("moves the existing weighted token into the active scene wardrobe and keeps shared clothes in append mode", () => {
+    const collection = createCollection();
+    const token = createToken("(blue scarf:1.2)");
+    const section = createSection("服饰", [token]);
+    const scene = { ...collection.scenes[0]!, sections: [section] };
+    collection.shared.wardrobe = [createToken("green coat")];
+
+    const moved = moveTokenToWardrobe(scene, section.id, token.id);
+    expect(moved.sections[0]?.tokens).toEqual([]);
+    expect(moved.override.wardrobeTokens[0]).toBe(token);
+    expect(moved.override.wardrobeMode).toBe("patch");
+    expect(compileCollectionScene(collection, null, moved).positive).toBe("green coat, (blue scarf:1.2)");
+    expect(moveTokenToWardrobe(moved, section.id, token.id)).toBe(moved);
+
+    const replacing = { ...scene, override: { ...scene.override, wardrobeMode: "replace" as const } };
+    expect(moveTokenToWardrobe(replacing, section.id, token.id).override.wardrobeMode).toBe("replace");
   });
 });

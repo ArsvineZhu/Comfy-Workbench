@@ -9,12 +9,21 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SearchInput } from "@/components/ui/search-input";
-import { InfoTip } from "@/components/ui/tooltip";
-import { useI18n } from "@/i18n";
-import { nsfwCheckForAsset } from "@/lib/nsfw";
+import { type MessageKey, useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
+import { isProductOutput, orderedRunOutputs, outputImageUrl, outputProtection } from "@/lib/runOutputs";
 import { diffTagLists } from "@/lib/tagNormalize";
 import { cn, formatTime } from "@/lib/utils";
+import { HubPageHeader } from "./HubPageHeader";
+
+import { RunOutputGallery } from "./RunOutputGallery";
+
+const RUN_STATE_LABEL: Readonly<Partial<Record<string, MessageKey>>> = {
+  running: "run.state.running",
+  succeeded: "run.state.succeeded",
+  failed: "run.state.failed",
+  interrupted: "run.state.interrupted",
+};
 
 interface RunHistoryViewProps {
   isActive?: boolean;
@@ -86,6 +95,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
 
   const activeIndex = filtered.findIndex((r) => r.submissionId === selectedId);
   const selectedRun = (activeIndex >= 0 ? filtered[activeIndex] : filtered[0]) ?? null;
+  const selectedStateLabel = selectedRun ? RUN_STATE_LABEL[selectedRun.state] : undefined;
   const previousRun = activeIndex >= 0 ? filtered[activeIndex + 1] ?? null : filtered[1] ?? null;
 
   const positiveDiff = useMemo(() => {
@@ -108,23 +118,15 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
 
   return (
     <div className="flex flex-1 flex-col min-h-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <History className="h-4 w-4 text-[var(--geist-blue)]" />
-          <h1 className="text-sm font-semibold tracking-tight">{t("prompts.title")}</h1>
-          <InfoTip text={t("prompts.tip")} />
-          <Badge className="tabular-mono">{runs.length}</Badge>
+      <HubPageHeader icon={History} title={t("prompts.title")} tip={t("prompts.tip")} badge={<Badge className="tabular-mono">{runs.length}</Badge>}>
+        <div className="w-56">
+          <SearchInput value={query} onValueChange={setQuery} placeholder={t("prompts.searchPlaceholder")} />
         </div>
-        <div className="flex items-center gap-2">
-          <div className="w-56">
-            <SearchInput value={query} onValueChange={setQuery} placeholder={t("prompts.searchPlaceholder")} />
-          </div>
-          <Button size="sm" variant="secondary" disabled={loading} onClick={() => void loadRuns()}>
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            {t("common.refresh")}
-          </Button>
-        </div>
-      </div>
+        <Button size="sm" variant="secondary" disabled={loading} onClick={() => void loadRuns()}>
+          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+          {t("common.refresh")}
+        </Button>
+      </HubPageHeader>
 
       {runs.length === 0 && !loading ? (
         <Card className="border-dashed">
@@ -137,13 +139,10 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
           <div className="space-y-1.5 overflow-y-auto pr-1 min-h-0 max-h-[42vh] lg:max-h-none">
             {filtered.map((run) => {
               const active = selectedRun?.submissionId === run.submissionId;
-              const thumb = run.outputs[0];
+              const thumb = orderedRunOutputs(run.outputs).find((output) => isProductOutput(output) && outputImageUrl(output));
               const thumbSrc = thumb?.localSha256
                 ? resolveBackendUrl(`/api/assets/${encodeURIComponent(thumb.localSha256)}/thumb?w=160`)
-                : thumb?.localImageUrl
-                  ? resolveBackendUrl(thumb.localImageUrl)
-                  : null;
-              const thumbCheck = thumb?.localSha256 ? nsfwCheckForAsset(thumb.localSha256, run.positive) : undefined;
+                : thumb ? outputImageUrl(thumb) : null;
               return (
                 <button
                   key={run.submissionId}
@@ -161,10 +160,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
                       <SafeImage
                         src={thumbSrc}
                         alt={run.title}
-                        nsfwKey={thumbCheck?.id}
-                        check={thumbCheck}
-                        knownVerdict={thumb?.nsfw ?? null}
-                        promptHint={run.positive}
+                        {...(thumb ? outputProtection(thumb, run.positive) : {})}
                         showBadge={false}
                         className="h-full w-full object-cover"
                       />
@@ -205,7 +201,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
                       {selectedRun.title || t("prompts.unnamedRun")}
                     </div>
                     <div className="text-[11px] tabular-mono text-[var(--fg-muted)]">
-                      {selectedRun.instanceName} · {selectedRun.state} · {formatTime(selectedRun.updatedAt, locale)}
+                      {selectedRun.instanceName} · {selectedStateLabel ? t(selectedStateLabel) : selectedRun.state} · {formatTime(selectedRun.updatedAt, locale)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -240,39 +236,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
                 </div>
 
                 {selectedRun.outputs.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {selectedRun.outputs.map((out, idx) => {
-                      const imgUrl = out.localImageUrl
-                        ? resolveBackendUrl(out.localImageUrl)
-                        : out.localSha256
-                          ? resolveBackendUrl(`/api/assets/${encodeURIComponent(out.localSha256)}/image`)
-                          : null;
-                      const outCheck = out.localSha256
-                        ? nsfwCheckForAsset(out.localSha256, selectedRun.positive)
-                        : undefined;
-                      return (
-                        <div
-                          key={`${out.filename}:${idx}`}
-                          className="surface-stage aspect-square overflow-hidden rounded-xl border border-[var(--border-hairline)] flex items-center justify-center"
-                        >
-                          {imgUrl ? (
-                            <SafeImage
-                              src={imgUrl}
-                              alt={out.filename}
-                              nsfwKey={outCheck?.id}
-                              check={outCheck}
-                              knownVerdict={out.nsfw ?? null}
-                              promptHint={selectedRun.positive}
-                              allowReveal
-                              className="h-full w-full object-contain"
-                            />
-                          ) : (
-                            <span className="text-[10px] text-white/50">{out.filename}</span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <RunOutputGallery key={selectedRun.submissionId} outputs={selectedRun.outputs} prompt={selectedRun.positive} />
                 ) : null}
 
                 <RunParamsCard

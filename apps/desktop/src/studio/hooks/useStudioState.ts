@@ -20,7 +20,6 @@ import { type EditHistory, createHistory, pushHistory, redoHistory, undoHistory 
 import {
   createCollection,
   createScene,
-  createSection,
   createUuid,
   getActiveScene,
   nowIso,
@@ -28,6 +27,7 @@ import {
   updateSceneInCollection,
 } from "@/studio/document/model";
 import { type RestoreRunPayload, buildRestoredRunScene } from "@/studio/lib/workflowState";
+import { useI18n } from "@/i18n";
 
 const ACTIVE_COLLECTION_KEY = "comfystudio.activeCollectionId.v1";
 
@@ -44,6 +44,9 @@ function toSummary(collection: PromptCollection, revision: string, updatedAt: st
 }
 
 export function useStudioState(onNotify: (msg: string, tone?: "default" | "error") => void) {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [collections, setCollections] = useState<CollectionSummary[]>([]);
   const [presetSummaries, setPresetSummaries] = useState<PresetSummary[]>([]);
   const [presetsById, setPresetsById] = useState<Map<string, PromptBasePreset>>(() => new Map());
@@ -71,8 +74,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     [activeCollection],
   );
   const compiled = useMemo(
-    () => (activeCollection ? compileCollectionScene(activeCollection, activePreset, activeScene) : null),
-    [activeCollection, activePreset, activeScene],
+    () => (activeCollection ? compileCollectionScene(activeCollection, activePreset, activeScene, t) : null),
+    [activeCollection, activePreset, activeScene, t],
   );
 
   const setLoadedDocument = useCallback((doc: PromptCollection, revision: string) => {
@@ -120,7 +123,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (preferredId?: string) => {
       const listRes = await studioApi.listCollections("", 200);
       if (listRes.items.length === 0) {
-        const starter = createCollection({ title: "默认创作合集", sceneTitle: "主场景" });
+        const t = tRef.current;
+        const starter = createCollection({ title: t("studio.starterCollection"), sceneTitle: t("studio.starterScene") }, t);
         const created = await studioApi.createCollection(starter);
         setCollections([toSummary(created.collection, created.revision, created.updatedAt)]);
         setLoadedDocument(created.collection, created.revision);
@@ -157,7 +161,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         );
       } catch (err) {
         if (err instanceof ApiError && err.code === "REVISION_MISMATCH") {
-          onNotifyRef.current("检测到后台版本更新，已重新同步最新合集。", "error");
+          onNotifyRef.current(tRef.current("studio.revisionChanged"), "error");
           await loadCollectionById(target.id);
         } else {
           onNotifyRef.current(errorMessage(err), "error");
@@ -240,9 +244,12 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
 
   const importInboundScene = useCallback(
     async (draft: StudioInboundDraft) => {
+      const t = tRef.current;
       const origin = { kind: "import" as const, source: draft.source, field: "positive" };
-      const scene = createScene(draft.title || "导入场景", ["导入词条"]);
-      scene.sections = [createSection("导入词条", tokensFromRaw(draft.positive, origin))];
+      const scene = createScene(draft.title || t("studio.importedScene"), [t("studio.importedTags")], t);
+      scene.sections = scene.sections.map((section, index) => index === 0
+        ? { ...section, tokens: tokensFromRaw(draft.positive, origin) }
+        : section);
       scene.negative = tokensFromRaw(draft.negative, {
         kind: "import",
         source: draft.source,
@@ -251,9 +258,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
 
       if (!historyRef.current) {
         const fresh = createCollection({
-          title: draft.title || "导入合集",
+          title: draft.title || t("studio.importCollection"),
           workflowName: draft.workflowName ?? null,
-        });
+        }, t);
         fresh.scenes = [scene];
         fresh.activeSceneId = scene.id;
         const created = await studioApi.createCollection(fresh);
@@ -266,7 +273,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
           scenes: [scene, ...cur.scenes],
         }));
       }
-      onNotifyRef.current("已在新场景中导入提示词。");
+      onNotifyRef.current(t("studio.importedPrompt"));
     },
     [commitCollectionChange, refreshCollectionsAndSelect],
   );
@@ -282,7 +289,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const createNewCollection = useCallback(
     async (title: string, workflowName: string | null = null) => {
       await debouncedSave.flush(false);
-      const created = await studioApi.createCollection(createCollection({ title, workflowName }));
+      const created = await studioApi.createCollection(createCollection({ title, workflowName }, tRef.current));
       setCollections((prev) => [toSummary(created.collection, created.revision, created.updatedAt), ...prev]);
       setLoadedDocument(created.collection, created.revision);
     },
@@ -306,6 +313,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       getControlsForWorkflow: (workflowName: string) => Promise<WorkflowControlField[]>,
     ) => {
       const current = historyRef.current?.present ?? null;
+      const t = tRef.current;
       const targetWf = payload.workflowName || current?.workflowName || "";
       let controls: WorkflowControlField[] = [];
       if (targetWf) {
@@ -319,24 +327,24 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       const latest = historyRef.current?.present ?? null;
       if (!latest) {
         const fresh = createCollection({
-          title: payload.title || "复现合集",
+          title: payload.title || t("studio.restoreCollection"),
           workflowName: payload.workflowName ?? null,
-        });
-        const scene = buildRestoredRunScene(fresh, null, controls, payload);
+        }, t);
+        const scene = buildRestoredRunScene(fresh, null, controls, payload, t);
         fresh.scenes = [scene];
         fresh.activeSceneId = scene.id;
         const created = await studioApi.createCollection(fresh);
         await refreshCollectionsAndSelect(created.collection.id);
       } else {
         const preset = latest.basePresetId ? (presetsByIdRef.current.get(latest.basePresetId) ?? null) : null;
-        const scene = buildRestoredRunScene(latest, preset, controls, payload);
+        const scene = buildRestoredRunScene(latest, preset, controls, payload, t);
         commitCollectionChange((cur) => ({
           ...cur,
           activeSceneId: scene.id,
           scenes: [scene, ...cur.scenes],
         }));
       }
-      onNotifyRef.current("已创建复现场景，恢复提示词、参考图与全部参数");
+      onNotifyRef.current(t("studio.restoredScene"));
     },
     [commitCollectionChange, refreshCollectionsAndSelect],
   );
@@ -349,10 +357,10 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     await debouncedSave.flush(false);
     const cloned = structuredClone(current);
     cloned.id = createUuid();
-    cloned.title = `${current.title} (副本)`;
+    cloned.title = tRef.current("studio.collectionCopy", { name: current.title });
     const created = await studioApi.createCollection(cloned);
     await refreshCollectionsAndSelect(created.collection.id);
-    onNotifyRef.current("已复制当前合集。");
+    onNotifyRef.current(tRef.current("studio.duplicatedCollection"));
   }, [debouncedSave, refreshCollectionsAndSelect]);
 
   const removeCollection = useCallback(
@@ -360,7 +368,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       debouncedSave.cancel();
       await studioApi.deleteCollection(id);
       await refreshCollectionsAndSelect();
-      onNotifyRef.current("合集已删除。");
+      onNotifyRef.current(tRef.current("studio.collectionDeleted"));
     },
     [debouncedSave, refreshCollectionsAndSelect],
   );
@@ -385,7 +393,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const addScene = useCallback(
     (title: string) => {
       commitCollectionChange((col) => {
-        const scene = createScene(title.trim() || `场景 ${col.scenes.length + 1}`, col.defaultSceneSections);
+        const t = tRef.current;
+        const scene = createScene(title.trim() || t("studio.numberedScene", { count: col.scenes.length + 1 }), col.defaultSceneSections, t);
         return { ...col, activeSceneId: scene.id, scenes: [...col.scenes, scene] };
       });
     },
@@ -402,7 +411,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         const clone: PromptScene = {
           ...structuredClone(src),
           id: createUuid(),
-          title: `${src.title} (副本)`,
+          title: tRef.current("studio.collectionCopy", { name: src.title }),
           updatedAt: nowIso(),
         };
         return { ...col, activeSceneId: clone.id, scenes: [...col.scenes, clone] };

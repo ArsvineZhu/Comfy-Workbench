@@ -6,6 +6,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { errorMessage } from "@/lib/utils";
 import type { CollectionBundle, CollectionSummary, ImportBundleResult, PresetSummary } from "@/studio/contracts/document";
 import { downloadBundleJson, parseBundleJsonText } from "@/studio/document/bundle";
+import { useI18n } from "@/i18n";
 
 interface BundleModalProps {
   open: boolean;
@@ -26,6 +27,7 @@ export function BundleModal({
   onImportBundle,
   onNotify,
 }: BundleModalProps) {
+  const { t } = useI18n();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [collisions, setCollisions] = useState<"copy" | "skip">("copy");
   const [busy, setBusy] = useState(false);
@@ -38,7 +40,7 @@ export function BundleModal({
         collections.map((c) => c.id),
       );
       downloadBundleJson(bundle);
-      onNotify(`已导出 ${collections.length} 个合集与 ${presets.length} 个预设`);
+      onNotify(t("studio.bundleExported", { collections: collections.length, presets: presets.length }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
     } finally {
@@ -52,7 +54,7 @@ export function BundleModal({
       const text = await file.text();
       const bundle = parseBundleJsonText(text);
       const res = await onImportBundle(bundle, collisions);
-      onNotify(`导入完成：新增 ${res.imported.length} 项，跳过 ${res.skipped.length} 项`);
+      onNotify(t("studio.bundleImported", { added: res.imported.length, skipped: res.skipped.length }));
       onOpenChange(false);
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -65,31 +67,31 @@ export function BundleModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md space-y-4">
         <div>
-          <DialogTitle>导入与导出数据包</DialogTitle>
-          <DialogDescription>将全部提示词合集与基底预设打包备份为标准 v2 JSON 文件。</DialogDescription>
+          <DialogTitle>{t("studio.bundleTitle")}</DialogTitle>
+          <DialogDescription>{t("studio.bundleDescription")}</DialogDescription>
         </div>
 
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-2">
-          <div className="text-xs font-semibold text-[var(--fg-primary)]">导出全部资产</div>
+          <div className="text-xs font-semibold text-[var(--fg-primary)]">{t("studio.exportAll")}</div>
           <div className="text-[11px] text-[var(--fg-muted)]">
-            包含当前 {collections.length} 个创作合集与 {presets.length} 个基底预设。
+            {t("studio.bundleIncludes")} {collections.length} {t("studio.bundleCollections")} {presets.length} {t("studio.bundlePresets")}
           </div>
           <Button size="sm" variant="primary" shape="pill" disabled={busy} onClick={() => void handleExportAll()}>
             <Download className="h-3.5 w-3.5" />
-            下载 Bundle JSON
+            {t("studio.downloadBundle")}
           </Button>
         </div>
 
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[var(--fg-primary)]">从文件导入</span>
+            <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("studio.importFromFile")}</span>
             <SegmentedControl
               size="sm"
               value={collisions}
               onValueChange={setCollisions}
               options={[
-                { value: "copy", label: "冲突时保留副本" },
-                { value: "skip", label: "跳过已存在项" },
+                { value: "copy", label: t("studio.keepBundleCopy") },
+                { value: "skip", label: t("studio.skipBundleExisting") },
               ]}
             />
           </div>
@@ -108,7 +110,7 @@ export function BundleModal({
           />
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => fileRef.current?.click()}>
             <Upload className="h-3.5 w-3.5" />
-            选择 JSON 数据包…
+            {t("studio.selectBundle")}
           </Button>
         </div>
       </DialogContent>

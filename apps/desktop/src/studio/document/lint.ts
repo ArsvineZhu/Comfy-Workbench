@@ -1,3 +1,4 @@
+import { defaultTranslate, type Translate } from "@/i18n/catalog";
 import type { LintRulesDocument } from "@/studio/contracts/intelligence";
 import type { SpellcheckHit } from "@/studio/integrations/keyword/keywordTypes";
 import type { CompiledSceneOutput } from "./compile";
@@ -5,7 +6,7 @@ import { type PromptDiagnosticItem, detectRuleConflicts, isExemptToken } from ".
 import type { ResolvedTokenEntry } from "./inheritance";
 import { hasBalancedDelimiters, normalizeTokenKey, stripWeightFromRaw } from "./raw";
 
-function collectDuplicates(entries: readonly ResolvedTokenEntry[], prefix: string): PromptDiagnosticItem[] {
+function collectDuplicates(entries: readonly ResolvedTokenEntry[], prefix: string, t: Translate): PromptDiagnosticItem[] {
   const seen = new Map<string, ResolvedTokenEntry[]>();
   for (const entry of entries) {
     if (!entry.token.enabled || entry.suppressed) {
@@ -33,7 +34,7 @@ function collectDuplicates(entries: readonly ResolvedTokenEntry[], prefix: strin
         id: `dup:${prefix}:${key}`,
         kind: "duplicate",
         severity: "info",
-        message: `重复词条 (${list.length} 次): ${stripWeightFromRaw(list[0]?.token.raw ?? key)}`,
+        message: t("studio.duplicateTagDiagnostic", { count: list.length, tag: stripWeightFromRaw(list[0]?.token.raw ?? key) }),
         tags: [key],
         tokenIds: list.map((x) => x.token.id),
       });
@@ -48,9 +49,11 @@ export function lintCompiledPrompt(
     lintEnabled: boolean;
     rulesDoc: LintRulesDocument | null;
     knownTags?: ReadonlyMap<string, SpellcheckHit>;
+    translate?: Translate;
   },
 ): PromptDiagnosticItem[] {
   const results: PromptDiagnosticItem[] = [];
+  const t = options.translate ?? defaultTranslate;
   const activePos = compiled.positiveTokens.filter((e) => e.token.enabled && !e.suppressed);
   const activeNeg = compiled.negativeTokens.filter((e) => e.token.enabled && !e.suppressed);
 
@@ -60,15 +63,15 @@ export function lintCompiledPrompt(
         id: `syntax:${entry.token.id}`,
         kind: "syntax",
         severity: "warning",
-        message: `括号未配对: ${entry.token.raw}`,
+        message: t("studio.unbalancedTagDiagnostic", { tag: entry.token.raw }),
         tags: [entry.token.raw],
         tokenIds: [entry.token.id],
       });
     }
   }
 
-  results.push(...collectDuplicates(activePos, "pos"));
-  results.push(...collectDuplicates(activeNeg, "neg"));
+  results.push(...collectDuplicates(activePos, "pos", t));
+  results.push(...collectDuplicates(activeNeg, "neg", t));
 
   const posMap = new Map<string, ResolvedTokenEntry>();
   for (const e of activePos) {
@@ -85,7 +88,7 @@ export function lintCompiledPrompt(
         id: `cross:${key}`,
         kind: "cross-polarity",
         severity: "warning",
-        message: `正负两侧同时出现: ${stripWeightFromRaw(e.token.raw)}`,
+        message: t("studio.polarityDiagnostic", { tag: stripWeightFromRaw(e.token.raw) }),
         tags: [key],
         tokenIds: [hit.token.id, e.token.id],
       });
@@ -96,7 +99,7 @@ export function lintCompiledPrompt(
     return results;
   }
 
-  results.push(...detectRuleConflicts(activePos, options.rulesDoc));
+  results.push(...detectRuleConflicts(activePos, options.rulesDoc, t));
 
   if (options.knownTags && options.knownTags.size > 0) {
     const exempt = options.rulesDoc?.exemptPatterns ?? [];
@@ -114,8 +117,8 @@ export function lintCompiledPrompt(
           severity: "info",
           message:
             check.suggestions.length > 0
-              ? `未收录词条 "${cleanRaw}" · 猜你想写: ${check.suggestions.slice(0, 3).join(", ")}`
-              : `未收录词条 "${cleanRaw}"（可加入白名单）`,
+              ? t("studio.unknownWithSuggestions", { tag: cleanRaw, suggestions: check.suggestions.slice(0, 3).join(", ") })
+              : t("studio.unknownWithAllowlist", { tag: cleanRaw }),
           tags: [cleanRaw],
           tokenIds: [entry.token.id],
           suggestions: check.suggestions,

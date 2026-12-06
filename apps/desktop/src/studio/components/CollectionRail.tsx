@@ -1,13 +1,16 @@
-import { useState } from "react";
-import { Archive, BookOpen, Copy, FolderPlus, Layers, Plus, Trash2, Users } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Archive, BookOpen, Copy, FolderPlus, Layers, Plus, Settings2, Trash2, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { SearchInput } from "@/components/ui/search-input";
 import { cn, shortModelName } from "@/lib/utils";
 import type { CollectionSummary, PromptCollection } from "@/studio/contracts/document";
+import { useI18n } from "@/i18n";
 
 interface CollectionRailProps {
   collections: CollectionSummary[];
   activeCollection: PromptCollection | null;
+  collectionSettings: ReactNode;
   saving: boolean;
   dirty: boolean;
   onSelectCollection: (id: string) => void;
@@ -26,6 +29,7 @@ interface CollectionRailProps {
 export function CollectionRail({
   collections,
   activeCollection,
+  collectionSettings,
   saving,
   dirty,
   onSelectCollection,
@@ -40,6 +44,7 @@ export function CollectionRail({
   onOpenPresets,
   onOpenBundle,
 }: CollectionRailProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const filteredCollections = collections.filter(
@@ -55,22 +60,22 @@ export function CollectionRail({
       <div className="p-2.5 space-y-2 border-b border-[var(--border-hairline)]">
         <div className="flex items-center justify-between gap-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-            合集与场景
+            {t("studio.collectionsScenes")}
           </span>
           <span className="text-[10px] tabular-mono text-[var(--fg-quaternary)]">
-            {saving ? "保存中…" : dirty ? "待同步" : "已保存"}
+            {saving ? t("studio.saving") : dirty ? t("studio.waitingToSync") : t("studio.saved")}
           </span>
         </div>
-        <SearchInput value={query} onValueChange={setQuery} placeholder="筛选合集…" />
+        <SearchInput value={query} onValueChange={setQuery} placeholder={t("studio.filterCollections")} />
         <div className="flex items-center gap-1">
           <Button size="sm" variant="secondary" className="flex-1" onClick={onCreateCollection}>
             <FolderPlus className="h-3.5 w-3.5" />
-            新合集
+            {t("studio.newCollection")}
           </Button>
-          <Button size="icon-sm" variant="ghost" title="基底预设" onClick={onOpenPresets}>
+          <Button size="icon-sm" variant="ghost" title={t("studio.basePreset")} onClick={onOpenPresets}>
             <BookOpen className="h-3.5 w-3.5" />
           </Button>
-          <Button size="icon-sm" variant="ghost" title="导入导出" onClick={onOpenBundle}>
+          <Button size="icon-sm" variant="ghost" title={t("studio.importExport")} onClick={onOpenBundle}>
             <Archive className="h-3.5 w-3.5" />
           </Button>
         </div>
@@ -109,10 +114,24 @@ export function CollectionRail({
                   </span>
                 </button>
                 <span className="text-[10px] tabular-mono opacity-65 shrink-0">{col.sceneCount}</span>
+                {active ? (
+                  <Dialog>
+                    <DialogTrigger asChild>
+                      <Button size="icon-sm" variant="ghost" title={t("studio.collectionSettings")} aria-label={t("studio.collectionSettings")}>
+                        <Settings2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent aria-describedby={undefined}
+                      className="flex max-h-[86dvh] w-[min(94vw,50rem)] max-w-none flex-col gap-4 overflow-hidden bg-[var(--bg-surface)]">
+                      <DialogTitle>{t("studio.collectionSettings")}</DialogTitle>
+                      <div className="min-h-0 overflow-y-auto overscroll-contain">{collectionSettings}</div>
+                    </DialogContent>
+                  </Dialog>
+                ) : null}
                 {active && collections.length > 1 ? (
                   <button
                     type="button"
-                    aria-label="删除合集"
+                    aria-label={t("studio.deleteCollection")}
                     onClick={() => onDeleteCollection(col.id)}
                     className="opacity-0 group-hover:opacity-100 text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
                   >
@@ -128,16 +147,16 @@ export function CollectionRail({
           <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-                当前场景 ({activeCollection.scenes.length})
+                {t("studio.scenesPrefix")}{activeCollection.scenes.length})
               </span>
               <div className="flex items-center gap-0.5">
-                <Button size="icon-sm" variant="ghost" title="换角色复制合集" onClick={onOpenSwapCharacter}>
+                <Button size="icon-sm" variant="ghost" title={t("studio.swapCollectionAction")} onClick={onOpenSwapCharacter}>
                   <Users className="h-3 w-3" />
                 </Button>
-                <Button size="icon-sm" variant="ghost" title="复制当前合集" onClick={onDuplicateCollection}>
+                <Button size="icon-sm" variant="ghost" title={t("studio.duplicateCollection")} onClick={onDuplicateCollection}>
                   <Copy className="h-3 w-3" />
                 </Button>
-                <Button size="icon-sm" variant="ghost" title="新建场景" onClick={onAddScene}>
+                <Button size="icon-sm" variant="ghost" title={t("studio.newScene")} onClick={onAddScene}>
                   <Plus className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -166,7 +185,7 @@ export function CollectionRail({
                     <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
                       <button
                         type="button"
-                        aria-label="复制场景"
+                        aria-label={t("studio.duplicateScene")}
                         onClick={() => onDuplicateScene(scene.id)}
                         className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                       >
@@ -175,7 +194,7 @@ export function CollectionRail({
                       {activeCollection.scenes.length > 1 ? (
                         <button
                           type="button"
-                          aria-label="删除场景"
+                          aria-label={t("studio.deleteScene")}
                           onClick={() => onDeleteScene(scene.id)}
                           className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
                         >

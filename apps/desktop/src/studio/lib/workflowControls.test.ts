@@ -157,6 +157,12 @@ describe("workflowControls helpers", () => {
     expect(findWorkflowControl(SAMPLE_CONTROLS, "seed")?.key).toBe("n5.seed");
   });
 
+  it("does not treat a wash LoRA as the character LoRA", () => {
+    const washControl = { ...SAMPLE_CONTROLS[0]!, group: "models", bindingKey: "washLora" };
+    expect(findCharacterLoraControl([washControl])).toBeUndefined();
+    expect(findCharacterLoraControl([washControl, ...SAMPLE_CONTROLS.slice(1)])?.key).toBe("n2.lora_name");
+  });
+
   it("evaluates isControlDisabled via explicit enabledBy linkage", () => {
     const imgCtrl = SAMPLE_CONTROLS.find((c) => c.key === "n4.image")!;
     const ckptCtrl = SAMPLE_CONTROLS.find((c) => c.key === "n1.ckpt_name")!;

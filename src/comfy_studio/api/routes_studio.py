@@ -148,8 +148,15 @@ def route(
         return {"workflows": list_workflow_summaries(comfy_root=comfy_root)}
 
     if sub == ["workflows", "interrupt"] and method == "POST":
-        _ = ctx.comfy_bridge.interrupt()
-        return {"ok": True}
+        submission_id = body.get("submissionId")
+        run = ctx.prompt_store.get_run(submission_id) if isinstance(submission_id, str) else None
+        raw = run.get("raw") if run is not None and run.get("state") == "running" else None
+        if not is_json_dict(raw):
+            return {"cancelled": False}
+        url, prompt_id = raw.get("instanceUrl"), raw.get("promptId")
+        if not isinstance(url, str) or not isinstance(prompt_id, str):
+            return {"cancelled": False}
+        return ctx.comfy_bridge.interrupt(url, prompt_id)
 
     if len(sub) == 2 and sub[0] == "workflows" and method == "GET":
         wf_name = sub[1]
@@ -173,6 +180,7 @@ def route(
             offset=_query_int(query, "offset", 0),
             limit=_query_int(query, "limit", 60),
             comfy_root=comfy_root,
+            source=_query_str(query, "source", "all"),
         )
 
     if sub == ["media", "sync"] and method == "POST":

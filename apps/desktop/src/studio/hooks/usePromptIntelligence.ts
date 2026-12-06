@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
+import { useI18n } from "@/i18n";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
@@ -23,6 +24,9 @@ export function usePromptIntelligence(options: {
   lintEnabled: boolean;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }) {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const showZh = useShowTagTranslations();
   const [lintRules, setLintRules] = useState<LintRulesDocument | null>(null);
   const [llmSettings, setLlmSettings] = useState<LlmSettingsPublic | null>(null);
@@ -112,27 +116,28 @@ export function usePromptIntelligence(options: {
       lintEnabled: options.lintEnabled,
       rulesDoc: lintRules,
       knownTags: knownHits,
+      translate: t,
     });
-  }, [knownHits, lintRules, options.compiled, options.lintEnabled]);
+  }, [knownHits, lintRules, options.compiled, options.lintEnabled, t]);
 
   const whitelistTag = useCallback(async (tag: string, category?: TagCategory, translation?: string) => {
     const updated = await studioApi.addWhitelistTag(tag, category, translation);
     await applyCustomTags(updated);
     setCheckNonce((n) => n + 1);
-    onNotifyRef.current(`已加入白名单: ${tag}`);
+    onNotifyRef.current(tRef.current("studio.tagAllowlisted", { tag }));
   }, []);
 
   const saveLintRules = useCallback(async (next: LintRulesDocument) => {
     const saved = await studioApi.saveLintRules(next);
     setLintRules(saved);
-    onNotifyRef.current("冲突检测规则已保存");
+    onNotifyRef.current(tRef.current("studio.rulesSaved"));
     return saved;
   }, []);
 
   const saveLlmSettings = useCallback(async (patch: LlmSettingsPatch) => {
     const saved = await studioApi.saveLlmSettings(patch);
     setLlmSettings(saved);
-    onNotifyRef.current("LLM 设置已保存");
+    onNotifyRef.current(tRef.current("studio.llmSettingsSaved"));
     return saved;
   }, []);
 

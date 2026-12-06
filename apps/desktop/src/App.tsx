@@ -5,7 +5,7 @@ import {
   Layers,
   Loader2,
   PanelLeft,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
   Terminal,
 } from "lucide-react";
@@ -19,7 +19,6 @@ import {
 } from "@/api/system";
 import { AppPreferencesDialog } from "@/components/AppPreferencesDialog";
 import { ErrorDetailDialog } from "@/components/ErrorDetailDialog";
-import { InstancePickerPopover } from "@/components/InstancePickerPopover";
 import { NsfwShieldToggle } from "@/components/SafeImage";
 import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
 import { TerminalTray, type TerminalTrayMode } from "@/components/TerminalTray";
@@ -245,47 +244,44 @@ function AppShell({
             </span>
           </div>
 
-          <SegmentedControl
-            value={space}
-            onValueChange={(next) => navigateTo(next, hubTab)}
-            options={spaceOptions}
-            aria-label={t("space.switchLabel")}
-          />
+          <div className="flex shrink-0 items-center gap-2">
+            <SegmentedControl
+              value={space}
+              onValueChange={(next) => navigateTo(next, hubTab)}
+              options={spaceOptions}
+              aria-label={t("space.switchLabel")}
+            />
+            <NsfwShieldToggle />
+          </div>
 
           <div className="flex items-center gap-1.5 min-w-0">
-            <InstancePickerPopover
+            <StudioEnvironmentPopover
               instancesState={runtime.instancesState}
-              onRefresh={() => void runtime.refreshInstances(true)}
               onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
               onOpenCompute={() => navigateTo("hub", "compute")}
-            />
-            <div className="hidden md:block w-36">
-              <StudioEnvironmentPopover
-                online={runtime.backendOnline}
-                systemInfo={runtime.systemInfo}
-                models={runtime.models}
-                jobs={runtime.jobs}
-                downloadingModelId={runtime.downloadingModelId}
-                onOpenDataDir={() => {
-                  if (canOpenLocalPath() && runtime.systemInfo?.dataDir) {
-                    void openLocalPath(runtime.systemInfo.dataDir);
-                  }
-                }}
-                onChangeVisionCompute={(mode: VisionComputeMode) =>
-                  void runtime.handleUpdateSettings({ visionCompute: mode })
+              online={runtime.backendOnline}
+              systemInfo={runtime.systemInfo}
+              models={runtime.models}
+              jobs={runtime.jobs}
+              downloadingModelId={runtime.downloadingModelId}
+              onOpenDataDir={() => {
+                if (canOpenLocalPath() && runtime.systemInfo?.dataDir) {
+                  void openLocalPath(runtime.systemInfo.dataDir);
                 }
-                onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
-                onRefresh={() => void runtime.refreshAll()}
-              />
-            </div>
-            <NsfwShieldToggle />
+              }}
+              onChangeVisionCompute={(mode: VisionComputeMode) =>
+                void runtime.handleUpdateSettings({ visionCompute: mode })
+              }
+              onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
+              onRefresh={() => void runtime.refreshAll()}
+            />
             <Button
               size="icon-sm"
               variant="ghost"
               aria-label={t("status.prefsButton")}
               onClick={() => setPrefsOpen(true)}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Settings className="h-3.5 w-3.5" />
             </Button>
           </div>
         </header>
@@ -308,7 +304,7 @@ function AppShell({
                   type="button"
                   onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
                   className="min-w-0 flex-1 text-left line-clamp-3 break-words hover:underline cursor-pointer"
-                  title="点击查看完整错误详情"
+                  title={t("studio.errorDetailsHint")}
                 >
                   {banner.msg}
                 </button>
@@ -318,7 +314,7 @@ function AppShell({
                     className="text-[11px] font-medium text-[var(--geist-blue)] hover:underline cursor-pointer"
                     onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
                   >
-                    查看详情
+                    {t("studio.viewDetails")}
                   </button>
                   <button
                     type="button"
@@ -352,7 +348,7 @@ function AppShell({
         ) : !backendReady ? (
           <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>正在启动本地服务…</span>
+            <span>{t("studio.startingBackend")}</span>
           </div>
         ) : (
           <>
@@ -371,17 +367,12 @@ function AppShell({
                   hubTab={hubTab}
                   isVisible={space === "hub"}
                   sidebarOpen={sidebarOpen}
-                  backendOnline={runtime.backendOnline}
                   systemInfo={runtime.systemInfo}
                   computeStatus={runtime.computeStatus}
-                  models={runtime.models}
-                  jobs={runtime.jobs}
                   activeJob={jobPoller.activeJob}
-                  downloadingModelId={runtime.downloadingModelId}
                   onSelectTab={(tab) => navigateTo("hub", tab)}
                   onSendDraftToStudio={sendDraftToStudio}
                   onUpdateSettings={runtime.handleUpdateSettings}
-                  onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
                   onStartJob={handleStartJob}
                   onOpenConsole={() => setTerminalMode("floating")}
                   onRefreshAll={runtime.refreshAll}

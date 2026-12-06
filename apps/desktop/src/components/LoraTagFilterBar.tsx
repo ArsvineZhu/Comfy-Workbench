@@ -3,6 +3,7 @@ import { Filter, Plus, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { ExpandableField } from "@/components/ui/expandable-field";
 import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { NEUTRAL_TAG_PILL_CLASS, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
@@ -137,25 +138,27 @@ export function LoraTagFilterBar({
             </div>
           </div>
 
-          <div className="flex gap-1.5">
-            <Input
-              value={blacklistInput}
-              disabled={busy}
-              onChange={(e) => setBlacklistInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleAddBlacklistInput();
-                }
-              }}
-              placeholder={t("lora.filter.blacklistPlaceholder")}
-              className="h-7 flex-1 text-[11px]"
-            />
-            <Button size="sm" variant="secondary" disabled={busy || !blacklistInput.trim()} onClick={handleAddBlacklistInput}>
-              <Plus className="h-3 w-3" />
-              {t("common.add")}
-            </Button>
-          </div>
+          <ExpandableField label={t("lora.filter.blacklistTitle")} disabled={busy}>
+            <div className="flex gap-1.5">
+              <Input
+                value={blacklistInput}
+                disabled={busy}
+                onChange={(e) => setBlacklistInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleAddBlacklistInput();
+                  }
+                }}
+                placeholder={t("lora.filter.blacklistPlaceholder")}
+                className="h-7 flex-1 text-[11px]"
+              />
+              <Button size="sm" variant="secondary" disabled={busy || !blacklistInput.trim()} onClick={handleAddBlacklistInput}>
+                <Plus className="h-3 w-3" />
+                {t("common.add")}
+              </Button>
+            </div>
+          </ExpandableField>
 
           <div className="flex flex-wrap gap-1">
             {extraBlacklist.length === 0 ? (
@@ -197,25 +200,27 @@ export function LoraTagFilterBar({
           <span className="block text-[11px] font-medium text-[var(--fg-secondary)]">
             {t("lora.filter.keepTitle")}
           </span>
-          <div className="flex gap-1.5">
-            <Input
-              value={keepInput}
-              disabled={busy}
-              onChange={(e) => setKeepInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleAddKeepInput();
-                }
-              }}
-              placeholder={t("lora.filter.keepPlaceholder")}
-              className="h-7 flex-1 text-[11px]"
-            />
-            <Button size="sm" variant="secondary" disabled={busy || !keepInput.trim()} onClick={handleAddKeepInput}>
-              <Plus className="h-3 w-3" />
-              {t("common.add")}
-            </Button>
-          </div>
+          <ExpandableField label={t("lora.filter.keepTitle")} disabled={busy}>
+            <div className="flex gap-1.5">
+              <Input
+                value={keepInput}
+                disabled={busy}
+                onChange={(e) => setKeepInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleAddKeepInput();
+                  }
+                }}
+                placeholder={t("lora.filter.keepPlaceholder")}
+                className="h-7 flex-1 text-[11px]"
+              />
+              <Button size="sm" variant="secondary" disabled={busy || !keepInput.trim()} onClick={handleAddKeepInput}>
+                <Plus className="h-3 w-3" />
+                {t("common.add")}
+              </Button>
+            </div>
+          </ExpandableField>
 
           <div className="flex flex-wrap gap-1">
             {keepTags.length === 0 ? (

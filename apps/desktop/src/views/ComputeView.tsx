@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Cloud, RefreshCw } from "lucide-react";
 import { type ComputePreflight, type ComputeStatus, computeApi } from "@/api/compute";
 import type { ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
@@ -9,11 +9,11 @@ import { ComputeOverviewCard } from "@/components/ComputeOverviewCard";
 import { GoogleAuthDialog } from "@/components/GoogleAuthDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { InfoTip } from "@/components/ui/tooltip";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { type MessageKey, useI18n } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
 import { cn, errorMessage } from "@/lib/utils";
+import { HubPageHeader } from "./HubPageHeader";
 
 interface ComputeViewProps {
   status: ComputeStatus | null;
@@ -100,46 +100,39 @@ export function ComputeView({
   };
 
   return (
-    <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
-        <div className="flex items-center gap-2">
-          <h1 className="text-sm font-semibold tracking-tight">{t("compute.title")}</h1>
-          <InfoTip text={t("compute.tip")} />
+    <div className="flex flex-1 flex-col gap-4 min-h-0 overflow-hidden">
+      <HubPageHeader icon={Cloud} title={t("compute.title")} tip={t("compute.tip")}>
+        <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
+          {TARGET_OPTIONS.map((opt) => {
+            const active = (status?.defaultTarget ?? "cloud") === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => void onUpdateSettings({ computeTarget: opt.value })}
+                className={cn(
+                  "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                  active
+                    ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                    : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                )}
+              >
+                {t(opt.labelKey)}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
-            {TARGET_OPTIONS.map((opt) => {
-              const active = (status?.defaultTarget ?? "cloud") === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => void onUpdateSettings({ computeTarget: opt.value })}
-                  className={cn(
-                    "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                    active
-                      ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                      : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                  )}
-                >
-                  {t(opt.labelKey)}
-                </button>
-              );
-            })}
-          </div>
-
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={isBusy}
-            onClick={() => void runAction("refresh", onRefreshStatus)}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy === "refresh" ? "animate-spin" : ""}`} />
-            {t("common.refresh")}
-          </Button>
-        </div>
-      </header>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={isBusy}
+          onClick={() => void runAction("refresh", onRefreshStatus)}
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busy === "refresh" ? "animate-spin" : ""}`} />
+          {t("common.refresh")}
+        </Button>
+      </HubPageHeader>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
         <div className="mx-auto max-w-[1160px] space-y-4">

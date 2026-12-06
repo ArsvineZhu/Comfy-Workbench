@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ControlValue, RunParamsSnapshot } from "@/api/history";
-import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
+import { type ArchivedRunOutput, type ControlValue, type RunParamsSnapshot, historyApi } from "@/api/history";
+import { ApiError, formatErrorNotice } from "@/api/http";
 import { subscribeStudioEvents } from "@/api/studioEvents";
+import { useI18n } from "@/i18n";
+import { isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOutputs";
 import { studioApi } from "@/studio/api";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
@@ -13,15 +15,6 @@ import {
   resetControlOverride,
   resolveEffectiveWorkflowValues,
 } from "@/studio/lib/workflowState";
-
-export interface CompletedPreviewItem {
-  url: string;
-  filename: string;
-  subfolder: string;
-  scope: "output" | "input";
-  relativePath: string;
-  localSha256?: string | null;
-}
 
 export interface RunTraceState {
   submissionId: string;
@@ -42,16 +35,22 @@ export function useWorkflowRunner(options: {
   onUpdateSceneById: (sceneId: string, updater: (scene: PromptScene) => PromptScene) => void;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }) {
+  const { locale, t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [fallbackWorkflowName, setFallbackWorkflowName] = useState<string>("");
   const [controls, setControls] = useState<WorkflowControlField[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [activeRun, setActiveRun] = useState<{ submissionId: string; promptId: string } | null>(null);
+  const [receiving, setReceiving] = useState(false);
+  const activeRunRef = useRef(activeRun);
+  const submittingRef = useRef(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [progress, setProgress] = useState<{ value: number; max: number } | null>(null);
   const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
-  const [completedImages, setCompletedImages] = useState<CompletedPreviewItem[]>([]);
+  const [completedImages, setCompletedImages] = useState<ArchivedRunOutput[]>([]);
   const [lastRunTrace, setLastRunTrace] = useState<RunTraceState | null>(null);
 
   const preferredWorkflow =
@@ -90,26 +89,6 @@ export function useWorkflowRunner(options: {
   onUpdateCollectionRef.current = options.onUpdateCollection;
   onUpdateSceneByIdRef.current = options.onUpdateSceneById;
   onNotifyRef.current = options.onNotify;
-
-  const setSelectedWorkflow = useCallback((nextName: string) => {
-    setFallbackWorkflowName(nextName);
-    if (!activeCollectionRef.current) {
-      return;
-    }
-    const activeSceneId = activeSceneRef.current?.id ?? null;
-    onUpdateCollectionRef.current((cur) => ({
-      ...cur,
-      workflowName: nextName || null,
-      scenes: cur.scenes.map((scene) => {
-        if (scene.id !== activeSceneId || !scene.workflow?.workflowName) {
-          return scene;
-        }
-        const nextWorkflow = { ...scene.workflow };
-        delete nextWorkflow.workflowName;
-        return { ...scene, workflow: nextWorkflow };
-      }),
-    }));
-  }, []);
 
   const loadWorkflowsList = useCallback(async () => {
     const seq = listSeqRef.current + 1;
@@ -199,95 +178,87 @@ export function useWorkflowRunner(options: {
         }
       },
       onComfy: (event) => {
+        if (event.type === "instance") {
+          return;
+        }
+        const promptId = event.type === "preview" ? event.promptId : event.data.prompt_id;
+        if (!activeRunRef.current || promptId !== activeRunRef.current.promptId) {
+          return;
+        }
         if (event.type === "preview") {
           setLivePreviewUrl(event.dataUrl);
-          return;
-        }
-        if (event.type === "progress") {
-          const val = typeof event.data.value === "number" ? event.data.value : 0;
-          const max = typeof event.data.max === "number" ? event.data.max : 0;
-          if (max > 0) {
-            setProgress({ value: val, max });
-            setRunning(true);
+        } else if (event.type === "progress") {
+          const { value, max } = event.data;
+          if (typeof value === "number" && typeof max === "number" && max > 0) {
+            setProgress({ value, max });
           }
-          return;
-        }
-        if (event.type === "executing") {
-          if (typeof event.data.node === "string") {
-            setRunning(true);
-          }
-          return;
-        }
-        if (event.type === "execution_error") {
-          setRunning(false);
+        } else if (event.type === "executing") {
+          setReceiving(event.data.node === null);
           setProgress(null);
-          const msg = event.data.exception_message || "工作流执行出错";
-          const detailLines: string[] = [];
-          if (event.data.node_id || event.data.node_type) {
-            detailLines.push(
-              `节点: ${[event.data.node_id, event.data.node_type].filter(Boolean).join(" · ")}`,
-            );
-          }
-          if (event.data.exception_type) {
-            detailLines.push(`异常类型: ${event.data.exception_type}`);
-          }
-          if (event.data.exception_message) {
-            detailLines.push(event.data.exception_message);
-          }
-          if (Array.isArray(event.data.traceback) && event.data.traceback.length > 0) {
-            detailLines.push("", ...event.data.traceback);
-          }
-          onNotifyRef.current(msg, "error", detailLines.length > 0 ? detailLines.join("\n") : undefined);
-          return;
-        }
-        if (event.type === "execution_interrupted") {
-          setRunning(false);
-          setProgress(null);
-          onNotifyRef.current("生成已中断");
-          return;
-        }
-        if (event.type === "run_finished") {
-          setRunning(false);
-          setProgress(null);
-          setLivePreviewUrl(null);
-          if (event.data.params) {
-            const finishedParams = event.data.params;
-            setLastRunTrace((prev) => ({
-              submissionId: event.data.submissionId,
-              promptId: event.data.promptId,
-              state: event.data.state,
-              createdAt: event.data.createdAt ?? prev?.createdAt ?? new Date().toISOString(),
-              updatedAt: event.data.updatedAt ?? new Date().toISOString(),
-              title: prev?.submissionId === event.data.submissionId ? prev.title : undefined,
-              positive: prev?.submissionId === event.data.submissionId ? prev.positive : undefined,
-              negative: prev?.submissionId === event.data.submissionId ? prev.negative : undefined,
-              params: finishedParams,
-            }));
-          }
-          if (event.data.state === "succeeded" && Array.isArray(event.data.outputs)) {
-            const imgs: CompletedPreviewItem[] = event.data.outputs.map((out) => {
-              const rel = out.subfolder ? `${out.subfolder}/${out.filename}` : out.filename;
-              const rawUrl = out.localSha256
-                ? `/api/assets/${encodeURIComponent(out.localSha256)}/image`
-                : `/api/studio/media/view?scope=output&path=${encodeURIComponent(rel)}`;
-              return {
-                url: resolveBackendUrl(rawUrl),
-                filename: out.filename,
-                subfolder: out.subfolder,
-                scope: "output",
-                relativePath: rel,
-                localSha256: out.localSha256,
-              };
-            });
-            if (imgs.length > 0) {
-              setCompletedImages(imgs);
-            }
-            onNotifyRef.current(`生成完成 (${imgs.length} 张输出)`);
-          }
         }
       },
     });
   }, [loadWorkflowsList]);
+
+  useEffect(() => {
+    if (!activeRun) {
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = () => {
+      activeRunRef.current = null;
+      setActiveRun(null);
+      setReceiving(false);
+      setProgress(null);
+      setLivePreviewUrl(null);
+    };
+    const poll = async () => {
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+        const run = await historyApi.getRun(activeRun.submissionId, signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (run.state !== "running") {
+          finish();
+          if (run.params) {
+            setLastRunTrace({ ...run, promptId: activeRun.promptId, params: run.params });
+          }
+          const images = orderedRunOutputs(run.outputs).filter(outputImageUrl);
+          if (images.length > 0) {
+            setCompletedImages(images);
+          }
+          if (run.state === "succeeded") {
+            const productCount = images.some((image) => image.stage === "final")
+              ? images.filter((image) => image.stage === "final").length
+              : images.filter(isProductOutput).length;
+            onNotifyRef.current(productCount ? tRef.current("studio.generationCompleted", { count: productCount }) : tRef.current("studio.generationCompletedNoCount"));
+          } else if (run.state === "interrupted") {
+            onNotifyRef.current(tRef.current("studio.generationInterrupted"));
+          } else {
+            onNotifyRef.current(run.params?.errorMessage || tRef.current("studio.generationFailed"), "error");
+          }
+          return;
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 404) {
+          finish();
+          onNotifyRef.current(err.message, "error");
+          return;
+        }
+      }
+      timer = setTimeout(() => void poll(), 1500);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [activeRun]);
 
   const patchValues = useCallback((patch: Record<string, ControlValue>, patchOptions?: ApplyWorkflowPatchOptions) => {
     const sceneId = activeSceneRef.current?.id ?? null;
@@ -371,16 +342,21 @@ export function useWorkflowRunner(options: {
       sceneTitle?: string | null;
       title?: string;
     }) => {
+      if (submittingRef.current || activeRunRef.current) {
+        return null;
+      }
       const wfName = activeWorkflowRef.current;
       if (!wfName) {
-        onNotifyRef.current("尚未选择可用工作流", "error");
+        onNotifyRef.current(tRef.current("studio.workflowNotSelected"), "error");
         return null;
       }
       const targetSceneId = args.sceneId ?? activeSceneRef.current?.id ?? null;
       const runEffective = effectiveRef.current;
       const runControls = controlsRef.current;
 
+      submittingRef.current = true;
       setSubmitting(true);
+      setLivePreviewUrl(null);
       try {
         const res = await studioApi.runWorkflow(wfName, {
           positive: args.positive,
@@ -395,8 +371,9 @@ export function useWorkflowRunner(options: {
           sceneTitle: args.sceneTitle ?? null,
           title: args.title,
         });
-        setRunning(true);
-        setProgress({ value: 0, max: 1 });
+        const nextRun = { submissionId: res.submissionId, promptId: res.promptId };
+        activeRunRef.current = nextRun;
+        setActiveRun(nextRun);
         if (res.params) {
           setLastRunTrace({
             submissionId: res.submissionId,
@@ -455,6 +432,7 @@ export function useWorkflowRunner(options: {
         onNotifyRef.current(notice.message, "error", notice.detail);
         return null;
       } finally {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     },
@@ -462,20 +440,26 @@ export function useWorkflowRunner(options: {
   );
 
   const interrupt = useCallback(async () => {
+    const run = activeRunRef.current;
+    if (!run) {
+      return;
+    }
     try {
-      await studioApi.interruptWorkflow();
-      setRunning(false);
+      await studioApi.interruptWorkflow(run.submissionId);
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotifyRef.current(notice.message, "error", notice.detail);
     }
   }, []);
 
+  const displayControls = useMemo(() => locale === "en-US"
+    ? controls.map((control) => ({ ...control, label: control.labelEn ?? control.label }))
+    : controls, [controls, locale]);
+
   return {
     workflows,
     selectedWorkflow,
-    setSelectedWorkflow,
-    controls,
+    controls: displayControls,
     values: effective.values,
     inputAssets: effective.inputAssets,
     provenanceByKey: effective.provenanceByKey,
@@ -490,7 +474,8 @@ export function useWorkflowRunner(options: {
     batchSize: effective.batchSize,
     setBatchSize,
     submitting,
-    running,
+    running: activeRun !== null,
+    receiving,
     sseConnected,
     progress,
     livePreviewUrl,

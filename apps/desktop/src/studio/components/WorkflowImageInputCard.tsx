@@ -10,8 +10,10 @@ import { cn } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type { GalleryItem } from "@/studio/contracts/media";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
+import { REFERENCE_GALLERY_LIMIT, useReferenceGallery } from "@/studio/hooks/useReferenceGallery";
 import { stageGalleryItem } from "@/studio/lib/media";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
+import { useI18n } from "@/i18n";
 
 function normalizeInputWidgetPath(raw: string): string {
   return raw.trim().replace(/\s*\[(?:input|output)\]$/i, "");
@@ -25,6 +27,7 @@ function buildInputThumbUrl(rawPath: string, seq: number): string {
 interface GalleryPickerPopoverProps {
   onSelect: (widgetValue: string, sha256?: string | null) => void;
   onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  activeInstanceUrl?: string;
   triggerLabel?: string;
   compact?: boolean;
 }
@@ -32,43 +35,15 @@ interface GalleryPickerPopoverProps {
 function GalleryPickerPopover({
   onSelect,
   onNotify,
-  triggerLabel = "从图库选",
+  activeInstanceUrl,
+  triggerLabel,
   compact = false,
 }: GalleryPickerPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<"output" | "input">("output");
-  const [items, setItems] = useState<GalleryItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const { items, loading, loadingRemote, unavailable } = useReferenceGallery(open, scope, activeInstanceUrl);
   const [stagingId, setStagingId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    studioApi
-      .listGalleryImages(scope, "", 0, 24)
-      .then((res) => {
-        if (!cancelled) {
-          setItems(res.items);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          const notice = formatErrorNotice(err);
-          onNotify?.(notice.message, "error", notice.detail);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [onNotify, open, scope]);
 
   const handlePick = async (item: GalleryItem) => {
     setStagingId(item.id);
@@ -76,7 +51,7 @@ function GalleryPickerPopover({
       const staged = await stageGalleryItem(item);
       onSelect(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
       setOpen(false);
-      onNotify?.(`已选用图片: ${item.filename}`);
+      onNotify?.(t("studio.imageSelected", { name: item.filename }));
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotify?.(notice.message, "error", notice.detail);
@@ -96,10 +71,10 @@ function GalleryPickerPopover({
               ? "px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-elevated)]"
               : "px-1.5 py-0.5 text-[10px] text-[var(--geist-blue)] hover:underline",
           )}
-          title="从图库选择输入图"
+          title={t("studio.pickInputImage")}
         >
           <FolderOpen className="h-3 w-3 shrink-0" />
-          <span>{triggerLabel}</span>
+          <span>{triggerLabel ?? t("studio.pickGallery")}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 p-3">
@@ -126,19 +101,19 @@ function GalleryPickerPopover({
               </button>
             ))}
           </div>
-          <span className="text-[10px] text-[var(--fg-muted)]">最近 24 张</span>
+          <span className="text-[10px] text-[var(--fg-muted)]">{t("studio.recent")} {REFERENCE_GALLERY_LIMIT} {t("studio.images")}</span>
         </div>
 
-        {loading ? (
+        {loading || (items.length === 0 && loadingRemote) ? (
           <div className="flex h-32 items-center justify-center text-xs text-[var(--fg-muted)]">
             <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            加载图库…
+            {loading ? t("studio.loadingGallery") : t("studio.loadingCloudOutputs")}
           </div>
         ) : items.length === 0 ? (
-          <div className="flex h-24 items-center justify-center text-xs text-[var(--fg-muted)]">暂无可用图片</div>
+          <div className="flex h-24 items-center justify-center text-xs text-[var(--fg-muted)]">{unavailable ? t("studio.galleryUnavailable") : t("studio.noUsableImages")}</div>
         ) : (
           <div className="grid max-h-56 grid-cols-4 gap-1.5 overflow-y-auto pr-0.5">
-            {items.map((item) => {
+            {items.map((item, index) => {
               const check = nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256);
               return (
                 <button
@@ -155,7 +130,8 @@ function GalleryPickerPopover({
                     check={check}
                     knownVerdict={item.nsfw ?? null}
                     showBadge={false}
-                    loading="lazy"
+                    loading={index < 8 ? "eager" : "lazy"}
+                    decoding="async"
                     alt={item.filename}
                     className="h-full w-full object-cover"
                   />
@@ -178,6 +154,7 @@ interface ImageSlotViewProps {
   field: WorkflowControlField;
   value: string;
   assetSha256?: string;
+  activeInstanceUrl?: string;
   headerExtra?: ReactNode;
   disabledHint?: boolean;
   compact?: boolean;
@@ -189,12 +166,14 @@ function ImageSlotControl({
   field,
   value,
   assetSha256,
+  activeInstanceUrl,
   headerExtra,
   disabledHint = false,
   compact = false,
   onChange,
   onNotify,
 }: ImageSlotViewProps) {
+  const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -220,7 +199,7 @@ function ImageSlotControl({
 
   const handleUpload = async (file: File) => {
     if (!file.type.startsWith("image/")) {
-      onNotify?.("请拖入 PNG / JPEG / WebP 图片文件", "error");
+      onNotify?.(t("studio.supportedImageFiles"), "error");
       return;
     }
     setUploading(true);
@@ -228,7 +207,7 @@ function ImageSlotControl({
       const staged = await studioApi.uploadInputImage(file);
       setUploadSeq((s) => s + 1);
       onChange(staged.widgetValue, staged.sha256 ?? null);
-      onNotify?.(`已上传到「${field.label}」: ${staged.filename}`);
+      onNotify?.(t("studio.uploadedToInput", { field: field.label, name: staged.filename }));
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotify?.(notice.message, "error", notice.detail);
@@ -267,7 +246,7 @@ function ImageSlotControl({
           ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)]/35"
           : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
       )}
-      title={cleanPath ? `${cleanPath} · 点击或拖拽替换` : hasImage ? "已归档参考图 · 点击或拖拽替换" : "点击或拖拽图片上传"}
+      title={cleanPath ? t("studio.replaceInputPath", { path: cleanPath }) : hasImage ? t("studio.replaceArchivedInput") : t("studio.dropImageHere")}
     >
       {uploading ? (
         <Loader2 className="h-4 w-4 animate-spin text-[var(--geist-blue)]" />
@@ -285,7 +264,7 @@ function ImageSlotControl({
       ) : (
         <div className="flex flex-col items-center justify-center gap-0.5 text-[9px] text-[var(--fg-muted)]">
           <ImageIcon className="h-3.5 w-3.5 opacity-60" />
-          <span>未上传</span>
+          <span>{t("studio.notUploaded")}</span>
         </div>
       )}
 
@@ -296,7 +275,7 @@ function ImageSlotControl({
             e.stopPropagation();
             onChange("", null);
           }}
-          aria-label={`清空 ${field.label}`}
+          aria-label={t("studio.clearField", { field: field.label })}
           className="absolute right-0.5 top-0.5 z-10 rounded-full bg-black/65 p-0.5 text-white/85 hover:bg-black/85 hover:text-white cursor-pointer"
         >
           <X className="h-2.5 w-2.5" />
@@ -331,7 +310,7 @@ function ImageSlotControl({
           <span className="truncate text-[10px] font-medium text-[var(--fg-secondary)]" title={field.label}>
             {field.label}
           </span>
-          {disabledHint ? <span className="shrink-0 text-[9px] text-[var(--fg-muted)]">关</span> : null}
+          {disabledHint ? <span className="shrink-0 text-[9px] text-[var(--fg-muted)]">{t("studio.off")}</span> : null}
         </div>
         {thumbBox}
         <div className="flex w-full items-center justify-between gap-1">
@@ -341,9 +320,9 @@ function ImageSlotControl({
             className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--geist-blue)] hover:bg-[var(--bg-elevated)] cursor-pointer"
           >
             <Upload className="h-2.5 w-2.5" />
-            传图
+            {t("studio.upload")}
           </button>
-          <GalleryPickerPopover onSelect={onChange} onNotify={onNotify} triggerLabel="图库" compact />
+          <GalleryPickerPopover onSelect={onChange} onNotify={onNotify} activeInstanceUrl={activeInstanceUrl} triggerLabel={t("studio.gallery")} compact />
         </div>
       </div>
     );
@@ -364,7 +343,7 @@ function ImageSlotControl({
           {headerExtra}
           {disabledHint ? (
             <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9px] text-[var(--fg-muted)]">
-              未启用
+              {t("studio.notEnabled")}
             </span>
           ) : null}
         </div>
@@ -372,8 +351,8 @@ function ImageSlotControl({
       <div className="flex items-center gap-2">
         {thumbBox}
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="truncate font-mono text-[10px] text-[var(--fg-muted)]" title={cleanPath || "未选择输入图"}>
-            {cleanPath || "未选择输入图"}
+          <div className="truncate font-mono text-[10px] text-[var(--fg-muted)]" title={cleanPath || t("studio.noInputSelected")}>
+            {cleanPath || t("studio.noInputSelected")}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
@@ -385,9 +364,9 @@ function ImageSlotControl({
               className="h-6 px-2 text-[10px]"
             >
               <Upload className="h-3 w-3" />
-              上传
+              {t("studio.upload")}
             </Button>
-            <GalleryPickerPopover onSelect={onChange} onNotify={onNotify} />
+            <GalleryPickerPopover onSelect={onChange} onNotify={onNotify} activeInstanceUrl={activeInstanceUrl} />
           </div>
         </div>
       </div>
@@ -403,6 +382,7 @@ interface WorkflowImageInputDockProps {
   controls: WorkflowControlField[];
   values: Record<string, ControlValue>;
   inputAssets?: Record<string, string>;
+  activeInstanceUrl?: string;
   onPatchImage: (key: string, val: string, sha256?: string | null) => void;
   onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
@@ -411,9 +391,11 @@ export function WorkflowImageInputDock({
   controls,
   values,
   inputAssets,
+  activeInstanceUrl,
   onPatchImage,
   onNotify,
 }: WorkflowImageInputDockProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(true);
   const imageControls = controls.filter((c) => c.kind === "image");
   if (imageControls.length === 0) {
@@ -433,7 +415,7 @@ export function WorkflowImageInputDock({
       >
         <span className="inline-flex items-center gap-1">
           {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          <span>参考图输入</span>
+          <span>{t("studio.referenceImages")}</span>
         </span>
         <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
           {filledCount}/{imageControls.length}
@@ -448,6 +430,7 @@ export function WorkflowImageInputDock({
               field={field}
               value={String(values[field.key] ?? field.value)}
               assetSha256={inputAssets?.[field.key]}
+              activeInstanceUrl={activeInstanceUrl}
               disabledHint={isControlDisabled(field, controls, values)}
               compact
               onChange={(val, sha) => onPatchImage(field.key, val, sha)}

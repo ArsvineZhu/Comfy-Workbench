@@ -20,7 +20,7 @@ from PIL import Image, PngImagePlugin
 
 from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
 from comfy_studio.api.server import StudioServer
-from comfy_studio.studio.comfy_bridge import encode_multipart_image
+from comfy_studio.studio.comfy_protocol import encode_multipart_image
 from comfy_studio.studio.intelligence.danbooru_lexicon import DanbooruLexicon, LexiconEntry
 from comfy_studio.studio.intelligence.llm_settings import LlmSettings, decompose_scene_with_llm
 from comfy_studio.studio.intelligence.scene_to_tags import resolve_scene_to_tags
@@ -201,7 +201,7 @@ class UnifiedStudioTests(StudioTestCase):
                     if text.startswith("data: "):
                         payload = text[6:]
                         sse_lines.append(payload)
-                        if json.loads(payload).get("type") == "run_finished":
+                        if json.loads(payload).get("type") == "progress":
                             return
                     sse_ready.set()
 
@@ -209,46 +209,89 @@ class UnifiedStudioTests(StudioTestCase):
         reader.start()
         sse_ready.wait(timeout=2.0)
 
-        run_res = self.call(
-            "/api/studio/workflows/CunnyLite-EX-V1.json/run",
-            {
-                "positive": "1girl, silver hair",
-                "negative": "lowres",
-                "overrides": {"width": 832, "height": 1216},
-                "randomSeed": True,
-                "title": "SSE Test",
-            },
-        )
-        self.assertEqual(run_res["promptId"], "run-1")
+        run_url = "/api/studio/workflows/CunnyLite-EX-V1.json/run"
+        with (
+            patch.object(self.server.context, "record_studio_run", side_effect=RuntimeError("archive failed")),
+            patch.object(self.server.context.comfy_bridge, "submit_prompt") as submit,
+        ):
+            self.assertEqual(self.call_status(run_url, {}), 500)
+            submit.assert_not_called()
+
+        with (
+            patch.object(FakeComfyServer, "drop_prompt_response", True),
+            patch.object(FakeComfyServer, "failed_downloads", 1),
+        ):
+            run_res = self.call(
+                run_url,
+                {
+                    "positive": "1girl, silver hair",
+                    "negative": "lowres",
+                    "overrides": {"width": 832, "height": 1216},
+                    "randomSeed": True,
+                    "title": "SSE Test",
+                    "sceneId": "test-scene",
+                    "sceneTitle": "Test scene",
+                },
+            )
+            prompt_id = run_res["promptId"]
+            self.assertEqual(prompt_id, FakeComfyServer.last_prompt_id)
+            self.assertEqual(FakeComfyServer.preview_method, "latent2rgb")
+            bridge = self.server.context.comfy_bridge
+            metadata = json.dumps({"prompt_id": prompt_id, "image_type": "image/png"}).encode()
+            preview_frame = struct.pack(">II", 4, len(metadata)) + metadata + sample_png_bytes((16, 16), (10, 200, 100))
+            bridge.handle_ws_message(preview_frame)
+            bridge.handle_ws_message(
+                json.dumps(
+                    {
+                        "type": "progress",
+                        "data": {
+                            "prompt_id": prompt_id,
+                            "value": 10,
+                            "max": 20,
+                        },
+                    }
+                )
+            )
+            reader.join(timeout=4.0)
+
+            run_path = f"/api/history/runs/{run_res['submissionId']}"
+            run = self.call(run_path)
+            deadline = time.monotonic() + 6
+            while run["state"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.05)
+                run = self.call(run_path)
+            self.assertEqual(run["state"], "succeeded")
+            self.assertEqual(run["positive"], "1girl, silver hair")
+            image_url = run["outputs"][0]["localImageUrl"]
+            status, image_bytes = self.call_raw(image_url)
+            self.assertEqual(status, 200)
+            self.assertEqual(image_bytes, sample_png_bytes((24, 24), (60, 120, 220)))
+            archived = self.server.context.prompt_store.get_run(run_res["submissionId"])
+            assert archived is not None
+            self.assertEqual(archived["documents"], [{"kind": "scene", "id": "test-scene", "title": "Test scene"}])
         self.assertTrue(FakeComfyServer.graph)
         prompt_node = next(n for n in FakeComfyServer.graph.values() if n.get("class_type") == "PromptIDE")
         self.assertEqual(prompt_node["inputs"]["positive"], "1girl, silver hair")
 
-        bridge = self.server.context.comfy_bridge
-        preview_frame = struct.pack(">II", 1, 2) + sample_png_bytes((16, 16), (10, 200, 100))
-        bridge.handle_ws_message(preview_frame)
-        bridge.handle_ws_message(json.dumps({"type": "progress", "data": {"value": 10, "max": 20}}))
-        bridge.handle_ws_message(json.dumps({"type": "executing", "data": {"prompt_id": "run-1", "node": None}}))
-        reader.join(timeout=4.0)
-
         decoded_events = [json.loads(line) for line in sse_lines]
-        event_types = {item["type"] for item in decoded_events}
-        self.assertIn("preview", event_types)
-        self.assertIn("progress", event_types)
-        self.assertIn("run_finished", event_types)
+        preview = next(item for item in decoded_events if item["type"] == "preview")
+        self.assertEqual(preview["promptId"], prompt_id)
+        self.assertTrue(preview["dataUrl"].startswith("data:image/png;base64,"))
+        progress = next(item for item in decoded_events if item["type"] == "progress")
+        self.assertEqual(progress["data"]["value"], 10)
 
-        runs: list[dict[str, Any]] = []
-        for _ in range(30):
-            runs = self.call("/api/history/runs")["runs"]
-            if runs:
-                break
-            time.sleep(0.05)
-        self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["positive"], "1girl, silver hair")
-        self.assertTrue(runs[0]["outputs"][0]["localSha256"])
-
-        self.assertTrue(self.call("/api/studio/workflows/interrupt", {})["ok"])
-        self.assertTrue(FakeComfyServer.interrupted)
+        with patch.object(FakeComfyServer, "job_status", "pending"):
+            queued = self.call("/api/studio/workflows/CunnyLite-EX-V1.json/run", {})
+            run_path = f"/api/history/runs/{queued['submissionId']}"
+            self.assertTrue(
+                self.call("/api/studio/workflows/interrupt", {"submissionId": queued["submissionId"]})["cancelled"]
+            )
+            run = self.call(run_path)
+            deadline = time.monotonic() + 6
+            while run["state"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.05)
+                run = self.call(run_path)
+            self.assertEqual(run["state"], "interrupted")
 
     def test_media_gallery_metadata_thumb_upload_and_models(self) -> None:
         sample_bytes = _png_with_metadata(
@@ -307,6 +350,23 @@ class UnifiedStudioTests(StudioTestCase):
         self.assertEqual(uploaded_b64["subfolder"], "studio")
         self.assertTrue(self.call("/api/studio/media/file?scope=output&path=render_01.png", method="DELETE")["ok"])
         self.assertFalse(out_img.exists())
+
+    def test_reference_gallery_lists_stored_and_remote_media_independently(self) -> None:
+        for scope in ("input", "output"):
+            local = self.comfy_dir / scope / f"{scope}.png"
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(sample_png_bytes())
+        gallery = "/api/studio/media/images"
+        with patch("comfy_studio.api.runtime_bridge.instances", side_effect=AssertionError("unexpected discovery")):
+            for scope in ("input", "output"):
+                result = self.call(f"{gallery}?scope={scope}&source=stored&limit=24")
+                self.assertEqual([item["filename"] for item in result["items"]], [f"{scope}.png"])
+
+        fake_url = self.start_http_server(FakeComfyServer)
+        instances = [{"kind": "colab", "name": "Mock Cloud", "url": fake_url, "online": True}]
+        with patch("comfy_studio.api.runtime_bridge.instances", return_value=instances):
+            result = self.call(f"{gallery}?scope=output&source=remote&limit=24")
+            self.assertEqual([item["filename"] for item in result["items"]], ["out.png"])
 
     def test_intelligence_lint_whitelist_and_scene_to_tags(self) -> None:
         default_rules = self.call("/api/studio/intelligence/lint-rules")

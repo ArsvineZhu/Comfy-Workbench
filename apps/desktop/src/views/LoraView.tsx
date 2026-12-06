@@ -17,11 +17,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { InfoTip } from "@/components/ui/tooltip";
 import { useLoraProject } from "@/hooks/useLoraProject";
 import { type MessageKey, useI18n } from "@/i18n";
 import { canOpenLocalPath, openLocalPath } from "@/lib/platform";
 import { cn, errorMessage } from "@/lib/utils";
+import { HubPageHeader } from "./HubPageHeader";
 
 type LoraSection = "samples" | "audit" | "calibration" | "train";
 
@@ -129,7 +129,7 @@ export function LoraView({
   };
 
   return (
-    <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+    <div className="flex flex-1 flex-col gap-4 min-h-0 overflow-hidden">
       <input
         ref={filesInputRef}
         type="file"
@@ -152,81 +152,74 @@ export function LoraView({
         }}
       />
 
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <h1 className="text-sm font-semibold tracking-tight">{t("lora.title")}</h1>
-            <InfoTip text={t("lora.tip")} />
+      <HubPageHeader icon={Sparkles} title={t("lora.title")} tip={t("lora.tip")} context={(
+        <>
+        {lora.projects.length > 0 ? (
+          <div className="w-40 shrink-0">
+            <Select value={selectedName} onValueChange={(v) => void lora.selectProject(v)}>
+              <SelectTrigger>
+                <SelectValue placeholder={t("lora.selectProject")} />
+              </SelectTrigger>
+              <SelectContent>
+                {lora.projects.map((p) => (
+                  <SelectItem key={p.name} value={p.name}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
+        ) : null}
 
-          {lora.projects.length > 0 ? (
-            <div className="w-40 shrink-0">
-              <Select value={selectedName} onValueChange={(v) => void lora.selectProject(v)}>
-                <SelectTrigger>
-                  <SelectValue placeholder={t("lora.selectProject")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {lora.projects.map((p) => (
-                    <SelectItem key={p.name} value={p.name}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
+        {detail ? (
+          <div className="hidden xl:flex items-center gap-1 shrink-0">
+            <Badge variant="blue">{detail.project.preset.toUpperCase()}</Badge>
+            <Badge variant="outline">{t("lora.itemCount", { count: detail.items.length })}</Badge>
+          </div>
+        ) : null}
 
-          {detail ? (
-            <div className="hidden xl:flex items-center gap-1 shrink-0">
-              <Badge variant="blue">{detail.project.preset.toUpperCase()}</Badge>
-              <Badge variant="outline">{t("lora.itemCount", { count: detail.items.length })}</Badge>
-            </div>
-          ) : null}
-
-          {detail ? (
-            <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5 ml-1">
-              {LORA_SECTIONS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSection(item.id)}
-                  className={cn(
-                    "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                    section === item.id
-                      ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                      : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                  )}
-                >
-                  {t(item.labelKey)}
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {detail && canOpenLocalPath() ? (
-            <>
-              {(
-                [
-                  [t("lora.dir.raw"), detail.paths.rawDir],
-                  [t("lora.dir.dataset"), detail.paths.datasetDir],
-                  [t("lora.dir.output"), detail.paths.outputDir],
-                ] as const
-              ).map(([label, dir]) => (
-                <Button key={label} size="sm" variant="outline" onClick={() => void openDir(dir)}>
-                  <FolderOpen className="h-3 w-3" />
-                  {label}
-                </Button>
-              ))}
-            </>
-          ) : null}
-          <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            {t("lora.newProject")}
-          </Button>
-        </div>
-      </header>
+        {detail ? (
+          <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5 ml-1">
+            {LORA_SECTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                className={cn(
+                  "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                  section === item.id
+                    ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                    : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
+                )}
+              >
+                {t(item.labelKey)}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        </>
+      )}>
+        {detail && canOpenLocalPath() ? (
+          <>
+            {(
+              [
+                [t("lora.dir.raw"), detail.paths.rawDir],
+                [t("lora.dir.dataset"), detail.paths.datasetDir],
+                [t("lora.dir.output"), detail.paths.outputDir],
+              ] as const
+            ).map(([label, dir]) => (
+              <Button key={label} size="sm" variant="outline" onClick={() => void openDir(dir)}>
+                <FolderOpen className="h-3 w-3" />
+                {label}
+              </Button>
+            ))}
+          </>
+        ) : null}
+        <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+          <Plus className="h-3.5 w-3.5" />
+          {t("lora.newProject")}
+        </Button>
+      </HubPageHeader>
 
       {!detail ? (
         <div className="flex flex-1 items-center justify-center p-6">

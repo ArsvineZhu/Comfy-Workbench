@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import base64
-import contextlib
+import http.client
 import json
 import queue
-import struct
 import threading
 import time
 import urllib.error
@@ -20,17 +18,9 @@ from uuid import uuid4
 import websocket
 
 from comfy_studio.db import utc_now_iso
-from comfy_studio.paths import resolve_local_comfy_root
 
-from .types import JsonObject, StudioApiError, format_comfy_http_error, is_json_dict, is_object_list
-
-__all__ = [
-    "ComfyEventBridge",
-    "encode_multipart_image",
-    "extract_history_outputs",
-    "resolve_local_comfy_root",
-    "validate_instance_url",
-]
+from .comfy_protocol import decode_preview, encode_multipart_image, extract_image_outputs
+from .types import JsonObject, StudioApiError, format_comfy_http_error, is_json_dict
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _INSTANCES_TTL_S = 15.0
@@ -75,7 +65,7 @@ def _http_bytes(
             details=details,
             retryable=exc.code >= 500,
         ) from exc
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise StudioApiError(
             "COMFYUI_UNREACHABLE",
             f"无法连接 ComfyUI 实例: {exc}",
@@ -89,9 +79,11 @@ def _http_json(
     payload: object | None = None,
     *,
     method: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    raw_body: bytes | None = None,
     timeout: float = 12.0,
 ) -> JsonObject:
-    raw, _ = _http_bytes(url, payload, method=method, timeout=timeout)
+    raw, _ = _http_bytes(url, payload, method=method, headers=headers, raw_body=raw_body, timeout=timeout)
     try:
         decoded: object = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -99,62 +91,6 @@ def _http_json(
     if not is_json_dict(decoded):
         raise StudioApiError("COMFYUI_INVALID_JSON", "ComfyUI 返回结果不是 JSON 对象。", status=502)
     return decoded
-
-
-def encode_multipart_image(
-    field_name: str,
-    filename: str,
-    data: bytes,
-    mime: str,
-    fields: Mapping[str, str],
-) -> tuple[bytes, str]:
-    boundary = f"----ComfyWorkbenchBoundary{uuid4().hex}"
-    chunks: list[bytes] = []
-    for key, val in fields.items():
-        if not val:
-            continue
-        chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode())
-    safe_name = filename.replace('"', "_")
-    chunks.append(
-        (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{safe_name}"\r\n'
-            f"Content-Type: {mime}\r\n\r\n"
-        ).encode()
-    )
-    chunks.append(data)
-    chunks.append(f"\r\n--{boundary}--\r\n".encode())
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
-
-
-def extract_history_outputs(history_entry: Mapping[str, object]) -> list[JsonObject]:
-    raw_outputs = history_entry.get("outputs")
-    if not is_json_dict(raw_outputs):
-        return []
-    found: list[JsonObject] = []
-    for node_id, node_out in raw_outputs.items():
-        if not is_json_dict(node_out):
-            continue
-        images = node_out.get("images")
-        if not is_object_list(images):
-            continue
-        for img in images:
-            if not is_json_dict(img):
-                continue
-            fname = img.get("filename")
-            if not isinstance(fname, str) or not fname:
-                continue
-            sub = img.get("subfolder")
-            ftype = img.get("type")
-            found.append(
-                {
-                    "filename": fname,
-                    "subfolder": str(sub) if isinstance(sub, str) else "",
-                    "type": str(ftype) if isinstance(ftype, str) else "output",
-                    "nodeExecutionId": node_id,
-                    "cached": False,
-                }
-            )
-    return found
 
 
 class ComfyEventBridge:
@@ -180,7 +116,7 @@ class ComfyEventBridge:
         self._subscribers: set[queue.Queue[str]] = set()
         self._object_info_cache: dict[str, tuple[float, JsonObject]] = {}
         self._instances_cache: tuple[float, JsonObject] | None = None
-        self._pending_runs: dict[str, JsonObject] = {}
+        self._run_interrupts: dict[str, threading.Event] = {}
         self._ws_url: str | None = None
         self._active_meta: JsonObject = {"url": "", "kind": "local", "name": "", "online": False}
         self._offline_miss_streak = 0
@@ -233,53 +169,44 @@ class ComfyEventBridge:
         instances_copy: list[dict[str, object]] = [dict(item) for item in all_instances]
         online = [item for item in instances_copy if bool(item.get("online")) and str(item.get("url") or "").strip()]
         saved = self._get_saved_url()
-        chosen: dict[str, object] | None = None
-        if saved:
-            chosen = next((item for item in online if str(item.get("url", "")).rstrip("/") == saved), None)
-        if chosen is None:
-            chosen = next((item for item in online if item.get("kind") == "colab"), None) or (
-                online[0] if online else None
-            )
         with self._lock:
             prev = self._active_meta
-            if chosen is not None:
+            same_origin = next(
+                (
+                    item
+                    for item in instances_copy
+                    if all(item.get(key) == prev.get(key) for key in ("url", "kind", "name"))
+                ),
+                None,
+            )
+            if (
+                not force
+                and prev.get("online")
+                and same_origin is not None
+                and not same_origin.get("online")
+                and self._offline_miss_streak == 0
+                and (not saved or saved == prev.get("url"))
+            ):
+                self._offline_miss_streak = 1
+                same_origin["online"] = True
+                active = dict(prev)
+            else:
                 self._offline_miss_streak = 0
-                active: JsonObject = {
-                    "url": str(chosen["url"]).rstrip("/"),
+                if saved:
+                    chosen = next((item for item in instances_copy if item.get("url") == saved), None)
+                    if chosen is None:
+                        chosen = {**(prev if prev.get("url") == saved else {}), "url": saved, "online": False}
+                else:
+                    chosen = next((item for item in online if item.get("kind") == "colab"), None)
+                    chosen = chosen or (online[0] if online else {**prev, "online": False})
+                url = str(chosen.get("url") or "").rstrip("/")
+                active = {
+                    "url": url,
                     "kind": str(chosen.get("kind") or "local"),
-                    "name": str(chosen.get("name") or chosen["url"]),
-                    "online": True,
+                    "name": str(chosen.get("name") or url or "离线"),
+                    "online": bool(chosen.get("online")),
                     "hardware": chosen.get("hardware", []),
                 }
-            else:
-                prev_url = str(prev.get("url") or "").rstrip("/")
-                same_origin = (
-                    next(
-                        (
-                            item
-                            for item in instances_copy
-                            if str(item.get("url") or "").rstrip("/") == prev_url
-                            and item.get("kind") == prev.get("kind")
-                            and item.get("name") == prev.get("name")
-                        ),
-                        None,
-                    )
-                    if (not force and bool(prev.get("online")) and prev_url)
-                    else None
-                )
-                if same_origin is not None and self._offline_miss_streak + 1 < 2:
-                    self._offline_miss_streak += 1
-                    same_origin["online"] = True
-                    active = dict(prev)
-                else:
-                    self._offline_miss_streak = 0
-                    active = {
-                        "url": saved or "",
-                        "kind": "local",
-                        "name": saved or "离线",
-                        "online": False,
-                        "hardware": [],
-                    }
             payload: JsonObject = {"active": active, "instances": instances_copy}
             changed = (
                 bool(prev.get("online")) != bool(active.get("online"))
@@ -321,17 +248,18 @@ class ComfyEventBridge:
         self.invalidate_cache()
         return self.resolve_instances(force=True)
 
-    def active_url(self) -> str:
-        resolved = self.resolve_instances()
-        active = cast(JsonObject, resolved["active"])
-        url = str(active.get("url") or "").strip().rstrip("/")
-        if not url or not bool(active.get("online")):
+    def active_instance(self) -> JsonObject:
+        active = cast(JsonObject, self.resolve_instances()["active"])
+        if not active.get("url"):
             raise StudioApiError(
                 "COMFYUI_OFFLINE",
                 "当前没有在线的 ComfyUI 实例, 请先在 Hub 计算页启动本机或 Colab。",
                 status=503,
             )
-        return url
+        return active
+
+    def active_url(self) -> str:
+        return str(self.active_instance()["url"])
 
     def invalidate_cache(self, url: str | None = None, *, clear_debounce: bool = False) -> None:
         with self._lock:
@@ -357,29 +285,52 @@ class ComfyEventBridge:
             self._object_info_cache[url] = (time.monotonic(), info)
         return info
 
-    def submit_prompt(self, prompt_graph: Mapping[str, object], extra_data: JsonObject | None = None) -> JsonObject:
-        url = self.active_url()
+    def submit_prompt(
+        self, url: str, prompt_id: str, prompt_graph: Mapping[str, object], extra_data: JsonObject
+    ) -> JsonObject:
         self._ensure_ws_current()
-        body: dict[str, object] = {"prompt": prompt_graph, "client_id": self.client_id}
-        if extra_data:
-            body["extra_data"] = extra_data
-        return _http_json(f"{url}/prompt", body, method="POST", timeout=15.0)
-
-    def register_run(self, prompt_id: str, meta: JsonObject) -> None:
-        url = str(self._active_meta.get("url") or "")
-        record: JsonObject = {
-            **meta,
-            "promptId": prompt_id,
-            "instanceUrl": url,
-            "instanceKind": str(self._active_meta.get("kind") or "local"),
-            "instanceName": str(self._active_meta.get("name") or url),
+        body: JsonObject = {
+            "prompt": prompt_graph,
+            "prompt_id": prompt_id,
+            "client_id": self.client_id,
+            "extra_data": {**extra_data, "preview_method": "latent2rgb"},
         }
-        with self._lock:
-            self._pending_runs[prompt_id] = record
+        try:
+            response = _http_json(f"{url}/prompt", body, method="POST", timeout=30.0)
+            if response.get("prompt_id") == prompt_id:
+                return response
+        except StudioApiError as exc:
+            if not exc.retryable and exc.code != "COMFYUI_INVALID_JSON":
+                raise
 
-    def interrupt(self) -> JsonObject:
-        url = self.active_url()
-        return _http_json(f"{url}/interrupt", {}, method="POST", timeout=8.0)
+        # The monitor can find an accepted job after the response or the tunnel was lost.
+        return {"prompt_id": prompt_id}
+
+    def _get_job(self, url: str, prompt_id: str) -> JsonObject | None:
+        try:
+            return _http_json(f"{url}/api/jobs/{urllib.parse.quote(prompt_id, safe='')}", timeout=8.0)
+        except StudioApiError as exc:
+            if exc.details.get("httpStatus") == 404:
+                return None
+            raise
+
+    def track_run(self, url: str, prompt_id: str, record: dict[str, Any]) -> None:
+        interrupted = threading.Event()
+        with self._lock:
+            self._run_interrupts[prompt_id] = interrupted
+        threading.Thread(
+            target=self._monitor_run, args=(url, prompt_id, record, interrupted), daemon=True, name="comfy-run-monitor"
+        ).start()
+
+    def interrupt(self, url: str, prompt_id: str) -> JsonObject:
+        job_id = urllib.parse.quote(prompt_id, safe="")
+        result = _http_json(f"{url}/api/jobs/{job_id}/cancel", {}, method="POST", timeout=8.0)
+        if result.get("cancelled"):
+            with self._lock:
+                interrupted = self._run_interrupts.get(prompt_id)
+            if interrupted is not None:
+                interrupted.set()
+        return result
 
     def fetch_view(
         self,
@@ -387,15 +338,31 @@ class ComfyEventBridge:
         subfolder: str = "",
         image_type: str = "output",
         *,
+        base_url: str | None = None,
+        preview: bool = False,
         timeout: float = 20.0,
     ) -> tuple[bytes, str]:
-        url = self.active_url()
-        qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": image_type})
+        url = base_url or self.active_url()
+        params = {"filename": filename, "subfolder": subfolder, "type": image_type}
+        if preview:
+            params["preview"] = "webp;70"
+        qs = urllib.parse.urlencode(params)
         return _http_bytes(f"{url}/view?{qs}", timeout=timeout)
 
-    def fetch_history(self, max_items: int = 60) -> JsonObject:
+    def has_input(self, base_url: str, relative_path: str) -> bool:
+        subfolder, _, filename = relative_path.rpartition("/")
+        qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": "input"})
+        try:
+            _http_bytes(f"{base_url}/view?{qs}", method="HEAD", timeout=8.0)
+        except StudioApiError as exc:
+            if exc.retryable or exc.details.get("httpStatus") == 404:
+                return False
+            raise
+        return True
+
+    def fetch_history(self, max_items: int = 60, *, timeout: float = 10.0) -> JsonObject:
         url = self.active_url()
-        return _http_json(f"{url}/history?max_items={max(1, min(200, max_items))}", timeout=10.0)
+        return _http_json(f"{url}/history?max_items={max(1, min(200, max_items))}", timeout=timeout)
 
     def upload_image(
         self,
@@ -403,11 +370,12 @@ class ComfyEventBridge:
         data: bytes,
         mime: str,
         *,
+        base_url: str | None = None,
         subfolder: str = "studio",
         image_type: str = "input",
         overwrite: bool = False,
     ) -> JsonObject:
-        url = self.active_url()
+        url = base_url or self.active_url()
         body, content_type = encode_multipart_image(
             "image",
             filename,
@@ -415,24 +383,28 @@ class ComfyEventBridge:
             mime,
             {"subfolder": subfolder, "type": image_type, "overwrite": "true" if overwrite else "false"},
         )
-        raw, _ = _http_bytes(
-            f"{url}/upload/image",
-            method="POST",
-            raw_body=body,
-            headers={"Content-Type": content_type},
-            timeout=20.0,
-        )
-        decoded: object = json.loads(raw.decode("utf-8"))
-        if not is_json_dict(decoded):
-            raise StudioApiError("COMFYUI_INVALID_JSON", "ComfyUI /upload/image 返回无效响应。", status=502)
-        return decoded
+        retries = 2 if overwrite else 0
+        while True:
+            try:
+                return _http_json(
+                    f"{url}/upload/image",
+                    method="POST",
+                    raw_body=body,
+                    headers={"Content-Type": content_type},
+                    timeout=45.0,
+                )
+            except StudioApiError as exc:
+                if not (exc.retryable or exc.code == "COMFYUI_INVALID_JSON") or not retries:
+                    raise
+                if self._stop_event.wait(1.0 if retries == 2 else 4.0):
+                    raise
+                retries -= 1
 
     def _ensure_ws_current(self) -> None:
         with self._lock:
-            online = bool(self._active_meta.get("online"))
             http_url = str(self._active_meta.get("url") or "")
-            has_need = bool(self._subscribers or self._pending_runs)
-            if not online or not http_url or not has_need or self._stop_event.is_set():
+            has_need = bool(self._subscribers)
+            if not http_url or not has_need or self._stop_event.is_set():
                 return
             parsed = urllib.parse.urlsplit(http_url)
             ws_scheme = "wss" if parsed.scheme == "https" else "ws"
@@ -442,26 +414,29 @@ class ComfyEventBridge:
             old_app = self._ws_app
             self._ws_url = target_ws
             self._ws_app = None
+            self._ws_thread = threading.Thread(
+                target=self._ws_loop, args=(target_ws,), daemon=True, name="comfy-ws-bridge"
+            )
+            self._ws_thread.start()
         if old_app is not None:
             old_app.close()
-        thread = threading.Thread(target=self._ws_loop, args=(target_ws,), daemon=True, name="comfy-ws-bridge")
-        with self._lock:
-            self._ws_thread = thread
-        thread.start()
 
     def _ws_loop(self, target_ws: str) -> None:
         while not self._stop_event.is_set():
             with self._lock:
                 if self._ws_url != target_ws:
                     return
-                if not self._subscribers and not self._pending_runs:
+                if not self._subscribers:
                     self._ws_url = None
                     return
 
             def on_message(_ws: websocket.WebSocketApp, message: object) -> None:
                 self.handle_ws_message(message)
 
-            app = websocket.WebSocketApp(target_ws, on_message=on_message)
+            def on_open(ws: websocket.WebSocketApp) -> None:
+                ws.send(json.dumps({"type": "feature_flags", "data": {"supports_preview_metadata": True}}))
+
+            app = websocket.WebSocketApp(target_ws, on_open=on_open, on_message=on_message)
             with self._lock:
                 if self._ws_url != target_ws or self._stop_event.is_set():
                     return
@@ -473,13 +448,9 @@ class ComfyEventBridge:
 
     def handle_ws_message(self, message: object) -> None:
         if isinstance(message, bytes):
-            if len(message) <= 8:
-                return
-            event_type, image_type = struct.unpack(">II", message[:8])
-            if event_type == 1:
-                mime = "image/png" if image_type == 2 else "image/jpeg"
-                b64 = base64.b64encode(message[8:]).decode("ascii")
-                self._broadcast({"type": "preview", "dataUrl": f"data:{mime};base64,{b64}"})
+            preview = decode_preview(message)
+            if preview is not None:
+                self._broadcast(preview)
             return
         if not isinstance(message, str):
             return
@@ -491,96 +462,73 @@ class ComfyEventBridge:
             return
         msg_type = parsed.get("type")
         data = parsed.get("data")
-        if not isinstance(msg_type, str) or not is_json_dict(data):
-            return
-        self._broadcast({"type": msg_type, "data": data})
-        prompt_id = data.get("prompt_id")
-        if not isinstance(prompt_id, str):
-            return
-        if msg_type == "executing" and data.get("node") is None:
-            self._spawn_finalize(prompt_id, "succeeded")
-        elif msg_type in {"execution_error", "execution_interrupted"}:
-            state = "interrupted" if msg_type == "execution_interrupted" else "failed"
-            err_msg = str(data.get("exception_message") or "") if msg_type == "execution_error" else ""
-            self._spawn_finalize(prompt_id, state, error_message=err_msg)
+        if msg_type in ("progress", "executing") and is_json_dict(data):
+            self._broadcast({"type": msg_type, "data": data})
 
-    def _spawn_finalize(self, prompt_id: str, state: str, *, error_message: str = "") -> None:
-        with self._lock:
-            meta = self._pending_runs.pop(prompt_id, None)
-        if meta is None:
-            return
-        threading.Thread(
-            target=self._finalize_run,
-            args=(prompt_id, state, meta, error_message),
-            daemon=True,
-            name="comfy-run-finalize",
-        ).start()
-
-    def _finalize_run(self, prompt_id: str, state: str, meta: JsonObject, error_message: str = "") -> None:
-        base_url = str(meta.get("instanceUrl") or "")
-        saved_outputs: list[JsonObject] = []
-        if base_url and state == "succeeded":
+    def _monitor_run(self, url: str, prompt_id: str, record: dict[str, Any], interrupted: threading.Event) -> None:
+        state = "failed"
+        error = ""
+        outputs: list[JsonObject] = []
+        last_seen = time.monotonic()
+        while not self._stop_event.is_set():
             try:
-                hist = _http_json(f"{base_url}/history/{urllib.parse.quote(prompt_id, safe='')}", timeout=10.0)
-                entry = hist.get(prompt_id)
-                if is_json_dict(entry):
-                    for out in extract_history_outputs(entry):
-                        fname = str(out["filename"])
-                        sub = str(out["subfolder"])
-                        ftype = str(out["type"])
-                        local_sha: str | None = None
-                        try:
-                            qs = urllib.parse.urlencode({"filename": fname, "subfolder": sub, "type": ftype})
-                            img_bytes, _ = _http_bytes(f"{base_url}/view?{qs}", timeout=20.0)
-                            imported = self._import_bytes(img_bytes)
-                            local_sha = str(imported["sha256"])
-                        except (StudioApiError, KeyError, ValueError):
-                            local_sha = None
-                        saved_outputs.append({**out, "localSha256": local_sha})
+                job = self._get_job(url, prompt_id)
             except StudioApiError:
-                pass
+                if time.monotonic() - last_seen >= 120:
+                    error = "与 ComfyUI 的连接中断。无法确认任务状态。"
+                    break
+            else:
+                if job is None:
+                    if interrupted.is_set():
+                        state = "interrupted"
+                        break
+                    if time.monotonic() - last_seen >= 20:
+                        error = "ComfyUI 的任务队列和历史中已找不到这次生成。"
+                        break
+                else:
+                    last_seen = time.monotonic()
+                    status = job.get("status")
+                    if status == "completed":
+                        expected = extract_image_outputs(job)
+                        for output in expected:
+                            sha = self._archive_output(url, output)
+                            if sha is not None:
+                                outputs.append({**output, "localSha256": sha})
+                        state = "succeeded" if len(expected) == len(outputs) else "failed"
+                        if state == "failed":
+                            error = f"ComfyUI 已完成生成。成功回传 {len(outputs)}/{len(expected)} 张图。"
+                        break
+                    if status == "cancelled":
+                        state = "interrupted"
+                        break
+                    if status == "failed":
+                        failure = job.get("execution_error")
+                        message = failure.get("exception_message") if is_json_dict(failure) else None
+                        error = str(message or "工作流执行出错。")
+                        break
+            self._stop_event.wait(2.0)
 
-        created_at = str(meta.get("createdAt") or utc_now_iso())
+        with self._lock:
+            self._run_interrupts.pop(prompt_id, None)
+        if self._stop_event.is_set():
+            return
         updated_at = utc_now_iso()
-        duration_ms: int | None = None
-        try:
-            delta_s = (datetime.fromisoformat(updated_at) - datetime.fromisoformat(created_at)).total_seconds()
-            duration_ms = max(0, round(delta_s * 1000))
-        except ValueError:
-            duration_ms = None
+        elapsed = datetime.fromisoformat(updated_at) - datetime.fromisoformat(record["createdAt"])
+        params = {**record["params"], "durationMs": max(0, round(elapsed.total_seconds() * 1000))}
+        if error:
+            params["errorMessage"] = error
+        self._record_run({**record, "state": state, "updatedAt": updated_at, "outputs": outputs, "params": params})
 
-        raw_params = meta.get("params")
-        params: JsonObject = dict(raw_params) if is_json_dict(raw_params) else {}
-        if params:
-            params["durationMs"] = duration_ms
-            if error_message:
-                params["errorMessage"] = error_message
-
-        record: dict[str, Any] = {
-            "submissionId": str(meta.get("submissionId") or prompt_id),
-            "instanceKind": str(meta.get("instanceKind") or "local"),
-            "instanceName": str(meta.get("instanceName") or base_url),
-            "workflowId": str(meta.get("workflowId") or ""),
-            "state": state,
-            "createdAt": created_at,
-            "updatedAt": updated_at,
-            "title": str(meta.get("title") or meta.get("workflowId") or "Studio Run"),
-            "positive": str(meta.get("positive") or ""),
-            "negative": str(meta.get("negative") or ""),
-            "outputs": saved_outputs,
-            "params": params,
-            "raw": {"promptId": prompt_id, "actualPrompt": meta.get("actualPrompt", {})},
-        }
-        with contextlib.suppress(OSError, RuntimeError):
-            self._record_run(record)
-        event_data: JsonObject = {
-            "promptId": prompt_id,
-            "submissionId": record["submissionId"],
-            "state": state,
-            "outputs": saved_outputs,
-            "createdAt": created_at,
-            "updatedAt": updated_at,
-        }
-        if params:
-            event_data["params"] = params
-        self._broadcast({"type": "run_finished", "data": event_data})
+    def _archive_output(self, url: str, output: JsonObject) -> str | None:
+        for attempt in range(3):
+            if self._stop_event.is_set():
+                break
+            try:
+                data, _ = self.fetch_view(
+                    str(output["filename"]), str(output["subfolder"]), str(output["type"]), base_url=url, timeout=45.0
+                )
+                return str(self._import_bytes(data)["sha256"])
+            except (StudioApiError, OSError, ValueError):
+                if attempt < 2:
+                    self._stop_event.wait(2.0 * (attempt + 1))
+        return None

@@ -22,6 +22,16 @@
     overflow-x: hidden;
   }
 
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  :where(input, textarea, [contenteditable]:not([contenteditable="false"]), pre, code) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
   h1,
   h2,
   h3 {

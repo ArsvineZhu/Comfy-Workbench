@@ -15,6 +15,7 @@ export interface NsfwCheckItem {
   modelKind?: "lora" | "checkpoint";
   modelPath?: string;
   promptText?: string;
+  imageOnly?: boolean;
 }
 
 const EXPLICIT_PROMPT_RE =
@@ -43,6 +44,10 @@ export function nsfwCheckForAsset(sha256: string, promptText?: string): NsfwChec
     sha256,
     ...(promptText ? { promptText } : {}),
   };
+}
+
+export function nsfwCheckForAssetPixels(sha256: string): NsfwCheckItem {
+  return { id: `asset-visual:${sha256}`, sha256, imageOnly: true };
 }
 
 export function nsfwCheckForModel(modelKind: "lora" | "checkpoint", modelPath: string): NsfwCheckItem {

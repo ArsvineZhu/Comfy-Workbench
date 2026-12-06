@@ -32,7 +32,11 @@ class FakeComfyServer(BaseHTTPRequestHandler):
     """Mock ComfyUI execution backend for loopback API & Studio tests."""
 
     graph: ClassVar[dict[str, Any]] = {}
-    interrupted: ClassVar[bool] = False
+    job_status: ClassVar[str] = "completed"
+    last_prompt_id: ClassVar[str] = ""
+    preview_method: ClassVar[str] = ""
+    drop_prompt_response: ClassVar[bool] = False
+    failed_downloads: ClassVar[int] = 0
     uploads: ClassVar[list[str]] = []
 
     def log_message(self, format: str, *args: object) -> None:
@@ -50,12 +54,18 @@ class FakeComfyServer(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
         if self.path == "/prompt":
             body = json.loads(raw)
-            type(self).graph = body["prompt"]
-            self._reply_json({"prompt_id": "run-1", "number": 1})
+            cls = type(self)
+            cls.graph = body["prompt"]
+            cls.last_prompt_id = body["prompt_id"]
+            cls.preview_method = body["extra_data"]["preview_method"]
+            if cls.drop_prompt_response:
+                self.close_connection = True
+                return
+            self._reply_json({"prompt_id": cls.last_prompt_id, "number": 1})
             return
-        if self.path == "/interrupt":
-            type(self).interrupted = True
-            self._reply_json({"ok": True})
+        if self.path == f"/api/jobs/{type(self).last_prompt_id}/cancel":
+            type(self).job_status = "missing" if type(self).job_status == "pending" else "cancelled"
+            self._reply_json({"cancelled": True})
             return
         if self.path == "/upload/image":
             type(self).uploads.append("uploaded.png")
@@ -86,10 +96,25 @@ class FakeComfyServer(BaseHTTPRequestHandler):
             )
         elif self.path == "/queue":
             self._reply_json({"queue_running": [], "queue_pending": []})
+        elif self.path == f"/api/jobs/{type(self).last_prompt_id}":
+            if type(self).job_status == "missing":
+                self.send_error(404)
+                return
+            self._reply_json(
+                {
+                    "status": type(self).job_status,
+                    "priority": 1,
+                    "outputs": {"8": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}},
+                }
+            )
         elif self.path.startswith("/history/run-1") or self.path.startswith("/history?"):
             entry = {"outputs": {"8": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}}}
             self._reply_json({"run-1": entry})
         elif self.path.startswith("/view?"):
+            if type(self).failed_downloads:
+                type(self).failed_downloads -= 1
+                self.send_error(503)
+                return
             img = sample_png_bytes((24, 24), (60, 120, 220))
             self.send_response(200)
             self.send_header("Content-Type", "image/png")

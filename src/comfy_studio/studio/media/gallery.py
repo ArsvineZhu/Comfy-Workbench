@@ -7,17 +7,19 @@ import io
 import mimetypes
 import os
 import re
+import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 from uuid import uuid4
 
 from PIL import Image, ImageOps
 
 from comfy_studio.paths import atomic_write_bytes, safe_rel_path
-from comfy_studio.studio.comfy_bridge import ComfyEventBridge, extract_history_outputs
-from comfy_studio.studio.types import JsonObject, StudioApiError, is_json_dict
+from comfy_studio.studio.comfy_bridge import ComfyEventBridge
+from comfy_studio.studio.comfy_protocol import extract_image_outputs
+from comfy_studio.studio.types import JsonObject, StudioApiError, is_json_dict, is_object_list
 
 from .metadata import extract_metadata_fields, read_image_info_bytes, read_image_info_file
 
@@ -68,13 +70,15 @@ def _media_urls(scope: str, rel: str, *, version: int | None = None) -> tuple[st
     )
 
 
-def _local_item(scope: str, root: Path, path: Path, st: os.stat_result | None = None) -> JsonObject:
+def _local_item(
+    scope: str, root: Path, path: Path, st: os.stat_result | None = None, *, lightweight: bool = False
+) -> JsonObject:
     stat_res = st or path.stat()
     rel = path.relative_to(root).as_posix()
     sub = path.parent.relative_to(root).as_posix()
     sub = "" if sub == "." else sub
     mod_ms = stat_res.st_mtime_ns // 1_000_000
-    size, info = read_image_info_file(path)
+    size, info = (None, {}) if lightweight else read_image_info_file(path)
     thumb_url, image_url = _media_urls(scope, rel, version=mod_ms)
     item: JsonObject = {
         "id": f"{scope}:{rel}",
@@ -98,10 +102,20 @@ def _local_item(scope: str, root: Path, path: Path, st: os.stat_result | None = 
 def _iter_remote_output_images(hist: Mapping[str, object]) -> list[tuple[int, str, str, str]]:
     found: list[tuple[int, str, str, str]] = []
     seen: set[str] = set()
-    for idx, entry in enumerate(hist.values()):
+    for idx, entry in enumerate(reversed(list(hist.values()))):
         if not is_json_dict(entry):
             continue
-        for out in extract_history_outputs(entry):
+        modified_ms = 1_700_000_000_000 - idx
+        status = entry.get("status")
+        messages = status.get("messages") if is_json_dict(status) else None
+        if is_object_list(messages):
+            for event in reversed(messages):
+                if is_object_list(event) and len(event) == 2 and is_json_dict(event[1]):
+                    timestamp = event[1].get("timestamp")
+                    if isinstance(timestamp, int):
+                        modified_ms = timestamp
+                        break
+        for out in extract_image_outputs(entry):
             if str(out.get("type") or "output") != "output":
                 continue
             fname = str(out["filename"])
@@ -110,19 +124,21 @@ def _iter_remote_output_images(hist: Mapping[str, object]) -> list[tuple[int, st
             if rel in seen or Path(rel).suffix.lower() not in _IMAGE_EXTS:
                 continue
             seen.add(rel)
-            found.append((idx, fname, sub, rel))
+            found.append((modified_ms, fname, sub, rel))
     return found
 
 
 def _collect_remote_history_items(
-    bridge: ComfyEventBridge, existing_rels: set[str], q: str
+    bridge: ComfyEventBridge, existing_rels: set[str], q: str, *, max_runs: int, lightweight: bool
 ) -> list[tuple[int, str, JsonObject]]:
     try:
-        hist = bridge.fetch_history(max_items=60)
+        hist = bridge.fetch_history(max_items=max_runs, timeout=3.0 if lightweight else 10.0)
     except StudioApiError:
+        if lightweight:
+            raise
         return []
     found: list[tuple[int, str, JsonObject]] = []
-    for idx, fname, sub, rel in _iter_remote_output_images(hist):
+    for modified_ms, fname, sub, rel in _iter_remote_output_images(hist):
         if rel in existing_rels or (q and q not in rel.lower()):
             continue
         thumb_url, image_url = _media_urls("output", rel)
@@ -133,13 +149,13 @@ def _collect_remote_history_items(
             "subfolder": sub,
             "relativePath": rel,
             "sizeBytes": 0,
-            "modifiedAt": 1_700_000_000_000 - idx,
+            "modifiedAt": modified_ms,
             "thumbUrl": thumb_url,
             "imageUrl": image_url,
             "hasMetadata": True,
             "source": "remote",
         }
-        found.append((1_700_000_000_000_000_000 - idx, rel, item))
+        found.append((modified_ms * 1_000_000, rel, item))
     return found
 
 
@@ -153,6 +169,7 @@ def list_gallery_images(
     bridge: ComfyEventBridge | None = None,
     archived_items: list[tuple[int, str, JsonObject]] | None = None,
     active_instance: Mapping[str, object] | None = None,
+    lightweight: bool = False,
 ) -> JsonObject:
     if scope not in {"output", "input"}:
         raise StudioApiError("INVALID_QUERY", "目录范围必须是 output 或 input。", details={"scope": scope})
@@ -170,7 +187,7 @@ def list_gallery_images(
         if root.is_dir():
             local_dir = root
             for path in root.rglob("*"):
-                if not path.is_file() or path.suffix.lower() not in _IMAGE_EXTS:
+                if path.suffix.lower() not in _IMAGE_EXTS:
                     continue
                 rel = path.relative_to(root).as_posix()
                 if q and q not in rel.lower():
@@ -178,6 +195,8 @@ def list_gallery_images(
                 try:
                     st = path.stat()
                 except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
                     continue
                 seen_rels.add(rel)
                 seen_names.add(path.name.lower())
@@ -203,8 +222,14 @@ def list_gallery_images(
 
     remote_count = 0
     is_online = bool((active_instance or {}).get("online")) if active_instance is not None else True
-    if scope == "output" and bridge is not None and is_online:
-        for ts_ns, rel, item in _collect_remote_history_items(bridge, seen_rels, q):
+    if scope == "output" and bridge is not None and (is_online or lightweight):
+        for ts_ns, rel, item in _collect_remote_history_items(
+            bridge,
+            seen_rels,
+            q,
+            max_runs=min(limit, 60) if lightweight else 60,
+            lightweight=lightweight,
+        ):
             remote_count += 1
             candidates.append((ts_ns, rel, None, None, None, item))
 
@@ -216,7 +241,7 @@ def list_gallery_images(
         if prebuilt is not None:
             items.append(prebuilt)
         elif root is not None and path is not None:
-            items.append(_local_item(scope, root, path, st))
+            items.append(_local_item(scope, root, path, st, lightweight=lightweight))
     next_offset = offset + len(items) if offset + len(items) < total else None
     source_info: JsonObject = {
         "localDir": str(local_dir) if local_dir is not None else None,
@@ -249,6 +274,7 @@ def read_scoped_bytes(
     *,
     comfy_root: Path | None = None,
     bridge: ComfyEventBridge | None = None,
+    base_url: str | None = None,
     remote_timeout: float = 20.0,
 ) -> tuple[bytes, str, JsonObject]:
     local_file = _resolve_local_file(comfy_root, scope, rel_path)
@@ -261,7 +287,7 @@ def read_scoped_bytes(
         mime, _ = mimetypes.guess_type(local_file.name)
         return local_file.read_bytes(), mime or "image/png", item
     if bridge is not None:
-        raw, mime = bridge.fetch_view(p.name, sub, scope, timeout=remote_timeout)
+        raw, mime = bridge.fetch_view(p.name, sub, scope, base_url=base_url, timeout=remote_timeout)
         thumb_url, image_url = _media_urls(scope, clean)
         size, info = read_image_info_bytes(raw, suffix=p.suffix)
         item: JsonObject = {
@@ -320,11 +346,15 @@ def get_or_create_thumbnail(
         return _write_webp_thumbnail(local_file, width=width, cache_dir=cache_dir, thumb_path=thumb_path)
 
     clean = _safe_rel(rel_path)
-    stamp_key = f"remote:{scope}:{clean}:{width}"
+    if bridge is None:
+        raise StudioApiError("NOT_FOUND", "找不到指定的图片文件。", status=404, details={"path": clean})
+    base_url = bridge.active_url()
+    stamp_key = f"remote:{base_url}:{scope}:{clean}:{width}"
     thumb_path = cache_dir / f"{hashlib.sha256(stamp_key.encode()).hexdigest()}.webp"
     if thumb_path.is_file():
         return thumb_path
-    raw, _, _ = read_scoped_bytes(scope, clean, comfy_root=None, bridge=bridge)
+    subfolder, _, filename = clean.rpartition("/")
+    raw, _ = bridge.fetch_view(filename, subfolder, scope, base_url=base_url, preview=True)
     return _write_webp_thumbnail(raw, width=width, cache_dir=cache_dir, thumb_path=thumb_path)
 
 
@@ -425,11 +455,16 @@ def upload_input_bytes(
     *,
     bridge: ComfyEventBridge | None = None,
     comfy_root: Path | None = None,
+    base_url: str | None = None,
     overwrite: bool = False,
     import_bytes: Callable[[bytes], dict[str, Any]] | None = None,
 ) -> JsonObject:
     if not data:
         raise StudioApiError("INVALID_QUERY", "上传的图片内容为空。")
+    if bridge is not None and base_url is None:
+        active = cast(JsonObject, bridge.resolve_instances()["active"])
+        if active.get("online") or active.get("kind") == "colab":
+            base_url = str(active.get("url") or "") or None
     safe_name = _safe_filename(filename)
     mime = mimetypes.guess_type(safe_name)[0] or "image/png"
     sha256: str | None = None
@@ -440,6 +475,8 @@ def upload_input_bytes(
         raw_sha = asset.get("sha256")
         if isinstance(raw_sha, str) and raw_sha:
             sha256 = raw_sha
+            safe_name = f"asset-{sha256[:16]}{Path(safe_name).suffix}"
+            overwrite = True
         raw_thumb = asset.get("thumbUrl")
         if isinstance(raw_thumb, str) and raw_thumb:
             asset_thumb_url = raw_thumb
@@ -447,20 +484,14 @@ def upload_input_bytes(
         if isinstance(raw_img, str) and raw_img:
             asset_image_url = raw_img
 
-    if bridge is not None:
-        try:
-            uploaded = bridge.upload_image(
-                safe_name, data, mime, subfolder="studio", image_type="input", overwrite=overwrite
-            )
-            fname = str(uploaded.get("name") or safe_name)
-            sub = str(uploaded.get("subfolder") or "studio")
-            rel = f"{sub}/{fname}".lstrip("/") if sub else fname
-            return _staged_payload(
-                rel, fname, sub, sha256=sha256, asset_thumb_url=asset_thumb_url, asset_image_url=asset_image_url
-            )
-        except StudioApiError:
-            if comfy_root is None:
-                raise
+    if bridge is not None and base_url:
+        uploaded = bridge.upload_image(safe_name, data, mime, base_url=base_url, overwrite=overwrite)
+        fname = str(uploaded.get("name") or safe_name)
+        sub = str(uploaded.get("subfolder") or "studio")
+        rel = f"{sub}/{fname}"
+        return _staged_payload(
+            rel, fname, sub, sha256=sha256, asset_thumb_url=asset_thumb_url, asset_image_url=asset_image_url
+        )
     if comfy_root is None:
         raise StudioApiError("COMFYUI_OFFLINE", "ComfyUI 未连接且未配置本地目录。", status=503)
     target_dir = (comfy_root / "input" / "studio").resolve()
@@ -496,18 +527,29 @@ def stage_asset_to_input(
     image_path_fn: Callable[[str], Path],
     bridge: ComfyEventBridge | None = None,
     comfy_root: Path | None = None,
+    base_url: str | None = None,
     thumb_url_fn: Callable[[str], str] | None = None,
     image_url_fn: Callable[[str], str] | None = None,
 ) -> JsonObject:
     asset_path = image_path_fn(sha256)
-    raw = asset_path.read_bytes()
     candidate_ext = Path(filename).suffix.lower() if filename else ""
     if candidate_ext not in _IMAGE_EXTS:
         candidate_ext = asset_path.suffix.lower()
     if candidate_ext not in _IMAGE_EXTS:
         candidate_ext = ".png"
     target_name = f"asset-{sha256[:16]}{candidate_ext}"
-    staged = upload_input_bytes(target_name, raw, bridge=bridge, comfy_root=comfy_root, overwrite=True)
+    relative_path = f"studio/{target_name}"
+    if bridge is not None and base_url and bridge.has_input(base_url, relative_path):
+        staged = _staged_payload(relative_path, target_name, "studio")
+    else:
+        staged = upload_input_bytes(
+            target_name,
+            asset_path.read_bytes(),
+            bridge=bridge,
+            comfy_root=comfy_root,
+            base_url=base_url,
+            overwrite=True,
+        )
     staged["sha256"] = sha256
     if thumb_url_fn is not None:
         staged["assetThumbUrl"] = thumb_url_fn(sha256)

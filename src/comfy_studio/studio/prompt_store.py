@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS archived_runs (
     title TEXT NOT NULL,
     positive TEXT NOT NULL,
     negative TEXT NOT NULL,
+    documents_json TEXT NOT NULL,
     outputs_json TEXT NOT NULL,
     raw_json TEXT NOT NULL,
     params_json TEXT NOT NULL DEFAULT '{}'
@@ -29,12 +30,12 @@ CREATE TABLE IF NOT EXISTS archived_runs (
 
 _SELECT_ONE_SQL = (
     "SELECT submission_id, instance_kind, instance_name, workflow_id, state, created_at, updated_at, "
-    "title, positive, negative, outputs_json, raw_json, params_json "
+    "title, positive, negative, documents_json, outputs_json, raw_json, params_json "
     "FROM archived_runs WHERE submission_id = ?"
 )
 _SELECT_ALL_SQL = (
     "SELECT submission_id, instance_kind, instance_name, workflow_id, state, created_at, updated_at, "
-    "title, positive, negative, outputs_json, raw_json, params_json "
+    "title, positive, negative, documents_json, outputs_json, raw_json, params_json "
     "FROM archived_runs ORDER BY created_at DESC, submission_id"
 )
 
@@ -60,21 +61,35 @@ class PromptStore:
     ) -> None:
         self.close()
 
-    def get_run(self, submission_id: str) -> dict[str, Any] | None:
+    def get_run(self, submission_id: str, *, include_raw: bool = True) -> dict[str, Any] | None:
         row = cast(
-            tuple[str, str, str, str, str, str, str, str, str, str, str, str, str] | None,
+            tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str] | None,
             self._db.query_one(_SELECT_ONE_SQL, (submission_id,)),
         )
         if row is None:
             return None
-        return self._run_dict(row, include_raw=True)
+        return self._run_dict(row, include_raw=include_raw)
 
     def list_runs(self) -> list[dict[str, Any]]:
         rows = cast(
-            list[tuple[str, str, str, str, str, str, str, str, str, str, str, str, str]],
+            list[tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str]],
             self._db.query_all(_SELECT_ALL_SQL),
         )
         return [self._run_dict(row, include_raw=False) for row in rows]
+
+    def gallery_runs(self, limit: int | None = None) -> list[tuple[str, str, list[dict[str, Any]]]]:
+        rows = cast(
+            list[tuple[str, str, str]],
+            self._db.query_all(
+                "SELECT updated_at, positive, outputs_json FROM archived_runs WHERE outputs_json != '[]' "
+                "ORDER BY updated_at DESC, submission_id LIMIT ?",
+                (limit if limit is not None else -1,),
+            ),
+        )
+        return [
+            (updated_at, positive, cast(list[dict[str, Any]], json.loads(outputs)))
+            for updated_at, positive, outputs in rows
+        ]
 
     def find_run_by_output(
         self,
@@ -108,8 +123,8 @@ class PromptStore:
             self._db.execute(
                 "INSERT INTO archived_runs ("
                 "submission_id, instance_kind, instance_name, workflow_id, state, created_at, updated_at, "
-                "title, positive, negative, outputs_json, raw_json, params_json"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "title, positive, negative, documents_json, outputs_json, raw_json, params_json"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(submission_id) DO UPDATE SET "
                 "instance_kind=excluded.instance_kind, instance_name=excluded.instance_name, "
                 "workflow_id=excluded.workflow_id, state=excluded.state, updated_at=excluded.updated_at, "
@@ -128,6 +143,7 @@ class PromptStore:
                     str(record.get("title", "")),
                     str(record.get("positive", "")),
                     str(record.get("negative", "")),
+                    json.dumps(record.get("documents", []), ensure_ascii=False),
                     json.dumps(record.get("outputs", []), ensure_ascii=False),
                     json.dumps(record.get("raw", {}), ensure_ascii=False),
                     json.dumps(record.get("params") or {}, ensure_ascii=False),
@@ -141,11 +157,11 @@ class PromptStore:
 
     @staticmethod
     def _run_dict(
-        row: tuple[str, str, str, str, str, str, str, str, str, str, str, str, str],
+        row: tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str],
         *,
         include_raw: bool,
     ) -> dict[str, Any]:
-        sid, kind, name, wf_id, state, created, updated, title, pos, neg, outs_s, raw_s, params_s = row
+        sid, kind, name, wf_id, state, created, updated, title, pos, neg, docs_s, outs_s, raw_s, params_s = row
         parsed_params: object = {}
         if params_s:
             try:
@@ -169,5 +185,6 @@ class PromptStore:
             else None,
         }
         if include_raw:
+            payload["documents"] = cast(list[dict[str, Any]], json.loads(docs_s))
             payload["raw"] = cast(dict[str, Any], json.loads(raw_s))
         return payload

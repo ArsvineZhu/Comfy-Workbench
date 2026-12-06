@@ -1,0 +1,104 @@
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { Minus, Plus, Scan } from "lucide-react";
+import { SafeImage } from "@/components/SafeImage";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useI18n } from "@/i18n";
+import { cn } from "@/lib/utils";
+
+export type ViewerImage = Pick<React.ComponentProps<typeof SafeImage>, "nsfwKey" | "check" | "promptHint" | "knownVerdict"> & {
+  src: string;
+  alt: string;
+};
+
+export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: () => void }) {
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  return (
+    <ZoomableMediaDialog title={image.alt} size={size} onClose={onClose}>
+      {(width) => (
+        <SafeImage
+          {...image}
+          draggable={false}
+          allowReveal
+          wrapperClassName="rounded-md"
+          className="block h-auto max-w-none"
+          style={width ? { width } : { maxWidth: "calc(100cqw - 2rem)", maxHeight: "calc(100cqh - 2rem)" }}
+          onLoad={({ currentTarget }) => setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
+        />
+      )}
+    </ZoomableMediaDialog>
+  );
+}
+
+export function ZoomableMediaDialog({ title, size, tools, onClose, children }: {
+  title: string;
+  size?: { width: number; height: number };
+  tools?: ReactNode;
+  onClose: () => void;
+  children: (width: string | undefined) => ReactNode;
+}) {
+  const { t } = useI18n();
+  const [zoom, setZoom] = useState(1);
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+  const canPan = zoom > 1;
+  const imageWidth = size && size.width > 0 && size.height > 0
+    ? `calc(min(${size.width}px, 100cqw - 2rem, (100cqh - 2rem) * ${size.width / size.height}) * ${zoom})`
+    : undefined;
+
+  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!canPan || event.pointerType !== "mouse" || event.button !== 0 || !(event.target instanceof Element)
+      || event.target.closest("button")) {
+      return;
+    }
+    const panel = event.currentTarget;
+    drag.current = { x: event.clientX, y: event.clientY, left: panel.scrollLeft, top: panel.scrollTop };
+    panel.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+
+  const move = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag.current) {
+      const { x, y, left, top } = drag.current;
+      event.currentTarget.scrollTo(left - (event.clientX - x), top - (event.clientY - y));
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="surface-stage inset-0 grid h-dvh w-dvw max-w-none translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)] rounded-none border-0 p-0 text-white"
+      >
+        <DialogTitle className="sr-only">{title}</DialogTitle>
+        <div className="flex min-h-12 flex-wrap items-center justify-center gap-2 px-10 py-1">
+          {tools}
+          <Button size="icon-sm" variant="ghost" aria-label={t("prompts.zoomOut")} disabled={zoom === 1}
+            onClick={() => setZoom((current) => Math.max(1, current - 0.5))}>
+            <Minus className="h-4 w-4" />
+          </Button>
+          <Button size="sm" variant="ghost" aria-label={t("prompts.fitImage")} onClick={() => setZoom(1)}>
+            <Scan className="h-4 w-4" />
+            <span className="tabular-mono">{Math.round(zoom * 100)}%</span>
+          </Button>
+          <Button size="icon-sm" variant="ghost" aria-label={t("prompts.zoomIn")} disabled={!imageWidth || zoom === 4}
+            onClick={() => setZoom((current) => Math.min(4, current + 0.5))}>
+            <Plus className="h-4 w-4" />
+          </Button>
+        </div>
+        <div
+          role="region"
+          aria-label={title}
+          tabIndex={0}
+          className={cn("min-h-0 overflow-auto overscroll-contain [container-type:size]", canPan && "cursor-grab active:cursor-grabbing")}
+          onPointerDown={startDrag}
+          onPointerMove={move}
+          onLostPointerCapture={() => { drag.current = null; }}
+        >
+          <div className="grid min-h-full w-max min-w-full place-items-center p-4">
+            {children(imageWidth)}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

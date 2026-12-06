@@ -10,6 +10,7 @@ export interface WorkflowControlField {
   nodeId: string;
   inputName: string;
   label: string;
+  labelEn?: string;
   group: string;
   scope: "collection" | "scene";
   kind: "image" | "boolean" | "combo" | "int" | "float" | "string";

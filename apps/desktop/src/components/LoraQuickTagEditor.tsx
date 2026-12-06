@@ -5,6 +5,7 @@ import type { Locale } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ExpandableField } from "@/components/ui/expandable-field";
 import { useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
@@ -257,25 +258,27 @@ export function LoraQuickTagEditor({
           </button>
         ))}
 
-        <div className="flex items-center gap-1">
-          <Input
-            value={newGroupName}
-            disabled={disabled}
-            onChange={(e) => setNewGroupName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                handleAddGroup();
-              }
-            }}
-            placeholder={t("lora.quickTags.newGroupPlaceholder")}
-            className="h-7 w-32 text-[11px]"
-          />
-          <Button size="sm" variant="secondary" disabled={disabled || !newGroupName.trim()} onClick={handleAddGroup}>
-            <Plus className="h-3 w-3" />
-            {t("lora.quickTags.addGroup")}
-          </Button>
-        </div>
+        <ExpandableField label={t("lora.quickTags.addGroup")} disabled={disabled} className="max-w-[18rem]">
+          <div className="flex items-center gap-1">
+            <Input
+              value={newGroupName}
+              disabled={disabled}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  handleAddGroup();
+                }
+              }}
+              placeholder={t("lora.quickTags.newGroupPlaceholder")}
+              className="h-7 w-32 text-[11px]"
+            />
+            <Button size="sm" variant="secondary" disabled={disabled || !newGroupName.trim()} onClick={handleAddGroup}>
+              <Plus className="h-3 w-3" />
+              {t("lora.quickTags.addGroup")}
+            </Button>
+          </div>
+        </ExpandableField>
       </div>
 
       {activeGroup ? (
@@ -337,25 +340,27 @@ export function LoraQuickTagEditor({
             )}
           </div>
 
-          <div className="flex max-w-md gap-1.5">
-            <Input
-              value={newTagsInput}
-              disabled={disabled}
-              onChange={(e) => setNewTagsInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleAddTags();
-                }
-              }}
-              placeholder={t("lora.quickTags.addTagsPlaceholder")}
-              className="h-7 text-[11px]"
-            />
-            <Button size="sm" variant="secondary" disabled={disabled || !newTagsInput.trim()} onClick={handleAddTags}>
-              <Plus className="h-3 w-3" />
-              {t("common.add")}
-            </Button>
-          </div>
+          <ExpandableField label={t("lora.quickTags.addTagsPlaceholder")} disabled={disabled} className="max-w-md">
+            <div className="flex max-w-md gap-1.5">
+              <Input
+                value={newTagsInput}
+                disabled={disabled}
+                onChange={(e) => setNewTagsInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleAddTags();
+                  }
+                }}
+                placeholder={t("lora.quickTags.addTagsPlaceholder")}
+                className="h-7 text-[11px]"
+              />
+              <Button size="sm" variant="secondary" disabled={disabled || !newTagsInput.trim()} onClick={handleAddTags}>
+                <Plus className="h-3 w-3" />
+                {t("common.add")}
+              </Button>
+            </div>
+          </ExpandableField>
         </div>
       ) : (
         <div className="rounded-md border border-dashed border-[var(--border-hairline)] py-4 text-center text-[11px] text-[var(--fg-muted)]">

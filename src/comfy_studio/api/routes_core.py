@@ -81,7 +81,6 @@ class StudioContext:
         self.lock = threading.RLock()
         self.project_lock = threading.RLock()
         self._vision_lock = threading.Lock()
-        self._staged_input_cache: dict[tuple[str, str], str] = {}
         self.jobs = JobManager()
         self._tagger: PixaiOnnxTagger | None = None
         self._tagger_key: tuple[Path, Path] | None = None
@@ -119,18 +118,10 @@ class StudioContext:
     def record_studio_run(self, record: dict[str, Any]) -> None:
         self.prompt_store.upsert_run(record)
 
-    def get_staged_input(self, instance_url: str, sha256: str) -> str | None:
-        with self.lock:
-            return self._staged_input_cache.get((instance_url, sha256))
-
-    def set_staged_input(self, instance_url: str, sha256: str, relative_path: str) -> None:
-        with self.lock:
-            self._staged_input_cache[(instance_url, sha256)] = relative_path
-
     def close(self) -> None:
+        self.compute.close()
         self.nsfw_service.close()
         self.comfy_bridge.close()
-        self.compute.close()
         self.db.close()
 
     def to_stored_path(self, path: Path) -> str:

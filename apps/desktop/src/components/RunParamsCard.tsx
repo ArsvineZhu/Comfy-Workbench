@@ -21,6 +21,8 @@ interface RunParamsCardProps {
   className?: string;
 }
 
+const SNAPSHOT_GRID = "grid grid-cols-1 gap-x-4 gap-y-1 pr-0.5 @[30rem]:grid-cols-2";
+
 function cleanInputPath(raw: string): string {
   return raw.trim().replace(/\s*\[(?:input|output)\]$/i, "");
 }
@@ -69,7 +71,8 @@ export function RunParamsCard({
   compact = false,
   className,
 }: RunParamsCardProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const labelFor = (item: { label: string; labelEn?: string }) => locale === "en-US" ? item.labelEn ?? item.label : item.label;
   const summary = params?.summary;
   const fallbackEntries = fallbackParameters ? Object.entries(fallbackParameters) : [];
   if (!params && fallbackEntries.length === 0) {
@@ -264,7 +267,7 @@ export function RunParamsCard({
                 return (
                   <div
                     key={img.key}
-                    title={`${img.label}: ${path || sha}`}
+                    title={`${labelFor(img)}: ${path || sha}`}
                     className={cn(
                       "inline-flex max-w-[200px] items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 pr-2",
                       disabled && "opacity-55",
@@ -273,7 +276,7 @@ export function RunParamsCard({
                     <div className="h-10 w-10 shrink-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-stage)]">
                       <SafeImage
                         src={thumbSrc}
-                        alt={img.label}
+                        alt={labelFor(img)}
                         nsfwKey={check.id}
                         check={check}
                         showBadge={false}
@@ -283,7 +286,7 @@ export function RunParamsCard({
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--fg-primary)]">
-                        <span className="truncate">{img.label}</span>
+                        <span className="truncate">{labelFor(img)}</span>
                         {disabled ? (
                           <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[9px] text-[var(--fg-muted)]">
                             {t("run.params.disabled")}
@@ -305,7 +308,7 @@ export function RunParamsCard({
         <div className="flex flex-wrap items-center gap-1">
           {activeFlags.map((flag) => (
             <Badge key={flag.key} variant="default" className="text-[10px]">
-              {flag.label}
+              {labelFor(flag)}
             </Badge>
           ))}
         </div>
@@ -315,63 +318,65 @@ export function RunParamsCard({
         <Disclosure
           defaultOpen={false}
           title={t("run.params.controlsSnapshot")}
+          contentClassName="@container"
           badge={
             <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
               {t("run.params.itemCount", { count: controls.length })}
             </span>
           }
         >
-          <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+          <dl className={cn(SNAPSHOT_GRID, compact && "max-h-48 overflow-y-auto")}>
             {controls.map((ctrl) => (
               <div
                 key={ctrl.key}
-                className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-[11px] odd:bg-[var(--bg-surface)]/70"
+                className="flex min-w-0 items-center justify-between gap-2 rounded bg-[var(--bg-app)]/35 px-1.5 py-0.5 text-[11px]"
               >
-                <span
+                <dt
                   className={cn(
                     "truncate",
                     ctrl.changed ? "font-medium text-[var(--geist-blue)]" : "text-[var(--fg-secondary)]",
                   )}
                   title={ctrl.key}
                 >
-                  {ctrl.label}
-                </span>
-                <span
+                  {labelFor(ctrl)}
+                </dt>
+                <dd
                   className="max-w-[55%] truncate font-mono text-[10px] text-[var(--fg-primary)]"
                   title={String(ctrl.value)}
                 >
                   {String(ctrl.value)}
-                </span>
+                </dd>
               </div>
             ))}
-          </div>
+          </dl>
         </Disclosure>
       ) : fallbackEntries.length > 0 ? (
         <Disclosure
           defaultOpen={false}
           title={t("run.params.pngMetadata")}
+          contentClassName="@container"
           badge={
             <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
               {t("run.params.itemCount", { count: fallbackEntries.length })}
             </span>
           }
         >
-          <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+          <dl className={cn(SNAPSHOT_GRID, compact && "max-h-48 overflow-y-auto")}>
             {fallbackEntries.map(([k, v]) => (
               <div
                 key={k}
-                className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-[11px] odd:bg-[var(--bg-surface)]/70"
+                className="flex min-w-0 items-center justify-between gap-2 rounded bg-[var(--bg-app)]/35 px-1.5 py-0.5 text-[11px]"
               >
-                <span className="truncate text-[var(--fg-secondary)]">{k}</span>
-                <span
+                <dt className="truncate text-[var(--fg-secondary)]">{k}</dt>
+                <dd
                   className="max-w-[55%] truncate font-mono text-[10px] text-[var(--fg-primary)]"
                   title={String(v)}
                 >
                   {String(v)}
-                </span>
+                </dd>
               </div>
             ))}
-          </div>
+          </dl>
         </Disclosure>
       ) : null}
     </div>

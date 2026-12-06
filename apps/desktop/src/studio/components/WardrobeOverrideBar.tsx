@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Shirt, Trash2 } from "lucide-react";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { cn } from "@/lib/utils";
@@ -7,6 +8,7 @@ import { createToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 import { QuickAddInput } from "./QuickAddInput";
+import { useI18n } from "@/i18n";
 
 interface WardrobeOverrideBarProps {
   override: SceneOverride;
@@ -14,13 +16,8 @@ interface WardrobeOverrideBarProps {
   diagnosticsByTokenId?: ReadonlyMap<string, PromptDiagnosticItem[]>;
   highlightedTokenId?: string | null;
   onChange: (next: SceneOverride) => void;
+  onDropToken?: () => void;
 }
-
-const MODE_OPTIONS: SegmentedOption<WardrobeMode>[] = [
-  { value: "inherit", label: "继承常驻" },
-  { value: "patch", label: "追加修饰" },
-  { value: "replace", label: "场景替换" },
-];
 
 export function WardrobeOverrideBar({
   override,
@@ -28,7 +25,20 @@ export function WardrobeOverrideBar({
   diagnosticsByTokenId,
   highlightedTokenId,
   onChange,
+  onDropToken,
 }: WardrobeOverrideBarProps) {
+  const { t } = useI18n();
+  const modeOptions: SegmentedOption<WardrobeMode>[] = [
+    { value: "inherit", label: t("studio.inheritMode") },
+    { value: "patch", label: t("studio.patchMode") },
+    { value: "replace", label: t("studio.replaceMode") },
+  ];
+  const [dropOver, setDropOver] = useState(false);
+  const canDrop = Boolean(onDropToken);
+  useEffect(() => {
+    if (!canDrop) setDropOver(false);
+  }, [canDrop]);
+
   const addTokens = (raw: string, fromSearch?: TagCandidate) => {
     const additions = fromSearch
       ? [createToken(raw, { kind: "search", provider: "keyword", query: raw })]
@@ -43,23 +53,48 @@ export function WardrobeOverrideBar({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] space-y-2.5">
+    <div
+      className={cn(
+        "rounded-xl border bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] space-y-2.5",
+        canDrop ? "border-dashed border-[var(--geist-blue)]/65" : "border-[var(--border-hairline)]",
+        dropOver && canDrop && "bg-[var(--geist-blue-soft)] ring-1 ring-[var(--geist-blue)]",
+      )}
+      onDragOver={(event) => {
+        if (!canDrop) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setDropOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setDropOver(false);
+        }
+      }}
+      onDrop={(event) => {
+        if (!onDropToken) return;
+        event.preventDefault();
+        setDropOver(false);
+        onDropToken();
+      }}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
           <Shirt className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-          <span>场景服装层</span>
+          <span>{t("studio.wardrobeLayer")}</span>
         </div>
         <SegmentedControl
           size="sm"
           value={override.wardrobeMode}
           onValueChange={(wardrobeMode) => onChange({ ...override, wardrobeMode })}
-          options={MODE_OPTIONS}
-          aria-label="场景服装继承模式"
+          options={modeOptions}
+          aria-label={t("studio.wardrobeMode")}
         />
       </div>
 
       {override.wardrobeMode === "inherit" ? (
-        <div className="text-[11px] text-[var(--fg-muted)]">当前直接沿用合集常驻服装词条。</div>
+        <div className="text-[11px] text-[var(--fg-muted)]">
+          {canDrop ? t("studio.dropWardrobe") : t("studio.inheritWardrobeHint")}
+        </div>
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1.5">
@@ -103,7 +138,7 @@ export function WardrobeOverrideBar({
                   {tr ? <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span> : null}
                   <button
                     type="button"
-                    aria-label="移除服装词条"
+                    aria-label={t("studio.removeWardrobeTag")}
                     onClick={() =>
                       onChange({
                         ...override,
@@ -119,7 +154,7 @@ export function WardrobeOverrideBar({
             })}
           </div>
           <QuickAddInput
-            placeholder={override.wardrobeMode === "replace" ? "输入替换服装词条…" : "输入追加服装词条…"}
+            placeholder={override.wardrobeMode === "replace" ? t("studio.replaceWardrobeInput") : t("studio.appendWardrobeInput")}
             onAddRaw={addTokens}
           />
         </div>

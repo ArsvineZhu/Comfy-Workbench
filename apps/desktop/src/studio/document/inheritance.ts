@@ -1,3 +1,4 @@
+import { defaultTranslate, type Translate } from "@/i18n/catalog";
 import type {
   CollectionShared,
   PromptBasePreset,
@@ -58,6 +59,7 @@ export function resolveScenePrompt(
   collection: PromptCollection,
   preset: PromptBasePreset | null,
   sceneArg?: PromptScene | null,
+  t: Translate = defaultTranslate,
 ): ResolvedScenePrompt {
   const scene = sceneArg ?? getActiveScene(collection);
   const suppressedIds = new Set<string>(scene?.override.suppressedTokenIds ?? []);
@@ -69,13 +71,13 @@ export function resolveScenePrompt(
   if (preset) {
     pushTokenList(inheritedPositive, preset.styleTokens, {
       layer: "preset",
-      sourceLabel: `预设 · ${preset.title}`,
+      sourceLabel: t("studio.presetPrefix", { name: preset.title }),
       polarity: "positive",
       suppressedIds,
     });
     pushTokenList(inheritedNegative, preset.negativeTokens, {
       layer: "preset",
-      sourceLabel: `预设 · ${preset.title}`,
+      sourceLabel: t("studio.presetPrefix", { name: preset.title }),
       polarity: "negative",
       suppressedIds,
     });
@@ -83,21 +85,21 @@ export function resolveScenePrompt(
 
   pushTokenList(inheritedPositive, collection.shared.triggers, {
     layer: "shared",
-    sourceLabel: "合集触发词",
+    sourceLabel: t("studio.sharedTriggers"),
     polarity: "positive",
     suppressedIds,
     sharedKey: "triggers",
   });
   pushTokenList(inheritedPositive, collection.shared.style, {
     layer: "shared",
-    sourceLabel: "合集画风",
+    sourceLabel: t("studio.collectionStyle"),
     polarity: "positive",
     suppressedIds,
     sharedKey: "style",
   });
   pushTokenList(inheritedPositive, collection.shared.character, {
     layer: "shared",
-    sourceLabel: "合集角色",
+    sourceLabel: t("studio.sharedCharacter"),
     polarity: "positive",
     suppressedIds,
     sharedKey: "character",
@@ -107,7 +109,7 @@ export function resolveScenePrompt(
   if (wardrobeMode !== "replace") {
     pushTokenList(inheritedPositive, collection.shared.wardrobe, {
       layer: "shared",
-      sourceLabel: "合集常驻服装",
+      sourceLabel: t("studio.sharedClothing"),
       polarity: "positive",
       suppressedIds,
       sharedKey: "wardrobe",
@@ -116,7 +118,7 @@ export function resolveScenePrompt(
 
   pushTokenList(inheritedNegative, collection.shared.negative, {
     layer: "shared",
-    sourceLabel: "合集负面词",
+    sourceLabel: t("studio.collectionNegative"),
     polarity: "negative",
     suppressedIds,
     sharedKey: "negative",
@@ -126,7 +128,7 @@ export function resolveScenePrompt(
     if (wardrobeMode === "patch" || wardrobeMode === "replace") {
       pushTokenList(scenePositive, scene.override.wardrobeTokens, {
         layer: "scene",
-        sourceLabel: wardrobeMode === "replace" ? "场景替换服装" : "场景追加服装",
+        sourceLabel: t(wardrobeMode === "replace" ? "studio.replaceClothing" : "studio.appendClothing"),
         polarity: "positive",
         suppressedIds,
       });
@@ -145,7 +147,7 @@ export function resolveScenePrompt(
     }
     pushTokenList(sceneNegative, scene.negative, {
       layer: "scene",
-      sourceLabel: "场景负面词",
+      sourceLabel: t("studio.sceneNegativeSource"),
       polarity: "negative",
       suppressedIds,
     });

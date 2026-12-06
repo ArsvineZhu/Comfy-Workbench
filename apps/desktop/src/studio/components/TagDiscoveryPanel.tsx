@@ -16,6 +16,7 @@ import type {
   SceneToTagsResponse,
   TagCategory,
 } from "@/studio/contracts/intelligence";
+import { useI18n } from "@/i18n";
 
 interface TagDiscoveryPanelProps {
   llmSettings: LlmSettingsPublic | null;
@@ -27,14 +28,14 @@ interface TagDiscoveryPanelProps {
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-const CATEGORIES: Array<{ id: TagCategory | "all"; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "General", label: "通用" },
-  { id: "Character", label: "角色" },
-  { id: "Copyright", label: "作品" },
-  { id: "Artist", label: "画师" },
-  { id: "Meta", label: "元信息" },
-];
+const CATEGORIES = [
+  { id: "all", label: "studio.allTags" },
+  { id: "General", label: "studio.generalTags" },
+  { id: "Character", label: "studio.characterTags" },
+  { id: "Copyright", label: "studio.copyrightTags" },
+  { id: "Artist", label: "studio.artistTags" },
+  { id: "Meta", label: "studio.metaTags" },
+] as const;
 
 export function TagDiscoveryPanel({
   llmSettings,
@@ -45,6 +46,7 @@ export function TagDiscoveryPanel({
   onApplySceneGroups,
   onNotify,
 }: TagDiscoveryPanelProps) {
+  const { t } = useI18n();
   const showZh = useShowTagTranslations();
   const [description, setDescription] = useState("");
   const [useLlm, setUseLlm] = useState(true);
@@ -76,7 +78,7 @@ export function TagDiscoveryPanel({
 
   const handleDecompose = async () => {
     if (!description.trim()) {
-      onNotify("请先描述想要绘制的画面", "error");
+      onNotify(t("studio.describeSceneFirst"), "error");
       return;
     }
     setGenerating(true);
@@ -84,7 +86,7 @@ export function TagDiscoveryPanel({
       const res = await onSceneToTags(description.trim(), includeSensitive, useLlm);
       setResult(res);
       if (res.fallbackReason) {
-        onNotify(`LLM 不可用已降级离线匹配: ${res.fallbackReason}`);
+        onNotify(t("studio.offlineFallback", { reason: res.fallbackReason }));
       }
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -99,17 +101,17 @@ export function TagDiscoveryPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
             <Sparkles className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-            <span>自然语言配词</span>
-            <InfoTip text="优先使用 OpenAI 兼容接口智能拆词，未配置时自动回退离线词库匹配" />
+            <span>{t("studio.sceneToTags")}</span>
+            <InfoTip text={t("studio.sceneToTagsHelp")} />
           </div>
           <div className="flex items-center gap-3 text-[11px] text-[var(--fg-secondary)]">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <Switch checked={useLlm} onCheckedChange={setUseLlm} />
-              <span>优先 LLM</span>
+              <span>{t("studio.preferLlm")}</span>
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <Switch checked={includeSensitive} onCheckedChange={setIncludeSensitive} />
-              <span>允许成人词</span>
+              <span>{t("studio.allowAdultTags")}</span>
             </label>
           </div>
         </div>
@@ -118,18 +120,18 @@ export function TagDiscoveryPanel({
           rows={3}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="例如：黄昏夕阳下的少女，白衬衫配百褶短裙，站在天台逆光回头看向镜头，画面不要多余路人…"
+          placeholder={t("studio.sceneToTagsExample")}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button size="sm" variant="primary" shape="pill" disabled={generating} onClick={() => void handleDecompose()}>
             <Sparkles className="h-3.5 w-3.5" />
-            {generating ? "拆解匹配中…" : "生成分组词条"}
+            {generating ? t("studio.matchingTags") : t("studio.generateTagGroups")}
           </Button>
           {result ? (
             <Button size="sm" variant="secondary" onClick={() => onApplySceneGroups(result)}>
               <Check className="h-3.5 w-3.5" />
-              一键导入当前场景
+              {t("studio.importIntoScene")}
             </Button>
           ) : null}
         </div>
@@ -139,27 +141,27 @@ export function TagDiscoveryPanel({
           title={
             <span className="inline-flex items-center gap-1.5 text-xs">
               <Settings2 className="h-3.5 w-3.5" />
-              OpenAI 兼容接口设置
+              {t("studio.llmSettings")}
             </span>
           }
           badge={
             <span className="text-[11px] text-[var(--fg-muted)]">
-              {llmSettings?.enabled ? llmSettings.model || "已启用" : "离线模式"}
+              {llmSettings?.enabled ? llmSettings.model || t("studio.enabled") : t("studio.offlineMode")}
             </span>
           }
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
             <div className="sm:col-span-2 flex items-center justify-between text-xs">
-              <span>启用 OpenAI 兼容接口进行场景拆词</span>
+              <span>{t("studio.enableLlm")}</span>
               <Switch checked={llmEnabled} onCheckedChange={setLlmEnabled} />
             </div>
             <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="Base URL (https://.../v1)" />
-            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="模型名 (如 gpt-4o-mini)" />
+            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder={t("studio.modelPlaceholder")} />
             <Input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder={llmSettings?.hasApiKey ? `已保存密钥 (${llmSettings.apiKeyPreview})` : "API Key (可留空)"}
+              placeholder={llmSettings?.hasApiKey ? t("studio.savedKey", { preview: llmSettings.apiKeyPreview }) : t("studio.apiKeyOptional")}
             />
             <div className="flex items-center gap-2">
               <Button
@@ -174,7 +176,7 @@ export function TagDiscoveryPanel({
                   }).then(() => setApiKey(""))
                 }
               >
-                保存配置
+                {t("studio.saveConfig")}
               </Button>
               <Button
                 size="sm"
@@ -188,7 +190,7 @@ export function TagDiscoveryPanel({
                     .finally(() => setTesting(false));
                 }}
               >
-                {testing ? "测试中…" : "测试连通性"}
+                {testing ? t("studio.testing") : t("studio.testConnection")}
               </Button>
             </div>
           </div>
@@ -210,7 +212,7 @@ export function TagDiscoveryPanel({
                     }
                     className="text-[var(--geist-blue)] hover:underline cursor-pointer"
                   >
-                    整组插入
+                    {t("studio.insertGroup")}
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -235,12 +237,12 @@ export function TagDiscoveryPanel({
 
       <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] space-y-3">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-primary)]">
-          <span>离线中英词典</span>
-          <InfoTip text="内置约 15.5 万条中英词条，支持多词组合、@画师与别名检索" />
+          <span>{t("studio.offlineDictionary")}</span>
+          <InfoTip text={t("studio.dictionaryHelp")} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[200px]">
-            <SearchInput value={dictQuery} onValueChange={setDictQuery} placeholder="输入英文词、多词组合、@画师、别名或中文释义…" />
+            <SearchInput value={dictQuery} onValueChange={setDictQuery} placeholder={t("studio.dictionarySearch")} />
           </div>
           <div className="flex flex-wrap gap-1">
             {CATEGORIES.map((cat) => (
@@ -254,7 +256,7 @@ export function TagDiscoveryPanel({
                     : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--fg-secondary)]"
                 }`}
               >
-                {cat.label}
+                {t(cat.label)}
               </button>
             ))}
           </div>
@@ -283,7 +285,7 @@ export function TagDiscoveryPanel({
             ))}
           </div>
         ) : (
-          <div className="text-[11px] text-[var(--fg-muted)]">输入关键词即时检索，点击词条插入当前场景。</div>
+          <div className="text-[11px] text-[var(--fg-muted)]">{t("studio.dictionaryEmpty")}</div>
         )}
       </div>
     </div>

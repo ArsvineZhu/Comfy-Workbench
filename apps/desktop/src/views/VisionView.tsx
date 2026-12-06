@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, Clipboard, ImagePlus } from "lucide-react";
+import { Camera, Clipboard, Eye, ImagePlus } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
 import { type LoraProject, loraApi } from "@/api/lora";
 import type { VisionComputeMode } from "@/api/system";
@@ -14,12 +14,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { ensurePngDataUrl, isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { canCaptureScreen, captureScreenPng, copyText, readClipboardImagePng } from "@/lib/platform";
 import { cn, errorMessage } from "@/lib/utils";
+import { HubPageHeader } from "./HubPageHeader";
 
 interface VisionViewProps {
   isActive?: boolean;
@@ -309,30 +309,22 @@ export function VisionView({ isActive = true, defaultVisionCompute, onSendToStud
         }}
       />
 
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 px-4">
-        <div className="flex items-center gap-2 min-w-0">
-          <h1 className="text-sm font-semibold tracking-tight">{t("vision.title")}</h1>
-          <InfoTip text={t("vision.tip")} />
-          {receiptBadge ? <Badge variant={receiptBadge.variant}>{receiptBadge.label}</Badge> : null}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
-            <ImagePlus className="h-3.5 w-3.5" />
-            {t("vision.pickImages")}
+      <HubPageHeader icon={Eye} title={t("vision.title")} tip={t("vision.tip")} badge={receiptBadge && <Badge variant={receiptBadge.variant}>{receiptBadge.label}</Badge>}>
+        <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
+          <ImagePlus className="h-3.5 w-3.5" />
+          {t("vision.pickImages")}
+        </Button>
+        <Button size="sm" variant="secondary" disabled={importing} onClick={handleClipboardButton}>
+          <Clipboard className="h-3.5 w-3.5" />
+          {t("vision.clipboard")}
+        </Button>
+        {canCaptureScreen() ? (
+          <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
+            <Camera className="h-3.5 w-3.5" />
+            {t("vision.captureScreen")}
           </Button>
-          <Button size="sm" variant="secondary" disabled={importing} onClick={handleClipboardButton}>
-            <Clipboard className="h-3.5 w-3.5" />
-            {t("vision.clipboard")}
-          </Button>
-          {canCaptureScreen() ? (
-            <Button size="sm" variant="secondary" disabled={importing} onClick={handleCaptureScreen}>
-              <Camera className="h-3.5 w-3.5" />
-              {t("vision.captureScreen")}
-            </Button>
-          ) : null}
-        </div>
-      </header>
+        ) : null}
+      </HubPageHeader>
 
       {assets.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6">

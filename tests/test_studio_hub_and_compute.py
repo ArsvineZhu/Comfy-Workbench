@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock, call, patch
 
-from _studio_test_helpers import StudioTestCase, sample_png_bytes
+from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
 from comfy_kit.cloud import ssh_tunnel
 from comfy_kit.cloud.colab_runner import SessionInfo, UsageInfo
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
@@ -98,7 +98,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
         with urllib.request.urlopen(self.url + local_img_url, timeout=5) as img_resp:
             self.assertEqual(img_resp.read(), sample_png_bytes((24, 24), (60, 120, 220)))
 
-        self.assertEqual(self.call_status("/api/history/runs/sub-1"), 404)
+        self.assertEqual(self.call("/api/history/runs/sub-1")["submissionId"], "sub-1")
         self.assertTrue(self.call("/api/history/runs/sub-1", method="DELETE")["ok"])
         self.assertEqual(self.call("/api/history/runs")["runs"], [])
 
@@ -232,6 +232,50 @@ class ComputeAndPromptHubTests(StudioTestCase):
         self.assertEqual(status, 500)
         self.assertIn("[colab] Forbidden (HTTP 403): denied", json.loads(raw)["error"])
 
+    def test_startup_reconnects_the_remembered_assignment_without_replacing_forwards(self) -> None:
+        ctx = self.server.context
+        ready = threading.Event()
+        refreshed = threading.Event()
+        ctx.studio_store.put_kv(
+            "last_colab_tunnel", {"endpoint": "custom-endpoint", "localPort": 8196, "remotePort": 8288}
+        )
+        live = [
+            SessionInfo("comfy-l4", "default-endpoint", "L4", "standard", "GPU"),
+            SessionInfo("custom-comfy", "custom-endpoint", "L4", "standard", "GPU"),
+        ]
+
+        def tunnel(**kwargs: Any) -> int:
+            ready.set()
+            cast(threading.Event, kwargs["stop_event"]).wait(5)
+            return 0
+
+        def probe(_port: int, **_kwargs: object) -> tuple[bool, str]:
+            return ready.wait(2), ""
+
+        def refresh(**_kwargs: object) -> dict[str, object]:
+            refreshed.set()
+            return {}
+
+        with (
+            patch("comfy_studio.services.compute_manager._safe_kit_config", return_value=load_default_cfg()),
+            patch("comfy_studio.services.compute_manager.colab_runner.list_sessions", return_value=live),
+            patch("comfy_studio.services.compute_manager.discover_active_tunnels", return_value={}),
+            patch("comfy_studio.services.compute_manager.is_port_open", return_value=False),
+            patch("comfy_studio.services.compute_manager.stop_local_tunnels") as replace_tunnel,
+            patch("comfy_studio.services.compute_manager.run_tunnel", side_effect=tunnel) as run,
+            patch("comfy_studio.services.compute_manager.probe_endpoint", side_effect=probe),
+            patch.object(ctx.comfy_bridge, "resolve_instances", side_effect=refresh),
+        ):
+            ctx.compute.restore_tunnel_in_background()
+            self.assertTrue(refreshed.wait(3))
+            assert run.call_args is not None
+            self.assertEqual(run.call_args.kwargs["session"], "custom-comfy")
+            self.assertEqual(run.call_args.kwargs["local_port"], 8196)
+            self.assertEqual(run.call_args.kwargs["remote_port"], 8288)
+            self.assertTrue(run.call_args.kwargs["reconnect"])
+            self.assertFalse(run.call_args.kwargs["clear_stale_slots"])
+            replace_tunnel.assert_not_called()
+
     def test_stalled_tunnel_deadline_stops_tunnel_streams_stderr_and_raises(self) -> None:
         sess = SessionInfo("comfy-l4", "ep-1", "L4", "Standard", "GPU")
         stderr_emitted = threading.Event()
@@ -304,6 +348,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
 
     def test_comfy_bridge_two_strike_debounce_and_same_origin_isolation(self) -> None:
         bridge = self.server.context.comfy_bridge
+        mock_url = self.start_http_server(FakeComfyServer)
         sub_q = bridge.subscribe()
         self.addCleanup(bridge.unsubscribe, sub_q)
 
@@ -317,7 +362,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
             return bool(cast(dict[str, Any], payload["active"])["online"])
 
         online_colab: list[dict[str, object]] = [
-            {"id": "ep-1", "kind": "colab", "name": "comfy-l4", "url": "http://127.0.0.1:8188", "online": True}
+            {"id": "ep-1", "kind": "colab", "name": "comfy-l4", "url": mock_url, "online": True}
         ]
         seeded = bridge.seed_instances(online_colab)
         self.assertTrue(active_online(seeded))
@@ -325,7 +370,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
 
         # 1st transient miss on same origin keeps online=True and emits NO offline event (without mutating input)
         miss_colab: list[dict[str, object]] = [
-            {"id": "ep-1", "kind": "colab", "name": "comfy-l4", "url": "http://127.0.0.1:8188", "online": False}
+            {"id": "ep-1", "kind": "colab", "name": "comfy-l4", "url": mock_url, "online": False}
         ]
         first_miss = bridge.seed_instances(miss_colab)
         self.assertTrue(active_online(first_miss))
@@ -346,15 +391,15 @@ class ComputeAndPromptHubTests(StudioTestCase):
         self.assertFalse(active_online(forced_miss))
         self.assertEqual(len(drain_events()), 1)
 
-        # Bring back online as Colab on 8188, then verify Local 8188 on same port does NOT trigger debounce
+        # A local instance on the same port is a different origin for debounce.
         bridge.seed_instances(online_colab)
         drain_events()
         local_same_port: list[dict[str, object]] = [
             {
-                "id": "http://127.0.0.1:8188",
+                "id": mock_url,
                 "kind": "local",
                 "name": "Local 8188",
-                "url": "http://127.0.0.1:8188",
+                "url": mock_url,
                 "online": False,
             }
         ]

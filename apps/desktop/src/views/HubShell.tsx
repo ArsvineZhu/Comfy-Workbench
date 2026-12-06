@@ -3,16 +3,11 @@ import type { ComputeStatus } from "@/api/compute";
 import type {
   HubTab,
   JobSnapshot,
-  JobSummary,
-  ModelStatus,
   StudioSettings,
   SystemInfo,
-  VisionComputeMode,
 } from "@/api/system";
-import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
 import { Sidebar } from "@/components/ui/sidebar";
 import { type MessageKey, useI18n } from "@/i18n";
-import { canOpenLocalPath, openLocalPath } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
 import { ComputeView } from "@/views/ComputeView";
@@ -31,17 +26,12 @@ interface HubShellProps {
   hubTab: HubTab;
   isVisible?: boolean;
   sidebarOpen: boolean;
-  backendOnline: boolean;
   systemInfo: SystemInfo | null;
   computeStatus: ComputeStatus | null;
-  models: ModelStatus[];
-  jobs: JobSummary[];
   activeJob: JobSnapshot | null;
-  downloadingModelId: string | null;
   onSelectTab: (tab: HubTab) => void;
   onSendDraftToStudio: (draft: Omit<StudioInboundDraft, "id">) => void;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
-  onDownloadModel: (id: string) => void;
   onStartJob: (job: JobSnapshot) => void;
   onOpenConsole: () => void;
   onRefreshAll: () => Promise<void>;
@@ -52,17 +42,12 @@ export function HubShell({
   hubTab,
   isVisible = true,
   sidebarOpen,
-  backendOnline,
   systemInfo,
   computeStatus,
-  models,
-  jobs,
   activeJob,
-  downloadingModelId,
   onSelectTab,
   onSendDraftToStudio,
   onUpdateSettings,
-  onDownloadModel,
   onStartJob,
   onOpenConsole,
   onRefreshAll,
@@ -98,23 +83,6 @@ export function HubShell({
             );
           })}
         </nav>
-        <div className="border-t border-[var(--border-hairline)] p-2 md:hidden">
-          <StudioEnvironmentPopover
-            online={backendOnline}
-            systemInfo={systemInfo}
-            models={models}
-            jobs={jobs}
-            downloadingModelId={downloadingModelId}
-            onOpenDataDir={() => {
-              if (canOpenLocalPath() && systemInfo?.dataDir) {
-                void openLocalPath(systemInfo.dataDir);
-              }
-            }}
-            onChangeVisionCompute={(mode: VisionComputeMode) => void onUpdateSettings({ visionCompute: mode })}
-            onDownloadModel={onDownloadModel}
-            onRefresh={() => void onRefreshAll()}
-          />
-        </div>
       </Sidebar>
 
       <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">

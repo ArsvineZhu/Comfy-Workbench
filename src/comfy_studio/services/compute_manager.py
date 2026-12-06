@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import subprocess
 import threading
@@ -19,7 +20,7 @@ from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.deploy import deploy_and_tunnel
 from comfy_kit.cloud.remote_io import find_session, pick_session
 from comfy_kit.cloud.share import start_share_tunnel
-from comfy_kit.cloud.ssh_tunnel import ensure_ssh_key, run_tunnel, stop_local_tunnels
+from comfy_kit.cloud.ssh_tunnel import discover_active_tunnels, ensure_ssh_key, run_tunnel, stop_local_tunnels
 from comfy_kit.cloud.syncer import sync_live
 from comfy_kit.host_tools import is_port_open
 from comfy_kit.local_env import build_launch_command, sync_to_local
@@ -27,9 +28,14 @@ from comfy_kit.manifest import load_kit_config
 from comfy_kit.types import KitConfig
 from comfy_kit.verifier import endpoint_url, probe_endpoint
 from comfy_studio.api import runtime_bridge
+from comfy_studio.db import DbError
+from comfy_studio.studio.types import is_json_dict
 
 if TYPE_CHECKING:
     from comfy_studio.api.routes_core import StudioContext
+
+_LAST_COLAB_TUNNEL = "last_colab_tunnel"
+_LOGGER = logging.getLogger(__name__)
 
 
 def _safe_kit_config() -> KitConfig | None:
@@ -56,9 +62,59 @@ class ComputeManager:
         self._tunnel_threads: dict[str, threading.Thread] = {}
         self._tunnel_stops: dict[str, threading.Event] = {}
         self._tunnel_lock = threading.Lock()
+        self._closed = threading.Event()
 
     def close(self) -> None:
+        with self._tunnel_lock:
+            self._closed.set()
         self.stop_tunnel_manager(None)
+
+    def restore_tunnel_in_background(self) -> None:
+        threading.Thread(target=self._restore_tunnel, daemon=True, name="colab-tunnel-restore").start()
+
+    def _restore_tunnel(self) -> None:
+        try:
+            cfg = _safe_kit_config()
+            if cfg is None or self._closed.is_set():
+                return
+            sessions = colab_runner.list_sessions()
+            with self._tunnel_lock:
+                if self._closed.is_set():
+                    return
+                saved = self._ctx.studio_store.get_kv(_LAST_COLAB_TUNNEL)
+                settings = self._ctx.get_settings()
+            local_port = cfg.colab.local_port
+            remote_port = cfg.colab.remote_port
+            if is_json_dict(saved):
+                endpoint = saved.get("endpoint")
+                selected = next((item for item in sessions if item.endpoint == endpoint and item.is_tracked), None)
+                saved_local = saved.get("localPort")
+                saved_remote = saved.get("remotePort")
+                if type(saved_local) is int and 0 < saved_local <= 65535:
+                    local_port = saved_local
+                if type(saved_remote) is int and 0 < saved_remote <= 65535:
+                    remote_port = saved_remote
+            else:
+                tracked = [item for item in sessions if item.is_tracked]
+                selected = find_session(tracked, cfg.colab.session) or find_session(
+                    tracked, f"comfy-{settings['defaultGpu'].lower()}"
+                )
+            if selected is None:
+                return
+            if self._connect_tunnel(cfg, selected.name, local_port, remote_port, replace=False):
+                self._remember_tunnel(selected.endpoint, local_port, remote_port)
+                if not self._closed.is_set():
+                    self._ctx.comfy_bridge.resolve_instances(force=True)
+        except (ColabCliError, DbError, OSError, RuntimeError, ValueError) as exc:
+            if not self._closed.is_set():
+                _LOGGER.warning("恢复 Colab 隧道失败: %s", exc)
+
+    def _remember_tunnel(self, endpoint: str, local_port: int, remote_port: int) -> None:
+        with self._tunnel_lock:
+            if not self._closed.is_set():
+                self._ctx.studio_store.put_kv(
+                    _LAST_COLAB_TUNNEL, {"endpoint": endpoint, "localPort": local_port, "remotePort": remote_port}
+                )
 
     def stop_tunnel_manager(self, session_name: str | None = None) -> None:
         with self._tunnel_lock:
@@ -125,10 +181,24 @@ class ComputeManager:
         if session_info is None:
             raise RuntimeError(f"未找到活跃 Colab 会话: {session_name}")
         tracked = colab_runner.track_session(session_info)
-        self.stop_tunnel_manager(tracked)
-        stop_local_tunnels(port=local_port)
-        stop_local_tunnels(session=tracked)
-        time.sleep(0.3)
+        if self._connect_tunnel(cfg, tracked, local_port, remote_port, replace=True, log_fn=log_fn):
+            self._remember_tunnel(session_info.endpoint, local_port, remote_port)
+
+    def _connect_tunnel(
+        self,
+        cfg: KitConfig,
+        tracked: str,
+        local_port: int,
+        remote_port: int,
+        *,
+        replace: bool,
+        log_fn: Callable[[str], None] | None = None,
+    ) -> bool:
+        if replace:
+            self.stop_tunnel_manager(tracked)
+            stop_local_tunnels(port=local_port)
+            stop_local_tunnels(session=tracked)
+            time.sleep(0.3)
 
         errors: deque[str] = deque(maxlen=20)
         stop_ev = threading.Event()
@@ -145,6 +215,7 @@ class ComputeManager:
                 local_port=local_port,
                 remote_port=remote_port,
                 reconnect=True,
+                clear_stale_slots=replace,
                 connect_timeout=cfg.colab.ssh_connect_timeout,
                 startup_timeout=cfg.colab.ssh_startup_timeout,
                 on_stderr=_on_stderr,
@@ -152,6 +223,12 @@ class ComputeManager:
             )
 
         with self._tunnel_lock:
+            if self._closed.is_set() or (
+                self._tunnel_threads.get(tracked) and self._tunnel_threads[tracked].is_alive()
+            ):
+                return False
+            if not replace and (tracked in discover_active_tunnels() or is_port_open(local_port)):
+                return False
             thread = threading.Thread(target=_run, daemon=True, name=f"colab-tunnel-{tracked}")
             self._tunnel_threads[tracked] = thread
             self._tunnel_stops[tracked] = stop_ev
@@ -161,13 +238,15 @@ class ComputeManager:
         while time.monotonic() < deadline:
             alive, _ = probe_endpoint(local_port, timeout=2.5)
             if alive:
-                return
+                return not stop_ev.is_set()
             if not thread.is_alive():
                 detail = _format_tunnel_errors(errors, "SSH 隧道进程异常退出")
                 raise RuntimeError(f"建立 SSH 隧道失败 ({tracked} -> 127.0.0.1:{local_port}): {detail}")
-            time.sleep(1.0)
+            if stop_ev.wait(1.0):
+                return False
         self.stop_tunnel_manager(tracked)
-        stop_local_tunnels(port=local_port)
+        if replace:
+            stop_local_tunnels(port=local_port)
         detail = _format_tunnel_errors(errors, "等待 ComfyUI 端口响应超时")
         raise RuntimeError(f"建立 SSH 隧道超时 ({tracked} -> 127.0.0.1:{local_port}): {detail}")
 
@@ -315,6 +394,10 @@ class ComputeManager:
                 stop_local_tunnels(session=s.name)
             colab_runner.stop_session_info(s)
             stopped.append(s.name if s.is_tracked else s.endpoint)
+        with self._tunnel_lock:
+            saved = self._ctx.studio_store.get_kv(_LAST_COLAB_TUNNEL)
+            if is_json_dict(saved) and any(item.endpoint == saved.get("endpoint") for item in targets):
+                self._ctx.studio_store.put_kv(_LAST_COLAB_TUNNEL, None)
         self._ctx.comfy_bridge.invalidate_cache(clear_debounce=True)
         return {"stopped": stopped, "sessions": [asdict(s) for s in colab_runner.list_sessions()]}
 

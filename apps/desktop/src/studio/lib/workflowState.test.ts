@@ -186,6 +186,18 @@ describe("workflowState 3-layer resolution and mutations", () => {
     );
   });
 
+  it("updates collection defaults from settings without clearing the active scene override", () => {
+    let collection = makeTwoSceneCollection();
+    const selectedScene = collection.scenes[0]!;
+    collection = applyWorkflowPatchToCollection(collection, selectedScene.id, CONTROLS, { "5:steps": 12 });
+    collection = applyWorkflowPatchToCollection(collection, null, CONTROLS, { "5:steps": 30 }, {
+      targetScope: "collection",
+      preserveSceneOverrides: true,
+    });
+    expect(resolveEffectiveWorkflowValues(CONTROLS, collection, collection.scenes[0]).values["5:steps"]).toBe(12);
+    expect(resolveEffectiveWorkflowValues(CONTROLS, collection, collection.scenes[1]).values["5:steps"]).toBe(30);
+  });
+
   it("supports resetControlOverride and promoteControlToCollection while refusing to promote images", () => {
     let col = makeTwoSceneCollection();
     const s1 = col.scenes[0]!;

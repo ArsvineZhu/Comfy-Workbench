@@ -3,6 +3,8 @@ import { request } from "./http";
 
 export type ControlValue = string | number | boolean;
 
+export type RunOutputStage = "final" | "base" | "saved" | "pose" | "wash" | "refined" | "preview";
+
 export interface ArchivedRunOutput {
   filename: string;
   subfolder: string;
@@ -11,12 +13,18 @@ export interface ArchivedRunOutput {
   cached: boolean;
   localSha256: string | null;
   localImageUrl?: string | null;
+  stage: RunOutputStage;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
   nsfw?: NsfwVerdict | null;
 }
+
 
 interface RunControlSnapshot {
   key: string;
   label: string;
+  labelEn?: string;
   group: string;
   kind: string;
   value: ControlValue;
@@ -27,6 +35,7 @@ interface RunControlSnapshot {
 interface RunInputImageSnapshot {
   key: string;
   label: string;
+  labelEn?: string;
   value: string;
   sha256?: string | null;
   enabled?: boolean;
@@ -35,6 +44,7 @@ interface RunInputImageSnapshot {
 interface RunFlagSnapshot {
   key: string;
   label: string;
+  labelEn?: string;
   value: boolean;
 }
 
@@ -87,6 +97,8 @@ export interface ArchivedRun {
 
 export const historyApi = {
   listRuns: (limit = 100) => request<{ runs: ArchivedRun[] }>(`/api/history/runs?limit=${limit}`),
+  getRun: (submissionId: string, signal: AbortSignal) =>
+    request<ArchivedRun>(`/api/history/runs/${encodeURIComponent(submissionId)}`, { signal, cache: "no-store" }),
   deleteRun: (submissionId: string) =>
     request<{ ok: boolean }>(`/api/history/runs/${encodeURIComponent(submissionId)}`, { method: "DELETE" }),
 };

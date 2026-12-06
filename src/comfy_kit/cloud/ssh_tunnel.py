@@ -254,6 +254,7 @@ def run_tunnel(
     startup_timeout: int,
     reconnect: bool = False,
     max_startup_retries: int = 5,
+    clear_stale_slots: bool = True,
     on_ready: Callable[[int], None] | None = None,
     on_stderr: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
@@ -342,7 +343,7 @@ def run_tunnel(
 
         if not_ready:
             err_text = "".join(stderr_tail)
-            if _is_ssh_slot_occupied(err_text) and stale_429_clears < 2:
+            if clear_stale_slots and _is_ssh_slot_occupied(err_text) and stale_429_clears < 2:
                 print(
                     f"[comfy-cloud] Remote SSH slot occupied (HTTP 429) on '{session}'; "
                     "clearing stale remote sshd session...",

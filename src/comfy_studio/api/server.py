@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
+from comfy_kit import __version__
 from comfy_kit.manifest import find_repo_root
 from comfy_studio.db import DbError
 from comfy_studio.studio.types import StudioApiError
@@ -237,7 +238,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         if path == "/health" and method == "GET":
-            self._json(200, {"ok": True, "version": "0.3.0"})
+            self._json(200, {"ok": True, "version": __version__})
             return
         if not path.startswith("/api/"):
             if method == "GET":
@@ -328,6 +329,7 @@ def serve(
         open_url = f"{url}/#token={server.token}" if server.token else f"{url}/"
         _ = webbrowser.open(open_url)
     try:
+        server.context.compute.restore_tunnel_in_background()
         server.serve_forever()
     finally:
         server.server_close()

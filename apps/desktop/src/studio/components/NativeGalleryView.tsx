@@ -15,6 +15,7 @@ import { cn, formatBytes } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type { GalleryItem, GallerySourceInfo, ImageMetadataResponse } from "@/studio/contracts/media";
 import { stageGalleryItem } from "@/studio/lib/media";
+import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeGalleryViewProps {
   onSendPromptToScene: (positive: string, negative: string) => void;
@@ -34,10 +35,10 @@ interface NativeGalleryViewProps {
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-const SOURCE_BADGE: Record<string, string> = {
-  local: "本机",
-  remote: "云端",
-  archived: "已归档",
+const SOURCE_BADGE: Record<NonNullable<GalleryItem["source"]>, MessageKey> = {
+  local: "studio.localSource",
+  remote: "prompts.instanceCloud",
+  archived: "studio.archivedSource",
 };
 
 export function NativeGalleryView({
@@ -46,6 +47,7 @@ export function NativeGalleryView({
   onUseAsWorkflowInput,
   onNotify,
 }: NativeGalleryViewProps) {
+  const { t } = useI18n();
   const [scope, setScope] = useState<"output" | "input">("output");
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<GalleryItem[]>([]);
@@ -99,7 +101,7 @@ export function NativeGalleryView({
     try {
       const staged = await stageGalleryItem(item);
       onUseAsWorkflowInput(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
-      onNotify(`已设为输入图: ${staged.filename}`);
+      onNotify(t("studio.stagedInput", { name: staged.filename }));
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotify(notice.message, "error", notice.detail);
@@ -114,7 +116,7 @@ export function NativeGalleryView({
         setSelected(null);
         setMetadata(null);
       }
-      onNotify("图片已删除");
+      onNotify(t("studio.imageDeleted"));
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotify(notice.message, "error", notice.detail);
@@ -125,7 +127,7 @@ export function NativeGalleryView({
     setSyncing(true);
     try {
       const res = await studioApi.syncGalleryOutputs();
-      onNotify(`同步完成：新增 ${res.syncedCount} 张，跳过 ${res.skippedCount} 张已存在`);
+      onNotify(t("studio.cloudSyncDone", { added: res.syncedCount, skipped: res.skippedCount }));
       void loadImages(0);
     } catch (err) {
       const notice = formatErrorNotice(err);
@@ -146,27 +148,27 @@ export function NativeGalleryView({
           value={scope}
           onValueChange={setScope}
           options={[
-            { value: "output", label: "生成输出" },
-            { value: "input", label: "参考输入" },
+            { value: "output", label: t("studio.sourceOutput") },
+            { value: "input", label: t("studio.sourceInput") },
           ]}
         />
         <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
-          <SearchInput value={query} onValueChange={setQuery} placeholder="搜索文件名或子目录…" />
+          <SearchInput value={query} onValueChange={setQuery} placeholder={t("studio.searchImagePaths")} />
           {scope === "output" && sourceInfo?.activeInstance?.online ? (
             <Button
               size="sm"
               variant="outline"
               disabled={syncing}
               onClick={() => void handleSyncRemote()}
-              title="从当前在线 ComfyUI 拉取未下载的近期输出到本地并归档"
+              title={t("studio.cloudSyncHelp")}
             >
               <CloudDownload className={cn("h-3.5 w-3.5", syncing && "animate-pulse")} />
-              <span>{syncing ? "同步中" : "同步云端"}</span>
+              <span>{syncing ? t("studio.syncing") : t("studio.syncCloud")}</span>
             </Button>
           ) : null}
           <label className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs hover:border-[var(--border-strong)] cursor-pointer">
             <ImagePlus className="h-3.5 w-3.5" />
-            <span>上传</span>
+            <span>{t("studio.upload")}</span>
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
@@ -179,7 +181,7 @@ export function NativeGalleryView({
                     .then(() => {
                       setScope("input");
                       void loadImages(0);
-                      onNotify(`已上传 ${file.name}`);
+                      onNotify(t("studio.imageUploaded", { name: file.name }));
                     })
                     .catch((err) => {
                       const notice = formatErrorNotice(err);
@@ -198,16 +200,16 @@ export function NativeGalleryView({
 
       {sourceInfo ? (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-1.5 text-[11px] text-[var(--fg-muted)] shrink-0">
-          <span>共 {total} 张</span>
-          <Badge>本机 {sourceInfo.localCount}</Badge>
+          <span>{t("studio.galleryTotal")} {total} {t("studio.images")}</span>
+          <Badge>{t("studio.localSource")} {sourceInfo.localCount}</Badge>
           {scope === "output" && sourceInfo.archivedCount > 0 ? (
-            <Badge variant="blue">已归档 {sourceInfo.archivedCount}</Badge>
+            <Badge variant="blue">{t("studio.archivedSource")} {sourceInfo.archivedCount}</Badge>
           ) : null}
           {scope === "output" && sourceInfo.remoteCount > 0 ? (
-            <Badge variant="green">云端在线 {sourceInfo.remoteCount}</Badge>
+            <Badge variant="green">{t("studio.cloudOnline")} {sourceInfo.remoteCount}</Badge>
           ) : null}
           <InfoTip
-            text={`本机目录：${sourceInfo.localDir ?? "未配置"}\n已归档：Studio 运行完成后自动保存至便携目录；在线时可点击「同步云端」拉取其余历史出图。`}
+            text={t("studio.gallerySourceDetails", { path: sourceInfo.localDir ?? t("studio.notSet") })}
           />
         </div>
       ) : null}
@@ -216,13 +218,13 @@ export function NativeGalleryView({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--fg-muted)]">
-              {loading ? "加载图库中…" : "当前目录暂无图片"}
+              {loading ? t("studio.loadingGallery") : t("studio.noGalleryImages")}
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               {items.map((item) => {
                 const check = nsfwCheckFor(item);
-                const srcTag = item.source ? SOURCE_BADGE[item.source] : null;
+                const srcTag = item.source ? t(SOURCE_BADGE[item.source]) : null;
                 return (
                   <button
                     key={item.id}
@@ -261,7 +263,7 @@ export function NativeGalleryView({
           {nextOffset !== null ? (
             <div className="flex justify-center pt-1">
               <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadImages(nextOffset)}>
-                {loading ? "加载中…" : "加载更多"}
+                {loading ? t("studio.loading") : t("studio.loadMore")}
               </Button>
             </div>
           ) : null}
@@ -285,7 +287,7 @@ export function NativeGalleryView({
             <div className="space-y-1">
               <div className="text-xs font-semibold text-[var(--fg-primary)] break-all">{selected.filename}</div>
               <div className="flex flex-wrap gap-1.5 text-[11px] tabular-mono text-[var(--fg-muted)]">
-                {selected.source ? <Badge>{SOURCE_BADGE[selected.source] ?? selected.source}</Badge> : null}
+                {selected.source ? <Badge>{t(SOURCE_BADGE[selected.source])}</Badge> : null}
                 {selected.width && selected.height ? (
                   <Badge>
                     {selected.width}×{selected.height}
@@ -298,7 +300,7 @@ export function NativeGalleryView({
             <div className="flex flex-wrap gap-1.5">
               <Button size="sm" variant="primary" shape="pill" onClick={() => void handleStage(selected)}>
                 <ArrowRight className="h-3.5 w-3.5" />
-                设为输入图
+                {t("studio.setInput")}
               </Button>
               {metadata?.runRecord?.params && onRestoreRunParams ? (
                 <Button
@@ -324,7 +326,7 @@ export function NativeGalleryView({
                   }}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  复现全部参数
+                  {t("studio.restoreAllParams")}
                 </Button>
               ) : null}
               {metadata?.positive || metadata?.negative ? (
@@ -334,7 +336,7 @@ export function NativeGalleryView({
                   onClick={() => onSendPromptToScene(metadata.positive, metadata.negative)}
                 >
                   <Send className="h-3.5 w-3.5" />
-                  提取提示词
+                  {t("studio.extractPrompts")}
                 </Button>
               ) : null}
               {selected.source === "local" ? (
@@ -354,7 +356,7 @@ export function NativeGalleryView({
                 compact
                 onCopyText={(txt) => {
                   void copyText(txt);
-                  onNotify(`已复制 ${txt}`);
+                  onNotify(t("studio.copiedValue", { value: txt }));
                 }}
               />
             ) : null}
@@ -362,7 +364,7 @@ export function NativeGalleryView({
             {metadata?.positive ? (
               <div className="space-y-1">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-                  正面提示词
+                  {t("studio.positivePrompt")}
                 </div>
                 <pre className="whitespace-pre-wrap break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 text-[11px] font-mono text-[var(--fg-primary)]">
                   {metadata.positive}
@@ -372,7 +374,7 @@ export function NativeGalleryView({
             {metadata?.negative ? (
               <div className="space-y-1">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-                  负面提示词
+                  {t("studio.negativePrompt")}
                 </div>
                 <pre className="whitespace-pre-wrap break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 text-[11px] font-mono text-[var(--fg-secondary)]">
                   {metadata.negative}

@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedScenePrompt } from "@/studio/document/inheritance";
 import { stripWeightFromRaw } from "@/studio/document/raw";
+import { useI18n } from "@/i18n";
 
 interface InheritedContextStripProps {
   resolved: ResolvedScenePrompt;
@@ -24,6 +25,7 @@ export function InheritedContextStrip({
   onOpenChange,
   onToggleSuppress,
 }: InheritedContextStripProps) {
+  const { t } = useI18n();
   const all = [...resolved.inheritedPositive, ...resolved.inheritedNegative];
   if (all.length === 0) {
     return null;
@@ -38,13 +40,13 @@ export function InheritedContextStrip({
         title={
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)]">
             <Layers className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
-            <span>继承来自预设与合集的共享词条</span>
+            <span>{t("studio.inheritedContext")}</span>
           </span>
         }
         badge={
           <span className="text-[11px] tabular-mono text-[var(--fg-muted)]">
-            {all.length - resolved.suppressedCount}/{all.length} 生效
-            {resolved.suppressedCount > 0 ? ` · 屏蔽 ${resolved.suppressedCount}` : ""}
+            {all.length - resolved.suppressedCount}/{all.length} {t("studio.effective")}
+            {resolved.suppressedCount > 0 ? t("studio.suppressedCount", { count: resolved.suppressedCount }) : ""}
           </span>
         }
       >
@@ -55,7 +57,7 @@ export function InheritedContextStrip({
             const issues = entry.suppressed ? [] : (diagnosticsByTokenId?.get(entry.token.id) ?? []);
             const hasError = issues.some((d) => d.severity === "error");
             const hasWarn = issues.some((d) => d.severity === "warning");
-            const baseTip = `${entry.sourceLabel} · 点击在此场景${entry.suppressed ? "恢复" : "屏蔽"}`;
+            const baseTip = t(entry.suppressed ? "studio.restoreInheritedTag" : "studio.muteInheritedTag", { source: entry.sourceLabel });
             const tip = issues.length > 0 ? `${baseTip}｜${issues.map((d) => d.message).join("；")}` : baseTip;
             return (
               <button

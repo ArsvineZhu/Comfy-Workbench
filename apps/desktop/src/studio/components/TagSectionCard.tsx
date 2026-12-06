@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { copyText } from "@/lib/platform";
 import { cn } from "@/lib/utils";
+import { ExpandableField } from "@/components/ui/expandable-field";
 import type { TagSection, TagToken } from "@/studio/contracts/document";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import { createToken, tokensFromRaw } from "@/studio/document/model";
@@ -25,6 +26,7 @@ import { applyWeightToRaw, parseWeightFromRaw, stripWeightFromRaw } from "@/stud
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 import { QuickAddInput } from "./QuickAddInput";
 import { TokenPopover } from "./TokenPopover";
+import { useI18n } from "@/i18n";
 
 const TOKEN_DRAG_MIME = "application/x-prompt-ide-token";
 
@@ -49,6 +51,7 @@ interface TagSectionCardProps {
   onChange: (next: TagSection) => void;
   onMoveSection: (direction: -1 | 1) => void;
   onMoveTokenToSection: (tokenId: string, targetSectionId: string) => void;
+  onMoveTokenToWardrobe: (tokenId: string) => void;
   onDeleteSection: () => void;
   onNotify: (msg: string) => void;
 }
@@ -69,9 +72,11 @@ export function TagSectionCard({
   onChange,
   onMoveSection,
   onMoveTokenToSection,
+  onMoveTokenToWardrobe,
   onDeleteSection,
   onNotify,
 }: TagSectionCardProps) {
+  const { t } = useI18n();
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(section.title);
   const [sectionDropOver, setSectionDropOver] = useState(false);
@@ -210,7 +215,7 @@ export function TagSectionCard({
                 setRenaming(true);
               }}
               className="truncate text-xs font-semibold text-[var(--fg-primary)] hover:text-[var(--geist-blue)] cursor-pointer text-left"
-              title="双击重命名分组"
+              title={t("studio.doubleClickRename")}
             >
               {section.title}
             </button>
@@ -224,13 +229,13 @@ export function TagSectionCard({
           <Switch
             checked={section.enabled}
             onCheckedChange={(checked) => onChange({ ...section, enabled: checked })}
-            aria-label={`启用分组 ${section.title}`}
+            aria-label={t("studio.enableGroup", { name: section.title })}
           />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label="分组菜单"
+                aria-label={t("studio.groupMenu")}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
@@ -244,28 +249,28 @@ export function TagSectionCard({
                 }}
               >
                 <Pencil className="h-3.5 w-3.5" />
-                重命名分组
+                {t("studio.renameGroup")}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => {
                   const text = section.tokens.filter((t) => t.enabled).map((t) => t.raw).join(", ");
                   void copyText(text);
-                  onNotify("已复制分组词条");
+                  onNotify(t("studio.groupCopied"));
                 }}
               >
                 <Copy className="h-3.5 w-3.5" />
-                复制本组文本
+                {t("studio.copyGroup")}
               </DropdownMenuItem>
               {canMoveUp ? (
                 <DropdownMenuItem onSelect={() => onMoveSection(-1)}>
                   <ArrowUp className="h-3.5 w-3.5" />
-                  上移分组
+                  {t("studio.moveGroupUp")}
                 </DropdownMenuItem>
               ) : null}
               {canMoveDown ? (
                 <DropdownMenuItem onSelect={() => onMoveSection(1)}>
                   <ArrowDown className="h-3.5 w-3.5" />
-                  下移分组
+                  {t("studio.moveGroupDown")}
                 </DropdownMenuItem>
               ) : null}
               {canDelete ? (
@@ -273,7 +278,7 @@ export function TagSectionCard({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive onSelect={onDeleteSection}>
                     <Trash2 className="h-3.5 w-3.5" />
-                    删除分组
+                    {t("studio.deleteGroup")}
                   </DropdownMenuItem>
                 </>
               ) : null}
@@ -290,7 +295,7 @@ export function TagSectionCard({
               sectionDropOver ? "text-[var(--geist-blue)]" : "text-[var(--fg-quaternary)]",
             )}
           >
-            {sectionDropOver ? "松开以放入此分组" : "暂无词条"}
+            {sectionDropOver ? t("studio.dropIntoGroup") : t("studio.noTags")}
           </span>
         ) : (
           section.tokens.map((token) => {
@@ -355,6 +360,7 @@ export function TagSectionCard({
                       currentSectionId={section.id}
                       onUpdate={(patch) => updateToken(token.id, patch)}
                       onMoveToSection={(targetId) => onMoveTokenToSection(token.id, targetId)}
+                      onMoveToWardrobe={() => onMoveTokenToWardrobe(token.id)}
                       onDelete={() => removeToken(token.id)}
                     >
                       <button
@@ -388,25 +394,25 @@ export function TagSectionCard({
                   </div>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
-                  <ContextMenuItem onSelect={() => stepWeight(token, 0.1)}>权重 +0.1</ContextMenuItem>
-                  <ContextMenuItem onSelect={() => stepWeight(token, -0.1)}>权重 -0.1</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => stepWeight(token, 0.1)}>{t("studio.weightUp")}</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => stepWeight(token, -0.1)}>{t("studio.weightDown")}</ContextMenuItem>
                   <ContextMenuItem onSelect={() => updateToken(token.id, { enabled: !token.enabled })}>
                     {token.enabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    {token.enabled ? "停用词条" : "启用词条"}
+                    {token.enabled ? t("studio.disableTag") : t("studio.enableTag")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     onSelect={() => {
                       void copyText(token.raw);
-                      onNotify("已复制词条");
+                      onNotify(t("studio.tagCopied"));
                     }}
                   >
                     <Copy className="h-3.5 w-3.5" />
-                    复制原文
+                    {t("studio.copyRaw")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem destructive onSelect={() => removeToken(token.id)}>
                     <Trash2 className="h-3.5 w-3.5" />
-                    删除词条
+                    {t("studio.deleteTag")}
                   </ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
@@ -415,7 +421,9 @@ export function TagSectionCard({
         )}
       </div>
 
-      <QuickAddInput onAddRaw={addRaw} />
+      <ExpandableField label={t("studio.addTagToGroup", { name: section.title })}>
+        <QuickAddInput onAddRaw={addRaw} />
+      </ExpandableField>
     </div>
   );
 }

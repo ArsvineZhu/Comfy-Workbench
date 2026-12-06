@@ -1,3 +1,4 @@
+import { defaultTranslate, translateMessage, type Translate } from "@/i18n/catalog";
 import type {
   CollectionShared,
   ItemOrigin,
@@ -9,7 +10,9 @@ import type {
 } from "@/studio/contracts/document";
 import { splitRawPrompt } from "./raw";
 
-const DEFAULT_SCENE_SECTIONS = ["角色神态", "动作姿势", "景别构图", "镜头氛围"];
+const SCENE_DECOR_SECTION = "studio.sceneDecor";
+const DEFAULT_SCENE_SECTIONS = ["studio.facialExpression", "studio.actionPose", "studio.cameraComposition", "studio.shotAtmosphere", SCENE_DECOR_SECTION] as const;
+const DECOR_NAMES = new Set([translateMessage("zh-CN", SCENE_DECOR_SECTION), translateMessage("en-US", SCENE_DECOR_SECTION)]);
 
 export function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -52,13 +55,17 @@ export function createSection(title: string, tokens: TagToken[] = []): TagSectio
 }
 
 export function createScene(
-  title = "场景 1",
-  sectionTitles: readonly string[] = DEFAULT_SCENE_SECTIONS,
+  title?: string,
+  sectionTitles: readonly string[] = [],
+  t: Translate = defaultTranslate,
 ): PromptScene {
-  const list = sectionTitles.length > 0 ? sectionTitles : DEFAULT_SCENE_SECTIONS;
+  const configuredSections = sectionTitles.length > 0 ? sectionTitles : DEFAULT_SCENE_SECTIONS.map((key) => t(key));
+  const list = configuredSections.some((name) => DECOR_NAMES.has(name))
+    ? configuredSections
+    : [...configuredSections, t(SCENE_DECOR_SECTION)];
   return {
     id: createUuid(),
-    title,
+    title: title ?? t("studio.numberedScene", { count: 1 }),
     sections: list.map((name) => createSection(name)),
     override: {
       wardrobeMode: "inherit",
@@ -91,13 +98,14 @@ export function createCollection(options: {
   workflowName?: string | null;
   basePresetId?: string | null;
   sceneTitle?: string;
-} = {}): PromptCollection {
-  const scene = createScene(options.sceneTitle ?? "场景 1");
+} = {}, t: Translate = defaultTranslate): PromptCollection {
+  const defaultSceneSections = DEFAULT_SCENE_SECTIONS.map((key) => t(key));
+  const scene = createScene(options.sceneTitle, defaultSceneSections, t);
   return {
     kind: "prompt-ide.collection",
     schemaVersion: 2,
     id: createUuid(),
-    title: options.title?.trim() || "新建创作合集",
+    title: options.title?.trim() || t("studio.newCollection"),
     basePresetId: options.basePresetId ?? null,
     workflowName: options.workflowName ?? null,
     modelBinding: {},
@@ -106,7 +114,7 @@ export function createCollection(options: {
     activeSceneId: scene.id,
     scenes: [scene],
     lintEnabled: true,
-    defaultSceneSections: [...DEFAULT_SCENE_SECTIONS],
+    defaultSceneSections,
   };
 }
 
@@ -158,36 +166,51 @@ export function moveTokenInSections(
   if ((fromSectionId === toSectionId && beforeTokenId === tokenId) || !sections.some((s) => s.id === toSectionId)) {
     return [...sections];
   }
-  let moved: TagToken | undefined;
-  const stripped = sections.map((section) => {
-    if (section.id !== fromSectionId) {
-      return section;
-    }
-    const found = section.tokens.find((t) => t.id === tokenId);
-    if (!found) {
-      return section;
-    }
-    moved = found;
-    return {
-      ...section,
-      tokens: section.tokens.filter((t) => t.id !== tokenId),
-    };
-  });
+  const moved = takeSectionToken(sections, fromSectionId, tokenId);
   if (!moved) {
     return [...sections];
   }
-  const tokenToInsert = moved;
-  return stripped.map((section) => {
+  return moved.sections.map((section) => {
     if (section.id !== toSectionId) {
       return section;
     }
     const nextTokens = section.tokens.slice();
     const insertAt = beforeTokenId ? nextTokens.findIndex((t) => t.id === beforeTokenId) : -1;
     if (insertAt >= 0) {
-      nextTokens.splice(insertAt, 0, tokenToInsert);
+      nextTokens.splice(insertAt, 0, moved.token);
     } else {
-      nextTokens.push(tokenToInsert);
+      nextTokens.push(moved.token);
     }
     return { ...section, tokens: nextTokens };
   });
+}
+
+function takeSectionToken(sections: readonly TagSection[], sectionId: string, tokenId: string) {
+  const source = sections.find((section) => section.id === sectionId);
+  const token = source?.tokens.find((item) => item.id === tokenId);
+  if (!source || !token) {
+    return null;
+  }
+  return {
+    token,
+    sections: sections.map((section) => section === source
+      ? { ...section, tokens: section.tokens.filter((item) => item.id !== tokenId) }
+      : section),
+  };
+}
+
+export function moveTokenToWardrobe(scene: PromptScene, sectionId: string, tokenId: string): PromptScene {
+  const moved = takeSectionToken(scene.sections, sectionId, tokenId);
+  if (!moved) {
+    return scene;
+  }
+  return {
+    ...scene,
+    sections: moved.sections,
+    override: {
+      ...scene.override,
+      wardrobeMode: scene.override.wardrobeMode === "inherit" ? "patch" : scene.override.wardrobeMode,
+      wardrobeTokens: [...scene.override.wardrobeTokens, moved.token],
+    },
+  };
 }

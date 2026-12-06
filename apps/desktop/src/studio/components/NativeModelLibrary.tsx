@@ -11,6 +11,7 @@ import { nsfwCheckForModel } from "@/lib/nsfw";
 import { cn, errorMessage, formatBytes } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type { ModelCatalogItem, ModelSourceInfo, ModelSourceKind } from "@/studio/contracts/media";
+import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeModelLibraryProps {
   activeInstanceUrl?: string;
@@ -19,7 +20,7 @@ interface NativeModelLibraryProps {
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
-function sourceSummaryBadge(sources: ModelSourceKind[] | undefined): { label: string; variant: "default" | "blue" | "green" | "amber" } | null {
+function sourceSummaryBadge(sources: ModelSourceKind[] | undefined): { label: MessageKey; variant: "default" | "blue" | "green" | "amber" } | null {
   if (!sources || sources.length === 0) {
     return null;
   }
@@ -28,25 +29,25 @@ function sourceSummaryBadge(sources: ModelSourceKind[] | undefined): { label: st
   const hasCached = sources.includes("remote_cached");
   const hasOut = sources.includes("lora_output");
   if (hasLocal && hasRemote) {
-    return { label: "本机+云端", variant: "green" };
+    return { label: "studio.localAndCloud", variant: "green" };
   }
   if (hasRemote) {
-    return { label: "云端在线", variant: "green" };
+    return { label: "studio.cloudOnline", variant: "green" };
   }
   if (hasLocal && hasCached) {
-    return { label: "本机+已同步", variant: "blue" };
+    return { label: "studio.localAndSynced", variant: "blue" };
   }
   if (hasLocal) {
-    return { label: "本机", variant: "default" };
+    return { label: "studio.localSource", variant: "default" };
   }
   if (hasCached && hasOut) {
-    return { label: "产出+云端缓存", variant: "blue" };
+    return { label: "studio.trainingAndCached", variant: "blue" };
   }
   if (hasCached) {
-    return { label: "云端缓存", variant: "amber" };
+    return { label: "studio.cloudCache", variant: "amber" };
   }
   if (hasOut) {
-    return { label: "训练产出", variant: "amber" };
+    return { label: "studio.trainingOutput", variant: "amber" };
   }
   return null;
 }
@@ -57,6 +58,7 @@ export function NativeModelLibrary({
   onBindModelToWorkflow,
   onNotify,
 }: NativeModelLibraryProps) {
+  const { t } = useI18n();
   const [kind, setKind] = useState<"lora" | "checkpoint">("lora");
   const [query, setQuery] = useState("");
   const [allItems, setAllItems] = useState<ModelCatalogItem[]>([]);
@@ -97,19 +99,22 @@ export function NativeModelLibrary({
   const originTip = useMemo(() => {
     const parts: string[] = [];
     if (sourceInfo?.localDir) {
-      parts.push(`本机目录：${sourceInfo.localDir}`);
+      parts.push(t("studio.localFolder", { path: sourceInfo.localDir }));
     }
     if (sourceInfo?.activeInstance) {
       parts.push(
-        `当前后端：${sourceInfo.activeInstance.name} (${sourceInfo.activeInstance.online ? "在线" : "离线"})`,
+        t("studio.activeBackend", {
+          name: sourceInfo.activeInstance.name,
+          state: t(sourceInfo.activeInstance.online ? "env.online" : "env.offline"),
+        }),
       );
     }
     if (sourceInfo?.remoteCache?.instanceName) {
-      parts.push(`最近云端快照：${sourceInfo.remoteCache.instanceName}`);
+      parts.push(t("studio.lastCloudSnapshot", { name: sourceInfo.remoteCache.instanceName }));
     }
-    parts.push("仅本机训练产出且未部署至 ComfyUI 目录的权重会在离线与未部署时标记为「训练产出」。");
+    parts.push(t("studio.trainingOutputHelp"));
     return parts.join("\n");
-  }, [sourceInfo]);
+  }, [sourceInfo, t]);
 
   return (
     <div className="flex h-full flex-col min-h-0">
@@ -119,16 +124,16 @@ export function NativeModelLibrary({
           value={kind}
           onValueChange={setKind}
           options={[
-            { value: "lora", label: "LoRA 模型库" },
-            { value: "checkpoint", label: "底模 Checkpoints" },
+            { value: "lora", label: t("studio.loraLibrary") },
+            { value: "checkpoint", label: t("studio.checkpoints") },
           ]}
         />
         <div className="flex items-center gap-2 flex-1 max-w-sm">
-          <SearchInput value={query} onValueChange={setQuery} placeholder="按名称、路径或触发词筛选…" />
+          <SearchInput value={query} onValueChange={setQuery} placeholder={t("studio.filterModels")} />
           <Button
             size="icon-sm"
             variant="ghost"
-            title="刷新并探测在线实例模型"
+            title={t("studio.refreshModels")}
             onClick={() => void loadModels(true)}
             disabled={loading}
           >
@@ -139,21 +144,21 @@ export function NativeModelLibrary({
 
       {sourceInfo ? (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-1.5 text-[11px] text-[var(--fg-muted)] shrink-0">
-          <span>来源</span>
-          <Badge>本机 {sourceInfo.localCount}</Badge>
+          <span>{t("studio.source")}</span>
+          <Badge>{t("studio.localSource")} {sourceInfo.localCount}</Badge>
           {kind === "lora" && sourceInfo.loraOutputCount > 0 ? (
-            <Badge variant="amber">训练产出 {sourceInfo.loraOutputCount}</Badge>
+            <Badge variant="amber">{t("studio.trainingOutput")} {sourceInfo.loraOutputCount}</Badge>
           ) : null}
           {sourceInfo.activeInstance?.online ? (
             <Badge variant="green">
-              {sourceInfo.activeInstance.name} 在线 · {sourceInfo.activeInstance.count}
+              {sourceInfo.activeInstance.name} {t("studio.modelOnlinePrefix")} {sourceInfo.activeInstance.count}
             </Badge>
           ) : sourceInfo.remoteCache && sourceInfo.remoteCache.count > 0 ? (
             <Badge variant="blue">
-              云端缓存 ({sourceInfo.remoteCache.instanceName || "Colab"}) · {sourceInfo.remoteCache.count}
+              {t("studio.cachedCloudPrefix")}{sourceInfo.remoteCache.instanceName || "Colab"}) · {sourceInfo.remoteCache.count}
             </Badge>
           ) : (
-            <Badge>云端离线</Badge>
+            <Badge>{t("studio.cloudOffline")}</Badge>
           )}
           <InfoTip text={originTip} />
         </div>
@@ -162,7 +167,7 @@ export function NativeModelLibrary({
       <div className="flex-1 overflow-y-auto p-4">
         {items.length === 0 ? (
           <div className="py-12 text-center text-xs text-[var(--fg-muted)]">
-            {loading ? "加载模型目录中…" : "未找到可用模型"}
+            {loading ? t("studio.loadingModels") : t("studio.noModels")}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -198,7 +203,7 @@ export function NativeModelLibrary({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {item.baseModel ? <Badge variant="blue">{item.baseModel}</Badge> : null}
-                        {srcBadge ? <Badge variant={srcBadge.variant}>{srcBadge.label}</Badge> : null}
+                        {srcBadge ? <Badge variant={srcBadge.variant}>{t(srcBadge.label)}</Badge> : null}
                         {item.sizeBytes > 0 ? <Badge>{formatBytes(item.sizeBytes)}</Badge> : null}
                       </div>
                     </div>
@@ -234,7 +239,7 @@ export function NativeModelLibrary({
                     {item.triggerWords.length > 0 ? (
                       <Button size="sm" variant="ghost" onClick={() => onInsertTags(item.triggerWords)}>
                         <Plus className="h-3 w-3" />
-                        插入触发词
+                        {t("studio.insertTriggers")}
                       </Button>
                     ) : null}
                     {item.kind === "checkpoint" ? (
@@ -242,13 +247,13 @@ export function NativeModelLibrary({
                         size="sm"
                         variant="secondary"
                         disabled={undeployedOutputOnly}
-                        title={undeployedOutputOnly ? "该权重尚在本地训练产出目录，请先部署到 ComfyUI" : undefined}
+                        title={undeployedOutputOnly ? t("studio.notDeployed") : undefined}
                         onClick={() => {
                           onBindModelToWorkflow("checkpoint", item.relativePath);
-                          onNotify("已设为合集共享底模");
+                          onNotify(t("studio.checkpointSet"));
                         }}
                       >
-                        {undeployedOutputOnly ? "仅训练产出" : "设为合集底模"}
+                        {undeployedOutputOnly ? t("studio.trainingOnly") : t("studio.setAsCheckpoint")}
                       </Button>
                     ) : (
                       <>
@@ -256,25 +261,25 @@ export function NativeModelLibrary({
                           size="sm"
                           variant="secondary"
                           disabled={undeployedOutputOnly}
-                          title={undeployedOutputOnly ? "该权重尚在本地 LoRA 训练产出目录，请先部署到 ComfyUI" : undefined}
+                          title={undeployedOutputOnly ? t("studio.notDeployed") : undefined}
                           onClick={() => {
                             onBindModelToWorkflow("characterLora", item.relativePath);
-                            onNotify("已设为合集角色 LoRA");
+                            onNotify(t("studio.characterLoraSet"));
                           }}
                         >
-                          {undeployedOutputOnly ? "仅训练产出" : "设为角色 LoRA"}
+                          {undeployedOutputOnly ? t("studio.trainingOnly") : t("studio.setAsCharacter")}
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           disabled={undeployedOutputOnly}
-                          title={undeployedOutputOnly ? "该权重尚在本地 LoRA 训练产出目录，请先部署到 ComfyUI" : undefined}
+                          title={undeployedOutputOnly ? t("studio.notDeployed") : undefined}
                           onClick={() => {
                             onBindModelToWorkflow("styleLora", item.relativePath);
-                            onNotify("已设为合集画风 LoRA");
+                            onNotify(t("studio.styleLoraSet"));
                           }}
                         >
-                          设为画风 LoRA
+                          {t("studio.setAsStyle")}
                         </Button>
                       </>
                     )}

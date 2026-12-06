@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import type { TagSection, TagToken } from "@/studio/contracts/document";
 import { applyWeightToRaw, parseWeightFromRaw } from "@/studio/document/raw";
+import { useI18n } from "@/i18n";
 
 interface TokenPopoverProps {
   token: TagToken;
@@ -15,6 +16,7 @@ interface TokenPopoverProps {
   children: React.ReactNode;
   onUpdate: (patch: Partial<TagToken>) => void;
   onMoveToSection?: (targetSectionId: string) => void;
+  onMoveToWardrobe?: () => void;
   onDelete: () => void;
 }
 
@@ -28,8 +30,10 @@ export function TokenPopover({
   children,
   onUpdate,
   onMoveToSection,
+  onMoveToWardrobe,
   onDelete,
 }: TokenPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [draftRaw, setDraftRaw] = useState(token.raw);
   const parsed = parseWeightFromRaw(draftRaw);
@@ -67,7 +71,7 @@ export function TokenPopover({
       <PopoverContent align="start" className="w-80 p-3.5 space-y-3">
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] font-medium text-[var(--fg-secondary)]">
-            <span>词条原文</span>
+            <span>{t("studio.rawTag")}</span>
             {translation ? <span className="text-[var(--geist-blue)] truncate max-w-[160px]">{translation}</span> : null}
           </div>
           <Input
@@ -88,7 +92,7 @@ export function TokenPopover({
         </div>
 
         <div className="space-y-1.5">
-          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">权重调节</div>
+          <div className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.tagWeight")}</div>
           <div className="flex items-center gap-1.5">
             <Input
               type="number"
@@ -109,7 +113,7 @@ export function TokenPopover({
                 }
               }}
             >
-              应用
+              {t("studio.apply")}
             </Button>
           </div>
           <div className="flex flex-wrap gap-1">
@@ -131,12 +135,12 @@ export function TokenPopover({
           </div>
         </div>
 
-        {sections && sections.length > 1 && onMoveToSection ? (
+        {(sections && sections.length > 1 && onMoveToSection) || onMoveToWardrobe ? (
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-[var(--fg-secondary)]">移动到分组</div>
+            <div className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.moveTo")}</div>
             <div className="flex flex-wrap gap-1">
-              {sections
-                .filter((s) => s.id !== currentSectionId)
+              {onMoveToSection && sections
+                ?.filter((s) => s.id !== currentSectionId)
                 .map((s) => (
                   <button
                     key={s.id}
@@ -150,6 +154,18 @@ export function TokenPopover({
                     {s.title}
                   </button>
                 ))}
+              {onMoveToWardrobe ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveToWardrobe();
+                    setOpen(false);
+                  }}
+                  className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  {t("studio.wardrobeLayer")}
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -162,7 +178,7 @@ export function TokenPopover({
               onClick={() => onUpdate({ enabled: !token.enabled })}
             >
               {token.enabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              {token.enabled ? "停用" : "启用"}
+              {token.enabled ? t("studio.disable") : t("studio.enable")}
             </Button>
             <Button
               size="sm"
@@ -170,7 +186,7 @@ export function TokenPopover({
               onClick={() => onUpdate({ redacted: !token.redacted })}
             >
               {token.redacted ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-              {token.redacted ? "取消保密" : "保密"}
+              {token.redacted ? t("studio.unredact") : t("studio.redact")}
             </Button>
           </div>
           <div className="flex items-center gap-1">
@@ -186,7 +202,7 @@ export function TokenPopover({
             </Button>
             <Button size="sm" variant="primary" shape="pill" onClick={commitText}>
               <Check className="h-3.5 w-3.5" />
-              完成
+              {t("studio.done")}
             </Button>
           </div>
         </div>

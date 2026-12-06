@@ -14,6 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from _studio_test_helpers import StudioTestCase, sample_png_bytes
+from comfy_kit import __version__
 from comfy_studio.api.server import StudioServer
 from comfy_studio.api.settings_store import read_settings, write_settings
 from comfy_studio.cli import parser
@@ -37,7 +38,7 @@ class ApiTests(StudioTestCase):
 
     def test_health_auth_cors_and_assets(self) -> None:
         status, raw, _ = self.request("/health", auth=False)
-        self.assertEqual((status, json.loads(raw)), (200, {"ok": True, "version": "0.3.0"}))
+        self.assertEqual((status, json.loads(raw)), (200, {"ok": True, "version": __version__}))
         self.assertEqual(self.request("/api/assets", auth=False)[0], 401)
         status, _, headers = self.request("/api/assets", method="OPTIONS", auth=False, origin="tauri://localhost")
         self.assertEqual(status, 204)
@@ -272,9 +273,10 @@ class ApiTests(StudioTestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual((runs[0]["title"], runs[0]["positive"]), ("First", "sun"))
         self.assertTrue(runs[0]["outputs"][0]["localImageUrl"].startswith("/api/assets/"))
-        self.assertEqual(self.call_status("/api/history/runs/sub-api-1"), 404)
+        self.assertEqual(self.call("/api/history/runs/sub-api-1")["submissionId"], "sub-api-1")
         self.assertTrue(self.call("/api/history/runs/sub-api-1", method="DELETE")["ok"])
         self.assertEqual(self.call("/api/history/runs")["runs"], [])
+        self.assertEqual(self.call_status("/api/history/runs/sub-api-1"), 404)
 
     def test_instance_discovery(self) -> None:
         from comfy_kit.cloud.colab_runner import SessionInfo

@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import json
 import re
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
@@ -85,8 +87,11 @@ class RecordingComfyServer(FakeComfyServer):
     """FakeComfyServer subclass that parses multipart upload filenames, overwrite flags, and custom responses."""
 
     upload_records: ClassVar[list[dict[str, str]]] = []
+    staged_inputs: ClassVar[set[tuple[int, str]]] = set()
+    drop_upload_reply: ClassVar[bool] = False
     submitted_prompts: ClassVar[list[dict[str, Any]]] = []
     view_404: ClassVar[bool] = False
+    staged_input_exists: ClassVar[bool] = True
     load_images: ClassVar[list[str]] = ["example.png"]
     prompt_error_400: ClassVar[dict[str, Any] | None] = None
 
@@ -104,7 +109,8 @@ class RecordingComfyServer(FakeComfyServer):
             body = json.loads(raw)
             type(self).graph = body["prompt"]
             type(self).submitted_prompts.append(body["prompt"])
-            self._reply_json({"prompt_id": f"run-{len(type(self).submitted_prompts)}", "number": 1})
+            type(self).last_prompt_id = body["prompt_id"]
+            self._reply_json({"prompt_id": body["prompt_id"], "number": 1})
             return
         if self.path == "/upload/image":
             text = raw.decode("latin1")
@@ -113,9 +119,21 @@ class RecordingComfyServer(FakeComfyServer):
             fname = fname_match.group(1) if fname_match else "uploaded.png"
             overwrite = overwrite_match.group(1) if overwrite_match else "false"
             type(self).upload_records.append({"name": fname, "overwrite": overwrite})
+            port = cast(ThreadingHTTPServer, self.server).server_port
+            type(self).staged_inputs.add((port, fname))
+            if type(self).drop_upload_reply:
+                type(self).drop_upload_reply = False
+                self.close_connection = True
+                return
             self._reply_json({"name": fname, "subfolder": "studio", "type": "input"})
             return
         super().do_POST()
+
+    def do_HEAD(self) -> None:
+        name = parse_qs(urlsplit(self.path).query).get("filename", [""])[0]
+        exists = (cast(ThreadingHTTPServer, self.server).server_port, name) in type(self).staged_inputs
+        self.send_response(200 if exists and type(self).staged_input_exists else 404)
+        self.end_headers()
 
     def do_GET(self) -> None:
         if self.path == "/object_info":
@@ -146,6 +164,7 @@ class StudioSceneReproTests(StudioTestCase):
         super().setUp()
         self.comfy_dir = self.setup_mock_comfy_root()
         RecordingComfyServer.upload_records = []
+        RecordingComfyServer.staged_inputs = set()
         RecordingComfyServer.submitted_prompts = []
         RecordingComfyServer.view_404 = False
         RecordingComfyServer.load_images = ["example.png"]
@@ -302,7 +321,6 @@ class StudioSceneReproTests(StudioTestCase):
         self.assertNotIn("sha256", imgs_by_key["8:image"])
 
     def test_upload_stage_output_and_run_workflow_auto_recovery_from_asset_store(self) -> None:
-        # 1. Offline local upload archives into AssetStore and writes local input/
         pose_bytes = sample_png_bytes((20, 20), (10, 180, 90))
         uploaded = self.call(
             "/api/studio/media/upload",
@@ -316,7 +334,6 @@ class StudioSceneReproTests(StudioTestCase):
         self.assertTrue(local_uploaded.is_file())
         self.assertTrue(self.server.context.image_path(pose_sha).is_file())
 
-        # 2. stage-output from output/ archives into AssetStore and returns sha256
         out_img = self.comfy_dir / "output" / "render_src.png"
         out_img.write_bytes(sample_png_bytes((24, 24), (90, 40, 200)))
         staged_out = self.call("/api/studio/media/stage-output", {"scope": "output", "path": "render_src.png"})
@@ -324,7 +341,6 @@ class StudioSceneReproTests(StudioTestCase):
         self.assertEqual(len(out_sha), 64)
         self.assertTrue(self.server.context.image_path(out_sha).is_file())
 
-        # 3. Delete local input files and recover via stage-output { sha256 }
         local_uploaded.unlink()
         self.assertFalse(local_uploaded.exists())
         recovered_stage = self.call("/api/studio/media/stage-output", {"sha256": pose_sha, "filename": "pose_ref.png"})
@@ -334,11 +350,9 @@ class StudioSceneReproTests(StudioTestCase):
         recovered_file = self.comfy_dir / "input" / str(recovered_stage["relativePath"])
         self.assertTrue(recovered_file.is_file())
 
-        # Invalid / missing sha256 errors
         self.assertEqual(self.call_status("/api/studio/media/stage-output", {"sha256": "bad"}), 400)
         self.assertEqual(self.call_status("/api/studio/media/stage-output", {"sha256": "f" * 64}), 404)
 
-        # 4. Delete recovered file again, then run_workflow against RecordingComfyServer to verify auto-recovery!
         recovered_file.unlink()
         self.assertFalse(recovered_file.exists())
         RecordingComfyServer.view_404 = True
@@ -376,7 +390,6 @@ class StudioSceneReproTests(StudioTestCase):
             self.assertEqual(RecordingComfyServer.graph["110:13"]["inputs"]["batch_size"], 2)
             self.assertEqual(RecordingComfyServer.graph["115:37"]["inputs"]["seed"], 555666)
 
-            # 5. Local disk input missing on ComfyUI LoadImage list -> auto-archive + upload + rewrite override
             legacy_input = self.comfy_dir / "input" / "studio" / "legacy_ref.png"
             legacy_input.parent.mkdir(parents=True, exist_ok=True)
             legacy_input.write_bytes(sample_png_bytes((16, 16), (200, 120, 30)))
@@ -397,35 +410,26 @@ class StudioSceneReproTests(StudioTestCase):
                 f"studio/asset-{legacy_sha[:16]}.png",
             )
 
-            # 6. Switch to remote Colab instance URL: first run uploads via cache miss, second run hits cache
+            # 6. The tunnel keeps its local URL when the remote input is lost.
             colab_url = self.start_http_server(RecordingComfyServer)
             colab_inst: list[dict[str, object]] = [
                 {"id": "colab-1", "kind": "colab", "name": "Colab-T4", "url": colab_url, "online": True}
             ]
+            remote_run = {
+                "overrides": {"14:image": "studio/missing.png", "98:controlnet_enabled": True},
+                "inputAssets": {"14:image": pose_sha},
+                "randomSeed": False,
+            }
+            run_url = "/api/studio/workflows/CunnyLite-EX-V1.json/run"
             with patch("comfy_studio.api.runtime_bridge.instances", return_value=colab_inst):
                 self.call("/api/studio/instance?refresh=1")
-                self.call(
-                    "/api/studio/workflows/CunnyLite-EX-V1.json/run",
-                    {
-                        "positive": "1girl, remote",
-                        "negative": "lowres",
-                        "overrides": {"14:image": "studio/missing.png", "98:controlnet_enabled": True},
-                        "inputAssets": {"14:image": pose_sha},
-                        "randomSeed": False,
-                    },
-                )
+                self.call(run_url, remote_run)
                 self.assertEqual(len(RecordingComfyServer.upload_records), 3)
-                self.call(
-                    "/api/studio/workflows/CunnyLite-EX-V1.json/run",
-                    {
-                        "positive": "1girl, remote cached",
-                        "negative": "lowres",
-                        "overrides": {"14:image": "studio/missing.png", "98:controlnet_enabled": True},
-                        "inputAssets": {"14:image": pose_sha},
-                        "randomSeed": False,
-                    },
-                )
+                self.call(run_url, remote_run)
                 self.assertEqual(len(RecordingComfyServer.upload_records), 3)
+                with patch.object(RecordingComfyServer, "staged_input_exists", False):
+                    self.call(run_url, remote_run)
+                self.assertEqual(len(RecordingComfyServer.upload_records), 4)
 
     def test_comfy_http_400_validation_error_parsing_and_passthrough(self) -> None:
         raw_err = {
@@ -481,6 +485,30 @@ class StudioSceneReproTests(StudioTestCase):
         self.assertIn("LoadImage(14)", payload["message"])
         self.assertEqual(payload["details"]["nodeErrors"][0]["nodeId"], "14")
         self.assertEqual(payload["details"]["nodeErrors"][0]["classType"], "LoadImage")
+
+    def test_reference_upload_stays_on_selected_cloud_after_probe_miss_and_lost_reply(self) -> None:
+        cloud_url = self.start_http_server(RecordingComfyServer)
+        local_url = self.start_http_server(RecordingComfyServer)
+        cloud = {"kind": "colab", "name": "Mock Cloud", "url": cloud_url, "online": True}
+        local = {"kind": "local", "name": "Mock Local", "url": local_url, "online": True}
+        probe_result = [cloud, local]
+        with patch("comfy_studio.api.runtime_bridge.instances", return_value=probe_result):
+            self.call("/api/studio/instance", {"url": cloud_url})
+            cloud["online"] = False
+            self.assertEqual(self.call("/api/studio/instance?refresh=1")["active"]["url"], cloud_url)
+            raw = sample_png_bytes((20, 16), (14, 90, 180))
+            with patch.object(RecordingComfyServer, "drop_upload_reply", True):
+                uploaded = self.call(
+                    "/api/studio/media/upload",
+                    {
+                        "filename": "reference.png",
+                        "imageBase64": base64.b64encode(raw).decode(),
+                    },
+                )
+            name = uploaded["filename"]
+            self.assertEqual(RecordingComfyServer.upload_records, [{"name": name, "overwrite": "true"}] * 2)
+            self.assertEqual(RecordingComfyServer.staged_inputs, {(int(cloud_url.rsplit(":", 1)[1]), name)})
+            self.assertEqual(self.server.context.image_path(uploaded["sha256"]).read_bytes(), raw)
 
     def test_prerun_safety_auto_disables_missing_slots_and_blocks_img2img(self) -> None:
         RecordingComfyServer.load_images = ["remote_only.png"]

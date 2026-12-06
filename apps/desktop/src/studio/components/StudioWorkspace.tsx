@@ -23,6 +23,7 @@ import {
   buildSwappedCharacterCollection,
 } from "@/studio/lib/workflowState";
 import { BundleModal } from "./BundleModal";
+import { CollectionBaseEditor } from "./CollectionBaseEditor";
 import { CollectionRail } from "./CollectionRail";
 import { NativeGalleryView } from "./NativeGalleryView";
 import { NativeModelLibrary } from "./NativeModelLibrary";
@@ -32,6 +33,7 @@ import { SceneWorkspace } from "./SceneWorkspace";
 import { SwapCharacterModal } from "./SwapCharacterModal";
 import { TagDiscoveryPanel } from "./TagDiscoveryPanel";
 import { WorkflowInspector } from "./WorkflowInspector";
+import { useI18n } from "@/i18n";
 
 type StudioSubView = "compose" | "discover" | "gallery" | "models";
 
@@ -43,13 +45,6 @@ interface StudioWorkspaceProps {
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-const SUBVIEW_OPTIONS: SegmentedOption<StudioSubView>[] = [
-  { value: "compose", label: "提示词编排", icon: <FileText className="h-3.5 w-3.5" /> },
-  { value: "discover", label: "配词与词典", icon: <Sparkles className="h-3.5 w-3.5" /> },
-  { value: "gallery", label: "图库", icon: <ImageIcon className="h-3.5 w-3.5" /> },
-  { value: "models", label: "模型库", icon: <Boxes className="h-3.5 w-3.5" /> },
-];
-
 const QUICK_PARAM_KEYS = ["width", "height", "steps", "cfg", "denoise", "sampler_name", "scheduler"] as const;
 
 export function StudioWorkspace({
@@ -59,6 +54,13 @@ export function StudioWorkspace({
   onConsumeInboundDraft,
   onNotify,
 }: StudioWorkspaceProps) {
+  const { t } = useI18n();
+  const subviewOptions: SegmentedOption<StudioSubView>[] = [
+    { value: "compose", label: t("studio.compose"), icon: <FileText className="h-3.5 w-3.5" /> },
+    { value: "discover", label: t("studio.discover"), icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { value: "gallery", label: t("studio.gallery"), icon: <ImageIcon className="h-3.5 w-3.5" /> },
+    { value: "models", label: t("studio.modelLibrary"), icon: <Boxes className="h-3.5 w-3.5" /> },
+  ];
   const [subView, setSubView] = useState<StudioSubView>("compose");
   const [railOpen, setRailOpen] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= 1024,
@@ -162,14 +164,14 @@ export function StudioWorkspace({
       }
       const first = scene.sections[0];
       if (!first) {
-        return { ...scene, sections: [createSection("基础词条", additions)] };
+        return { ...scene, sections: [createSection(t("studio.baseTags"), additions)] };
       }
       return {
         ...scene,
         sections: [{ ...first, tokens: [...first.tokens, ...additions] }, ...scene.sections.slice(1)],
       };
     });
-    onNotify(`已添加 ${cleanTags.length} 个词条到当前场景`);
+    onNotify(t("studio.tagsInserted", { count: cleanTags.length }));
   };
 
   const insertTriggerWordsToCollection = (rawTags: string[]) => {
@@ -192,7 +194,7 @@ export function StudioWorkspace({
       additions.push(createToken(raw, { kind: "model-trigger", modelName: "studio" }));
     }
     if (additions.length === 0) {
-      onNotify("触发词已存在于合集共享层");
+      onNotify(t("studio.triggersExist"));
       return;
     }
     studio.updateCollection((cur) => ({
@@ -202,7 +204,7 @@ export function StudioWorkspace({
         triggers: [...cur.shared.triggers, ...additions],
       },
     }));
-    onNotify(`已添加 ${additions.length} 个触发词到合集共享层`);
+    onNotify(t("studio.triggersAdded", { count: additions.length }));
   };
 
   const applySceneGroups = (res: SceneToTagsResponse) => {
@@ -231,7 +233,7 @@ export function StudioWorkspace({
       return { ...scene, sections: nextSections, negative: [...scene.negative, ...negAdditions] };
     });
     setSubView("compose");
-    onNotify("已将配词结果导入当前场景");
+    onNotify(t("studio.groupsApplied"));
   };
 
   const handleApplyParamsToCollectionDefaults = () => {
@@ -250,7 +252,7 @@ export function StudioWorkspace({
       return;
     }
     runner.patchValues(patch, { targetScope: "collection" });
-    onNotify("已将当前采样与画幅参数设为合集默认");
+    onNotify(t("studio.samplingDefaultsSaved"));
   };
 
   const handleRun = () => {
@@ -286,7 +288,7 @@ export function StudioWorkspace({
     return (
       <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
         <Loader2 className="h-4 w-4 animate-spin" />
-        <span>加载 Studio 工作区…</span>
+        <span>{t("studio.loadingWorkspace")}</span>
       </div>
     );
   }
@@ -300,11 +302,23 @@ export function StudioWorkspace({
         <CollectionRail
           collections={studio.collections}
           activeCollection={studio.activeCollection}
+          collectionSettings={studio.activeCollection ? (
+            <CollectionBaseEditor
+              key={studio.activeCollection.id}
+              collection={studio.activeCollection}
+              presets={studio.presetSummaries}
+              workflows={runner.workflows}
+              getControlsForWorkflow={runner.getControlsForWorkflow}
+              translations={intel.translations}
+              onChangeCollection={studio.updateCollection}
+              onOpenPresets={() => setPresetsOpen(true)}
+            />
+          ) : null}
           saving={studio.saving}
           dirty={studio.dirty}
           onSelectCollection={(id) => void studio.selectCollection(id)}
           onCreateCollection={() =>
-            void studio.createNewCollection("新建合集").catch((e) => onNotify(errorMessage(e), "error"))
+            void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))
           }
           onDuplicateCollection={() =>
             void studio.duplicateCollection().catch((e) => onNotify(errorMessage(e), "error"))
@@ -314,7 +328,7 @@ export function StudioWorkspace({
             void studio.removeCollection(id).catch((e) => onNotify(errorMessage(e), "error"))
           }
           onSelectScene={(sceneId) => studio.updateCollection((cur) => ({ ...cur, activeSceneId: sceneId }))}
-          onAddScene={() => studio.addScene(`场景 ${(studio.activeCollection?.scenes.length ?? 0) + 1}`)}
+          onAddScene={() => studio.addScene(t("studio.numberedScene", { count: (studio.activeCollection?.scenes.length ?? 0) + 1 }))}
           onDuplicateScene={studio.duplicateScene}
           onDeleteScene={studio.deleteScene}
           onOpenPresets={() => setPresetsOpen(true)}
@@ -328,8 +342,8 @@ export function StudioWorkspace({
             size="sm"
             value={subView}
             onValueChange={setSubView}
-            options={SUBVIEW_OPTIONS}
-            aria-label="Studio 子视图"
+            options={subviewOptions}
+            aria-label={t("studio.subViews")}
           />
           {studio.activeCollection ? (
             <span className="hidden sm:inline text-xs font-medium text-[var(--fg-muted)] truncate">
@@ -345,10 +359,6 @@ export function StudioWorkspace({
                 collection={studio.activeCollection}
                 scene={studio.activeScene}
                 compiled={studio.compiled}
-                presets={studio.presetSummaries}
-                workflows={runner.workflows}
-                controls={runner.controls}
-                values={runner.values}
                 translations={intel.translations}
                 diagnostics={intel.diagnostics}
                 lintRules={intel.lintRules}
@@ -357,36 +367,33 @@ export function StudioWorkspace({
                 onUndo={studio.undo}
                 onRedo={studio.redo}
                 onChangeCollection={studio.updateCollection}
-                onPatchModelValues={(patch) => runner.patchValues(patch, { targetScope: "collection" })}
                 onUpdateScene={studio.updateActiveScene}
                 onWhitelistTag={intel.whitelistTag}
                 onSaveLintRules={intel.saveLintRules}
-                onOpenPresets={() => setPresetsOpen(true)}
-                onOpenSwapCharacter={() => setSwapModalOpen(true)}
                 onNotify={onNotify}
               />
             ) : studio.loading ? (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>加载 Studio 工作区…</span>
+                <span>{t("studio.loadingWorkspace")}</span>
               </div>
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-                <div className="text-xs font-medium text-[var(--fg-secondary)]">加载合集或工作区失败</div>
+                <div className="text-xs font-medium text-[var(--fg-secondary)]">{t("studio.workspaceLoadFailed")}</div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="primary" onClick={() => void studio.reload()}>
                     <RefreshCw className="h-3.5 w-3.5" />
-                    重试加载
+                    {t("studio.retry")}
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() =>
-                      void studio.createNewCollection("新建合集").catch((e) => onNotify(errorMessage(e), "error"))
+                      void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))
                     }
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
-                    新建合集
+                    {t("studio.newCollection")}
                   </Button>
                 </div>
               </div>
@@ -412,12 +419,12 @@ export function StudioWorkspace({
                   ...scene,
                   sections: [
                     ...scene.sections,
-                    createSection("图库提取", tokensFromRaw(pos, { kind: "import", source: "gallery" })),
+                    createSection(t("studio.galleryExtracted"), tokensFromRaw(pos, { kind: "import", source: "gallery" })),
                   ],
                   negative: [...scene.negative, ...tokensFromRaw(neg, { kind: "import", source: "gallery" })],
                 }));
                 setSubView("compose");
-                onNotify("已将图片元数据提示词追加到当前场景");
+                onNotify(t("studio.imagePromptAppended"));
               }}
               onRestoreRunParams={handleRestoreRun}
               onUseAsWorkflowInput={(val, sha256) => {
@@ -430,7 +437,7 @@ export function StudioWorkspace({
                   ) ?? runner.controls.find((c) => c.kind === "image");
                 if (imgField) {
                   runner.patchImageInput(imgField.key, val, sha256);
-                  onNotify(`已填充到「${imgField.label}」`);
+                  onNotify(t("studio.fieldFilled", { field: imgField.label }));
                 } else {
                   runner.setBindingValue("reference", val, {
                     targetScope: "scene",
@@ -467,30 +474,25 @@ export function StudioWorkspace({
 
       <div className="w-full lg:w-[370px] xl:w-[430px] shrink-0 min-h-[380px] lg:min-h-0 border-t lg:border-t-0">
         <PreviewStage
-          workflows={runner.workflows}
           selectedWorkflow={runner.selectedWorkflow}
-          onSelectWorkflow={runner.setSelectedWorkflow}
           controls={runner.controls}
           values={runner.values}
           inputAssets={runner.inputAssets}
-          onPatchValues={runner.patchValues}
+          activeInstanceUrl={activeInstanceUrl}
           onPatchImage={runner.patchImageInput}
-          onApplyParamsToCollectionDefaults={handleApplyParamsToCollectionDefaults}
-          randomSeed={runner.randomSeed}
-          onChangeRandomSeed={runner.setRandomSeed}
           batchSize={runner.batchSize}
           onChangeBatchSize={runner.setBatchSize}
           inspectorOpen={inspectorOpen}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
           submitting={runner.submitting}
           running={runner.running}
+          receiving={runner.receiving}
           sseConnected={runner.sseConnected}
           progress={runner.progress}
           livePreviewUrl={runner.livePreviewUrl}
           completedImages={runner.completedImages}
           onRun={handleRun}
           onInterrupt={() => void runner.interrupt()}
-          onInsertTriggerWord={(tag) => insertTriggerWordsToCollection([tag])}
           compiledPositive={studio.compiled?.positive}
           lastRunTrace={runner.lastRunTrace}
           onPinSeed={(seed) => {
@@ -499,7 +501,7 @@ export function StudioWorkspace({
           }}
           onRestoreRun={(params) =>
             handleRestoreRun({
-              title: runner.lastRunTrace?.title || params.sceneTitle || "生成记录",
+              title: runner.lastRunTrace?.title || params.sceneTitle || t("studio.runRecord"),
               positive: runner.lastRunTrace?.positive ?? studio.compiled?.positive ?? "",
               negative: runner.lastRunTrace?.negative ?? studio.compiled?.negative ?? "",
               workflowName: params.workflowName || null,
@@ -520,12 +522,16 @@ export function StudioWorkspace({
             values={runner.values}
             provenanceByKey={runner.provenanceByKey}
             inputAssets={runner.inputAssets}
+            activeInstanceUrl={activeInstanceUrl}
             onPatchValues={runner.patchValues}
             onPatchImage={runner.patchImageInput}
+            randomSeed={runner.randomSeed}
+            onChangeRandomSeed={runner.setRandomSeed}
+            onApplyParamsToCollectionDefaults={handleApplyParamsToCollectionDefaults}
             onResetOverride={runner.resetControl}
             onPromoteToCollection={(key) => {
               runner.promoteControlToCollection(key);
-              onNotify("已设为合集共享参数");
+              onNotify(t("studio.sharedParamSaved"));
             }}
             onNotify={onNotify}
           />
@@ -568,7 +574,7 @@ export function StudioWorkspace({
             }
             const swapped = buildSwappedCharacterCollection(studio.activeCollection, runner.controls, opts);
             await studio.createCustomCollection(swapped);
-            onNotify(`已创建换角合集「${swapped.title}」`);
+            onNotify(t("studio.swappedCreated", { name: swapped.title }));
           }}
           onNotify={onNotify}
         />

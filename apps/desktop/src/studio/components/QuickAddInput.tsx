@@ -5,6 +5,7 @@ import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { formatTagCount, toCanonicalTagKey } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import { useI18n } from "@/i18n";
 
 interface QuickAddInputProps {
   placeholder?: string;
@@ -12,7 +13,8 @@ interface QuickAddInputProps {
   className?: string;
 }
 
-export function QuickAddInput({ placeholder = "输入英文或中文标签，逗号分隔多个，回车添加…", onAddRaw, className }: QuickAddInputProps) {
+export function QuickAddInput({ placeholder, onAddRaw, className }: QuickAddInputProps) {
+  const { t } = useI18n();
   const showZh = useShowTagTranslations();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -56,6 +58,9 @@ export function QuickAddInput({ placeholder = "输入英文或中文标签，逗
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
     if (open && candidates.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -110,18 +115,19 @@ export function QuickAddInput({ placeholder = "输入英文或中文标签，逗
               setOpen(true);
             }
           }}
-          placeholder={placeholder}
-          className="w-full bg-transparent text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+          placeholder={placeholder ?? t("studio.quickTagHint")}
+          aria-label={t("studio.tag")}
+          className="w-full min-w-0 bg-transparent text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
         />
         {query.trim() ? (
           <button
             type="button"
             onClick={submitRaw}
-            aria-label="添加词条"
+            aria-label={t("studio.addTag")}
             className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[var(--cta-bg)] px-2 text-[11px] font-medium text-[var(--cta-fg)] hover:bg-[var(--cta-hover)] cursor-pointer"
           >
             <Plus className="h-3 w-3" />
-            添加
+            {t("studio.add")}
           </button>
         ) : null}
       </div>

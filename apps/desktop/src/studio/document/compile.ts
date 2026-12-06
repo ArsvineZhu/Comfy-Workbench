@@ -1,3 +1,4 @@
+import type { Translate } from "@/i18n/catalog";
 import type { PromptBasePreset, PromptCollection, PromptScene } from "@/studio/contracts/document";
 import { type ResolvedScenePrompt, type ResolvedTokenEntry, resolveScenePrompt } from "./inheritance";
 import { normalizeTokenKey } from "./raw";
@@ -62,8 +63,9 @@ export function compileCollectionScene(
   collection: PromptCollection,
   preset: PromptBasePreset | null,
   scene?: PromptScene | null,
+  t?: Translate,
 ): CompiledSceneOutput {
-  const resolved = resolveScenePrompt(collection, preset, scene);
+  const resolved = resolveScenePrompt(collection, preset, scene, t);
   const positiveTokens = [...resolved.inheritedPositive, ...resolved.scenePositive];
   const negativeTokens = [...resolved.inheritedNegative, ...resolved.sceneNegative];
   return {

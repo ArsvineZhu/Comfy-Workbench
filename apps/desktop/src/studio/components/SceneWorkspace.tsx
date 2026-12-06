@@ -1,40 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Redo2, Trash2, Undo2 } from "lucide-react";
-import type { ControlValue } from "@/api/history";
 import { Button } from "@/components/ui/button";
+import { ExpandableField } from "@/components/ui/expandable-field";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type {
-  PresetSummary,
   PromptCollection,
   PromptScene,
   TagSection,
 } from "@/studio/contracts/document";
 import type { LintRulesDocument } from "@/studio/contracts/intelligence";
-import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedTokenEntry } from "@/studio/document/inheritance";
-import { createSection, createToken, moveTokenInSections, tokensFromRaw } from "@/studio/document/model";
+import { createSection, createToken, moveTokenInSections, moveTokenToWardrobe, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
-import { CollectionBaseEditor } from "./CollectionBaseEditor";
 import { CompiledPreviewDrawer } from "./CompiledPreviewDrawer";
-import { DiagnosticsDrawer, DiagnosticsPopoverButton } from "./DiagnosticsDrawer";
+import { DiagnosticsPopoverButton } from "./DiagnosticsDrawer";
 import { InheritedContextStrip } from "./InheritedContextStrip";
 import { LintRulesModal } from "./LintRulesModal";
 import { QuickAddInput } from "./QuickAddInput";
 import { TagSectionCard } from "./TagSectionCard";
 import { WardrobeOverrideBar } from "./WardrobeOverrideBar";
+import { useI18n } from "@/i18n";
 
 interface SceneWorkspaceProps {
   collection: PromptCollection;
   scene: PromptScene;
   compiled: CompiledSceneOutput;
-  presets: PresetSummary[];
-  workflows: WorkflowSummary[];
-  controls: WorkflowControlField[];
-  values: Record<string, ControlValue>;
   translations: ReadonlyMap<string, string | null>;
   diagnostics: PromptDiagnosticItem[];
   lintRules: LintRulesDocument | null;
@@ -43,12 +37,9 @@ interface SceneWorkspaceProps {
   onUndo: () => void;
   onRedo: () => void;
   onChangeCollection: (updater: (cur: PromptCollection) => PromptCollection) => void;
-  onPatchModelValues: (patch: Record<string, ControlValue>) => void;
   onUpdateScene: (updater: (scene: PromptScene) => PromptScene) => void;
   onWhitelistTag: (tag: string) => Promise<void>;
   onSaveLintRules: (doc: LintRulesDocument) => Promise<LintRulesDocument>;
-  onOpenPresets: () => void;
-  onOpenSwapCharacter: () => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
@@ -56,10 +47,6 @@ export function SceneWorkspace({
   collection,
   scene,
   compiled,
-  presets,
-  workflows,
-  controls,
-  values,
   translations,
   diagnostics,
   lintRules,
@@ -68,14 +55,12 @@ export function SceneWorkspace({
   onUndo,
   onRedo,
   onChangeCollection,
-  onPatchModelValues,
   onUpdateScene,
   onWhitelistTag,
   onSaveLintRules,
-  onOpenPresets,
-  onOpenSwapCharacter,
   onNotify,
 }: SceneWorkspaceProps) {
+  const { t } = useI18n();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [inheritedOpen, setInheritedOpen] = useState(false);
   const [highlightedTokenId, setHighlightedTokenId] = useState<string | null>(null);
@@ -172,6 +157,11 @@ export function SceneWorkspace({
     }));
   };
 
+  const moveSectionTokenToWardrobe = (sectionId: string, tokenId: string) => {
+    onUpdateScene((cur) => moveTokenToWardrobe(cur, sectionId, tokenId));
+    setDraggingToken(null);
+  };
+
   const addSceneNegative = (raw: string, fromSearch?: TagCandidate) => {
     const items = fromSearch
       ? [createToken(raw, { kind: "search", provider: "keyword", query: raw })]
@@ -206,7 +196,7 @@ export function SceneWorkspace({
   const disableToken = (entry: ResolvedTokenEntry) => {
     if (entry.layer !== "scene") {
       toggleSuppress(entry.token.id);
-      onNotify("已在本场景屏蔽该继承词条");
+      onNotify(t("studio.inheritMuted"));
       return;
     }
     onUpdateScene((cur) => ({
@@ -223,7 +213,7 @@ export function SceneWorkspace({
       },
       negative: cur.negative.map((t) => (t.id === entry.token.id ? { ...t, enabled: false } : t)),
     }));
-    onNotify("已停用词条");
+    onNotify(t("studio.tagDisabled"));
   };
 
   const diagnosticsPanelProps = {
@@ -246,7 +236,7 @@ export function SceneWorkspace({
           <Input
             value={scene.title}
             onChange={(e) => onUpdateScene((cur) => ({ ...cur, title: e.target.value }))}
-            aria-label="场景名称"
+            aria-label={t("studio.sceneName")}
             className="h-7 w-full max-w-xs border-transparent bg-transparent px-1.5 text-sm font-semibold hover:border-[var(--border-hairline)] focus:border-[var(--focus-ring)] focus:bg-[var(--bg-surface)]"
           />
         </div>
@@ -254,10 +244,10 @@ export function SceneWorkspace({
         <div className="flex items-center gap-1 shrink-0">
           <DiagnosticsPopoverButton {...diagnosticsPanelProps} />
           <span className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
-          <Button size="icon-sm" variant="ghost" disabled={!canUndo} onClick={onUndo} title="撤销">
+          <Button size="icon-sm" variant="ghost" disabled={!canUndo} onClick={onUndo} title={t("studio.undo")}>
             <Undo2 className="h-3.5 w-3.5" />
           </Button>
-          <Button size="icon-sm" variant="ghost" disabled={!canRedo} onClick={onRedo} title="重做">
+          <Button size="icon-sm" variant="ghost" disabled={!canRedo} onClick={onRedo} title={t("studio.redo")}>
             <Redo2 className="h-3.5 w-3.5" />
           </Button>
           <Button
@@ -266,30 +256,17 @@ export function SceneWorkspace({
             onClick={() =>
               onUpdateScene((cur) => ({
                 ...cur,
-                sections: [...cur.sections, createSection(`分组 ${cur.sections.length + 1}`)],
+                sections: [...cur.sections, createSection(t("studio.addGroupTitle", { count: cur.sections.length + 1 }))],
               }))
             }
           >
             <Plus className="h-3.5 w-3.5" />
-            添加分组
+            {t("studio.addGroup")}
           </Button>
         </div>
       </div>
 
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-3">
-        <CollectionBaseEditor
-          collection={collection}
-          presets={presets}
-          workflows={workflows}
-          controls={controls}
-          values={values}
-          translations={translations}
-          onChangeCollection={onChangeCollection}
-          onPatchModelValues={onPatchModelValues}
-          onOpenPresets={onOpenPresets}
-          onOpenSwapCharacter={onOpenSwapCharacter}
-        />
-
         <InheritedContextStrip
           resolved={compiled.resolved}
           translations={translations}
@@ -306,6 +283,9 @@ export function SceneWorkspace({
           diagnosticsByTokenId={diagnosticsByTokenId}
           highlightedTokenId={highlightedTokenId}
           onChange={(nextOverride) => onUpdateScene((cur) => ({ ...cur, override: nextOverride }))}
+          onDropToken={draggingToken
+            ? () => moveSectionTokenToWardrobe(draggingToken.fromSectionId, draggingToken.tokenId)
+            : undefined}
         />
 
         <div className="space-y-2.5">
@@ -335,6 +315,7 @@ export function SceneWorkspace({
               }
               onMoveSection={(dir) => moveSection(idx, dir)}
               onMoveTokenToSection={(tokenId, targetId) => moveTokenBetweenSections(tokenId, section.id, targetId)}
+              onMoveTokenToWardrobe={(tokenId) => moveSectionTokenToWardrobe(section.id, tokenId)}
               onDeleteSection={() =>
                 onUpdateScene((cur) => ({
                   ...cur,
@@ -348,7 +329,7 @@ export function SceneWorkspace({
 
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] space-y-2.5">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--fg-primary)]">
-            <span>场景负面提示词</span>
+            <span>{t("studio.sceneNegative")}</span>
             <span className="text-[10px] tabular-mono text-[var(--fg-muted)]">{scene.negative.length}</span>
           </div>
           {scene.negative.length > 0 ? (
@@ -393,7 +374,7 @@ export function SceneWorkspace({
                     {tr ? <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span> : null}
                     <button
                       type="button"
-                      aria-label="删除负面词"
+                      aria-label={t("studio.removeNegativeTag")}
                       onClick={() =>
                         onUpdateScene((cur) => ({
                           ...cur,
@@ -409,13 +390,16 @@ export function SceneWorkspace({
               })}
             </div>
           ) : null}
-          <QuickAddInput placeholder="添加本场景负面词…" onAddRaw={addSceneNegative} />
+          <ExpandableField label={t("studio.addSceneNegative")}>
+            <QuickAddInput placeholder={t("studio.addSceneNegativePrompt")} onAddRaw={addSceneNegative} />
+          </ExpandableField>
         </div>
 
-        <DiagnosticsDrawer {...diagnosticsPanelProps} />
-
-        <CompiledPreviewDrawer compiled={compiled} onNotify={(msg) => onNotify(msg)} />
       </div>
+
+      <footer className="shrink-0">
+        <CompiledPreviewDrawer compiled={compiled} onNotify={onNotify} />
+      </footer>
 
       <LintRulesModal
         open={rulesOpen}

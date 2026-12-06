@@ -212,10 +212,11 @@ class NsfwMediaService:
     ) -> tuple[str | None, Path | None, str | None]:
         sha = str(item.get("sha256") or "").strip()
         if sha:
+            key = f"asset-visual:{sha}" if item.get("imageOnly") is True else f"asset:{sha}"
             try:
-                return f"asset:{sha}", self._ctx.image_path(sha), sha
+                return key, self._ctx.image_path(sha), sha
             except (FileNotFoundError, ValueError):
-                return f"asset:{sha}", None, sha
+                return key, None, sha
         model_kind = str(item.get("modelKind") or "").strip()
         model_path = str(item.get("modelPath") or "").strip()
         if model_kind in {"lora", "checkpoint"} and model_path:
@@ -267,6 +268,7 @@ class NsfwMediaService:
         to_persist: list[NsfwCacheRecord] = []
         ts = utc_now_iso()
         for item_id, cache_key, file_path, sha, prompt_text in resolved:
+            use_prompt = not (cache_key or "").startswith("asset-visual:")
             st: os.stat_result | None = None
             if file_path is not None and file_path.is_file():
                 try:
@@ -290,12 +292,12 @@ class NsfwMediaService:
                 if verdict is None:
                     verdict = self._lora_raw_tag_verdict(sha)
 
-            if verdict is None and prompt_text:
+            if verdict is None and use_prompt and prompt_text:
                 prompt_verdict = evaluate_prompt_text_nsfw(prompt_text)
                 if prompt_verdict is not None and prompt_verdict.is_nsfw:
                     verdict = prompt_verdict
 
-            if verdict is None and file_path is not None and st is not None:
+            if verdict is None and use_prompt and file_path is not None and st is not None:
                 _, info = read_image_info_file(file_path)
                 if info:
                     fields = extract_metadata_fields({}, info)

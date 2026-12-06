@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Download, FolderOpen, HardDrive, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Cloud, Cpu, Download, FolderOpen, Laptop, RefreshCw } from "lucide-react";
+import type { StudioInstancesResponse } from "@/api/compute";
 import type { JobSummary, ModelStatus, SystemInfo, VisionComputeMode } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +13,9 @@ import { canOpenLocalPath } from "@/lib/platform";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface StudioEnvironmentPopoverProps {
+  instancesState: StudioInstancesResponse | null;
+  onSelectInstance: (url: string | null) => void;
+  onOpenCompute: () => void;
   online: boolean;
   systemInfo: SystemInfo | null;
   models: ModelStatus[];
@@ -29,7 +33,25 @@ const VISION_MODES: Array<{ value: VisionComputeMode; labelKey: MessageKey }> = 
   { value: "local", labelKey: "env.visionMode.local" },
 ];
 
+function formatHardwareHint(hardware: unknown): string {
+  if (!Array.isArray(hardware) || hardware.length === 0) {
+    return "";
+  }
+  const first = hardware[0];
+  if (typeof first !== "object" || first === null) {
+    return "";
+  }
+  const record = first as Record<string, unknown>;
+  const name = typeof record.name === "string" ? record.name : "";
+  const vramTotal = typeof record.vram_total === "number" ? record.vram_total : 0;
+  const gb = vramTotal > 0 ? `${Math.round(vramTotal / (1024 * 1024 * 1024))} GB` : "";
+  return [name, gb].filter(Boolean).join(" · ");
+}
+
 export function StudioEnvironmentPopover({
+  instancesState,
+  onSelectInstance,
+  onOpenCompute,
   online,
   systemInfo,
   models,
@@ -42,7 +64,9 @@ export function StudioEnvironmentPopover({
 }: StudioEnvironmentPopoverProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const missingModels = models.filter((m) => !m.installed).length;
+  const activeInstance = instancesState?.active;
+  const instances = instancesState?.instances ?? [];
+  const instanceLabel = activeInstance?.name || t("instance.offline");
   const currentMode = systemInfo?.settings.visionCompute ?? "auto";
 
   return (
@@ -50,44 +74,108 @@ export function StudioEnvironmentPopover({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={cn(
-            "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
-            open
-              ? "bg-[var(--bg-elevated)] text-[var(--fg-primary)]"
-              : "text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--fg-primary)]",
-          )}
+          aria-label={t("env.popoverBtn")}
+          className="inline-flex h-7 max-w-[14rem] min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium hover:border-[var(--border-strong)] cursor-pointer"
         >
-          <span className="flex items-center gap-2 min-w-0">
-            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate font-medium">{t("env.popoverBtn")}</span>
-          </span>
-          {missingModels > 0 ? (
-            <Badge variant="amber">{missingModels}</Badge>
-          ) : (
-            <span
-              aria-hidden="true"
-              className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                online ? "bg-[var(--geist-green)]" : "bg-[var(--geist-amber)]",
-              )}
-            />
-          )}
+          <span
+            aria-hidden="true"
+            className={cn(
+              "h-2 w-2 shrink-0 rounded-full",
+              activeInstance?.online ? "bg-[var(--geist-green)]" : "bg-[var(--fg-quaternary)]",
+            )}
+          />
+          <span className="hidden md:inline shrink-0">{t("env.popoverBtn")}</span>
+          <span className="truncate text-[var(--fg-secondary)]">{instanceLabel}</span>
+          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--fg-muted)]" />
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side="bottom" align="end" sideOffset={8} className="w-[360px] space-y-4 p-4">
+      <PopoverContent side="bottom" align="end" aria-label={t("env.popoverBtn")}
+        className="w-[min(92vw,25rem)] max-h-[min(var(--radix-popover-content-available-height),44rem)] space-y-4 overflow-y-auto overscroll-contain bg-[var(--bg-surface)] p-4">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <HardDrive className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-            <span className="text-xs font-semibold">{t("env.title")}</span>
-          </div>
+          <h2 className="text-xs font-semibold">{t("env.popoverBtn")}</h2>
           <div className="flex items-center gap-1">
-            <Badge variant={online ? "green" : "red"}>{online ? t("env.online") : t("env.offline")}</Badge>
+            <Badge variant={online ? "green" : "red"}>{t(online ? "status.online" : "status.offline")}</Badge>
             <Button size="icon-sm" variant="ghost" onClick={onRefresh} aria-label={t("common.refresh")}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
+
+        <section className="space-y-2 border-b border-[var(--border-hairline)] pb-3">
+          <h3 className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("instance.title")}</h3>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => onSelectInstance(null)}
+              className="flex w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-left text-xs hover:border-[var(--border-strong)] cursor-pointer"
+            >
+              <span className="flex items-center gap-2 font-medium text-[var(--fg-primary)]">
+                <Cpu className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
+                {t("instance.auto")}
+              </span>
+              <span className="text-[10px] text-[var(--fg-muted)]">{t("instance.autoHint")}</span>
+            </button>
+
+            {instances.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-3 py-3 text-center text-[11px] text-[var(--fg-muted)]">
+                {t("instance.noneFound")}
+              </div>
+            ) : (
+              instances.map((inst) => {
+                const selected = Boolean(activeInstance?.url && inst.url.replace(/\/$/, "") === activeInstance.url.replace(/\/$/, ""));
+                const hw = formatHardwareHint(inst.hardware);
+                return (
+                  <button
+                    key={inst.id}
+                    type="button"
+                    onClick={() => onSelectInstance(inst.url)}
+                    disabled={!inst.url}
+                    aria-pressed={selected}
+                    className={cn(
+                      "flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:cursor-default disabled:opacity-60",
+                      selected
+                        ? "border-[var(--geist-blue)]/50 bg-[var(--geist-blue-soft)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]",
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--fg-primary)]">
+                        {inst.kind === "colab" ? (
+                          <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--geist-blue)]" />
+                        ) : (
+                          <Laptop className="h-3.5 w-3.5 shrink-0 text-[var(--fg-secondary)]" />
+                        )}
+                        <span className="truncate">{inst.name}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] tabular-mono text-[var(--fg-muted)]">{inst.url}</div>
+                      {hw ? <div className="mt-0.5 truncate text-[10px] text-[var(--fg-secondary)]">{hw}</div> : null}
+                    </div>
+                    <span
+                      className={cn(
+                        "mt-1 h-2 w-2 shrink-0 rounded-full",
+                        inst.online ? "bg-[var(--geist-green)]" : "bg-[var(--fg-quaternary)]",
+                      )}
+                    />
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="flex items-center justify-end">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setOpen(false);
+                onOpenCompute();
+              }}
+            >
+              {t("instance.manageInHub")}
+            </Button>
+          </div>
+        </section>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
@@ -119,6 +207,7 @@ export function StudioEnvironmentPopover({
                 <button
                   key={item.value}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => onChangeVisionCompute(item.value)}
                   className={cn(
                     "rounded-sm px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",

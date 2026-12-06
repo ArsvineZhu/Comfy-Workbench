@@ -1,38 +1,13 @@
 import type { NsfwVerdict } from "@/lib/nsfw";
 import { getBackendConfig } from "@/lib/platform";
 import type { StudioInstancesResponse } from "./compute";
-import type { ArchivedRunOutput, RunParamsSnapshot } from "./history";
 import { appendAuthToken } from "./http";
 
 type StudioComfyEvent =
   | { type: "instance"; data: StudioInstancesResponse }
-  | { type: "preview"; dataUrl: string }
+  | { type: "preview"; promptId: string; dataUrl: string }
   | { type: "progress"; data: { value?: number; max?: number; prompt_id?: string; node?: string } }
-  | { type: "executing"; data: { node?: string | null; prompt_id?: string } }
-  | {
-      type: "execution_error";
-      data: {
-        prompt_id?: string;
-        node_id?: string;
-        node_type?: string;
-        exception_message?: string;
-        exception_type?: string;
-        traceback?: string[];
-      };
-    }
-  | { type: "execution_interrupted"; data: { prompt_id?: string } }
-  | {
-      type: "run_finished";
-      data: {
-        promptId: string;
-        submissionId: string;
-        state: string;
-        outputs: ArchivedRunOutput[];
-        params?: RunParamsSnapshot;
-        createdAt?: string;
-        updatedAt?: string;
-      };
-    };
+  | { type: "executing"; data: { node?: string | null; prompt_id?: string } };
 
 interface NsfwVerdictSsePayload {
   key: string;

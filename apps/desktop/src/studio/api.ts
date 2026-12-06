@@ -89,16 +89,20 @@ export const studioApi = {
       method: "POST",
       body: JSON.stringify(req),
     }),
-  interruptWorkflow: () =>
-    request<{ ok: boolean }>("/api/studio/workflows/interrupt", {
+  interruptWorkflow: (submissionId: string) =>
+    request<{ cancelled: boolean }>("/api/studio/workflows/interrupt", {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ submissionId }),
     }),
 
   listGalleryImages: (scope: "output" | "input", q = "", offset = 0, limit = 60) =>
     request<GalleryListResponse>(
       `/api/studio/media/images?scope=${scope}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${limit}`,
     ),
+  listRecentReferenceImages: (scope: "output" | "input", source: "stored" | "remote", limit: number) =>
+    request<GalleryListResponse>(`/api/studio/media/images?${new URLSearchParams({ scope, source, limit: String(limit) })}`, {
+      signal: AbortSignal.timeout(source === "remote" ? 6000 : 8000),
+    }),
   getImageMetadata: (scope: "output" | "input", path: string, sha256?: string | null) =>
     request<ImageMetadataResponse>(
       `/api/studio/media/metadata?scope=${scope}&path=${encodeURIComponent(path)}${sha256 ? `&sha256=${encodeURIComponent(sha256)}` : ""}`,

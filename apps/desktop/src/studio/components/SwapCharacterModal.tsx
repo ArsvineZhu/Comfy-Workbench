@@ -13,6 +13,7 @@ import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { normalizeTokenKey, splitRawPrompt } from "@/studio/document/raw";
 import { findCharacterLoraControl } from "@/studio/lib/workflowControls";
 import type { SwapCharacterOptions } from "@/studio/lib/workflowState";
+import { useI18n } from "@/i18n";
 
 interface SwapCharacterModalProps {
   open: boolean;
@@ -41,6 +42,7 @@ export function SwapCharacterModal({
   onConfirm,
   onNotify,
 }: SwapCharacterModalProps) {
+  const { t } = useI18n();
   const [title, setTitle] = useState("");
   const [characterLora, setCharacterLora] = useState("");
   const [characterStrength, setCharacterStrength] = useState("1");
@@ -56,7 +58,7 @@ export function SwapCharacterModal({
     if (!open) {
       return;
     }
-    setTitle(`${collection.title} · 换角`);
+    setTitle(t("studio.swappedName", { name: collection.title }));
     setCharacterLora(currentCharacterLora && currentCharacterLora !== "None" ? currentCharacterLora : "");
     setCharacterStrength(String(currentCharacterStrength));
     setTriggersRaw(collection.shared.triggers.map((t) => t.raw).join(", "));
@@ -81,7 +83,7 @@ export function SwapCharacterModal({
     return () => {
       cancelled = true;
     };
-  }, [collection, currentCharacterLora, currentCharacterStrength, open]);
+  }, [collection, currentCharacterLora, currentCharacterStrength, open, t]);
 
   const loraOptions = useMemo<LoraOption[]>(() => {
     const map = new Map<string, LoraOption>();
@@ -150,7 +152,7 @@ export function SwapCharacterModal({
     try {
       const parsedStrength = Number(characterStrength);
       await onConfirm({
-        title: title.trim() || `${collection.title} · 换角`,
+        title: title.trim() || t("studio.swappedName", { name: collection.title }),
         characterLora,
         characterStrength: Number.isFinite(parsedStrength) ? parsedStrength : undefined,
         triggersRaw,
@@ -175,21 +177,21 @@ export function SwapCharacterModal({
         <div className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <Users className="h-4 w-4 text-[var(--geist-blue)]" />
-            换角色复制合集
+            {t("studio.swapCollectionAction")}
           </DialogTitle>
           <DialogDescription>
-            基于当前合集创建新角色版本，完整保留全部场景构图、参考图与采样参数。
+            {t("studio.swapDescription")}
           </DialogDescription>
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-3.5 pr-1">
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-2.5">
             <div className="space-y-1">
-              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">新合集名称</label>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="输入新合集名称" />
+              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.newCollectionName")}</label>
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("studio.enterCollectionName")} />
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">角色 LoRA 权重</label>
+              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.characterLoraWeight")}</label>
               <Input
                 type="number"
                 step={0.05}
@@ -204,12 +206,12 @@ export function SwapCharacterModal({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-[var(--fg-secondary)]">角色 LoRA</span>
+              <span className="font-medium text-[var(--fg-secondary)]">{t("studio.characterLora")}</span>
               <span className="truncate max-w-[65%] font-mono text-[10px] text-[var(--fg-muted)]">
-                {characterLora ? shortModelName(characterLora) : "不使用"}
+                {characterLora ? shortModelName(characterLora) : t("studio.none")}
               </span>
             </div>
-            <SearchInput value={loraQuery} onValueChange={setLoraQuery} placeholder="搜索角色 LoRA 或触发词…" />
+            <SearchInput value={loraQuery} onValueChange={setLoraQuery} placeholder={t("studio.searchCharacterLora")} />
             <div className="max-h-36 overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]/50 p-1 space-y-0.5">
               <button
                 type="button"
@@ -221,7 +223,7 @@ export function SwapCharacterModal({
                     : "text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)]",
                 )}
               >
-                <span>不使用角色 LoRA</span>
+                <span>{t("studio.noCharacterLora")}</span>
                 {!characterLora ? <Check className="h-3.5 w-3.5 shrink-0" /> : null}
               </button>
               {filteredLoras.slice(0, 60).map((opt) => {
@@ -250,7 +252,7 @@ export function SwapCharacterModal({
 
             {selectedLoraOption && selectedLoraOption.triggerWords.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                <span className="text-[10px] text-[var(--fg-muted)]">关联触发词</span>
+                <span className="text-[10px] text-[var(--fg-muted)]">{t("studio.associatedTriggers")}</span>
                 {selectedLoraOption.triggerWords.map((word) => {
                   const included = activeTriggerKeys.has(normalizeTokenKey(word));
                   return (
@@ -276,14 +278,14 @@ export function SwapCharacterModal({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">合集触发词</label>
+              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.triggerWords")}</label>
               {triggersRaw.trim() ? (
                 <button
                   type="button"
                   onClick={() => setTriggersRaw("")}
                   className="text-[10px] text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
                 >
-                  清空
+                  {t("studio.clear")}
                 </button>
               ) : null}
             </div>
@@ -291,21 +293,21 @@ export function SwapCharacterModal({
               rows={2}
               value={triggersRaw}
               onChange={(e) => setTriggersRaw(e.target.value)}
-              placeholder="逗号分隔触发词…"
+              placeholder={t("studio.commaSeparatedTriggers")}
               className={textareaCls}
             />
           </div>
 
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">角色特征</label>
+              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.characterTraits")}</label>
               {characterRaw.trim() ? (
                 <button
                   type="button"
                   onClick={() => setCharacterRaw("")}
                   className="text-[10px] text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
                 >
-                  清空
+                  {t("studio.clear")}
                 </button>
               ) : null}
             </div>
@@ -313,21 +315,21 @@ export function SwapCharacterModal({
               rows={3}
               value={characterRaw}
               onChange={(e) => setCharacterRaw(e.target.value)}
-              placeholder="发色、瞳色、发型、体型等稳定特征…"
+              placeholder={t("studio.characterTraitsInput")}
               className={textareaCls}
             />
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">常驻服装</label>
+              <label className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.defaultWardrobe")}</label>
               <SegmentedControl
                 size="sm"
                 value={wardrobeMode}
                 onValueChange={setWardrobeMode}
                 options={[
-                  { value: "keep", label: "沿用当前合集" },
-                  { value: "replace", label: "清空或替换" },
+                  { value: "keep", label: t("studio.keepCurrentCollection") },
+                  { value: "replace", label: t("studio.clearOrReplace") },
                 ]}
               />
             </div>
@@ -340,7 +342,7 @@ export function SwapCharacterModal({
                       onClick={() => setWardrobeRaw("")}
                       className="text-[10px] text-[var(--fg-muted)] hover:text-[var(--geist-red)] cursor-pointer"
                     >
-                      清空
+                      {t("studio.clear")}
                     </button>
                   ) : null}
                 </div>
@@ -348,7 +350,7 @@ export function SwapCharacterModal({
                   rows={2}
                   value={wardrobeRaw}
                   onChange={(e) => setWardrobeRaw(e.target.value)}
-                  placeholder="留空即清空常驻服装，或输入新的默认服装词条…"
+                  placeholder={t("studio.replaceDefaultWardrobe")}
                   className={textareaCls}
                 />
               </div>
@@ -358,14 +360,14 @@ export function SwapCharacterModal({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 shrink-0">
           <span className="text-[11px] text-[var(--fg-muted)]">
-            将完整保留当前 {collection.scenes.length} 个场景的参考图与拍摄参数
+            {t("studio.swapKeepsPrefix")} {collection.scenes.length} {t("studio.swapKeepsSuffix")}
           </span>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" onClick={() => onOpenChange(false)} disabled={submitting}>
-              取消
+              {t("studio.cancel")}
             </Button>
             <Button size="sm" variant="primary" shape="pill" onClick={() => void handleSubmit()} disabled={submitting}>
-              {submitting ? "创建中…" : "创建换角合集"}
+              {submitting ? t("studio.creating") : t("studio.createSwappedCollection")}
             </Button>
           </div>
         </div>

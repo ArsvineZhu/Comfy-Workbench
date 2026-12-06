@@ -1,4 +1,5 @@
 import type { ControlValue } from "@/api/history";
+import { defaultTranslate, type Translate } from "@/i18n/catalog";
 import type {
   PromptBasePreset,
   PromptCollection,
@@ -30,6 +31,7 @@ export interface EffectiveWorkflowState {
 export interface ApplyWorkflowPatchOptions {
   targetScope?: "collection" | "scene";
   inputAssetPatch?: Record<string, string | null>;
+  preserveSceneOverrides?: boolean;
 }
 
 export interface SwapCharacterOptions {
@@ -290,7 +292,7 @@ export function applyWorkflowPatchToCollection(
       ? syncModelBinding(collection, controls, nextWorkflowParams, touchedCollectionKeys)
       : collection.modelBinding;
 
-  const targetSceneId = resolveTargetSceneId(collection, sceneId);
+  const targetSceneId = options?.preserveSceneOverrides ? null : resolveTargetSceneId(collection, sceneId);
   const hasAssetPatch = Boolean(options?.inputAssetPatch && Object.keys(options.inputAssetPatch).length > 0);
   if (!targetSceneId || (!Object.keys(scenePatch).length && !aliasesToClear.size && !hasAssetPatch)) {
     return { ...collection, workflowParams: nextWorkflowParams, modelBinding: nextModelBinding };
@@ -486,6 +488,7 @@ export function buildRestoredRunScene(
   preset: PromptBasePreset | null,
   controls: readonly WorkflowControlField[],
   payload: RestoreRunPayload,
+  t: Translate = defaultTranslate,
 ): PromptScene {
   const suppressedIds = new Set<string>();
   addTokenIds(suppressedIds, [
@@ -521,16 +524,17 @@ export function buildRestoredRunScene(
     }
   }
 
-  const rawTitle = payload.title.trim() || "历史记录";
+  const rawTitle = payload.title.trim() || t("studio.runHistoryFallback");
   const compactTitle = rawTitle.length > 36 ? `${rawTitle.slice(0, 36)}…` : rawTitle;
-  const title = compactTitle.startsWith("复现 ·") ? compactTitle : `复现 · ${compactTitle}`;
+  const prefix = t("studio.restoredRunPrefix");
+  const title = compactTitle.startsWith(prefix) ? compactTitle : prefix + compactTitle;
 
   return {
     id: createUuid(),
     title,
     sections: [
       createSection(
-        "复现提示词",
+        t("studio.restoredPrompt"),
         tokensFromRaw(payload.positive, { kind: "import", source: "history", field: "positive" }),
       ),
     ],

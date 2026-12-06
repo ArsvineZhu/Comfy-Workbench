@@ -12160,6 +12160,12 @@
       ]
     },
     "prompt_ide": {
+      "outputStages": {
+        "24": "pose",
+        "47": "refined",
+        "75": "base",
+        "77": "final"
+      },
       "bindings": {
         "scene": {
           "workflowId": "7c9b4d12-8a3f-4e6b-9d1a-5f2e8c0b4a10",

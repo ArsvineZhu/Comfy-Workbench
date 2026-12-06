@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Eye, EyeOff, ShieldAlert, ShieldCheck } from "lucide-react";
-import { ActionTip } from "@/components/ui/tooltip";
 import { useNsfwGuard, useNsfwVerdict } from "@/hooks/useNsfwGuard";
 import { useI18n } from "@/i18n";
 import {
@@ -52,6 +51,7 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
   const checkModelKind = props.check?.modelKind;
   const checkModelPath = props.check?.modelPath;
   const checkPromptText = props.check?.promptText;
+  const checkImageOnly = props.check?.imageOnly;
 
   useEffect(() => {
     if (!known && !cached && checkId && key && !props.explicitHint) {
@@ -63,11 +63,13 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
         ...(checkModelKind ? { modelKind: checkModelKind } : {}),
         ...(checkModelPath ? { modelPath: checkModelPath } : {}),
         ...(checkPromptText ? { promptText: checkPromptText } : {}),
+        ...(checkImageOnly ? { imageOnly: true } : {}),
       });
     }
   }, [
     cached,
     checkId,
+    checkImageOnly,
     checkModelKind,
     checkModelPath,
     checkPath,
@@ -220,21 +222,27 @@ export function NsfwShieldToggle() {
   const { t } = useI18n();
   const { blurEnabled, toggleBlur } = useNsfwGuard();
   return (
-    <ActionTip text={blurEnabled ? t("nsfw.shieldOnTip") : t("nsfw.shieldOffTip")}>
+    <div className="relative h-7 w-7 shrink-0">
       <button
         type="button"
         onClick={toggleBlur}
-        aria-label={blurEnabled ? t("nsfw.shieldOnTip") : t("nsfw.shieldOffTip")}
+        aria-label={t("nsfw.visibility")}
+        aria-pressed={!blurEnabled}
+        title={blurEnabled ? t("nsfw.shieldOnTip") : t("nsfw.shieldOffTip")}
         className={cn(
-          "inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer",
+          "group absolute top-0 left-0 z-10 flex h-7 w-7 items-center overflow-hidden rounded-full border text-[11px] font-medium transition-[width,background-color,border-color] duration-150 ease-out cursor-pointer lg:hover:w-28 lg:focus-visible:w-28 motion-reduce:transition-none",
           blurEnabled
-            ? "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)] text-[var(--geist-amber)] hover:brightness-110"
-            : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]",
+            ? "border-[var(--border-hairline)] bg-neutral-800 text-white hover:bg-neutral-700"
+            : "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)] text-[var(--geist-amber)] hover:border-[var(--geist-amber)]",
         )}
       >
-        {blurEnabled ? <ShieldAlert className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-        <span className="hidden sm:inline">{blurEnabled ? t("nsfw.shieldOnLabel") : t("nsfw.shieldOffLabel")}</span>
+        <span aria-hidden="true" className="grid w-[calc(1.75rem-2px)] shrink-0 place-items-center">
+          {blurEnabled ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+        </span>
+        <span aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center whitespace-nowrap leading-none opacity-0 transition-opacity duration-150 lg:group-hover:opacity-100 lg:group-focus-visible:opacity-100">
+          {t(blurEnabled ? "nsfw.shieldOnLabel" : "nsfw.shieldOffLabel")}
+        </span>
       </button>
-    </ActionTip>
+    </div>
   );
 }

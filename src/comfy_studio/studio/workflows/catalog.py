@@ -17,6 +17,7 @@ from .control_metadata import (
     CONSTRAINTS,
     GROUP_RULES,
     LABELS,
+    LABELS_EN,
     PRIMARY_KEYS,
 )
 from .graph_utils import (
@@ -280,6 +281,7 @@ def extract_controls(
                 "nodeId": nid_str,
                 "inputName": input_name,
                 "label": label,
+                "labelEn": LABELS_EN.get(binding_key or "", LABELS_EN.get(input_name, input_name)),
                 "group": group,
                 "scope": _infer_scope(kind, group, input_name, binding_key),
                 "kind": kind,

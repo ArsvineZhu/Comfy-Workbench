@@ -10,12 +10,12 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Disclosure } from "@/components/ui/disclosure";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedTokenEntry } from "@/studio/document/inheritance";
 import { stripWeightFromRaw } from "@/studio/document/raw";
+import { useI18n } from "@/i18n";
 
 interface DiagnosticsPanelProps {
   diagnostics: PromptDiagnosticItem[];
@@ -64,6 +64,7 @@ function DiagnosticsPanelBody({
   maxHeightClass: string;
   closePopover?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-2 pt-1">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -74,7 +75,7 @@ function DiagnosticsPanelBody({
             onChange={(e) => onToggleLint(e.target.checked)}
             className="accent-[var(--geist-blue)]"
           />
-          <span>启用语义冲突与未知词检查</span>
+          <span>{t("studio.enableChecks")}</span>
         </label>
         <Button
           size="sm"
@@ -84,13 +85,13 @@ function DiagnosticsPanelBody({
             onOpenRulesModal();
           }}
         >
-          自定义检查规则
+          {t("studio.editRules")}
         </Button>
       </div>
 
       {diagnostics.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-3 py-2 text-[11px] text-[var(--fg-muted)]">
-          当前场景提示词语法与语义规则检查全部通过。
+          {t("studio.checksPassed")}
         </div>
       ) : (
         <div className={cn("space-y-2 overflow-y-auto pr-1", maxHeightClass)}>
@@ -116,7 +117,7 @@ function DiagnosticsPanelBody({
 
                 {entries.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] text-[var(--fg-muted)]">涉及词条</span>
+                    <span className="text-[10px] text-[var(--fg-muted)]">{t("studio.relatedTags")}</span>
                     {entries.map((entry) => {
                       const rawClean = stripWeightFromRaw(entry.token.raw);
                       const displayTag = entry.token.redacted
@@ -126,7 +127,7 @@ function DiagnosticsPanelBody({
                           : rawClean;
                       const tr = translations.get(rawClean);
                       const disableLabel =
-                        entry.layer === "scene" ? "停用该词条" : "在此场景屏蔽该继承词条";
+                        t(entry.layer === "scene" ? "studio.disableDiagnosticTag" : "studio.muteDiagnosticTag");
                       return (
                         <div
                           key={entry.token.id}
@@ -138,7 +139,7 @@ function DiagnosticsPanelBody({
                               onLocateToken(entry);
                               closePopover?.();
                             }}
-                            title="点击定位到该词条"
+                            title={t("studio.locateTag")}
                             className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] hover:bg-[var(--bg-elevated)] cursor-pointer"
                           >
                             <Crosshair className="h-3 w-3 shrink-0 text-[var(--geist-blue)]" />
@@ -167,7 +168,7 @@ function DiagnosticsPanelBody({
                   </div>
                 ) : item.tags.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] text-[var(--fg-muted)]">涉及词条</span>
+                    <span className="text-[10px] text-[var(--fg-muted)]">{t("studio.relatedTags")}</span>
                     {item.tags.map((tag) => (
                       <span
                         key={tag}
@@ -193,7 +194,7 @@ function DiagnosticsPanelBody({
                         }}
                         className="rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--geist-blue)] hover:border-[var(--geist-blue)] cursor-pointer"
                       >
-                        替换为 {s}
+                        {t("studio.replaceWith")} {s}
                       </button>
                     ))}
                     {item.tags[0] ? (
@@ -203,7 +204,7 @@ function DiagnosticsPanelBody({
                         className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--fg-primary)] hover:border-[var(--border-strong)] cursor-pointer"
                       >
                         <PlusCircle className="h-3 w-3" />
-                        加入白名单
+                        {t("studio.allowlistTag")}
                       </button>
                     ) : null}
                   </div>
@@ -218,6 +219,7 @@ function DiagnosticsPanelBody({
 }
 
 export function DiagnosticsPopoverButton(props: DiagnosticsPanelProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const { diagnostics } = props;
   const errCount = diagnostics.filter((d) => d.severity === "error").length;
@@ -225,14 +227,14 @@ export function DiagnosticsPopoverButton(props: DiagnosticsPanelProps) {
 
   const badgeText =
     errCount > 0
-      ? `${diagnostics.length} 项异常`
+      ? t("studio.diagnosticErrors", { count: diagnostics.length })
       : warnCount > 0
         ? warnCount === diagnostics.length
-          ? `${warnCount} 处冲突`
-          : `${diagnostics.length} 条提醒`
+          ? t("studio.diagnosticWarnings", { count: warnCount })
+          : t("studio.diagnosticReminders", { count: diagnostics.length })
         : diagnostics.length > 0
-          ? `${diagnostics.length} 条提示`
-          : "无冲突";
+          ? t("studio.diagnosticCount", { count: diagnostics.length })
+          : t("studio.noConflicts");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -249,7 +251,7 @@ export function DiagnosticsPopoverButton(props: DiagnosticsPanelProps) {
                   ? "border-[var(--geist-blue)]/50 bg-[var(--geist-blue-soft)] text-[var(--geist-blue)] font-medium hover:brightness-105"
                   : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]",
           )}
-          title="点击查看或处理提示词诊断"
+          title={t("studio.diagnosticsHint")}
         >
           {errCount > 0 ? (
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
@@ -266,9 +268,9 @@ export function DiagnosticsPopoverButton(props: DiagnosticsPanelProps) {
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[min(92vw,460px)] p-3.5">
         <div className="mb-2 flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
-          <span className="text-xs font-semibold text-[var(--fg-primary)]">诊断与冲突检查</span>
+          <span className="text-xs font-semibold text-[var(--fg-primary)]">{t("studio.diagnostics")}</span>
           <span className="text-[11px] tabular-mono text-[var(--fg-muted)]">
-            {diagnostics.length === 0 ? "无异常" : `${diagnostics.length} 条提示`}
+            {diagnostics.length === 0 ? t("studio.noIssues") : t("studio.diagnosticCount", { count: diagnostics.length })}
           </span>
         </div>
         <DiagnosticsPanelBody
@@ -278,38 +280,5 @@ export function DiagnosticsPopoverButton(props: DiagnosticsPanelProps) {
         />
       </PopoverContent>
     </Popover>
-  );
-}
-
-export function DiagnosticsDrawer(props: DiagnosticsPanelProps) {
-  const { diagnostics } = props;
-  const errCount = diagnostics.filter((d) => d.severity === "error").length;
-  const warnCount = diagnostics.filter((d) => d.severity === "warning").length;
-
-  return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5 shadow-[var(--shadow-card)]">
-      <Disclosure
-        defaultOpen={diagnostics.length > 0 && (errCount > 0 || warnCount > 0)}
-        title={
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-primary)]">
-            {errCount > 0 ? (
-              <ShieldAlert className="h-3.5 w-3.5 text-[var(--geist-red)]" />
-            ) : warnCount > 0 ? (
-              <AlertTriangle className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-            )}
-            <span>诊断与冲突检查</span>
-          </span>
-        }
-        badge={
-          <span className="text-[11px] tabular-mono text-[var(--fg-muted)]">
-            {diagnostics.length === 0 ? "无异常" : `${diagnostics.length} 条提示`}
-          </span>
-        }
-      >
-        <DiagnosticsPanelBody {...props} maxHeightClass="max-h-60" />
-      </Disclosure>
-    </div>
   );
 }

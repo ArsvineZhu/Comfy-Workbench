@@ -28,7 +28,7 @@ export function findCheckpointControl(controls: readonly WorkflowControlField[])
 export function findCharacterLoraControl(controls: readonly WorkflowControlField[]): WorkflowControlField | undefined {
   return (
     controls.find((c) => c.bindingKey === "characterLora" || c.inputName === "character_lora") ??
-    controls.find((c) => c.group !== "postprocess" && c.inputName === "lora_name")
+    controls.find((c) => !c.bindingKey && c.group !== "postprocess" && c.inputName === "lora_name")
   );
 }
 
