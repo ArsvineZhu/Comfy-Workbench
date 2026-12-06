@@ -1,14 +1,7 @@
 import type { ComputePreflight } from "./compute";
 import { request } from "./http";
 import type { JobSnapshot, LoraRemoteTrainProgress } from "./system";
-import type { ComputeReceipt } from "./vision";
-
-export interface LoraMaskRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+import type { ComputeReceipt, ImageRegion } from "./vision";
 
 export interface LoraQuickTagGroup {
   name: string;
@@ -55,7 +48,8 @@ export interface LoraItem {
   tags?: string[];
   autoTags?: string[];
   tagCount?: number;
-  maskRects?: LoraMaskRect[];
+  maskRects?: ImageRegion[];
+  watermarkCandidates?: number;
 }
 
 interface LoraAuditSummary {
@@ -285,11 +279,14 @@ export const loraApi = {
       `/api/lora/projects/${encodeURIComponent(name)}/batch-tags`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
-  updateMasks: (name: string, payload: { sha256: string; maskRects: LoraMaskRect[] }) =>
-    request<{ ok: boolean; sha256: string; maskRects: LoraMaskRect[] }>(
+  updateMasks: (name: string, payload: { sha256: string; maskRects: ImageRegion[] }) =>
+    request<{ ok: boolean; sha256: string; maskRects: ImageRegion[] }>(
       `/api/lora/projects/${encodeURIComponent(name)}/masks`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+  scanWatermarks: (name: string) => request<{ job: JobSnapshot }>(
+    `/api/lora/projects/${encodeURIComponent(name)}/watermark-scan`, { method: "POST", body: "{}" },
+  ),
   deleteItems: (name: string, payload: { relPaths?: string[]; sha256s?: string[] }) =>
     request<{ ok: boolean; deletedCount: number; remainingCount: number }>(
       `/api/lora/projects/${encodeURIComponent(name)}/delete-items`,

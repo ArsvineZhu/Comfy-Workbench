@@ -7,23 +7,26 @@
   --font-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
   --font-mono: "SF Mono", "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
   --font-tag: var(--font-ui);
+  --motion-quick: 140ms;
+  --motion-standard: 200ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --bg-app: #f5f5f7;
-  --bg-sidebar: rgba(242, 242, 245, 0.86);
-  --bg-surface: #ffffff;
-  --bg-elevated: #fafafc;
-  --bg-subtle: #efeff2;
+  --bg-app: #efeff1;
+  --bg-sidebar: rgba(232, 232, 235, 0.9);
+  --bg-surface: #f7f7f8;
+  --bg-elevated: #ececef;
+  --bg-subtle: #e5e5e8;
   --bg-stage: #000000;
 
   --fg-primary: #1d1d1f;
   --fg-secondary: #515154;
-  --fg-muted: #6e6e73;
-  --fg-quaternary: #86868b;
+  --fg-muted: #626269;
+  --fg-quaternary: #68686e;
 
   --border-hairline: rgba(0, 0, 0, 0.08);
   --border-strong: rgba(0, 0, 0, 0.16);
 
-  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-bg: rgba(247, 247, 248, 0.9);
   --glass-border: rgba(0, 0, 0, 0.09);
   --shadow-overlay: 0 18px 48px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.04);
@@ -66,7 +69,7 @@
   --border-hairline: rgba(255, 255, 255, 0.10);
   --border-strong: rgba(255, 255, 255, 0.18);
 
-  --glass-bg: rgba(28, 28, 30, 0.78);
+  --glass-bg: rgba(28, 28, 30, 0.88);
   --glass-border: rgba(255, 255, 255, 0.12);
   --shadow-overlay: 0 22px 54px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
   --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.22);
@@ -93,11 +96,11 @@
 }
 
 [data-palette="slate"] {
-  --bg-app: #f4f6fa;
-  --bg-sidebar: rgba(233, 237, 245, 0.88);
-  --bg-surface: #ffffff;
-  --bg-elevated: #eef2f8;
-  --bg-subtle: #e5eaf2;
+  --bg-app: #edf0f4;
+  --bg-sidebar: rgba(228, 232, 237, 0.9);
+  --bg-surface: #f6f7f9;
+  --bg-elevated: #e8ecf1;
+  --bg-subtle: #dfe5ed;
 }
 
 .dark[data-palette="slate"] {
@@ -109,11 +112,11 @@
 }
 
 [data-palette="warm"] {
-  --bg-app: #f7f5f0;
-  --bg-sidebar: rgba(238, 234, 226, 0.88);
-  --bg-surface: #fffdf9;
-  --bg-elevated: #f1ece2;
-  --bg-subtle: #e9e3d7;
+  --bg-app: #f0efef;
+  --bg-sidebar: rgba(233, 232, 232, 0.9);
+  --bg-surface: #f8f7f7;
+  --bg-elevated: #edeced;
+  --bg-subtle: #e5e4e5;
 }
 
 .dark[data-palette="warm"] {
@@ -125,11 +128,11 @@
 }
 
 [data-palette="oled"] {
-  --bg-app: #fafafa;
-  --bg-sidebar: rgba(240, 240, 242, 0.88);
-  --bg-surface: #ffffff;
-  --bg-elevated: #f3f3f5;
-  --bg-subtle: #eaecef;
+  --bg-app: #efeff0;
+  --bg-sidebar: rgba(230, 230, 232, 0.9);
+  --bg-surface: #f7f7f7;
+  --bg-elevated: #eaeaec;
+  --bg-subtle: #e2e3e5;
 }
 
 .dark[data-palette="oled"] {

@@ -108,14 +108,11 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                     violations.append(f"{path.relative_to(ROOT)}:{lineno}")
         self.assertEqual(violations, [])
 
-    def test_local_toml_parsing_isolated_to_manifest_and_paths(self) -> None:
-        allowed = {
-            (ROOT / "src" / "comfy_kit" / "manifest.py").resolve(),
-            (ROOT / "src" / "comfy_studio" / "paths.py").resolve(),
-        }
+    def test_local_toml_parsing_isolated_to_manifest(self) -> None:
+        owner = (ROOT / "src" / "comfy_kit" / "manifest.py").resolve()
         violations: list[str] = []
         for path in _iter_python_files(ROOT / "src"):
-            if path.resolve() in allowed:
+            if path.resolve() == owner:
                 continue
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(path))

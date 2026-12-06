@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo } from "react";
 import type { Locale } from "@/api/system";
-import { defaultTranslate, translateMessage, type Translate } from "./catalog";
+import { defaultTranslate, translateMessage, type LocalizedMessages, type Translate } from "./catalog";
 export type { MessageKey } from "./catalog";
 
 interface I18nContextValue {
@@ -13,8 +13,16 @@ const I18nContext = createContext<I18nContextValue>({
   t: defaultTranslate,
 });
 
-export function I18nProvider({ locale, children }: { locale: Locale; children: React.ReactNode }) {
-  const t = useCallback<Translate>((key, vars) => translateMessage(locale, key, vars), [locale]);
+export function I18nProvider({
+  locale,
+  messages,
+  children,
+}: {
+  locale: Locale;
+  messages?: LocalizedMessages;
+  children: React.ReactNode;
+}) {
+  const t = useCallback<Translate>((key, vars) => translateMessage(locale, key, vars, messages), [locale, messages]);
 
   const value = useMemo(() => ({ locale, t }), [locale, t]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

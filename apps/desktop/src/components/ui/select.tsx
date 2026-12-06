@@ -38,7 +38,7 @@ export function SelectContent({
         position="popper"
         sideOffset={4}
         className={cn(
-          "surface-glass z-50 max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border p-1 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)]",
+          "surface-glass motion-surface z-50 max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border p-1 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)]",
           className,
         )}
         {...props}

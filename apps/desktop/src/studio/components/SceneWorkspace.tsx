@@ -231,7 +231,7 @@ export function SceneWorkspace({
 
   return (
     <div className="flex h-full flex-col min-h-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5 bg-[var(--bg-app)] shrink-0">
+      <div className="studio-heading-row flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-1.5 bg-[var(--bg-app)] shrink-0">
         <div className="flex flex-1 items-center gap-2 min-w-[140px]">
           <Input
             value={scene.title}
@@ -361,7 +361,7 @@ export function SceneWorkspace({
 
       </div>
 
-      <footer className="shrink-0">
+      <footer className="studio-compiled-footer shrink-0">
         <CompiledPreviewDrawer compiled={compiled} onNotify={onNotify} />
       </footer>
 

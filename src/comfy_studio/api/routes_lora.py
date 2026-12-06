@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any, cast
 
 from comfy_studio.lora.train_builder import build_train_plan
-from comfy_studio.services import lora_auto_train, lora_calibration, lora_item_ops
+from comfy_studio.services import lora_auto_train, lora_calibration, lora_item_ops, watermark_scans
 from comfy_studio.services import lora_workspace as ws
 
 from .routes_core import StudioContext, camel
@@ -38,8 +38,7 @@ def _route(
     if len(parts) < 4 or parts[:3] != ["api", "lora", "projects"]:
         raise NotImplementedError("Route not found")
     name = ws.slug(parts[3])
-    ws.project_info(ctx, name)
-    root = ws.project_path(ctx, name)
+    root = ws.require_project_path(ctx, name)
     if len(parts) == 4 and method == "GET":
         return lora_auto_train.get_project_detail(ctx, name)
     if len(parts) == 6 and parts[4] == "calibration" and parts[5] == "override" and method == "POST":
@@ -80,6 +79,8 @@ def _route(
         )
     if action == "masks":
         return lora_item_ops.update_item_masks(ctx, name, root, str(body["sha256"]), body.get("maskRects"))
+    if action == "watermark-scan":
+        return watermark_scans.start_project_scan(ctx, name, root)
     if action == "delete-items":
         raw_rels_obj: object = body.get("relPaths") or []
         raw_shas_obj: object = body.get("sha256s") or []
@@ -92,7 +93,7 @@ def _route(
         lora_item_ops.add_item(ctx, name, body)
         return {"ok": True}
     if action == "sync-raw":
-        return {"count": ws.sync_raw_dir(ctx, name, root)}
+        return {"count": len(ws.sync_raw_dir(ctx, name, root))}
     if action == "import-batch":
         files = cast(list[dict[str, Any]], body.get("files", []))
         return {"importedCount": lora_item_ops.import_batch_files(ctx, name, root, files)}

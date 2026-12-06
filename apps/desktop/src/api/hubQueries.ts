@@ -1,0 +1,46 @@
+import { queryOptions } from "@tanstack/react-query";
+import { computeApi } from "./compute";
+import { historyApi } from "./history";
+import { loraApi } from "./lora";
+import { visionApi } from "./vision";
+
+export const hubKeys = {
+  runs: ["history", "runs"] as const,
+  assets: ["vision", "assets"] as const,
+  loraProject: (name: string) => ["lora", "project", name] as const,
+};
+
+export const hubQueries = {
+  runs: (limit: number) => queryOptions({
+    queryKey: [...hubKeys.runs, limit],
+    queryFn: () => historyApi.listRuns(limit),
+  }),
+  assets: () => queryOptions({ queryKey: hubKeys.assets, queryFn: visionApi.listAssets }),
+  asset: (sha: string) => queryOptions({
+    queryKey: ["vision", "asset", sha],
+    queryFn: () => visionApi.getAssetDetail(sha),
+  }),
+  characterColors: (sha: string) => queryOptions({
+    queryKey: ["vision", "character-colors", sha],
+    queryFn: () => visionApi.getCharacterColors(sha),
+  }),
+  loraProjects: () => queryOptions({ queryKey: ["lora", "projects"], queryFn: loraApi.listProjects }),
+  loraBaseModels: () => queryOptions({ queryKey: ["lora", "base-models"], queryFn: loraApi.listBaseModels }),
+  loraProject: (name: string) => queryOptions({
+    queryKey: hubKeys.loraProject(name),
+    queryFn: () => loraApi.getProject(name),
+  }),
+  loraReadiness: (name: string) => queryOptions({
+    queryKey: ["lora", "readiness", name],
+    queryFn: () => loraApi.getColabReadiness(name),
+  }),
+  preflight: () => queryOptions({
+    queryKey: ["compute", "preflight"],
+    queryFn: computeApi.getPreflight,
+  }),
+  computeStatus: () => queryOptions({
+    queryKey: ["runtime", "compute"],
+    queryFn: computeApi.getStatus,
+    staleTime: 15_000,
+  }),
+};

@@ -13,10 +13,12 @@ from PIL import Image
 from comfy_kit.types import as_opt_table
 from comfy_studio.assets.models import AssetRecord, LoraProjectItem, LoraProjectRecord
 from comfy_studio.db import utc_now_iso
+from comfy_studio.image_regions import MaskRect, intersection_over_union
 from comfy_studio.lora.audit import cleaned_general_tags, inspect_images, write_audit_bundle
 from comfy_studio.lora.masks import load_watermark_masks
 from comfy_studio.lora.project import (
     ProjectPaths,
+    RawImage,
     atomic_write_json,
     atomic_write_text,
     build_blacklist,
@@ -99,6 +101,12 @@ def project_info(ctx: StudioContext, name: str) -> dict[str, Any]:
     return serialize_project(root, record, count)
 
 
+def require_project_path(ctx: StudioContext, name: str) -> Path:
+    if ctx.asset_store.get_lora_project(name) is None:
+        raise FileNotFoundError("LoRA project not found")
+    return project_path(ctx, name)
+
+
 def create_project(ctx: StudioContext, body: dict[str, Any]) -> dict[str, Any]:
     name = slug(str(body["name"]))
     preset = str(body.get("preset", "locon"))
@@ -150,7 +158,7 @@ def _cached_audit_count_stale(paths: ProjectPaths, raw_count: int) -> bool:
         return True
 
 
-def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
+def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> list[RawImage]:
     """Ensure SQLite assets and lora_project_items reflect all images on disk in 01_raw/."""
     paths = ProjectPaths(root.resolve())
     raw_root = paths.raw_dir.resolve()
@@ -161,9 +169,10 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
     with ctx.lock:
         store = ctx.asset_store
         existing_items = {item.sha256: item for item in store.list_lora_items(project_name)}
+        assets = store.get_assets(disk_by_sha.keys() | existing_items.keys())
         timestamp = utc_now_iso()
         for item in raw_images:
-            existing_asset = store.get_asset(item.sha256)
+            existing_asset = assets.get(item.sha256)
             path_missing = (
                 existing_asset is not None and not ctx.resolve_stored_path(existing_asset.source_path).is_file()
             )
@@ -176,18 +185,18 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
                 except (OSError, ValueError):
                     w, h, fmt = 0, 0, ""
                 mime = Image.MIME.get(fmt, "application/octet-stream")
-                store.upsert_asset(
-                    AssetRecord(
-                        item.sha256,
-                        ctx.to_stored_path(item.path),
-                        w,
-                        h,
-                        mime,
-                        item.size_bytes,
-                        existing_asset.created_at if existing_asset is not None else timestamp,
-                        timestamp,
-                    )
+                asset = AssetRecord(
+                    item.sha256,
+                    ctx.to_stored_path(item.path),
+                    w,
+                    h,
+                    mime,
+                    item.size_bytes,
+                    existing_asset.created_at if existing_asset is not None else timestamp,
+                    timestamp,
                 )
+                store.upsert_asset(asset)
+                assets[item.sha256] = asset
             excluded = is_excluded(item.rel_path, exclude_set)
             prev = existing_items.get(item.sha256)
             if prev is None or prev.group_folder != item.group_folder or prev.excluded != excluded:
@@ -205,7 +214,7 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
         stale_shas = [sha for sha in existing_items if sha not in disk_by_sha]
         for sha in stale_shas:
             store.delete_lora_item(project_name, sha)
-            asset = store.get_asset(sha)
+            asset = assets.get(sha)
             if asset is None or store.is_asset_referenced(sha):
                 continue
             resolved = ctx.resolve_stored_path(asset.source_path).resolve()
@@ -215,7 +224,7 @@ def sync_raw_dir(ctx: StudioContext, project_name: str, root: Path) -> int:
     if set(existing_items) != set(disk_by_sha) or _cached_audit_count_stale(paths, len(raw_images)):
         invalidate_cached_audit(paths)
 
-    return len(raw_images)
+    return raw_images
 
 
 def run_and_cache_audit(
@@ -276,17 +285,28 @@ def load_caption_overrides(ctx: StudioContext, project_name: str) -> dict[str, s
         }
 
 
-def build_project_item_views(ctx: StudioContext, name: str, root: Path) -> list[dict[str, Any]]:
+def build_project_item_views(
+    ctx: StudioContext, name: str, root: Path, raw_images: list[RawImage]
+) -> list[dict[str, Any]]:
     """Build serialized LoRA item dicts with cleaned effective tags and full tag counts."""
     cfg = load_project_config(root)
     blacklist = build_blacklist(cfg)
-    rel_by_sha = {item.sha256: item.rel_path for item in discover_raw_images(root)}
+    rel_by_sha = {item.sha256: item.rel_path for item in raw_images}
     raw_tags = load_raw_tags_cache(root)
     watermark_masks = load_watermark_masks(root)
     with ctx.lock:
         items = ctx.asset_store.list_lora_items(name)
+        candidates_by_sha = ctx.asset_store.get_watermark_candidates_many(item.sha256 for item in items)
     output: list[dict[str, Any]] = []
     for item in items:
+        saved_regions = watermark_masks.get(item.sha256, ())
+        candidates = candidates_by_sha.get(item.sha256, [])
+        pending_candidates = sum(
+            all(
+                intersection_over_union(MaskRect(c["x"], c["y"], c["w"], c["h"]), rect) < 0.45 for rect in saved_regions
+            )
+            for c in candidates
+        )
         entry = as_opt_table(raw_tags.get(item.sha256)) or {}
         categories = as_opt_table(entry.get("categories")) or {}
         rating = infer_top_rating(categories)
@@ -306,6 +326,7 @@ def build_project_item_views(ctx: StudioContext, name: str, root: Path) -> list[
                 "autoTags": auto_tags,
                 "tagCount": len(effective),
                 "maskRects": [rect.to_dict() for rect in watermark_masks.get(item.sha256, ())],
+                "watermarkCandidates": pending_candidates,
             }
         )
     return output

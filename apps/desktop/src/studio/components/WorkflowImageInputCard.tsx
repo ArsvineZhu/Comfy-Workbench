@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FolderOpen, ImageIcon, Loader2, Upload, X } from "lucide-react";
+import * as Collapsible from "@radix-ui/react-collapsible";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, FolderOpen, ImageIcon, Loader2, Upload, X } from "lucide-react";
 import type { ControlValue } from "@/api/history";
 import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
 import { SafeImage } from "@/components/SafeImage";
@@ -13,6 +15,7 @@ import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { REFERENCE_GALLERY_LIMIT, useReferenceGallery } from "@/studio/hooks/useReferenceGallery";
 import { stageGalleryItem } from "@/studio/lib/media";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
+import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { useI18n } from "@/i18n";
 
 function normalizeInputWidgetPath(raw: string): string {
@@ -40,6 +43,7 @@ function GalleryPickerPopover({
   compact = false,
 }: GalleryPickerPopoverProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<"output" | "input">("output");
   const { items, loading, loadingRemote, unavailable } = useReferenceGallery(open, scope, activeInstanceUrl);
@@ -49,6 +53,7 @@ function GalleryPickerPopover({
     setStagingId(item.id);
     try {
       const staged = await stageGalleryItem(item);
+      void invalidateStudioMedia(queryClient, "input");
       onSelect(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
       setOpen(false);
       onNotify?.(t("studio.imageSelected", { name: item.filename }));
@@ -82,8 +87,8 @@ function GalleryPickerPopover({
           <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5 text-[11px]">
             {(
               [
-                ["output", "输出"],
-                ["input", "输入"],
+                ["output", t("studio.sourceOutput")],
+                ["input", t("studio.sourceInput")],
               ] as const
             ).map(([nextScope, label]) => (
               <button
@@ -114,7 +119,7 @@ function GalleryPickerPopover({
         ) : (
           <div className="grid max-h-56 grid-cols-4 gap-1.5 overflow-y-auto pr-0.5">
             {items.map((item, index) => {
-              const check = nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256);
+              const check = nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256, item.remote);
               return (
                 <button
                   key={item.id}
@@ -174,6 +179,7 @@ function ImageSlotControl({
   onNotify,
 }: ImageSlotViewProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -205,6 +211,7 @@ function ImageSlotControl({
     setUploading(true);
     try {
       const staged = await studioApi.uploadInputImage(file);
+      void invalidateStudioMedia(queryClient, "input");
       setUploadSeq((s) => s + 1);
       onChange(staged.widgetValue, staged.sha256 ?? null);
       onNotify?.(t("studio.uploadedToInput", { field: field.label, name: staged.filename }));
@@ -396,7 +403,6 @@ export function WorkflowImageInputDock({
   onNotify,
 }: WorkflowImageInputDockProps) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(true);
   const imageControls = controls.filter((c) => c.kind === "image");
   if (imageControls.length === 0) {
     return null;
@@ -407,22 +413,20 @@ export function WorkflowImageInputDock({
   ).length;
 
   return (
-    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 py-1.5 shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between text-[11px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer"
+    <Collapsible.Root defaultOpen className="border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-3 py-1.5 shrink-0">
+      <Collapsible.Trigger
+        className="group flex w-full items-center justify-between text-[11px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer"
       >
         <span className="inline-flex items-center gap-1">
-          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-data-[state=open]:rotate-90" />
           <span>{t("studio.referenceImages")}</span>
         </span>
         <span className="tabular-mono text-[10px] text-[var(--fg-muted)]">
           {filledCount}/{imageControls.length}
         </span>
-      </button>
+      </Collapsible.Trigger>
 
-      {open ? (
+      <Collapsible.Content className="motion-collapse">
         <div className="mt-1.5 flex items-stretch gap-2 overflow-x-auto pb-1">
           {imageControls.map((field) => (
             <ImageSlotControl
@@ -438,7 +442,7 @@ export function WorkflowImageInputDock({
             />
           ))}
         </div>
-      ) : null}
-    </div>
+      </Collapsible.Content>
+    </Collapsible.Root>
   );
 }

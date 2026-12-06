@@ -35,10 +35,15 @@ def as_list(value: object) -> list[object]:
 
 def start_http_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, threading.Thread, str]:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread, url = serve_http_server(srv)
+    return srv, thread, url
+
+
+def serve_http_server(server: ThreadingHTTPServer) -> tuple[threading.Thread, str]:
+    # Every fixture shuts down its own server, so use a short idle shutdown poll.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.025}, daemon=True)
     thread.start()
-    return srv, thread, f"http://127.0.0.1:{port}"
+    return thread, f"http://127.0.0.1:{server.server_port}"
 
 
 def stop_http_server(srv: BaseServer, thread: threading.Thread) -> None:

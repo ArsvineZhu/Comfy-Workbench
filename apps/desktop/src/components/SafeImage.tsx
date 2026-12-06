@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Eye, EyeOff, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useNsfwGuard, useNsfwVerdict } from "@/hooks/useNsfwGuard";
 import { useI18n } from "@/i18n";
@@ -9,6 +9,9 @@ import {
   shouldSupersedeNsfwVerdict,
 } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
+import { observeNsfwBlur } from "@/lib/nsfwBlur";
+import "./NsfwShieldToggle.css";
+import "./SafeImage.css";
 
 interface SafeMediaBaseProps {
   nsfwKey?: string;
@@ -18,9 +21,19 @@ interface SafeMediaBaseProps {
   promptHint?: string;
   showBadge?: boolean;
   allowReveal?: boolean;
+  presentation?: "compact" | "featured";
 }
 
-function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
+function useBlurSizing(ref: RefObject<HTMLElement | null>, active: boolean, key: string | undefined, nested: boolean) {
+  useLayoutEffect(() => {
+    const filtered = ref.current;
+    if (!active || !filtered) return;
+    const media = nested ? filtered.querySelector("img, canvas") ?? filtered : filtered;
+    return observeNsfwBlur(media, filtered);
+  }, [active, key, nested, ref]);
+}
+
+function useResolvedNsfwBlur(props: SafeMediaBaseProps, shouldRequestCheck = true) {
   const { blurEnabled, store } = useNsfwGuard();
   const [revealed, setRevealed] = useState(false);
 
@@ -48,18 +61,20 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
   const checkSha256 = props.check?.sha256;
   const checkScope = props.check?.scope;
   const checkPath = props.check?.path;
+  const checkRemote = props.check?.remote;
   const checkModelKind = props.check?.modelKind;
   const checkModelPath = props.check?.modelPath;
   const checkPromptText = props.check?.promptText;
   const checkImageOnly = props.check?.imageOnly;
 
   useEffect(() => {
-    if (!known && !cached && checkId && key && !props.explicitHint) {
+    if (shouldRequestCheck && !known && !cached && checkId && key && !props.explicitHint) {
       store.requestCheck({
         id: checkId,
         ...(checkSha256 ? { sha256: checkSha256 } : {}),
         ...(checkScope ? { scope: checkScope } : {}),
         ...(checkPath ? { path: checkPath } : {}),
+        ...(checkRemote ? { remote: checkRemote } : {}),
         ...(checkModelKind ? { modelKind: checkModelKind } : {}),
         ...(checkModelPath ? { modelPath: checkModelPath } : {}),
         ...(checkPromptText ? { promptText: checkPromptText } : {}),
@@ -74,11 +89,13 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
     checkModelPath,
     checkPath,
     checkPromptText,
+    checkRemote,
     checkScope,
     checkSha256,
     key,
     known,
     props.explicitHint,
+    shouldRequestCheck,
     store,
   ]);
 
@@ -97,6 +114,62 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps) {
   };
 }
 
+function SafeMediaOverlay({ state, showBadge, allowReveal, presentation, frame }: {
+  state: ReturnType<typeof useResolvedNsfwBlur>;
+  showBadge: boolean;
+  allowReveal: boolean;
+  presentation: "compact" | "featured";
+  frame: boolean;
+}) {
+  const { t } = useI18n();
+  const descriptionId = useId();
+  const featured = presentation === "featured" && state.blurEnabled && state.explicit;
+  const revealButton = useRef<HTMLButtonElement>(null);
+  const rehideButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreFocus.current) {
+      (state.revealed ? rehideButton.current : revealButton.current)?.focus();
+      restoreFocus.current = false;
+    }
+  }, [state.revealed]);
+  const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    restoreFocus.current = featured && document.activeElement === event.currentTarget;
+    state.toggleReveal();
+  };
+  return (
+    <>
+      {featured ? (
+        <div className="safe-media__notice" data-visible={state.shouldBlur} inert={!state.shouldBlur}
+          aria-hidden={!state.shouldBlur}>
+          <div className="safe-media__notice-content">
+            <ShieldAlert aria-hidden="true" className="safe-media__notice-icon" />
+            <span id={descriptionId} className="safe-media__notice-title">{t("nsfw.imageWarning")}</span>
+            {allowReveal ? (
+              <button ref={revealButton} type="button" className="safe-media__notice-button" aria-describedby={descriptionId}
+                onClick={toggle}>
+                {t("nsfw.showShort")}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : showBadge && state.shouldBlur && state.explicit ? (
+        <span className={cn("safe-media__badge", frame && "safe-media__badge--frame")}>{t("nsfw.badge")}</span>
+      ) : null}
+      {allowReveal && state.blurEnabled && state.explicit && (!featured || state.revealed) ? (
+        <button ref={rehideButton} type="button" onClick={toggle}
+          aria-label={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
+          title={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
+          className={cn("safe-media__toggle", frame && "safe-media__toggle--frame")}>
+          {state.revealed ? <EyeOff /> : <Eye />}
+          {frame ? <span>{state.revealed ? t("nsfw.hideShort") : t("nsfw.showShort")}</span> : null}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 export function SafeImage({
   nsfwKey,
   check,
@@ -105,58 +178,61 @@ export function SafeImage({
   promptHint,
   showBadge = true,
   allowReveal = false,
+  presentation = "compact",
   className,
   wrapperClassName,
   alt,
+  onLoad,
+  onError,
   ...imgProps
 }: SafeMediaBaseProps &
   React.ImgHTMLAttributes<HTMLImageElement> & {
     wrapperClassName?: string;
   }) {
-  const { t } = useI18n();
+  const [loadedSource, setLoadedSource] = useState<string>();
+  const [failedSource, setFailedSource] = useState<string>();
+  const imageSource = imgProps.src ?? imgProps.srcSet;
+  const imageReady = !imageSource || loadedSource === imageSource || failedSource === imageSource;
+  const waitForImage = imgProps.loading === "lazy" && loadedSource !== imageSource;
   const state = useResolvedNsfwBlur({
     nsfwKey,
     check,
     knownVerdict,
     explicitHint,
     promptHint,
-  });
+  }, !waitForImage);
+  const imageRef = useRef<HTMLImageElement>(null);
+  useBlurSizing(imageRef, state.shouldBlur, nsfwKey ?? imageSource, false);
+  const handleLoad: React.ReactEventHandler<HTMLImageElement> = (event) => {
+    setLoadedSource(imageSource);
+    onLoad?.(event);
+  };
+  const handleError: React.ReactEventHandler<HTMLImageElement> = (event) => {
+    setFailedSource(imageSource);
+    onError?.(event);
+  };
 
   const needsOverlay = state.explicit || state.checking || state.revealed;
   if (!needsOverlay && !wrapperClassName) {
-    return <img {...imgProps} alt={alt} className={className} />;
+    return <img {...imgProps} ref={imageRef} alt={alt} className={cn("motion-image", className)} data-image-loaded={imageReady} onLoad={handleLoad} onError={handleError} />;
   }
 
   return (
     <div className={cn("relative overflow-hidden", wrapperClassName ?? "h-full w-full")}>
       <img
         {...imgProps}
+        ref={imageRef}
         alt={alt}
+        onLoad={handleLoad}
+        onError={handleError}
+        data-image-loaded={imageReady}
         className={cn(
           className,
-          "transition-[filter,transform] duration-150",
-          state.shouldBlur && (state.explicit ? "blur-xl scale-105" : "blur-sm scale-105"),
+          "motion-image safe-media__content safe-media__content--image",
+          state.shouldBlur && (state.explicit ? "safe-media__content--explicit" : "safe-media__content--checking"),
         )}
       />
-      {showBadge && state.shouldBlur && state.explicit ? (
-        <span className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white backdrop-blur-xs">
-          {t("nsfw.badge")}
-        </span>
-      ) : null}
-      {allowReveal && state.blurEnabled && state.explicit ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            state.toggleReveal();
-          }}
-          aria-label={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
-          title={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
-          className="absolute right-1.5 bottom-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 hover:bg-black/85 hover:text-white cursor-pointer backdrop-blur-xs"
-        >
-          {state.revealed ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-        </button>
-      ) : null}
+      <SafeMediaOverlay state={state} showBadge={showBadge} allowReveal={allowReveal} presentation={presentation} frame={false} />
     </div>
   );
 }
@@ -169,13 +245,13 @@ export function SafeMediaFrame({
   promptHint,
   showBadge = true,
   allowReveal = true,
+  presentation = "compact",
   className,
   children,
 }: SafeMediaBaseProps & {
   className?: string;
   children: React.ReactNode;
 }) {
-  const { t } = useI18n();
   const state = useResolvedNsfwBlur({
     nsfwKey,
     check,
@@ -183,37 +259,21 @@ export function SafeMediaFrame({
     explicitHint,
     promptHint,
   });
+  const contentRef = useRef<HTMLDivElement>(null);
+  useBlurSizing(contentRef, state.shouldBlur, nsfwKey, true);
 
   return (
     <div className={cn("relative overflow-hidden", className)}>
       <div
+        ref={contentRef}
         className={cn(
-          "h-full w-full transition-[filter,transform] duration-150",
-          state.shouldBlur && (state.explicit ? "blur-xl scale-105 pointer-events-none" : "blur-sm"),
+          "safe-media__content h-full w-full transition-[filter,transform] duration-150",
+          state.shouldBlur && (state.explicit ? "safe-media__content--explicit pointer-events-none" : "safe-media__content--checking"),
         )}
       >
         {children}
       </div>
-      {showBadge && state.shouldBlur && state.explicit ? (
-        <span className="pointer-events-none absolute left-2 bottom-2 z-10 rounded bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-          {t("nsfw.badge")}
-        </span>
-      ) : null}
-      {allowReveal && state.blurEnabled && state.explicit ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            state.toggleReveal();
-          }}
-          aria-label={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
-          title={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
-          className="absolute right-2 bottom-2 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-medium text-white/95 hover:bg-black/85 cursor-pointer backdrop-blur-xs"
-        >
-          {state.revealed ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-          <span>{state.revealed ? t("nsfw.hideShort") : t("nsfw.showShort")}</span>
-        </button>
-      ) : null}
+      <SafeMediaOverlay state={state} showBadge={showBadge} allowReveal={allowReveal} presentation={presentation} frame />
     </div>
   );
 }
@@ -222,25 +282,22 @@ export function NsfwShieldToggle() {
   const { t } = useI18n();
   const { blurEnabled, toggleBlur } = useNsfwGuard();
   return (
-    <div className="relative h-7 w-7 shrink-0">
+    <div className="nsfw-shield">
       <button
         type="button"
         onClick={toggleBlur}
         aria-label={t("nsfw.visibility")}
         aria-pressed={!blurEnabled}
         title={blurEnabled ? t("nsfw.shieldOnTip") : t("nsfw.shieldOffTip")}
-        className={cn(
-          "group absolute top-0 left-0 z-10 flex h-7 w-7 items-center overflow-hidden rounded-full border text-[11px] font-medium transition-[width,background-color,border-color] duration-150 ease-out cursor-pointer lg:hover:w-28 lg:focus-visible:w-28 motion-reduce:transition-none",
-          blurEnabled
-            ? "border-[var(--border-hairline)] bg-neutral-800 text-white hover:bg-neutral-700"
-            : "border-[var(--geist-amber)]/40 bg-[var(--geist-amber-soft)] text-[var(--geist-amber)] hover:border-[var(--geist-amber)]",
-        )}
+        className="nsfw-shield__button"
       >
-        <span aria-hidden="true" className="grid w-[calc(1.75rem-2px)] shrink-0 place-items-center">
+        <span aria-hidden="true" className="nsfw-shield__icon">
           {blurEnabled ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
         </span>
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center whitespace-nowrap leading-none opacity-0 transition-opacity duration-150 lg:group-hover:opacity-100 lg:group-focus-visible:opacity-100">
-          {t(blurEnabled ? "nsfw.shieldOnLabel" : "nsfw.shieldOffLabel")}
+        <span aria-hidden="true" className="nsfw-shield__label">
+          <span className="nsfw-shield__text">
+            {t(blurEnabled ? "nsfw.shieldOnLabel" : "nsfw.shieldOffLabel")}
+          </span>
         </span>
       </button>
     </div>

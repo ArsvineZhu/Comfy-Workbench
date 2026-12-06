@@ -1,0 +1,28 @@
+@layer components {
+  .ui-card {
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+    background: var(--bg-surface);
+    color: var(--fg-primary);
+    box-shadow: var(--shadow-card);
+  }
+
+  .ui-card__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.875rem 1rem 0.5rem;
+  }
+
+  .ui-card__title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: var(--fg-primary);
+  }
+
+  .ui-card__content {
+    padding: 0 1rem 1rem;
+  }
+}

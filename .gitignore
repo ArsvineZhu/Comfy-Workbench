@@ -21,6 +21,7 @@ __pycache__/
 *.pyo
 *.pyd
 .venv/
+.venv-prompt-ide/
 *.egg-info/
 dist/
 build/

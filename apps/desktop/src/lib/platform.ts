@@ -9,6 +9,7 @@ export interface BackendConfig {
 
 const TOKEN_STORAGE_KEY = "comfy_studio_token";
 let cachedTauriConfig: BackendConfig | null = null;
+let pendingTauriConfig: Promise<BackendConfig> | null = null;
 let cachedBrowserToken = "";
 
 export function isTauriRuntime(): boolean {
@@ -63,13 +64,10 @@ export async function getBackendConfig(): Promise<BackendConfig> {
   if (cachedTauriConfig) {
     return cachedTauriConfig;
   }
-  const cfg = await invoke<BackendConfig>("get_backend_config");
-  cachedTauriConfig = cfg;
-  return cfg;
-}
-
-export async function pingTauriBackend(): Promise<boolean> {
-  return invoke<boolean>("ping_backend");
+  pendingTauriConfig ??= invoke<BackendConfig>("get_backend_config")
+    .then((config) => (cachedTauriConfig = config))
+    .finally(() => { pendingTauriConfig = null; });
+  return pendingTauriConfig;
 }
 
 async function blobToPngBase64(blob: Blob): Promise<string | null> {

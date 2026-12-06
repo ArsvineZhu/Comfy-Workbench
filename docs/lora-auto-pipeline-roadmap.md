@@ -1,6 +1,6 @@
 # Comfy Workbench Hub — LoRA Phase 2 Auto-Curation & Tagging Roadmap
 
-This document captures deferred Phase 2 automation extensions that plug into Comfy Workbench's Hub LoRA workbench contracts (`03_reports/raw_tags.json`, `03_reports/watermark_masks.json`, `03_reports/audit_data.json`) without modifying Phase 1's lightweight daily workflow (`PixAI ONNX` + `LoRA / LoCon` + manual quick-tag & batch editing).
+This document tracks LoRA dataset automation and the remaining ideas for extending tagging, review, and audit workflows.
 
 ## 1. Multi-Model Tag Fusion (Colab GPU Batch Stage)
 
@@ -12,10 +12,9 @@ This document captures deferred Phase 2 automation extensions that plug into Com
 - **Target gaps**: Optional cloud VLM pass (OpenAI-compatible vision endpoint or local VLM) limited to missing framing, camera angle, background props, and occlusion cues where fixed-vocabulary Danbooru classifiers under-trigger.
 - **Safety boundary**: Map VLM phrases through Prompt IDE's bilingual Danbooru lexicon and frequency prior before writing optional suggested tags into `raw_tags.json` metadata rather than overwriting user `captionOverride` entries.
 
-## 3. Automated Corner-Watermark Bounding Boxes
+## 3. Watermark Review
 
-- **Detection**: Run a lightweight corner-region object detector (`YOLO` watermark/signature weights) on `01_raw/` images on Colab GPU.
-- **Integration**: Convert normalized corner detections into `MaskRect(x, y, w, h)` entries written via `set_image_watermark_masks()` into `03_reports/watermark_masks.json`, letting `LoraWatermarkMaskCanvas` remain the human review and override UI.
+Watermark detection runs locally on individual images or as a LoRA project job. The detector stores suggestions by image identity; the shared region editor lets users review suggestions or draw regions manually. Confirmed regions accompany an image added from Vision to LoRA, where project-specific masks remain editable and feed `03_reports/watermark_masks.json` and masked-loss dataset preparation. The [YOLO11 ONNX model](https://huggingface.co/ayan4m1/Watermark-Detection-YOLO11-ONNX) is downloaded on first use and is licensed AGPL-3.0.
 
 ## 4. Perceptual Clustering & Pose/Shot Balancing
 

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Copy, History, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { type ArchivedRun, type ControlValue, historyApi } from "@/api/history";
+import type { VisionSource } from "@/api/vision";
+import { hubQueries } from "@/api/hubQueries";
 import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
@@ -24,9 +27,12 @@ const RUN_STATE_LABEL: Readonly<Partial<Record<string, MessageKey>>> = {
   failed: "run.state.failed",
   interrupted: "run.state.interrupted",
 };
+const NO_RUNS: ArchivedRun[] = [];
 
 interface RunHistoryViewProps {
   isActive?: boolean;
+  onSendToVision: (source: VisionSource) => Promise<boolean>;
+  sendingToVision: boolean;
   onOpenInStudio: (payload: {
     title: string;
     positive: string;
@@ -42,38 +48,24 @@ interface RunHistoryViewProps {
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: RunHistoryViewProps) {
+export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision, sendingToVision, onNotify }: RunHistoryViewProps) {
   const { locale, t } = useI18n();
-  const [runs, setRuns] = useState<ArchivedRun[]>([]);
+  const queryClient = useQueryClient();
+  const options = hubQueries.runs(150);
+  const history = useQuery({ ...options, enabled: isActive });
+  const runs = history.data?.runs ?? NO_RUNS;
+  const loading = history.isFetching;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
   const [confirmDeleteRun, setConfirmDeleteRun] = useState<ArchivedRun | null>(null);
 
-  const loadRuns = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await historyApi.listRuns(150);
-      setRuns(res.runs);
-      setSelectedId((prev) => {
-        if (prev && res.runs.some((r) => r.submissionId === prev)) {
-          return prev;
-        }
-        return res.runs[0]?.submissionId ?? null;
-      });
-    } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
-    } finally {
-      setLoading(false);
-    }
-  }, [onNotify]);
-
+  const queryError = history.error;
   useEffect(() => {
-    if (isActive) {
-      void loadRuns();
+    if (isActive && queryError) {
+      const notice = formatErrorNotice(queryError);
+      onNotify(notice.message, "error", notice.detail);
     }
-  }, [isActive, loadRuns]);
+  }, [isActive, onNotify, queryError]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -108,7 +100,10 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
   const handleDelete = async (run: ArchivedRun) => {
     try {
       await historyApi.deleteRun(run.submissionId);
-      setRuns((prev) => prev.filter((item) => item.submissionId !== run.submissionId));
+      await queryClient.cancelQueries({ queryKey: options.queryKey });
+      queryClient.setQueryData(options.queryKey, (prev) => prev ? {
+        runs: prev.runs.filter((item) => item.submissionId !== run.submissionId),
+      } : prev);
       onNotify(t("prompts.toast.runDeleted"));
     } catch (err) {
       const notice = formatErrorNotice(err);
@@ -117,12 +112,12 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
   };
 
   return (
-    <div className="flex flex-1 flex-col min-h-0 space-y-4">
+    <div className="flex flex-1 flex-col gap-4 min-h-0">
       <HubPageHeader icon={History} title={t("prompts.title")} tip={t("prompts.tip")} badge={<Badge className="tabular-mono">{runs.length}</Badge>}>
         <div className="w-56">
           <SearchInput value={query} onValueChange={setQuery} placeholder={t("prompts.searchPlaceholder")} />
         </div>
-        <Button size="sm" variant="secondary" disabled={loading} onClick={() => void loadRuns()}>
+        <Button size="sm" variant="secondary" disabled={loading} onClick={() => void history.refetch()}>
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
           {t("common.refresh")}
         </Button>
@@ -236,7 +231,8 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onNotify }: Ru
                 </div>
 
                 {selectedRun.outputs.length > 0 ? (
-                  <RunOutputGallery key={selectedRun.submissionId} outputs={selectedRun.outputs} prompt={selectedRun.positive} />
+                  <RunOutputGallery key={selectedRun.submissionId} outputs={selectedRun.outputs} prompt={selectedRun.positive}
+                    onSendToVision={onSendToVision} sendingToVision={sendingToVision} />
                 ) : null}
 
                 <RunParamsCard

@@ -1,5 +1,6 @@
 import { Cloud, Eye, History, Sparkles } from "lucide-react";
 import type { ComputeStatus } from "@/api/compute";
+import type { VisionSource } from "@/api/vision";
 import type {
   HubTab,
   JobSnapshot,
@@ -7,13 +8,18 @@ import type {
   SystemInfo,
 } from "@/api/system";
 import { Sidebar } from "@/components/ui/sidebar";
-import { type MessageKey, useI18n } from "@/i18n";
+import { WorkspaceLoading } from "@/components/WorkspaceLoading";
+import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
+import { I18nProvider, type MessageKey, useI18n } from "@/i18n";
+import { hubCatalog } from "@/i18n/hubCatalog";
+import { DEFAULT_COMPUTE } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
-import { ComputeView } from "@/views/ComputeView";
-import { LoraView } from "@/views/LoraView";
-import { RunHistoryView } from "@/views/RunHistoryView";
-import { VisionView } from "@/views/VisionView";
+
+const loadComputeView = () => import("./ComputeView");
+const loadLoraView = () => import("./LoraView");
+const loadRunHistoryView = () => import("./RunHistoryView");
+const loadVisionView = () => import("./VisionView");
 
 const HUB_ITEMS: Array<{ id: HubTab; labelKey: MessageKey; icon: typeof Eye }> = [
   { id: "vision", labelKey: "nav.vision", icon: Eye },
@@ -28,6 +34,11 @@ interface HubShellProps {
   sidebarOpen: boolean;
   systemInfo: SystemInfo | null;
   computeStatus: ComputeStatus | null;
+  activeInstanceUrl?: string;
+  inboundVisionSha: string | null;
+  onConsumeVisionSelection: () => void;
+  onSendToVision: (source: VisionSource) => Promise<boolean>;
+  sendingToVision: boolean;
   activeJob: JobSnapshot | null;
   onSelectTab: (tab: HubTab) => void;
   onSendDraftToStudio: (draft: Omit<StudioInboundDraft, "id">) => void;
@@ -38,12 +49,26 @@ interface HubShellProps {
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-export function HubShell({
+export function HubShell(props: HubShellProps) {
+  const { locale } = useI18n();
+  return (
+    <I18nProvider locale={locale} messages={hubCatalog}>
+      <HubWorkspace {...props} />
+    </I18nProvider>
+  );
+}
+
+function HubWorkspace({
   hubTab,
   isVisible = true,
   sidebarOpen,
   systemInfo,
   computeStatus,
+  activeInstanceUrl,
+  inboundVisionSha,
+  onConsumeVisionSelection,
+  onSendToVision,
+  sendingToVision,
   activeJob,
   onSelectTab,
   onSendDraftToStudio,
@@ -54,6 +79,10 @@ export function HubShell({
   onNotify,
 }: HubShellProps) {
   const { t } = useI18n();
+  const VisionView = useWorkspaceModule(loadVisionView, hubTab === "vision")?.VisionView;
+  const RunHistoryView = useWorkspaceModule(loadRunHistoryView, hubTab === "history")?.RunHistoryView;
+  const LoraView = useWorkspaceModule(loadLoraView, hubTab === "lora")?.LoraView;
+  const ComputeView = useWorkspaceModule(loadComputeView, hubTab === "compute")?.ComputeView;
 
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -85,11 +114,16 @@ export function HubShell({
         </nav>
       </Sidebar>
 
-      <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">
-        {hubTab === "vision" ? (
+      <main key={hubTab} className="motion-view flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">
+        {hubTab === "vision" && VisionView ? (
           <VisionView
             isActive={isVisible && hubTab === "vision"}
-            defaultVisionCompute={systemInfo?.settings.visionCompute ?? "auto"}
+            activeInstanceUrl={activeInstanceUrl}
+            inboundSha={inboundVisionSha}
+            onConsumeInboundSha={onConsumeVisionSelection}
+            onSendToVision={onSendToVision}
+            sendingToVision={sendingToVision}
+            defaultVisionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
             onSendToStudio={(tags) =>
               onSendDraftToStudio({
                 title: t("vision.sendDraftTitle"),
@@ -100,9 +134,11 @@ export function HubShell({
             }
             onNotify={onNotify}
           />
-        ) : hubTab === "history" ? (
+        ) : hubTab === "history" && RunHistoryView ? (
           <RunHistoryView
             isActive={isVisible && hubTab === "history"}
+            onSendToVision={onSendToVision}
+            sendingToVision={sendingToVision}
             onOpenInStudio={(payload) =>
               onSendDraftToStudio({
                 title: payload.title,
@@ -120,17 +156,17 @@ export function HubShell({
             }
             onNotify={onNotify}
           />
-        ) : hubTab === "lora" ? (
+        ) : hubTab === "lora" && LoraView ? (
           <LoraView
-            instances={computeStatus?.instances ?? []}
-            visionCompute={systemInfo?.settings.visionCompute ?? "auto"}
-            defaultGpu={systemInfo?.settings.defaultGpu ?? "A100"}
+            isActive={isVisible}
+            visionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
+            defaultGpu={systemInfo?.settings.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu}
             activeJob={activeJob}
             onStartJob={onStartJob}
             onOpenConsole={onOpenConsole}
             onNotify={onNotify}
           />
-        ) : (
+        ) : hubTab === "compute" && ComputeView ? (
           <ComputeView
             status={computeStatus}
             activeJob={activeJob}
@@ -140,7 +176,7 @@ export function HubShell({
             onOpenConsole={onOpenConsole}
             onNotify={onNotify}
           />
-        )}
+        ) : <WorkspaceLoading />}
       </main>
     </div>
   );

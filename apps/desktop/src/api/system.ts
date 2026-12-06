@@ -1,42 +1,24 @@
 import { request } from "./http";
+import type { StudioSettings } from "@/lib/settings";
+
+export type { StudioSettings } from "@/lib/settings";
 
 export type AppSpace = "studio" | "hub";
 export type HubTab = "vision" | "history" | "lora" | "compute";
 
-export type ComputeTarget = "cloud" | "local";
-export type VisionComputeMode = "auto" | "cloud" | "local";
-export type GpuPreset = "L4" | "A100" | "T4";
-export type Locale = "zh-CN" | "en-US";
-export type AppearanceMode = "dark" | "light" | "system";
-export type PalettePreset = "graphite" | "slate" | "warm" | "oled";
-export type AccentPreset = "blue" | "indigo" | "emerald" | "amber" | "rose";
-export type UiFontPreset = "system" | "inter" | "noto" | "serif" | "custom";
-export type MonoFontPreset = "system" | "jetbrains" | "cascadia" | "fira" | "sarasa" | "custom";
-export type TagFontPreset = "ui" | "mono" | "inter" | "jetbrains" | "cascadia" | "fira" | "sarasa" | "custom";
-export type UiFontSize = "compact" | "normal" | "comfortable";
-export type MonoFontSize = "11" | "12" | "13" | "14";
-export type TagFontSize = "10" | "11" | "12" | "13" | "14";
-
-export interface StudioSettings {
-  computeTarget: ComputeTarget;
-  visionCompute: VisionComputeMode;
-  defaultGpu: GpuPreset;
-  defaultStageProfile: string;
-  locale: Locale;
-  appearance: AppearanceMode;
-  palette: PalettePreset;
-  accent: AccentPreset;
-  uiFont: UiFontPreset;
-  uiFontCustom: string;
-  monoFont: MonoFontPreset;
-  monoFontCustom: string;
-  uiFontSize: UiFontSize;
-  monoFontSize: MonoFontSize;
-  tagFont: TagFontPreset;
-  tagFontCustom: string;
-  tagFontSize: TagFontSize;
-  showTagTranslations?: "on" | "off";
-}
+export type ComputeTarget = StudioSettings["computeTarget"];
+export type VisionComputeMode = StudioSettings["visionCompute"];
+export type GpuPreset = StudioSettings["defaultGpu"];
+export type Locale = StudioSettings["locale"];
+export type AppearanceMode = StudioSettings["appearance"];
+export type PalettePreset = StudioSettings["palette"];
+export type AccentPreset = StudioSettings["accent"];
+export type UiFontPreset = StudioSettings["uiFont"];
+export type MonoFontPreset = StudioSettings["monoFont"];
+export type TagFontPreset = StudioSettings["tagFont"];
+export type UiFontSize = StudioSettings["uiFontSize"];
+export type MonoFontSize = StudioSettings["monoFontSize"];
+export type TagFontSize = StudioSettings["tagFontSize"];
 
 export interface SystemInfo {
   dataDir: string;
@@ -107,8 +89,8 @@ export const systemApi = {
     }),
 
   listJobs: () => request<{ jobs: JobSummary[] }>("/api/jobs"),
-  getJob: (jobId: string, offset = 0) =>
-    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}?offset=${offset}`),
+  getJob: (jobId: string, offset = 0, signal?: AbortSignal) =>
+    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}?offset=${offset}`, { signal }),
   sendJobInput: (jobId: string, text = "\n") =>
     request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/input`, {
       method: "POST",

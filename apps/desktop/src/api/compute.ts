@@ -50,7 +50,6 @@ export interface ComputeStatus {
   instances: ComfyInstance[];
   activeComfyUrl: string;
   localConfig: LocalConfigInfo | null;
-  studioInstance?: StudioInstancesResponse | null;
 }
 
 export interface ComputePreflight {
@@ -65,8 +64,8 @@ export interface ComputePreflight {
 export const computeApi = {
   getStatus: () => request<ComputeStatus>("/api/compute/status"),
   getPreflight: () => request<ComputePreflight>("/api/compute/preflight"),
-  getStudioInstance: (refresh = false) =>
-    request<StudioInstancesResponse>(`/api/studio/instance${refresh ? "?refresh=1" : ""}`),
+  getStudioInstance: (refresh = false, signal?: AbortSignal) =>
+    request<StudioInstancesResponse>(`/api/studio/instance${refresh ? "?refresh=1" : ""}`, { signal }),
   selectStudioInstance: (url: string | null) =>
     request<StudioInstancesResponse>("/api/studio/instance", {
       method: "POST",

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
 import { SafeImage } from "@/components/SafeImage";
@@ -10,7 +11,8 @@ import { InfoTip } from "@/components/ui/tooltip";
 import { nsfwCheckForModel } from "@/lib/nsfw";
 import { cn, errorMessage, formatBytes } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
-import type { ModelCatalogItem, ModelSourceInfo, ModelSourceKind } from "@/studio/contracts/media";
+import type { ModelSourceKind } from "@/studio/contracts/media";
+import { studioQueries } from "@/studio/queries";
 import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeModelLibraryProps {
@@ -59,38 +61,36 @@ export function NativeModelLibrary({
   onNotify,
 }: NativeModelLibraryProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [kind, setKind] = useState<"lora" | "checkpoint">("lora");
   const [query, setQuery] = useState("");
-  const [allItems, setAllItems] = useState<ModelCatalogItem[]>([]);
-  const [sourceInfo, setSourceInfo] = useState<ModelSourceInfo | null>(null);
-  const [loading, setLoading] = useState(false);
+  const options = studioQueries.models(kind, activeInstanceUrl);
+  const catalog = useQuery(options);
+  const loading = catalog.isFetching;
+  const allItems = catalog.data?.items;
+  const sourceInfo = catalog.data?.sourceInfo;
 
-  const loadModels = useCallback(
-    async (forceRefresh = false) => {
-      setLoading(true);
-      try {
-        const res = await studioApi.listModels(kind, "", forceRefresh);
-        setAllItems(res.items);
-        setSourceInfo(res.sourceInfo ?? null);
-      } catch (err) {
-        onNotify(errorMessage(err), "error");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [kind, onNotify],
-  );
+  const refreshModels = async () => {
+    await queryClient.fetchQuery({
+      ...options,
+      queryFn: () => studioApi.listModels(kind, "", true),
+      staleTime: 0,
+    }).catch(() => undefined);
+  };
 
+  const catalogError = catalog.error;
   useEffect(() => {
-    void loadModels(false);
-  }, [activeInstanceUrl, loadModels]);
+    if (catalogError) {
+      onNotify(errorMessage(catalogError), "error");
+    }
+  }, [catalogError, onNotify]);
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) {
-      return allItems;
+      return allItems ?? [];
     }
-    return allItems.filter((item) => {
+    return (allItems ?? []).filter((item) => {
       const text = `${item.name} ${item.relativePath} ${item.triggerWords.join(" ")}`.toLowerCase();
       return text.includes(q);
     });
@@ -134,7 +134,7 @@ export function NativeModelLibrary({
             size="icon-sm"
             variant="ghost"
             title={t("studio.refreshModels")}
-            onClick={() => void loadModels(true)}
+            onClick={() => void refreshModels()}
             disabled={loading}
           >
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />

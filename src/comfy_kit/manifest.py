@@ -6,6 +6,8 @@ import os
 import pathlib
 import sys
 import tomllib
+from contextlib import suppress
+from functools import lru_cache
 
 from comfy_kit.types import (
     LOCAL_BACKENDS,
@@ -57,20 +59,65 @@ def _resolve_path(raw: str, base: pathlib.Path) -> pathlib.Path:
     return (p if p.is_absolute() else (base / p)).resolve()
 
 
-def _load_local_overrides(
-    repo_root: pathlib.Path,
-    local_path: str | pathlib.Path | None,
+@lru_cache(maxsize=8)
+def _read_toml(path: pathlib.Path, _stamp: tuple[int, int, int]) -> dict[str, object]:
+    with path.open("rb") as fh:
+        return as_table(tomllib.load(fh), str(path))
+
+
+def _toml(path: pathlib.Path) -> dict[str, object]:
+    stat = path.stat()
+    return _read_toml(path, (stat.st_mtime_ns, stat.st_size, stat.st_ino))
+
+
+def load_local_overrides(
+    repo_root: pathlib.Path | None,
+    local_path: str | pathlib.Path | None = None,
 ) -> tuple[dict[str, object], pathlib.Path | None]:
     explicit = local_path or os.environ.get("COMFY_KIT_LOCAL", "").strip()
-    candidate = pathlib.Path(explicit).expanduser().resolve() if explicit else (repo_root / "local.toml")
-
-    if not candidate.is_file():
-        if explicit:
-            raise FileNotFoundError(f"Local configuration not found at {candidate}")
+    if explicit:
+        candidate = pathlib.Path(explicit).expanduser().absolute()
+    elif repo_root is not None:
+        candidate = repo_root / "local.toml"
+    else:
         return {}, None
-    with open(candidate, "rb") as fh:
-        loaded: object = tomllib.load(fh)
-    return as_table(loaded, str(candidate)), candidate
+    try:
+        return _toml(candidate), candidate
+    except FileNotFoundError:
+        if explicit:
+            raise FileNotFoundError(f"Local configuration not found at {candidate}") from None
+        return {}, None
+
+
+def _local_runtime_paths(base: pathlib.Path, settings: dict[str, object]) -> tuple[pathlib.Path, pathlib.Path]:
+    runtime_dir = _resolve_path(as_str(settings["runtime_dir"], "local.runtime_dir"), base)
+    comfy_root = _resolve_path(
+        as_str(settings.get("comfy_root", str(runtime_dir / "ComfyUI")), "local.comfy_root"), base
+    )
+    return runtime_dir, comfy_root
+
+
+def local_runtime_endpoint(
+    repo_root: pathlib.Path | None,
+    overrides: dict[str, object],
+    source: pathlib.Path | None,
+) -> tuple[pathlib.Path | None, int | None]:
+    """Resolve the launch port and ComfyUI directory without building the model manifest."""
+    local = as_table(overrides.get("local", {}), "local")
+    defaults: dict[str, object] = {}
+    if repo_root is not None:
+        with suppress(FileNotFoundError):
+            defaults = as_table(_toml(repo_root / "manifest.toml").get("local_defaults", {}), "local_defaults")
+    current = defaults | local
+    base = repo_root or (source.parent if source else pathlib.Path.cwd())
+    port = as_port(current["port"], "local.port") if "port" in current else None
+    if "runtime_dir" in current:
+        _, comfy_root = _local_runtime_paths(base, current)
+    elif "comfy_root" in current:
+        comfy_root = _resolve_path(as_str(current["comfy_root"], "local.comfy_root"), base)
+    else:
+        comfy_root = None
+    return comfy_root, port
 
 
 def _build_local_config(
@@ -86,10 +133,7 @@ def _build_local_config(
     if mode not in {"managed", "existing"}:
         raise ValueError(f"Invalid [local].mode '{mode}'; must be 'managed' or 'existing'.")
 
-    runtime_dir = _resolve_path(as_str(loc_sec["runtime_dir"], "local.runtime_dir"), repo_root)
-    comfy_root = _resolve_path(
-        as_str(loc_sec.get("comfy_root", str(runtime_dir / "ComfyUI")), "local.comfy_root"), repo_root
-    )
+    runtime_dir, comfy_root = _local_runtime_paths(repo_root, loc_sec)
     venv_dir = _resolve_path(as_str(loc_sec.get("venv_dir", str(runtime_dir / ".venv")), "local.venv_dir"), repo_root)
     venv_python = pathlib.Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
     raw_py = as_str(loc_sec.get("python_exe", ""), "local.python_exe").strip()
@@ -208,10 +252,8 @@ def load_kit_config(
         repo_root = find_repo_root()
         m_path = repo_root / "manifest.toml"
 
-    with open(m_path, "rb") as fh:
-        raw = as_table(tomllib.load(fh), str(m_path))
-
-    local_raw, l_path_actual = _load_local_overrides(repo_root, local_path)
+    raw = _toml(m_path)
+    local_raw, l_path_actual = load_local_overrides(repo_root, local_path)
 
     repo_sec = as_table(raw["repo"], "repo")
     repo_cfg = RepoConfig(

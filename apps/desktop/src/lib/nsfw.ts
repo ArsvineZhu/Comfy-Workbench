@@ -7,11 +7,18 @@ export interface NsfwVerdict {
   source: string;
 }
 
+export interface RemoteStudioMedia {
+  instance: string;
+  version: string;
+  nsfwKey: string;
+}
+
 export interface NsfwCheckItem {
   id: string;
   sha256?: string;
   scope?: "output" | "input";
   path?: string;
+  remote?: RemoteStudioMedia;
   modelKind?: "lora" | "checkpoint";
   modelPath?: string;
   promptText?: string;
@@ -62,14 +69,16 @@ export function nsfwCheckForStudioMedia(
   scope: "output" | "input",
   relPath: string,
   localSha256?: string | null,
+  remote?: RemoteStudioMedia,
 ): NsfwCheckItem {
   if (localSha256) {
     return nsfwCheckForAsset(localSha256);
   }
   return {
-    id: studioMediaNsfwKey(scope, relPath),
+    id: remote?.nsfwKey ?? studioMediaNsfwKey(scope, relPath),
     scope,
     path: relPath,
+    ...(remote ? { remote } : {}),
   };
 }
 

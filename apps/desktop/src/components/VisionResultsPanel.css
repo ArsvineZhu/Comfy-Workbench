@@ -1,0 +1,21 @@
+@layer components {
+  .vision-character-colors__header { border-bottom: 1px solid var(--border-hairline); padding-block: 0.625rem; }
+  .vision-character-colors__heading { display: flex; align-items: center; gap: 0.5rem; }
+  .vision-character-colors__icon { width: 0.875rem; height: 0.875rem; color: var(--fg-secondary); }
+  .vision-character-colors__content { padding-top: 0.75rem; }
+  .vision-character-colors__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+  .vision-character-colors__swatch {
+    overflow: hidden;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.375rem;
+    background: var(--bg-app);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 150ms;
+  }
+  .vision-character-colors__swatch:hover { border-color: var(--border-strong); }
+  .vision-character-colors__color { width: 100%; height: 2.5rem; }
+  .vision-character-colors__value { padding: 0.25rem 0.5rem; color: var(--fg-primary); font-size: 11px; font-weight: 500; }
+  .vision-character-colors__empty { padding-block: 0.75rem; color: var(--fg-muted); font-size: 0.75rem; }
+  @media (min-width: 640px) { .vision-character-colors__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+}

@@ -14,10 +14,17 @@ interface NsfwVerdictSsePayload {
   verdict: NsfwVerdict;
 }
 
+interface BatchStatusSsePayload {
+  id: string;
+  updatedAt: string;
+  outputChanged: boolean;
+}
+
 interface EventSubscriber {
   onComfy?: (event: StudioComfyEvent) => void;
   onNsfwVerdict?: (payload: NsfwVerdictSsePayload) => void;
   onInstanceStatus?: (state: StudioInstancesResponse) => void;
+  onBatchStatus?: (payload: BatchStatusSsePayload) => void;
   onStatusChange?: (connected: boolean) => void;
 }
 
@@ -63,6 +70,15 @@ function dispatchInstanceStatus(payload: unknown): void {
   const state = payload as StudioInstancesResponse;
   for (const sub of subscribers) {
     sub.onInstanceStatus?.(state);
+  }
+}
+
+function dispatchBatchStatus(payload: unknown): void {
+  if (typeof payload !== "object" || payload === null) return;
+  const { id, updatedAt, outputChanged } = payload as Record<string, unknown>;
+  if (typeof id !== "string" || typeof updatedAt !== "string") return;
+  for (const sub of subscribers) {
+    sub.onBatchStatus?.({ id, updatedAt, outputChanged: outputChanged === true });
   }
 }
 
@@ -117,6 +133,10 @@ function ensureConnected(): void {
         }
         if (parsed.type === "instance_status") {
           dispatchInstanceStatus(parsed.data ?? parsed);
+          return;
+        }
+        if (parsed.type === "batch_status") {
+          dispatchBatchStatus(parsed.data ?? parsed);
           return;
         }
         const comfyEvent = parsed as unknown as StudioComfyEvent;

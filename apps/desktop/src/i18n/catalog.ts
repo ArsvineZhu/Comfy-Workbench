@@ -1,35 +1,29 @@
 import type { Locale } from "@/api/system";
+import type { HubMessageKey } from "./hubCatalog";
 import { commonEn, commonZh } from "./messages/common";
-import { computeEn, computeZh } from "./messages/compute";
-import { loraEn, loraZh } from "./messages/lora";
-import { loraColabEn, loraColabZh } from "./messages/loraColab";
+import { environmentEn, environmentZh } from "./messages/environment";
 import { promptsEn, promptsZh } from "./messages/prompts";
 import { studioEn, studioZh } from "./messages/studio";
-import { visionEn, visionZh } from "./messages/vision";
 
 const zhCatalog = {
   ...commonZh,
-  ...visionZh,
+  ...environmentZh,
   ...promptsZh,
   ...studioZh,
-  ...loraZh,
-  ...loraColabZh,
-  ...computeZh,
 } as const;
 
-export type MessageKey = keyof typeof zhCatalog;
+type BaseMessageKey = keyof typeof zhCatalog;
+export type MessageKey = BaseMessageKey | HubMessageKey;
+export type LocalizedMessages = Record<Locale, Partial<Record<MessageKey, string>>>;
 
-const enCatalog: Record<MessageKey, string> = {
+const enCatalog: Record<BaseMessageKey, string> = {
   ...commonEn,
-  ...visionEn,
+  ...environmentEn,
   ...promptsEn,
   ...studioEn,
-  ...loraEn,
-  ...loraColabEn,
-  ...computeEn,
 };
 
-const CATALOGS: Record<Locale, Record<MessageKey, string>> = {
+const CATALOGS: LocalizedMessages = {
   "zh-CN": zhCatalog,
   "en-US": enCatalog,
 };
@@ -46,8 +40,14 @@ function formatMessage(template: string, vars?: Record<string, string | number>)
 
 export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
-export function translateMessage(locale: Locale, key: MessageKey, vars?: Record<string, string | number>): string {
-  return formatMessage(CATALOGS[locale][key], vars);
+export function translateMessage(
+  locale: Locale,
+  key: MessageKey,
+  vars?: Record<string, string | number>,
+  messages?: LocalizedMessages,
+): string {
+  const template = messages?.[locale][key] ?? CATALOGS[locale][key] ?? key;
+  return formatMessage(template, vars);
 }
 
 export const defaultTranslate: Translate = (key, vars) => translateMessage("zh-CN", key, vars);

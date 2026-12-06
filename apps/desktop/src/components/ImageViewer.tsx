@@ -20,6 +20,7 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
           {...image}
           draggable={false}
           allowReveal
+          presentation="featured"
           wrapperClassName="rounded-md"
           className="block h-auto max-w-none"
           style={width ? { width } : { maxWidth: "calc(100cqw - 2rem)", maxHeight: "calc(100cqh - 2rem)" }}
@@ -39,6 +40,7 @@ export function ZoomableMediaDialog({ title, size, tools, onClose, children }: {
 }) {
   const { t } = useI18n();
   const [zoom, setZoom] = useState(1);
+  const [open, setOpen] = useState(true);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const canPan = zoom > 1;
   const imageWidth = size && size.width > 0 && size.height > 0
@@ -64,10 +66,19 @@ export function ZoomableMediaDialog({ title, size, tools, onClose, children }: {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={open} onOpenChange={(nextOpen) => {
+      if (!nextOpen) {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) onClose();
+        else setOpen(false);
+      }
+    }}>
       <DialogContent
+        fullscreen
         aria-describedby={undefined}
-        className="surface-stage inset-0 grid h-dvh w-dvw max-w-none translate-x-0 translate-y-0 grid-rows-[auto_minmax(0,1fr)] rounded-none border-0 p-0 text-white"
+        onAnimationEnd={(event) => {
+          if (!open && event.target === event.currentTarget) onClose();
+        }}
+        className="surface-stage grid grid-rows-[auto_minmax(0,1fr)] text-white"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
         <div className="flex min-h-12 flex-wrap items-center justify-center gap-2 px-10 py-1">

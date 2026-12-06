@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Activity, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
+import { Activity, Eye, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
 import type { ArchivedRunOutput, ControlValue, RunParamsSnapshot } from "@/api/history";
+import type { VisionSource } from "@/api/vision";
 import { resolveBackendUrl } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
@@ -17,6 +18,8 @@ import { BATCH_SIZES } from "@/studio/lib/workflowControls";
 import { WorkflowImageInputDock } from "./WorkflowImageInputCard";
 
 interface PreviewStageProps {
+  onSendToVision: (source: VisionSource) => Promise<boolean>;
+  sendingToVision: boolean;
   selectedWorkflow: string;
   controls: WorkflowControlField[];
   values: Record<string, ControlValue>;
@@ -44,6 +47,8 @@ interface PreviewStageProps {
 }
 
 export function PreviewStage({
+  onSendToVision,
+  sendingToVision,
   selectedWorkflow,
   controls,
   values,
@@ -138,7 +143,9 @@ export function PreviewStage({
             <div className="absolute inset-3 grid place-items-center [container-type:size]">
               <SafeImage
                 {...displayImage}
+                fetchPriority="high"
                 allowReveal
+                presentation="featured"
                 wrapperClassName="rounded-lg"
                 onClick={() => setViewer(displayImage)}
                 className="block h-auto w-auto max-w-[100cqw] max-h-[100cqh] cursor-zoom-in"
@@ -179,10 +186,16 @@ export function PreviewStage({
       </div>
 
       {completedItem ? (
-        <div className="flex flex-wrap items-baseline gap-x-2 border-t border-[var(--border-hairline)] px-3 py-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-2 border-t border-[var(--border-hairline)] px-3 py-1.5 text-[11px]">
           <span className="font-medium">{t(`prompts.output.${completedItem.stage}`)}</span>
           {dimensions ? <span className="tabular-mono text-[var(--fg-muted)]">{dimensions}</span> : null}
           <span className="truncate text-[var(--fg-muted)]" title={completedItem.filename}>{completedItem.filename}</span>
+          {completedItem.localSha256 ? (
+            <Button size="sm" variant="ghost" className="ml-auto" disabled={sendingToVision}
+              onClick={() => void onSendToVision({ sha256: completedItem.localSha256! })}>
+              <Eye className="h-3 w-3" /> {t("studio.sendToVision")}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
@@ -231,7 +244,7 @@ export function PreviewStage({
         onNotify={onNotify}
       />
 
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2.5 shrink-0">
+      <div className="studio-footer-row flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2 shrink-0">
         <div className="flex items-center gap-2 text-[11px] text-[var(--fg-secondary)]">
           <span
             className={cn(

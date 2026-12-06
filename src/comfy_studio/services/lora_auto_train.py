@@ -74,9 +74,9 @@ def list_base_models_catalog() -> list[dict[str, Any]]:
 def get_project_detail(ctx: StudioContext, name: str) -> dict[str, Any]:
     root = ws.project_path(ctx, name)
     paths = ProjectPaths(root)
-    ws.sync_raw_dir(ctx, name, root)
+    raw_images = ws.sync_raw_dir(ctx, name, root)
     info = ws.project_info(ctx, name)
-    output = ws.build_project_item_views(ctx, name, root)
+    output = ws.build_project_item_views(ctx, name, root, raw_images)
     report, audit_data = ws.load_cached_audit(root)
     summary = lora_item_ops.build_plan_summary(paths)
     return {
@@ -379,7 +379,7 @@ def start_auto_train_job(ctx: StudioContext, name: str, root: Path, body: dict[s
 
     def _run(log: Callable[[str], None], stop_event: threading.Event) -> dict[str, Any]:
         drive_root = kit_cfg.colab.drive_root
-        chosen = ctx.compute.ensure_colab_session(requested_session, gpu, log_fn=log)
+        chosen = ctx.compute.ensure_colab_session(requested_session, gpu, log_fn=log, cancel_event=stop_event)
 
         if not colab_runner.check_drive_mounted(chosen, drive_root):
             log(f"Mounting Google Drive at {drive_root}...")

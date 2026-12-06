@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Cloud, RefreshCw } from "lucide-react";
-import { type ComputePreflight, type ComputeStatus, computeApi } from "@/api/compute";
+import { type ComputeStatus, computeApi } from "@/api/compute";
+import { hubQueries } from "@/api/hubQueries";
 import type { ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { ComputeColabCard } from "@/components/ComputeColabCard";
@@ -9,10 +11,12 @@ import { ComputeOverviewCard } from "@/components/ComputeOverviewCard";
 import { GoogleAuthDialog } from "@/components/GoogleAuthDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { type MessageKey, useI18n } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
-import { cn, errorMessage } from "@/lib/utils";
+import { DEFAULT_COMPUTE } from "@/lib/settings";
+import { errorMessage } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
 
 interface ComputeViewProps {
@@ -40,28 +44,22 @@ export function ComputeView({
   onNotify,
 }: ComputeViewProps) {
   const { t } = useI18n();
-  const [gpu, setGpu] = useState<GpuPreset>(status?.defaultGpu ?? "L4");
-  const [profile, setProfile] = useState(status?.defaultStageProfile ?? "cunnylite");
+  const [gpu, setGpu] = useState<GpuPreset>(status?.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu);
+  const [profile, setProfile] = useState(status?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile);
   const [sessionName, setSessionName] = useState("");
   const sessionTouchedRef = useRef(false);
   const profileTouchedRef = useRef(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [preflight, setPreflight] = useState<ComputePreflight | null>(null);
+  const preflightQuery = useQuery(hubQueries.preflight());
+  const preflight = preflightQuery.data ?? null;
   const [authOpen, setAuthOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"down" | "logout" | null>(null);
 
   const { busyKey: busy, isBusy, run } = useAsyncAction((msg) => onNotify(msg, "error"));
 
   const loadPreflight = () => {
-    void computeApi
-      .getPreflight()
-      .then((res) => setPreflight(res))
-      .catch(() => undefined);
+    void preflightQuery.refetch();
   };
-
-  useEffect(() => {
-    loadPreflight();
-  }, []);
 
   useEffect(() => {
     if (!status) {
@@ -102,26 +100,15 @@ export function ComputeView({
   return (
     <div className="flex flex-1 flex-col gap-4 min-h-0 overflow-hidden">
       <HubPageHeader icon={Cloud} title={t("compute.title")} tip={t("compute.tip")}>
-        <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
-          {TARGET_OPTIONS.map((opt) => {
-            const active = (status?.defaultTarget ?? "cloud") === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => void onUpdateSettings({ computeTarget: opt.value })}
-                className={cn(
-                  "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                  active
-                    ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                    : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                )}
-              >
-                {t(opt.labelKey)}
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedControl
+          size="sm"
+          variant="toolbar"
+          kind="selection"
+          aria-label={t("compute.target.label")}
+          value={status?.defaultTarget ?? "cloud"}
+          onValueChange={(value) => void onUpdateSettings({ computeTarget: value })}
+          options={TARGET_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+        />
 
         <Button
           size="sm"

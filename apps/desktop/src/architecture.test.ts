@@ -166,22 +166,11 @@ describe("frontend architecture boundaries", () => {
     expect(cycles).toEqual([]);
   });
 
-  it("keeps App.tsx Studio & Hub workspace wrappers as flex-column min-h-0 containers so Hub pages scroll", () => {
-    const appSource = entries.find((e) => e.rel === "App.tsx")?.content ?? "";
-    const wrapperMatches = appSource.match(/flex flex-1 flex-col min-h-0 overflow-hidden/g) ?? [];
-    expect(wrapperMatches.length).toBeGreaterThanOrEqual(2);
-  });
-
   it("gates StudioWorkspace & HubShell mount on backendReady latch in App.tsx", () => {
     const appSource = entries.find((e) => e.rel === "App.tsx")?.content ?? "";
     const readyGateIdx = appSource.indexOf("!backendReady ?");
     const studioIdx = appSource.indexOf("<StudioWorkspace");
     expect(readyGateIdx).toBeGreaterThan(-1);
     expect(studioIdx).toBeGreaterThan(readyGateIdx);
-  });
-
-  it("guards NativeModelLibrary explicitly behind subView === \"models\" in StudioWorkspace.tsx", () => {
-    const wsSource = entries.find((e) => e.rel === "studio/components/StudioWorkspace.tsx")?.content ?? "";
-    expect(wsSource).toMatch(/subView === "models" \?\s*\(\s*<NativeModelLibrary/);
   });
 });

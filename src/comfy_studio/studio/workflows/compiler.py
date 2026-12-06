@@ -291,6 +291,7 @@ def compile_workflow(
     negative: str,
     overrides: Mapping[str, object] | None = None,
     random_seed: bool = False,
+    random_seed_value: int | None = None,
     normalize: bool = True,
     object_info: Mapping[str, object] | None = None,
 ) -> tuple[PromptNodeMap, int | None]:
@@ -322,7 +323,7 @@ def compile_workflow(
     seed_used: int | None = None
     if primary_seed_inputs is not None:
         if random_seed:
-            seed_used = secrets.randbelow(2**48 - 1) + 1
+            seed_used = random_seed_value if random_seed_value is not None else secrets.randbelow(2**48 - 1) + 1
             primary_seed_inputs["seed"] = seed_used
         else:
             raw_seed = primary_seed_inputs.get("seed")

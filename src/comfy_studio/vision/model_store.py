@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import tomllib
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from comfy_studio.paths import default_data_dir
+from comfy_studio.paths import default_data_dir, find_studio_repo_root
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,22 @@ _MODEL_SPECS = {
 }
 
 
+def _watermark_spec() -> ModelSpec:
+    with (find_studio_repo_root() / "manifest.toml").open("rb") as source:
+        raw = tomllib.load(source)["vision_models"]["watermark_detector"]
+    return ModelSpec(
+        "watermark_detector",
+        str(raw["name"]),
+        str(raw["path"]),
+        str(raw["url"]),
+        int(raw["size_bytes"]),
+        str(raw["sha256"]),
+    )
+
+
+_MODEL_SPECS["watermark_detector"] = _watermark_spec()
+
+
 def vision_model_specs_payload() -> dict[str, list[str | None]]:
     """Return remote-downloadable `(rel_path, url, sha256)` specs for cloud vision workers."""
     return {
@@ -91,7 +108,7 @@ class StudioModelStore:
             raise FileNotFoundError(f"{status.name} is not installed at {status.path}.")
         return status.path
 
-    def download(self, model_id: str) -> ModelStatus:
+    def download(self, model_id: str, *, timeout: float = 1200) -> ModelStatus:
         spec = _MODEL_SPECS[model_id]
         status = self.status(model_id)
         if not spec.url:
@@ -108,7 +125,7 @@ class StudioModelStore:
                 temporary = Path(target.name)
                 digest = hashlib.sha256()
                 size = 0
-                with urllib.request.urlopen(spec.url, timeout=1200) as source:
+                with urllib.request.urlopen(spec.url, timeout=timeout) as source:
                     while chunk := source.read(1024 * 1024):
                         target.write(chunk)
                         digest.update(chunk)

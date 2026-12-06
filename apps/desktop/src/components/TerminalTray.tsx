@@ -30,6 +30,8 @@ export type TerminalTrayMode = "closed" | "floating" | "expanded";
 interface TerminalTrayProps {
   mode: TerminalTrayMode;
   job: JobSnapshot | null;
+  reconnecting: boolean;
+  missing: boolean;
   jobs: JobSummary[];
   onModeChange: (mode: TerminalTrayMode) => void;
   onSelectJob: (jobId: string) => void;
@@ -41,6 +43,8 @@ interface TerminalTrayProps {
 export function TerminalTray({
   mode,
   job,
+  reconnecting,
+  missing,
   jobs,
   onModeChange,
   onSelectJob,
@@ -54,6 +58,9 @@ export function TerminalTray({
   const prevJobIdRef = useRef<string | null>(null);
   const prevLineCountRef = useRef(0);
   const dragStartRef = useRef<{ y: number; height: number } | null>(null);
+  const lastOpenModeRef = useRef<"floating" | "expanded">("floating");
+  if (mode !== "closed") lastOpenModeRef.current = mode;
+  const displayMode = mode === "closed" ? lastOpenModeRef.current : mode;
 
   const [followOutput, setFollowOutput] = useState(true);
   const [unseenLines, setUnseenLines] = useState(0);
@@ -134,10 +141,6 @@ export function TerminalTray({
     };
   }, []);
 
-  if (mode === "closed") {
-    return null;
-  }
-
   const jumpToBottom = () => {
     followRef.current = true;
     setFollowOutput(true);
@@ -178,15 +181,17 @@ export function TerminalTray({
     <div
       role="region"
       aria-label={t("terminal.title")}
-      style={mode === "floating" ? { height: `${floatingHeight}px` } : undefined}
+      hidden={mode === "closed"}
+      inert={mode === "closed"}
+      style={displayMode === "floating" ? { height: `${floatingHeight}px` } : undefined}
       className={cn(
-        "surface-glass flex flex-col overflow-hidden rounded-2xl border shadow-[var(--shadow-overlay)]",
-        mode === "floating"
+        "surface-glass motion-presence flex flex-col overflow-hidden rounded-2xl border shadow-[var(--shadow-overlay)]",
+        displayMode === "floating"
           ? "fixed right-3 sm:right-4 bottom-9 z-40 w-[min(780px,calc(100vw-24px))]"
           : "fixed left-3 right-3 sm:left-5 sm:right-5 top-14 bottom-9 z-40",
       )}
     >
-      {mode === "floating" ? (
+      {displayMode === "floating" ? (
         <div
           onPointerDown={(e) => {
             dragStartRef.current = { y: e.clientY, height: floatingHeight };
@@ -215,7 +220,7 @@ export function TerminalTray({
               </Select>
             </div>
           ) : null}
-          {job ? <JobStatusBadge status={job.status} /> : null}
+          {job ? missing ? <Badge variant="amber">{t("job.status.unknown")}</Badge> : <JobStatusBadge status={job.status} /> : null}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -238,7 +243,7 @@ export function TerminalTray({
             </Button>
           ) : null}
 
-          {job?.status === "running" ? (
+          {job?.status === "running" && !missing ? (
             <Button size="sm" variant="destructive" onClick={() => setConfirmStopOpen(true)}>
               <Square className="h-3 w-3" />
               {isTrainJob ? t("terminal.abortTrain") : t("terminal.stopTask")}
@@ -265,7 +270,15 @@ export function TerminalTray({
         </div>
       </div>
 
-      {job?.status === "running" && job.waitingInput ? (
+      <div role="status" aria-live="polite">
+        {reconnecting || missing ? (
+          <div className="border-b border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-1.5 text-[11px] text-[var(--geist-amber)]">
+            {t(missing ? "terminal.jobMissing" : "terminal.reconnecting")}
+          </div>
+        ) : null}
+      </div>
+
+      {job?.status === "running" && !missing && job.waitingInput ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-2 text-xs shrink-0">
           <div className="flex items-center gap-2 min-w-0 text-[var(--fg-primary)]">
             <KeyRound className="h-3.5 w-3.5 text-[var(--geist-amber)] shrink-0" />

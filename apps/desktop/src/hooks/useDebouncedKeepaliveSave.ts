@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 export function useDebouncedKeepaliveSave<T>(
   delayMs: number,
@@ -6,6 +6,7 @@ export function useDebouncedKeepaliveSave<T>(
 ) {
   const timerRef = useRef<number | null>(null);
   const pendingRef = useRef<T | null>(null);
+  const savingRef = useRef<Promise<void> | null>(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
@@ -22,12 +23,21 @@ export function useDebouncedKeepaliveSave<T>(
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    while (savingRef.current) {
+      await savingRef.current;
+    }
     const payload = pendingRef.current;
     if (payload === null) {
       return;
     }
     pendingRef.current = null;
-    await onSaveRef.current(payload, keepalive);
+    const saving = Promise.resolve().then(() => onSaveRef.current(payload, keepalive));
+    savingRef.current = saving;
+    try {
+      await saving;
+    } finally {
+      savingRef.current = null;
+    }
   }, []);
 
   const schedule = useCallback(
@@ -55,5 +65,5 @@ export function useDebouncedKeepaliveSave<T>(
     };
   }, [flush]);
 
-  return { schedule, flush, cancel, hasPending: () => pendingRef.current !== null };
+  return useMemo(() => ({ schedule, flush, cancel }), [schedule, flush, cancel]);
 }

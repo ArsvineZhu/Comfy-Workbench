@@ -492,7 +492,9 @@ class ZeroSetupApiTests(StudioTestCase):
                 threading.Event().wait(0.05)
 
             self.assertEqual(snap.get("status"), "succeeded", snap.get("error"))
-            create_mock.assert_called_once_with("comfy-a100", gpu="A100")
+            create_mock.assert_called_once()
+            self.assertEqual(create_mock.call_args.args, ("comfy-a100",))
+            self.assertEqual(create_mock.call_args.kwargs["gpu"], "A100")
             stop_mock.assert_not_called()
             self.assertEqual(train_mock.call_args.kwargs["session"], "comfy-a100")
 
@@ -510,7 +512,8 @@ class ZeroSetupApiTests(StudioTestCase):
 
             self.assertEqual(snap2.get("status"), "succeeded", snap2.get("error"))
             stop_mock.assert_called_once_with(l4_sess)
-            create_mock.assert_any_call("comfy-l4", gpu="A100")
+            self.assertEqual(create_mock.call_args.args, ("comfy-l4",))
+            self.assertEqual(create_mock.call_args.kwargs["gpu"], "A100")
 
 
 if __name__ == "__main__":

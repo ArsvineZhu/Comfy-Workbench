@@ -1,4 +1,5 @@
 import { request } from "@/api/http";
+import type { CreateBatchRequest, StudioBatch } from "./contracts/batch";
 import type {
   CollectionBundle,
   CollectionSummary,
@@ -95,26 +96,41 @@ export const studioApi = {
       body: JSON.stringify({ submissionId }),
     }),
 
-  listGalleryImages: (scope: "output" | "input", q = "", offset = 0, limit = 60) =>
+  listBatches: (signal?: AbortSignal) => request<{ batches: StudioBatch[] }>("/api/studio/batches", { signal }),
+  createBatch: (batch: CreateBatchRequest) => request<StudioBatch>("/api/studio/batches", {
+    method: "POST",
+    body: JSON.stringify(batch),
+  }),
+  updateBatch: (id: string, action: "resume" | "cancel") =>
+    request<StudioBatch>(`/api/studio/batches/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+
+  listGalleryImages: (scope: "output" | "input", q = "", offset = 0, limit = 60, options?: { signal?: AbortSignal; refresh?: boolean; source?: "all" | "stored" | "remote" }) =>
     request<GalleryListResponse>(
-      `/api/studio/media/images?scope=${scope}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${limit}`,
+      `/api/studio/media/images?scope=${scope}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${limit}${options?.refresh ? "&refresh=true" : ""}${options?.source ? `&source=${options.source}` : ""}`,
+      { signal: options?.signal },
     ),
   listRecentReferenceImages: (scope: "output" | "input", source: "stored" | "remote", limit: number) =>
     request<GalleryListResponse>(`/api/studio/media/images?${new URLSearchParams({ scope, source, limit: String(limit) })}`, {
       signal: AbortSignal.timeout(source === "remote" ? 6000 : 8000),
     }),
-  getImageMetadata: (scope: "output" | "input", path: string, sha256?: string | null) =>
-    request<ImageMetadataResponse>(
-      `/api/studio/media/metadata?scope=${scope}&path=${encodeURIComponent(path)}${sha256 ? `&sha256=${encodeURIComponent(sha256)}` : ""}`,
-    ),
+  getImageMetadata: (
+    scope: "output" | "input",
+    path: string,
+    { sha256, instance, signal }: { sha256?: string | null; instance?: string; signal?: AbortSignal } = {},
+  ) => {
+    const query = new URLSearchParams({ scope, path });
+    if (sha256) query.set("sha256", sha256);
+    if (instance) query.set("instance", instance);
+    return request<ImageMetadataResponse>(`/api/studio/media/metadata?${query}`, { signal });
+  },
   deleteGalleryImage: (scope: "output" | "input", path: string) =>
     request<{ ok: boolean }>(`/api/studio/media/file?scope=${scope}&path=${encodeURIComponent(path)}`, {
       method: "DELETE",
     }),
-  stageOutputToInput: (scope: "output" | "input", path: string) =>
+  stageOutputToInput: (scope: "output" | "input", path: string, instance?: string) =>
     request<StagedInputResponse>("/api/studio/media/stage-output", {
       method: "POST",
-      body: JSON.stringify({ scope, path }),
+      body: JSON.stringify({ scope, path, instance }),
     }),
   stageAssetToInput: (sha256: string, filename?: string) =>
     request<StagedInputResponse>("/api/studio/media/stage-output", {
@@ -122,11 +138,11 @@ export const studioApi = {
       body: JSON.stringify(filename ? { sha256, filename } : { sha256 }),
     }),
   uploadInputImage: (file: File) => {
-    const form = new FormData();
-    form.append("image", file, file.name);
-    return request<StagedInputResponse>("/api/studio/media/upload", {
+    const query = new URLSearchParams({ filename: file.name });
+    return request<StagedInputResponse>(`/api/studio/media/upload?${query}`, {
       method: "POST",
-      body: form,
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
     });
   },
   syncGalleryOutputs: () =>

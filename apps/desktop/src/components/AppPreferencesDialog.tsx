@@ -20,7 +20,8 @@ import { Switch } from "@/components/ui/switch";
 import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";
-import { ACCENT_SWATCHES, type AppearanceSettings, PALETTE_SWATCHES } from "@/lib/appearance";
+import { ACCENT_SWATCHES, PALETTE_SWATCHES } from "@/lib/appearance";
+import type { AppearanceSettings } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 
 interface AppPreferencesDialogProps {

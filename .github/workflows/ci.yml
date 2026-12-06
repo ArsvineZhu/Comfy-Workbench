@@ -20,20 +20,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dev dependencies
         run: uv sync --locked --extra studio --dev
-      - name: Ruff lint
-        run: uv run --no-sync ruff check src tests scripts custom_nodes/ComfyUI-Prompt-IDE
-      - name: Ruff format check
-        run: uv run --no-sync ruff format --check src tests scripts custom_nodes/ComfyUI-Prompt-IDE
-      - name: BasedPyright strict type check
-        run: |
-          uv run --no-sync basedpyright --project pyproject.toml
-          uv run --no-sync basedpyright scripts/verify_repo.py scripts/build_tag_dictionary.py
-      - name: Tag dictionary build invariant
-        run: uv run --no-sync python scripts/build_tag_dictionary.py --check
-      - name: Unit and architecture boundary tests
-        run: uv run --no-sync python -m unittest discover -s tests -v
-      - name: Repository file-length governance check
-        run: uv run --no-sync python scripts/verify_repo.py --length-only
+      - name: Core and repository checks
+        run: uv run --no-sync python scripts/verify_repo.py core length
       - name: Exercise POSIX launchers
         if: runner.os != 'Windows'
         run: |
@@ -54,11 +42,7 @@ jobs:
       - name: Install root tooling
         run: uv sync --locked --dev
       - name: Prompt IDE headless node pack lint, strict typecheck, and tests
-        working-directory: custom_nodes/ComfyUI-Prompt-IDE
-        run: |
-          uv run --no-sync --project ../.. ruff check __init__.py prompt_ide tests
-          uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch --with numpy --with basedpyright basedpyright --project pyproject.toml
-          PYTHONPATH=. uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch python -m unittest discover -s tests -v
+        run: uv run --no-sync python scripts/verify_repo.py prompt-ide --install-torch
 
   studio-desktop:
     runs-on: ubuntu-latest
@@ -72,11 +56,8 @@ jobs:
           node-version: "24"
           cache: "pnpm"
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - name: Studio typecheck, test, deadcode, and build
+      - name: Install desktop dependencies
         working-directory: apps/desktop
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run typecheck
-          pnpm run test
-          pnpm run deadcode
-          pnpm run build
+        run: pnpm install --frozen-lockfile
+      - name: Desktop checks
+        run: python3 scripts/verify_repo.py desktop

@@ -10,12 +10,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraItem, LoraMaskRect, LoraQuickTagGroup } from "@/api/lora";
+import type { LoraItem, LoraQuickTagGroup } from "@/api/lora";
+import type { ImageRegion } from "@/api/vision";
 import { LoraCaptionTagList } from "@/components/LoraCaptionTagList";
 import { LoraQuickTagBar } from "@/components/LoraQuickTagBar";
 import { resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
-import { LoraWatermarkMaskCanvas } from "@/components/LoraWatermarkMaskCanvas";
-import { SafeMediaFrame } from "@/components/SafeImage";
+import { WatermarkRegionEditor } from "@/components/WatermarkRegionEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -24,7 +24,6 @@ import { Input } from "@/components/ui/input";
 import { useKeywordSearch } from "@/hooks/useKeywordSearch";
 import { useShowTagTranslations, useTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
-import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { copyText } from "@/lib/platform";
 import { isExplicitRating, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { formatTagCount, splitTags } from "@/lib/tagNormalize";
@@ -41,7 +40,7 @@ interface LoraCaptionEditorDialogProps {
   onOpenChange: (open: boolean) => void;
   onNavigate: (delta: -1 | 1) => void;
   onSaveCaption: (sha256: string, captionOverride: string | null) => Promise<void>;
-  onSaveMasks: (sha256: string, maskRects: LoraMaskRect[]) => Promise<void>;
+  onSaveMasks: (sha256: string, maskRects: ImageRegion[]) => Promise<void>;
   onSaveQuickTagGroups: (next: LoraQuickTagGroup[] | null) => Promise<void> | void;
   onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
   onDeleteItem: (item: LoraItem) => Promise<void>;
@@ -49,7 +48,7 @@ interface LoraCaptionEditorDialogProps {
   onNotify?: (msg: string, tone?: "default" | "error") => void;
 }
 
-function masksEqual(a: LoraMaskRect[], b: LoraMaskRect[]): boolean {
+function masksEqual(a: ImageRegion[], b: ImageRegion[]): boolean {
   if (a.length !== b.length) {
     return false;
   }
@@ -85,7 +84,7 @@ export function LoraCaptionEditorDialog({
   const { locale, t } = useI18n();
   const showZh = useShowTagTranslations();
   const [draftText, setDraftText] = useState("");
-  const [draftMasks, setDraftMasks] = useState<LoraMaskRect[]>([]);
+  const [draftMasks, setDraftMasks] = useState<ImageRegion[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -296,25 +295,16 @@ export function LoraCaptionEditorDialog({
               </div>
             </div>
 
-            {(() => {
-              const itemCheck = nsfwCheckForAsset(item.sha256);
-              return (
-                <SafeMediaFrame
-                  nsfwKey={itemCheck.id}
-                  check={itemCheck}
-                  explicitHint={isExplicitRating(item.rating)}
-                  className="w-full"
-                >
-                  <LoraWatermarkMaskCanvas
-                    imageUrl={resolveBackendUrl(item.imageUrl)}
-                    alt={item.relPath}
-                    rects={draftMasks}
-                    disabled={disabled}
-                    onChange={setDraftMasks}
-                  />
-                </SafeMediaFrame>
-              );
-            })()}
+            <WatermarkRegionEditor
+              key={item.sha256}
+              sha256={item.sha256}
+              imageUrl={resolveBackendUrl(item.imageUrl)}
+              alt={item.relPath}
+              rects={draftMasks}
+              disabled={disabled}
+              explicitHint={isExplicitRating(item.rating)}
+              onChange={setDraftMasks}
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import threading
 from collections.abc import Mapping
@@ -44,21 +45,29 @@ def read_image_info_bytes(data: bytes, suffix: str = ".png") -> tuple[tuple[int,
         return None, {}
 
 
-def read_image_info_file(path: Path) -> tuple[tuple[int, int] | None, JsonObject]:
+def read_current_image_info(path: Path) -> tuple[tuple[int, int] | None, JsonObject]:
     try:
-        st = path.stat()
-        key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+        with Image.open(path) as img:
+            return _extract_img_size_and_info(img, path.suffix)
+    except (OSError, ValueError):
+        return None, {}
+
+
+def read_image_info_file(
+    path: Path, stat_result: os.stat_result | None = None
+) -> tuple[tuple[int, int] | None, JsonObject]:
+    try:
+        st = stat_result if stat_result is not None else path.stat()
+        key = (str(path.absolute()), st.st_mtime_ns, st.st_size)
     except OSError:
         return None, {}
     with _INFO_CACHE_LOCK:
         cached = _INFO_CACHE.get(key)
     if cached is not None:
         return cached[0], dict(cached[1])
-    try:
-        with Image.open(path) as img:
-            res = _extract_img_size_and_info(img, path.suffix)
-    except (OSError, ValueError):
-        return None, {}
+    res = read_current_image_info(path)
+    if res[0] is None:
+        return res
     with _INFO_CACHE_LOCK:
         if len(_INFO_CACHE) >= _MAX_INFO_CACHE:
             _INFO_CACHE.clear()

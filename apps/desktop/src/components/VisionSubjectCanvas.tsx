@@ -238,7 +238,12 @@ export function VisionSubjectCanvas({
         className,
       )}
     >
-      <canvas ref={canvasRef} aria-label={alt ?? t("vision.canvas.alt")} className="block h-full w-full object-contain" />
+      <canvas
+        ref={canvasRef}
+        aria-label={alt ?? t("vision.canvas.alt")}
+        data-image-loaded={!loading && !error && sourceCacheRef.current?.url === imageUrl}
+        className="motion-image block h-full w-full object-contain"
+      />
       {loading ? (
         <span className="absolute rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 px-2.5 py-1 text-[11px] text-[var(--fg-secondary)]">
           {t("vision.canvas.rendering")}

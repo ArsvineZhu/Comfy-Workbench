@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Boxes, FileText, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import type { ControlValue } from "@/api/history";
+import type { VisionSource } from "@/api/vision";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Sidebar } from "@/components/ui/sidebar";
+import "./StudioLayout.css";
+import { WorkspaceLoading } from "@/components/WorkspaceLoading";
+import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
 import { errorMessage } from "@/lib/utils";
 import type { StudioInboundDraft, TagToken } from "@/studio/contracts/document";
 import type { SceneToTagsResponse } from "@/studio/contracts/intelligence";
@@ -24,16 +28,18 @@ import {
 } from "@/studio/lib/workflowState";
 import { BundleModal } from "./BundleModal";
 import { CollectionBaseEditor } from "./CollectionBaseEditor";
+import { CollectionBatchDialog } from "./CollectionBatchDialog";
 import { CollectionRail } from "./CollectionRail";
-import { NativeGalleryView } from "./NativeGalleryView";
-import { NativeModelLibrary } from "./NativeModelLibrary";
 import { PresetLibraryModal } from "./PresetLibraryModal";
 import { PreviewStage } from "./PreviewStage";
 import { SceneWorkspace } from "./SceneWorkspace";
 import { SwapCharacterModal } from "./SwapCharacterModal";
-import { TagDiscoveryPanel } from "./TagDiscoveryPanel";
-import { WorkflowInspector } from "./WorkflowInspector";
 import { useI18n } from "@/i18n";
+
+const loadNativeGalleryView = () => import("./NativeGalleryView");
+const loadNativeModelLibrary = () => import("./NativeModelLibrary");
+const loadTagDiscoveryPanel = () => import("./TagDiscoveryPanel");
+const loadWorkflowInspector = () => import("./WorkflowInspector");
 
 type StudioSubView = "compose" | "discover" | "gallery" | "models";
 
@@ -42,6 +48,8 @@ interface StudioWorkspaceProps {
   activeInstanceUrl?: string;
   inboundDraft: StudioInboundDraft | null;
   onConsumeInboundDraft: () => void;
+  onSendToVision: (source: VisionSource) => Promise<boolean>;
+  sendingToVision: boolean;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
@@ -52,6 +60,8 @@ export function StudioWorkspace({
   activeInstanceUrl,
   inboundDraft,
   onConsumeInboundDraft,
+  onSendToVision,
+  sendingToVision,
   onNotify,
 }: StudioWorkspaceProps) {
   const { t } = useI18n();
@@ -66,6 +76,10 @@ export function StudioWorkspace({
     typeof window === "undefined" ? true : window.innerWidth >= 1024,
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const NativeGalleryView = useWorkspaceModule(loadNativeGalleryView, subView === "gallery")?.NativeGalleryView;
+  const NativeModelLibrary = useWorkspaceModule(loadNativeModelLibrary, subView === "models")?.NativeModelLibrary;
+  const TagDiscoveryPanel = useWorkspaceModule(loadTagDiscoveryPanel, subView === "discover")?.TagDiscoveryPanel;
+  const WorkflowInspector = useWorkspaceModule(loadWorkflowInspector, inspectorOpen)?.WorkflowInspector;
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [bundleOpen, setBundleOpen] = useState(false);
   const [swapModalOpen, setSwapModalOpen] = useState(false);
@@ -84,6 +98,7 @@ export function StudioWorkspace({
   const runner = useWorkflowRunner({
     activeCollection: studio.activeCollection,
     activeScene: studio.activeScene,
+    activeInstanceUrl,
     onUpdateCollection: studio.updateCollection,
     onUpdateSceneById: studio.updateSceneById,
     onNotify,
@@ -92,6 +107,7 @@ export function StudioWorkspace({
   const intel = usePromptIntelligence({
     compiled: studio.compiled,
     lintEnabled: studio.activeCollection?.lintEnabled ?? true,
+    discoveryOpen: subView === "discover",
     onNotify,
   });
 
@@ -256,7 +272,7 @@ export function StudioWorkspace({
   };
 
   const handleRun = () => {
-    if (!studio.compiled) {
+    if (!studio.compiled || studio.loadingCollection) {
       return;
     }
     void runner.runPrompt({
@@ -338,7 +354,7 @@ export function StudioWorkspace({
       </Sidebar>
 
       <div className="flex flex-1 flex-col min-w-0 min-h-[480px] lg:min-h-0">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-app)] px-4 py-2 shrink-0 overflow-x-auto">
+        <div className="studio-navigation-row flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-app)] px-4 py-1 shrink-0 overflow-x-auto">
           <SegmentedControl
             size="sm"
             value={subView}
@@ -346,16 +362,27 @@ export function StudioWorkspace({
             options={subviewOptions}
             aria-label={t("studio.subViews")}
           />
-          {studio.activeCollection ? (
-            <span className="hidden sm:inline text-xs font-medium text-[var(--fg-muted)] truncate">
-              {studio.activeCollection.title}
-            </span>
-          ) : null}
+          <div className="flex min-w-0 items-center gap-2">
+            {studio.activeCollection ? (
+              <span className="hidden truncate text-xs font-medium text-[var(--fg-muted)] sm:inline">
+                {studio.activeCollection.title}
+              </span>
+            ) : null}
+            <CollectionBatchDialog
+              collection={studio.activeCollection}
+              preset={studio.activePreset}
+              instanceUrl={activeInstanceUrl}
+              ready={!studio.loadingCollection && !studio.loadingPreset}
+              workflows={runner.workflows}
+              getControls={runner.getControlsForWorkflow}
+              onNotify={onNotify}
+            />
+          </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-hidden">
+        <div key={subView} className="motion-view flex-1 min-h-0 overflow-hidden">
           {subView === "compose" ? (
-            studio.activeCollection && studio.activeScene && studio.compiled ? (
+            studio.activeCollection && studio.activeScene && studio.compiled && !studio.loadingCollection ? (
               <SceneWorkspace
                 collection={studio.activeCollection}
                 scene={studio.activeScene}
@@ -373,7 +400,7 @@ export function StudioWorkspace({
                 onSaveLintRules={intel.saveLintRules}
                 onNotify={onNotify}
               />
-            ) : studio.loading ? (
+            ) : studio.loading || studio.loadingPreset || studio.loadingCollection ? (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>{t("studio.loadingWorkspace")}</span>
@@ -401,7 +428,7 @@ export function StudioWorkspace({
             )
           ) : null}
 
-          {subView === "discover" ? (
+          {subView === "discover" && TagDiscoveryPanel ? (
             <TagDiscoveryPanel
               llmSettings={intel.llmSettings}
               onSaveLlmSettings={intel.saveLlmSettings}
@@ -413,8 +440,11 @@ export function StudioWorkspace({
             />
           ) : null}
 
-          {subView === "gallery" ? (
+          {subView === "gallery" && NativeGalleryView ? (
             <NativeGalleryView
+              activeInstanceUrl={activeInstanceUrl}
+              onSendToVision={onSendToVision}
+              sendingToVision={sendingToVision}
               onSendPromptToScene={(pos, neg) => {
                 studio.updateActiveScene((scene) => ({
                   ...scene,
@@ -450,7 +480,7 @@ export function StudioWorkspace({
             />
           ) : null}
 
-          {subView === "models" ? (
+          {subView === "models" && NativeModelLibrary ? (
             <NativeModelLibrary
               activeInstanceUrl={activeInstanceUrl}
               onInsertTags={insertTriggerWordsToCollection}
@@ -470,11 +500,15 @@ export function StudioWorkspace({
               onNotify={onNotify}
             />
           ) : null}
+          {((subView === "discover" && !TagDiscoveryPanel) || (subView === "gallery" && !NativeGalleryView) ||
+            (subView === "models" && !NativeModelLibrary)) ? <WorkspaceLoading /> : null}
         </div>
       </div>
 
       <div className="w-full lg:w-[370px] xl:w-[430px] shrink-0 min-h-[380px] lg:min-h-0 border-t lg:border-t-0">
         <PreviewStage
+          onSendToVision={onSendToVision}
+          sendingToVision={sendingToVision}
           selectedWorkflow={runner.selectedWorkflow}
           controls={runner.controls}
           values={runner.values}
@@ -516,9 +550,9 @@ export function StudioWorkspace({
         />
       </div>
 
-      {inspectorOpen ? (
-        <div className="w-full lg:w-[290px] shrink-0 min-h-[300px] lg:min-h-0 border-t lg:border-t-0">
-          <WorkflowInspector
+      <Sidebar open={inspectorOpen} desktopWidth={290} className="w-full lg:w-[290px] max-h-[min(50vh,480px)] lg:max-h-none border-r-0 border-t lg:border-t-0">
+        <div className="h-full min-h-[300px] lg:min-h-0">
+          {WorkflowInspector ? <WorkflowInspector
             controls={runner.controls}
             values={runner.values}
             provenanceByKey={runner.provenanceByKey}
@@ -535,21 +569,22 @@ export function StudioWorkspace({
               onNotify(t("studio.sharedParamSaved"));
             }}
             onNotify={onNotify}
-          />
+          /> : inspectorOpen ? <WorkspaceLoading /> : null}
         </div>
-      ) : null}
+      </Sidebar>
 
-      <PresetLibraryModal
-        open={presetsOpen}
-        onOpenChange={setPresetsOpen}
-        presets={studio.presetSummaries}
-        presetsById={studio.presetsById}
-        activePresetId={studio.activeCollection?.basePresetId ?? null}
-        onSelectPresetForCollection={(id) => studio.updateCollection((cur) => ({ ...cur, basePresetId: id }))}
-        onSavePreset={studio.savePresetItem}
-        onDeletePreset={studio.removePreset}
-        onNotify={onNotify}
-      />
+      {presetsOpen ? (
+        <PresetLibraryModal
+          open={presetsOpen}
+          onOpenChange={setPresetsOpen}
+          presets={studio.presetSummaries}
+          activePresetId={studio.activeCollection?.basePresetId ?? null}
+          onSelectPresetForCollection={(id) => studio.updateCollection((cur) => ({ ...cur, basePresetId: id }))}
+          onSavePreset={studio.savePresetItem}
+          onDeletePreset={studio.removePreset}
+          onNotify={onNotify}
+        />
+      ) : null}
 
       <BundleModal
         open={bundleOpen}
@@ -569,6 +604,7 @@ export function StudioWorkspace({
           controls={runner.controls}
           currentCharacterLora={currentCharacterLora}
           currentCharacterStrength={currentCharacterStrength}
+          activeInstanceUrl={activeInstanceUrl}
           onConfirm={async (opts) => {
             if (!studio.activeCollection) {
               return;

@@ -9,8 +9,11 @@ import socket
 import subprocess
 import sys
 import sysconfig
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, TypedDict, cast
+from typing import Protocol, TextIO, TypedDict, cast
 
 import psutil
 
@@ -95,3 +98,74 @@ def stop_child(proc: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
         with contextlib.suppress(psutil.NoSuchProcess):
             stop_process_tree(psutil.Process(proc.pid))
         proc.wait(timeout=5)
+
+
+def run_captured_process(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout: float | None,
+    cancel_event: threading.Event | None = None,
+    on_output: Callable[[str], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Capture a process while allowing cancellation and cleaning up its descendants."""
+    if cancel_event is not None and cancel_event.is_set():
+        return subprocess.CompletedProcess(cmd, 130, "", "")
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **child_session(),
+    )
+    if proc.stdout is None or proc.stderr is None:
+        stop_child(proc)
+        raise RuntimeError("无法读取命令输出。")
+    stdout: list[str] = []
+    stderr: list[str] = []
+
+    def read_output(stream: TextIO, lines: list[str]) -> None:
+        with stream:
+            for line in stream:
+                lines.append(line)
+                if on_output is not None and line.strip():
+                    on_output(line.rstrip("\r\n"))
+
+    readers = [
+        threading.Thread(target=read_output, args=(proc.stdout, stdout), daemon=True),
+        threading.Thread(target=read_output, args=(proc.stderr, stderr), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    timed_out = False
+    cancelled = False
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                stop_child(proc)
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                stop_child(proc)
+                break
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.2)
+    except BaseException:
+        stop_child(proc)
+        raise
+    for reader in readers:
+        reader.join(timeout=2.0)
+    if cancelled:
+        return subprocess.CompletedProcess(cmd, 130, "".join(stdout), "".join(stderr))
+    if timed_out:
+        error = "".join(stderr)
+        return subprocess.CompletedProcess(
+            cmd, 124, "".join(stdout), f"{error}\nReadTimeout: timed out after {timeout}s"
+        )
+    return subprocess.CompletedProcess(cmd, proc.returncode, "".join(stdout), "".join(stderr))

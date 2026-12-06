@@ -10,6 +10,7 @@ from types import TracebackType
 from typing import Self, cast
 
 from comfy_studio.db import StudioDatabase
+from comfy_studio.image_regions import MaskRect, parse_mask_rects
 
 from .models import (
     AssetPaletteRecord,
@@ -30,6 +31,25 @@ CREATE TABLE IF NOT EXISTS assets (
     mime_type TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vision_workspace (
+    sha256 TEXT PRIMARY KEY NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS asset_watermark_regions (
+    sha256 TEXT PRIMARY KEY NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    rects_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS asset_watermark_candidates (
+    sha256 TEXT PRIMARY KEY NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    candidates_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS asset_character_colors (
+    sha256 TEXT PRIMARY KEY NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    colors_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS asset_tags (
@@ -145,12 +165,108 @@ class AssetStore:
         )
         return AssetRecord(*row) if row is not None else None
 
+    def get_assets(self, sha256s: Iterable[str]) -> dict[str, AssetRecord]:
+        keys = tuple(dict.fromkeys(sha256s))
+        if not keys:
+            return {}
+        rows = cast(
+            list[tuple[str, str, int, int, str, int, str, str]],
+            self._db.query_all(
+                "SELECT * FROM assets WHERE sha256 IN (SELECT value FROM json_each(?))",
+                (json.dumps(keys),),
+            ),
+        )
+        return {row[0]: AssetRecord(*row) for row in rows}
+
     def list_assets(self) -> list[AssetRecord]:
         rows = cast(
             list[tuple[str, str, int, int, str, int, str, str]],
             self._db.query_all("SELECT * FROM assets ORDER BY created_at DESC, sha256"),
         )
         return [AssetRecord(*row) for row in rows]
+
+    def list_vision_assets(self) -> list[AssetRecord]:
+        rows = cast(
+            list[tuple[str, str, int, int, str, int, str, str]],
+            self._db.query_all(
+                "SELECT a.* FROM assets a JOIN vision_workspace w ON w.sha256 = a.sha256 "
+                "ORDER BY w.added_at DESC, a.sha256"
+            ),
+        )
+        return [AssetRecord(*row) for row in rows]
+
+    def add_vision_asset(self, sha256: str, added_at: str) -> None:
+        self._db.execute(
+            "INSERT INTO vision_workspace VALUES (?, ?) "
+            "ON CONFLICT (sha256) DO UPDATE SET added_at = excluded.added_at",
+            (sha256, added_at),
+        )
+
+    def remove_vision_asset(self, sha256: str) -> None:
+        self._db.execute("DELETE FROM vision_workspace WHERE sha256 = ?", (sha256,))
+
+    def get_watermark_regions(self, sha256: str) -> list[MaskRect]:
+        row = cast(
+            tuple[str] | None,
+            self._db.query_one("SELECT rects_json FROM asset_watermark_regions WHERE sha256 = ?", (sha256,)),
+        )
+        return parse_mask_rects(json.loads(row[0])) if row else []
+
+    def get_character_colors(self, sha256: str) -> list[str] | None:
+        row = cast(
+            tuple[str] | None,
+            self._db.query_one("SELECT colors_json FROM asset_character_colors WHERE sha256 = ?", (sha256,)),
+        )
+        return cast(list[str], json.loads(row[0])) if row else None
+
+    def set_character_colors(self, sha256: str, colors: Sequence[str], updated_at: str) -> None:
+        self._db.execute(
+            "INSERT INTO asset_character_colors VALUES (?, ?, ?) "
+            "ON CONFLICT (sha256) DO UPDATE SET colors_json = excluded.colors_json, updated_at = excluded.updated_at",
+            (sha256, json.dumps(list(colors)), updated_at),
+        )
+
+    def set_watermark_regions(self, sha256: str, rects: Sequence[MaskRect], updated_at: str) -> None:
+        if not rects:
+            self._db.execute("DELETE FROM asset_watermark_regions WHERE sha256 = ?", (sha256,))
+            return
+        self._db.execute(
+            "INSERT INTO asset_watermark_regions VALUES (?, ?, ?) "
+            "ON CONFLICT (sha256) DO UPDATE SET rects_json = excluded.rects_json, updated_at = excluded.updated_at",
+            (sha256, json.dumps([rect.to_dict() for rect in rects]), updated_at),
+        )
+
+    def get_watermark_candidates(self, sha256: str) -> list[dict[str, float]] | None:
+        row = cast(
+            tuple[str] | None,
+            self._db.query_one("SELECT candidates_json FROM asset_watermark_candidates WHERE sha256 = ?", (sha256,)),
+        )
+        return cast(list[dict[str, float]], json.loads(row[0])) if row else None
+
+    def get_watermark_candidates_many(self, sha256s: Iterable[str]) -> dict[str, list[dict[str, float]]]:
+        keys = tuple(dict.fromkeys(sha256s))
+        if not keys:
+            return {}
+        rows = cast(
+            list[tuple[str, str]],
+            self._db.query_all(
+                "SELECT sha256, candidates_json FROM asset_watermark_candidates "
+                "WHERE sha256 IN (SELECT value FROM json_each(?))",
+                (json.dumps(keys),),
+            ),
+        )
+        return {sha: cast(list[dict[str, float]], json.loads(payload)) for sha, payload in rows}
+
+    def set_watermark_candidates(self, sha256: str, candidates: Sequence[dict[str, float]], updated_at: str) -> None:
+        self._db.execute(
+            "INSERT INTO asset_watermark_candidates VALUES (?, ?, ?) "
+            "ON CONFLICT (sha256) DO UPDATE SET candidates_json = excluded.candidates_json, "
+            "updated_at = excluded.updated_at",
+            (sha256, json.dumps(list(candidates)), updated_at),
+        )
+
+    def clear_watermark_candidates(self, sha256: str) -> None:
+        self._db.execute("DELETE FROM asset_watermark_candidates WHERE sha256 = ?", (sha256,))
 
     def delete_asset(self, sha256: str) -> None:
         self._db.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))

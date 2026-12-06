@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import struct
-from collections.abc import Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import ExitStack, contextmanager
+from itertools import chain
+from pathlib import Path
 from uuid import uuid4
 
 from .types import JsonObject, is_json_dict, is_object_list
 
 
-def encode_multipart_image(
+@contextmanager
+def multipart_image(
     field_name: str,
     filename: str,
-    data: bytes,
+    data: bytes | Path,
     mime: str,
     fields: Mapping[str, str],
-) -> tuple[bytes, str]:
+) -> Generator[tuple[Iterable[bytes], dict[str, str]]]:
     boundary = f"----ComfyWorkbenchBoundary{uuid4().hex}"
     chunks: list[bytes] = []
     for key, val in fields.items():
@@ -31,9 +36,23 @@ def encode_multipart_image(
             f"Content-Type: {mime}\r\n\r\n"
         ).encode()
     )
-    chunks.append(data)
-    chunks.append(f"\r\n--{boundary}--\r\n".encode())
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+    prefix = b"".join(chunks)
+    suffix = f"\r\n--{boundary}--\r\n".encode()
+    with ExitStack() as stack:
+        if isinstance(data, Path):
+            stream = stack.enter_context(data.open("rb"))
+            size = os.fstat(stream.fileno()).st_size
+            parts = iter(lambda: stream.read(256 * 1024), b"")
+        else:
+            size = len(data)
+            parts = iter((data,))
+        yield (
+            chain((prefix,), parts, (suffix,)),
+            {
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Content-Length": str(len(prefix) + size + len(suffix)),
+            },
+        )
 
 
 def extract_image_outputs(history_entry: Mapping[str, object]) -> list[JsonObject]:

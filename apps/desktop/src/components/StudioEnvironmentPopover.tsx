@@ -10,6 +10,7 @@ import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n";
 import { canOpenLocalPath } from "@/lib/platform";
+import { DEFAULT_COMPUTE } from "@/lib/settings";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface StudioEnvironmentPopoverProps {
@@ -24,6 +25,7 @@ interface StudioEnvironmentPopoverProps {
   onOpenDataDir: () => void;
   onChangeVisionCompute: (mode: VisionComputeMode) => void;
   onDownloadModel: (id: string) => void;
+  onOpen: () => void;
   onRefresh: () => void;
 }
 
@@ -60,6 +62,7 @@ export function StudioEnvironmentPopover({
   onOpenDataDir,
   onChangeVisionCompute,
   onDownloadModel,
+  onOpen,
   onRefresh,
 }: StudioEnvironmentPopoverProps) {
   const { t } = useI18n();
@@ -67,10 +70,13 @@ export function StudioEnvironmentPopover({
   const activeInstance = instancesState?.active;
   const instances = instancesState?.instances ?? [];
   const instanceLabel = activeInstance?.name || t("instance.offline");
-  const currentMode = systemInfo?.settings.visionCompute ?? "auto";
+  const currentMode = systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => {
+      setOpen(next);
+      if (next) onOpen();
+    }}>
       <PopoverTrigger asChild>
         <button
           type="button"

@@ -1,0 +1,19 @@
+@layer components {
+  .run-output-featured { position: relative; overflow: hidden; border-radius: 0.75rem; }
+  .run-output-featured__image { display: block; width: 100%; height: auto; cursor: zoom-in; }
+  .run-output-featured__zoom {
+    position: absolute;
+    z-index: 20;
+    inset: 0.5rem 0.5rem auto auto;
+    display: grid;
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    place-items: center;
+    border-radius: 9999px;
+    background: rgb(0 0 0 / 65%);
+    color: white;
+    cursor: pointer;
+  }
+  .run-output-featured__zoom svg { width: 0.875rem; height: 0.875rem; }
+  .run-output-featured__zoom:hover { background: rgb(0 0 0 / 85%); }
+}

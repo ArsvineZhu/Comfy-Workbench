@@ -26,7 +26,7 @@ import { isExplicitRating } from "@/lib/tagGroups";
 import { splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 
-export type GalleryFilter = "all" | "auto" | "masked" | "excluded";
+export type GalleryFilter = "all" | "auto" | "masked" | "review" | "excluded";
 
 interface LoraRawGalleryProps {
   items: LoraItem[];
@@ -90,6 +90,7 @@ export function LoraRawGallery({
       all: items.length,
       auto: items.filter((i) => !i.excluded && i.captionOverride === null).length,
       masked: items.filter((i) => (i.maskRects?.length ?? 0) > 0).length,
+      review: items.filter((i) => (i.watermarkCandidates ?? 0) > 0).length,
       excluded: items.filter((i) => i.excluded).length,
     }),
     [items],
@@ -101,6 +102,9 @@ export function LoraRawGallery({
     }
     if (filter === "masked") {
       return items.filter((i) => (i.maskRects?.length ?? 0) > 0);
+    }
+    if (filter === "review") {
+      return items.filter((i) => (i.watermarkCandidates ?? 0) > 0);
     }
     if (filter === "excluded") {
       return items.filter((i) => i.excluded);
@@ -119,6 +123,7 @@ export function LoraRawGallery({
     { id: "all", label: t("lora.gallery.all"), count: counts.all },
     { id: "auto", label: t("lora.gallery.auto"), count: counts.auto },
     { id: "masked", label: t("lora.gallery.masked"), count: counts.masked },
+    { id: "review", label: t("lora.mask.reviewFilter"), count: counts.review },
     { id: "excluded", label: t("lora.gallery.excluded"), count: counts.excluded },
   ];
 
@@ -370,6 +375,9 @@ export function LoraRawGallery({
                         <Badge variant="red" className="shrink-0">
                           {t("lora.gallery.maskBadge", { count: maskCount })}
                         </Badge>
+                      ) : null}
+                      {(item.watermarkCandidates ?? 0) > 0 ? (
+                        <Badge variant="amber" className="shrink-0">{t("lora.mask.candidateBadge", { count: item.watermarkCandidates ?? 0 })}</Badge>
                       ) : null}
                       {item.captionOverride !== null ? (
                         <Badge variant="blue" className="shrink-0">

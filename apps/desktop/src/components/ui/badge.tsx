@@ -1,18 +1,19 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
+import "./badge.css";
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap transition-colors",
+  "ui-badge",
   {
     variants: {
       variant: {
-        default: "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--fg-secondary)]",
-        blue: "border-[var(--geist-blue)]/35 bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]",
-        green: "border-[var(--geist-green)]/35 bg-[var(--geist-green-soft)] text-[var(--geist-green)]",
-        amber: "border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] text-[var(--geist-amber)]",
-        red: "border-[var(--geist-red)]/35 bg-[var(--geist-red-soft)] text-[var(--geist-red)]",
-        outline: "border-[var(--border-hairline)] bg-transparent text-[var(--fg-muted)]",
+        default: "ui-badge--default",
+        blue: "ui-badge--blue",
+        green: "ui-badge--green",
+        amber: "ui-badge--amber",
+        red: "ui-badge--red",
+        outline: "ui-badge--outline",
       },
     },
     defaultVariants: {

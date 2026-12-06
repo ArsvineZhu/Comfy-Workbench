@@ -9,6 +9,14 @@ release_tag = "models-v1"
 python_version = "3.13"
 torch_packages = ["torch", "torchvision", "torchaudio"]
 
+[vision_models.watermark_detector]
+name = "Watermark Detector"
+path = "watermark/yolo11.onnx"
+url = "https://huggingface.co/ayan4m1/Watermark-Detection-YOLO11-ONNX/resolve/7ff5f79c5d6c2b72b5be446eff47c7e2c4eede13/onnx/model.onnx"
+size_bytes = 11068970
+sha256 = "f3638870eedb2ac4ea202d25da35ac2ae520ba33d572479d1d9cfc671aaa253e"
+license = "AGPL-3.0"
+
 [runtime.cuda_minimum_drivers.cu130]
 win32 = "580"
 linux = "580.65.06"

@@ -326,6 +326,16 @@ def resolve_session(session_name: str) -> ColabSessionRecord:
     return record
 
 
+def find_tracked_session_name(names: tuple[str, ...]) -> str | None:
+    """Look up known session names in the local store without contacting Colab."""
+    try:
+        state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
+    except ImportError:
+        return None
+    store = state.store
+    return next((name for name in names if store.get(name) is not None), None)
+
+
 def create_remote_runtime(session_name: str) -> _ColabRuntimeObj:
     record = resolve_session(session_name)
     try:
@@ -333,3 +343,9 @@ def create_remote_runtime(session_name: str) -> _ColabRuntimeObj:
     except (ImportError, AttributeError) as exc:
         raise ColabCliError("Active Colab kernel execution requires the cloud extra.") from exc
     return runtime_cls(record.url, record.token, kernel_id=None, session_id=None)
+
+
+if __name__ == "__main__":
+    # The portable Windows launcher invokes the installed CLI using its bundled Python.
+    cli_main = cast(Callable[[], int | None], import_module("colab_cli.cli").main)
+    raise SystemExit(cli_main())

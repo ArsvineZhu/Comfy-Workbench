@@ -1,5 +1,5 @@
 import type { ArchivedRun } from "@/api/history";
-import type { NsfwVerdict } from "@/lib/nsfw";
+import type { NsfwVerdict, RemoteStudioMedia } from "@/lib/nsfw";
 
 type GallerySourceKind = "local" | "remote" | "archived";
 export type ModelSourceKind = "local" | "remote" | "remote_cached" | "lora_output";
@@ -19,10 +19,11 @@ export interface GalleryItem {
   height?: number;
   source?: GallerySourceKind;
   localSha256?: string;
+  remote?: RemoteStudioMedia;
   nsfw?: NsfwVerdict | null;
 }
 
-export interface GallerySourceInfo {
+interface GallerySourceInfo {
   localDir: string | null;
   localCount: number;
   archivedCount: number;
@@ -78,7 +79,7 @@ interface ModelTagCount {
   count: number;
 }
 
-export interface ModelCatalogItem {
+interface ModelCatalogItem {
   id: string;
   kind: "lora" | "checkpoint";
   name: string;
@@ -95,7 +96,7 @@ export interface ModelCatalogItem {
   nsfw?: NsfwVerdict | null;
 }
 
-export interface ModelSourceInfo {
+interface ModelSourceInfo {
   localDir: string | null;
   localCount: number;
   loraOutputCount: number;

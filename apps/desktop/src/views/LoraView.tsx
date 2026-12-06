@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, Sparkles, Tags } from "lucide-react";
-import type { ComfyInstance } from "@/api/compute";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles, Tags } from "lucide-react";
+import { hubQueries } from "@/api/hubQueries";
 import type { LoraItem } from "@/api/lora";
 import type { GpuPreset, JobSnapshot, VisionComputeMode } from "@/api/system";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
@@ -17,10 +18,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useLoraProject } from "@/hooks/useLoraProject";
 import { type MessageKey, useI18n } from "@/i18n";
 import { canOpenLocalPath, openLocalPath } from "@/lib/platform";
-import { cn, errorMessage } from "@/lib/utils";
+import { errorMessage } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
 
 type LoraSection = "samples" | "audit" | "calibration" | "train";
@@ -33,7 +35,7 @@ const LORA_SECTIONS: Array<{ id: LoraSection; labelKey: MessageKey }> = [
 ];
 
 interface LoraViewProps {
-  instances: ComfyInstance[];
+  isActive?: boolean;
   visionCompute: VisionComputeMode;
   defaultGpu: GpuPreset;
   activeJob: JobSnapshot | null;
@@ -43,7 +45,7 @@ interface LoraViewProps {
 }
 
 export function LoraView({
-  instances,
+  isActive = true,
   visionCompute,
   defaultGpu,
   activeJob,
@@ -52,6 +54,8 @@ export function LoraView({
   onNotify,
 }: LoraViewProps) {
   const { locale, t } = useI18n();
+  const queryClient = useQueryClient();
+  const refreshedScan = useRef<string | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -62,15 +66,37 @@ export function LoraView({
   const [createOpen, setCreateOpen] = useState(false);
   const [editingSha, setEditingSha] = useState<string | null>(null);
 
-  const lora = useLoraProject({ editingPaused: editingSha !== null, onStartJob, onNotify });
+  const trainingOpen = section === "train";
+  const trainingActive = isActive && trainingOpen;
+  const compute = useQuery({
+    ...hubQueries.computeStatus(),
+    enabled: trainingActive,
+    refetchInterval: trainingActive ? 15_000 : false,
+  });
+  const lora = useLoraProject({
+    active: isActive,
+    trainingOpen,
+    baseModelsNeeded: createOpen || trainingOpen,
+    editingPaused: editingSha !== null,
+    onStartJob,
+    onNotify,
+  });
   const { detail, selectedName, effectiveBusy, anyBusy, preset, targetSteps } = lora;
+  const scanningWatermarks = activeJob?.kind === "lora-watermark-scan" && activeJob.status === "running";
+
+  useEffect(() => {
+    if (activeJob?.kind !== "lora-watermark-scan" || activeJob.status === "running" || refreshedScan.current === activeJob.id) return;
+    refreshedScan.current = activeJob.id;
+    void queryClient.invalidateQueries({ queryKey: ["lora", "project"] });
+    void queryClient.invalidateQueries({ queryKey: ["vision", "watermarks"] });
+  }, [activeJob, queryClient]);
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
     folderInputRef.current?.setAttribute("directory", "");
   }, []);
 
-  const colabInstances = instances.filter((i) => i.kind === "colab");
+  const colabInstances = (compute.data?.instances ?? []).filter((i) => i.kind === "colab");
   const allItemShas = useMemo(() => new Set(detail?.items.map((i) => i.sha256) ?? []), [detail?.items]);
   const activeOrder = useMemo(() => {
     const kept = inspectOrder.filter((s) => allItemShas.has(s));
@@ -155,8 +181,8 @@ export function LoraView({
       <HubPageHeader icon={Sparkles} title={t("lora.title")} tip={t("lora.tip")} context={(
         <>
         {lora.projects.length > 0 ? (
-          <div className="w-40 shrink-0">
-            <Select value={selectedName} onValueChange={(v) => void lora.selectProject(v)}>
+          <div className="w-36 shrink-0 xl:w-40">
+            <Select value={selectedName} onValueChange={lora.selectProject}>
               <SelectTrigger>
                 <SelectValue placeholder={t("lora.selectProject")} />
               </SelectTrigger>
@@ -179,23 +205,14 @@ export function LoraView({
         ) : null}
 
         {detail ? (
-          <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5 ml-1">
-            {LORA_SECTIONS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSection(item.id)}
-                className={cn(
-                  "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                  section === item.id
-                    ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                    : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                )}
-              >
-                {t(item.labelKey)}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            variant="toolbar"
+            aria-label={t("lora.section.label")}
+            value={section}
+            onValueChange={setSection}
+            options={LORA_SECTIONS.map((item) => ({ value: item.id, label: t(item.labelKey) }))}
+          />
         ) : null}
         </>
       )}>
@@ -257,6 +274,12 @@ export function LoraView({
                     <Button size="sm" variant="secondary" disabled={anyBusy} onClick={() => void lora.prepareProject()}>
                       <Layers className="h-3.5 w-3.5" />
                       {t("lora.samples.prepare")}
+                    </Button>
+
+                    <Button size="sm" variant="outline" disabled={anyBusy || scanningWatermarks || detail.items.length === 0}
+                      onClick={() => void lora.scanWatermarks()}>
+                      {scanningWatermarks ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
+                      {t(scanningWatermarks ? "lora.mask.scanningProject" : "lora.mask.scanProject")}
                     </Button>
 
                     <Button size="sm" variant="outline" disabled={anyBusy} onClick={() => void lora.syncRaw()}>

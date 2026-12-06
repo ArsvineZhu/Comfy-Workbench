@@ -46,7 +46,7 @@ export function Disclosure({
         </CollapsiblePrimitive.Trigger>
         {action ? <div className="shrink-0">{action}</div> : null}
       </div>
-      <CollapsiblePrimitive.Content className={cn("pb-3 pt-1", contentClassName)}>
+      <CollapsiblePrimitive.Content className={cn("motion-collapse pb-3 pt-1", contentClassName)}>
         {children}
       </CollapsiblePrimitive.Content>
     </CollapsiblePrimitive.Root>

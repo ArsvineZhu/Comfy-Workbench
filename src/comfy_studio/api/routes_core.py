@@ -5,12 +5,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
 import re
+import shutil
 import threading
 import urllib.parse
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from functools import cached_property
 from pathlib import Path
-from typing import Any, cast
+from stat import S_ISREG
+from tempfile import TemporaryDirectory
+from typing import Any, BinaryIO, cast
 
 from PIL import Image
 
@@ -18,24 +23,37 @@ from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_studio.assets.models import AssetPaletteRecord, AssetRecord, AssetTagEntry, PaletteSwatch
 from comfy_studio.assets.store import AssetStore
 from comfy_studio.db import StudioDatabase, utc_now_iso
-from comfy_studio.paths import atomic_write_bytes, default_data_dir
+from comfy_studio.image_regions import parse_mask_rects
+from comfy_studio.paths import (
+    LocalRuntime,
+    atomic_output,
+    atomic_write_bytes,
+    default_data_dir,
+    resolve_studio_runtime,
+    studio_repo_root,
+)
 from comfy_studio.services.compute_manager import ComputeManager
 from comfy_studio.services.media_nsfw import NsfwMediaService
+from comfy_studio.services.studio_batches import StudioBatchService
+from comfy_studio.settings import WorkbenchSettings
 from comfy_studio.studio.comfy_bridge import ComfyEventBridge
+from comfy_studio.studio.comfy_http import ComfyHttp
 from comfy_studio.studio.media.gallery import get_or_create_asset_thumbnail
 from comfy_studio.studio.prompt_store import PromptStore
 from comfy_studio.studio.store import StudioStore
+from comfy_studio.studio.types import JsonObject
 from comfy_studio.tags import unified_tags_json_path
+from comfy_studio.vision.character_colors import extract_character_colors
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
 from comfy_studio.vision.model_store import StudioModelStore
 from comfy_studio.vision.oklab import analyze_image
 from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger
 from comfy_studio.vision.translations import TagTranslator
 from comfy_studio.vision.u2net import SubjectMask, U2NetExtractor
+from comfy_studio.vision.watermark import WatermarkDetector
 
 from . import runtime_bridge
 from .jobs import JobManager
-from .settings_store import build_system_info, read_settings, write_settings
 from .system_fonts import list_system_fonts
 
 _IMAGE_FORMATS = {
@@ -70,6 +88,7 @@ def validate_sha(value: str) -> str:
 
 class StudioContext:
     def __init__(self, data_dir: Path | None = None, token: str = "") -> None:
+        self.repo_root = studio_repo_root()
         self.data_dir = (data_dir or default_data_dir()).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.blob_dir = self.data_dir / "assets" / "blobs"
@@ -77,10 +96,12 @@ class StudioContext:
         self.blob_dir.mkdir(parents=True, exist_ok=True)
         self.mask_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "studio.sqlite3"
-        self.settings_path = self.data_dir / "settings.json"
+        self.settings = WorkbenchSettings(self.data_dir / "settings.json")
         self.lock = threading.RLock()
         self.project_lock = threading.RLock()
         self._vision_lock = threading.Lock()
+        self._watermark_lock = threading.Lock()
+        self._watermark_detector: WatermarkDetector | None = None
         self.jobs = JobManager()
         self._tagger: PixaiOnnxTagger | None = None
         self._tagger_key: tuple[Path, Path] | None = None
@@ -95,18 +116,34 @@ class StudioContext:
         self.studio_store = StudioStore(self.db)
         self.prompt_store = PromptStore(self.db)
         self.compute = ComputeManager(self)
+        self.comfy_http = ComfyHttp()
         self.comfy_bridge = ComfyEventBridge(
+            http=self.comfy_http,
             instance_provider=self._discover_instances,
             get_saved_url=self._get_saved_instance_url,
             set_saved_url=self._set_saved_instance_url,
-            import_bytes=self.import_bytes,
+            download_output=self.archive_comfy_output,
             record_run=self.record_studio_run,
         )
         self.nsfw_service = NsfwMediaService(self)
+        self.batches = StudioBatchService(self)
 
-    @staticmethod
-    def _discover_instances() -> list[dict[str, object]]:
-        return runtime_bridge.instances(include_models=False)
+    @cached_property
+    def local_runtime(self) -> LocalRuntime:
+        return resolve_studio_runtime()
+
+    def refresh_local_runtime(self) -> LocalRuntime:
+        runtime = resolve_studio_runtime()
+        self.local_runtime = runtime
+        return runtime
+
+    def _discover_instances(self) -> list[dict[str, object]]:
+        return runtime_bridge.instances(
+            include_models=False,
+            include_catalog=False,
+            local_ports=self.local_runtime.ports,
+            http=self.comfy_http,
+        )
 
     def _get_saved_instance_url(self) -> str | None:
         raw = self.studio_store.get_kv("active_instance_url")
@@ -118,10 +155,28 @@ class StudioContext:
     def record_studio_run(self, record: dict[str, Any]) -> None:
         self.prompt_store.upsert_run(record)
 
+    def archive_comfy_output(self, url: str, output: JsonObject, stop: threading.Event) -> str:
+        if stop.is_set():
+            raise InterruptedError
+        with TemporaryDirectory(dir=self.data_dir, prefix="output-") as directory:
+            destination = Path(directory) / "image"
+            self.comfy_bridge.download_view(
+                str(output["filename"]),
+                str(output.get("subfolder") or ""),
+                str(output["type"]),
+                destination,
+                base_url=url,
+                timeout=20.0,
+                stop_event=stop,
+            )
+            return str(self.import_file(destination)["sha256"])
+
     def close(self) -> None:
+        self.batches.close()
         self.compute.close()
         self.nsfw_service.close()
         self.comfy_bridge.close()
+        self.comfy_http.close()
         self.db.close()
 
     def to_stored_path(self, path: Path) -> str:
@@ -135,13 +190,19 @@ class StudioContext:
         return candidate if candidate.is_absolute() else (self.data_dir / candidate).resolve()
 
     def get_settings(self) -> dict[str, str]:
-        return read_settings(self.settings_path)
+        return self.settings.snapshot()
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, str]:
-        return write_settings(self.settings_path, patch)
+        return self.settings.update(patch)
 
     def system_info(self) -> dict[str, Any]:
-        return build_system_info(self.data_dir, self.blob_dir, self.settings_path)
+        return {
+            "dataDir": str(self.data_dir),
+            "repoRoot": str(self.repo_root) if self.repo_root else "",
+            "loraProjectsDir": str(self.data_dir / "lora_projects"),
+            "blobsDir": str(self.blob_dir),
+            "settings": self.settings.snapshot(),
+        }
 
     def _asset_media_url(self, sha256: str, endpoint: str, **params: str | int) -> str:
         url = f"/api/assets/{validate_sha(sha256)}/{endpoint}"
@@ -190,28 +251,81 @@ class StudioContext:
         return source
 
     def import_bytes(self, data: bytes) -> dict[str, Any]:
-        with Image.open(io.BytesIO(data)) as image:
+        with io.BytesIO(data) as stream:
+            return self._import_image(stream, hashlib.sha256(data).hexdigest(), len(data))
+
+    def add_vision_asset(self, sha256: str) -> dict[str, Any]:
+        asset = self.asset(sha256)
+        self.image_path(sha256)
+        self.asset_store.add_vision_asset(sha256, utc_now_iso())
+        return self.asset_json(asset)
+
+    def detect_watermarks(self, sha256: str) -> list[dict[str, float]]:
+        path = self.image_path(sha256)
+        with self._watermark_lock:
+            if self._watermark_detector is None:
+                if not self.model_store.status("watermark_detector").installed:
+                    self.model_store.download("watermark_detector", timeout=60)
+                self._watermark_detector = WatermarkDetector(self.model_store.resolve_path("watermark_detector"))
+            detector = self._watermark_detector
+        with Image.open(path) as image:
+            return detector.detect(image)
+
+    def import_file(self, source: Path) -> dict[str, Any]:
+        with source.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+            stream.seek(0)
+            return self._import_image(stream, sha256, size)
+
+    def _reuse_asset(self, asset: AssetRecord | None, size: int) -> AssetRecord | None:
+        if asset is None or asset.size_bytes != size:
+            return None
+        blob = self.resolve_stored_path(asset.source_path)
+        if blob.parent != self.blob_dir or blob.stem != asset.sha256:
+            return None
+        try:
+            stat = blob.stat()
+            if not S_ISREG(stat.st_mode) or stat.st_size != size:
+                return None
+        except OSError:
+            return None
+        updated = replace(asset, updated_at=utc_now_iso())
+        self.asset_store.upsert_asset(updated)
+        return updated
+
+    def _import_image(self, stream: BinaryIO, sha256: str, size: int) -> dict[str, Any]:
+        with self.lock:
+            reused = self._reuse_asset(self.asset_store.get_asset(sha256), size)
+            if reused is not None:
+                return self.asset_json(reused)
+
+        with Image.open(stream) as image:
             image.load()
             width, height = image.size
             image_format = (image.format or "").upper()
         if image_format not in _IMAGE_FORMATS:
             raise ValueError("Unsupported image format")
         extension, mime = _IMAGE_FORMATS[image_format]
-        sha256 = hashlib.sha256(data).hexdigest()
         blob = self.blob_dir / f"{sha256}{extension}"
         if blob.resolve().parent != self.blob_dir.resolve():
             raise ValueError("Asset path escapes blob directory")
         with self.lock:
             old = self.asset_store.get_asset(sha256)
+            reused = self._reuse_asset(old, size)
+            if reused is not None:
+                return self.asset_json(reused)
             timestamp = utc_now_iso()
-            atomic_write_bytes(blob, data)
+            stream.seek(0)
+            with atomic_output(blob) as target:
+                shutil.copyfileobj(stream, target, length=256 * 1024)
             asset = AssetRecord(
                 sha256,
                 self.to_stored_path(blob),
                 width,
                 height,
                 mime,
-                len(data),
+                size,
                 old.created_at if old else timestamp,
                 timestamp,
             )
@@ -403,6 +517,49 @@ def route(
         items = ctx.asset_store.list_assets()
         nsfw_map = ctx.nsfw_service.peek_assets([item.sha256 for item in items])
         return {"assets": [ctx.asset_json(item, nsfw=nsfw_map.get(item.sha256)) for item in items]}
+    if path == "/api/vision/workspace":
+        if method == "GET":
+            items = ctx.asset_store.list_vision_assets()
+            nsfw_map = ctx.nsfw_service.peek_assets([item.sha256 for item in items])
+            return {"assets": [ctx.asset_json(item, nsfw=nsfw_map.get(item.sha256)) for item in items]}
+        if method == "POST":
+            if "imageBase64" in body:
+                data = base64.b64decode(str(body["imageBase64"]).split(",", 1)[-1], validate=True)
+                sha = str(ctx.import_bytes(data)["sha256"])
+            else:
+                sha = str(body.get("sha256", ""))
+            return {"asset": ctx.add_vision_asset(sha)}
+    if len(parts) == 4 and parts[:3] == ["api", "vision", "workspace"] and method == "DELETE":
+        ctx.asset_store.remove_vision_asset(validate_sha(parts[3]))
+        return {"ok": True}
+    if len(parts) == 4 and parts[:3] == ["api", "vision", "character-colors"]:
+        sha = validate_sha(parts[3])
+        ctx.asset(sha)
+        if method == "GET":
+            return {"colors": ctx.asset_store.get_character_colors(sha)}
+        if method == "POST":
+            colors = extract_character_colors(ctx.image_path(sha))
+            ctx.asset_store.set_character_colors(sha, colors, utc_now_iso())
+            return {"colors": colors}
+    if len(parts) in (4, 5) and parts[:3] == ["api", "vision", "watermarks"]:
+        sha = validate_sha(parts[3])
+        ctx.asset(sha)
+        if len(parts) == 4 and method == "GET":
+            return {
+                "maskRects": [rect.to_dict() for rect in ctx.asset_store.get_watermark_regions(sha)],
+                "candidates": ctx.asset_store.get_watermark_candidates(sha),
+            }
+        if len(parts) == 4 and method == "PUT":
+            rects = parse_mask_rects(body.get("maskRects"))
+            ctx.asset_store.set_watermark_regions(sha, rects, utc_now_iso())
+            return {"maskRects": [rect.to_dict() for rect in rects]}
+        if len(parts) == 5 and parts[4] == "detect" and method == "POST":
+            candidates = ctx.detect_watermarks(sha)
+            ctx.asset_store.set_watermark_candidates(sha, candidates, utc_now_iso())
+            return {"candidates": candidates}
+        if len(parts) == 5 and parts[4] == "suggestions" and method == "DELETE":
+            ctx.asset_store.clear_watermark_candidates(sha)
+            return {"ok": True}
     if path == "/api/media/nsfw/check" and method == "POST":
         raw_items = body.get("items")
         if not isinstance(raw_items, list):

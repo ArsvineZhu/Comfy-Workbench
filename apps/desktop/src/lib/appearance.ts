@@ -1,51 +1,14 @@
 import type {
   AccentPreset,
   AppearanceMode,
-  Locale,
   MonoFontPreset,
   PalettePreset,
-  StudioSettings,
   TagFontPreset,
   UiFontPreset,
   UiFontSize,
 } from "@/api/system";
 import { readStorageJson, writeStorageJson } from "@/lib/storage";
-
-export type AppearanceSettings = Pick<
-  StudioSettings,
-  | "locale"
-  | "appearance"
-  | "palette"
-  | "accent"
-  | "uiFont"
-  | "uiFontCustom"
-  | "monoFont"
-  | "monoFontCustom"
-  | "uiFontSize"
-  | "monoFontSize"
-  | "tagFont"
-  | "tagFontCustom"
-  | "tagFontSize"
-> & {
-  showTagTranslations: "on" | "off";
-};
-
-const DEFAULT_APPEARANCE: AppearanceSettings = {
-  locale: "zh-CN",
-  appearance: "dark",
-  palette: "graphite",
-  accent: "blue",
-  uiFont: "system",
-  uiFontCustom: "",
-  monoFont: "system",
-  monoFontCustom: "",
-  uiFontSize: "normal",
-  monoFontSize: "12",
-  tagFont: "ui",
-  tagFontCustom: "",
-  tagFontSize: "11",
-  showTagTranslations: "on",
-};
+import { type AppearanceSettings, selectAppearance } from "@/lib/settings";
 
 const STORAGE_KEY = "comfystudio.appearance.v1";
 
@@ -104,22 +67,7 @@ function resolveEffectiveDark(mode: AppearanceMode): boolean {
 }
 
 export function appearanceEquals(a: AppearanceSettings, b: AppearanceSettings): boolean {
-  return (
-    a.locale === b.locale &&
-    a.appearance === b.appearance &&
-    a.palette === b.palette &&
-    a.accent === b.accent &&
-    a.uiFont === b.uiFont &&
-    a.uiFontCustom === b.uiFontCustom &&
-    a.monoFont === b.monoFont &&
-    a.monoFontCustom === b.monoFontCustom &&
-    a.uiFontSize === b.uiFontSize &&
-    a.monoFontSize === b.monoFontSize &&
-    a.tagFont === b.tagFont &&
-    a.tagFontCustom === b.tagFontCustom &&
-    a.tagFontSize === b.tagFontSize &&
-    a.showTagTranslations === b.showTagTranslations
-  );
+  return (Object.keys(a) as (keyof AppearanceSettings)[]).every((key) => a[key] === b[key]);
 }
 
 export function applyAppearance(prefs: AppearanceSettings): void {
@@ -128,7 +76,7 @@ export function applyAppearance(prefs: AppearanceSettings): void {
   root.classList.toggle("dark", isDark);
   root.dataset.palette = prefs.palette;
   root.dataset.accent = prefs.accent;
-  root.dataset.tagTranslations = prefs.showTagTranslations ?? "on";
+  root.dataset.tagTranslations = prefs.showTagTranslations;
   root.lang = prefs.locale;
 
   const uiStack =
@@ -146,7 +94,7 @@ export function applyAppearance(prefs: AppearanceSettings): void {
   root.style.setProperty("--root-font-size", UI_ROOT_SIZES[prefs.uiFontSize]);
   root.style.setProperty("--font-mono-size", `${prefs.monoFontSize}px`);
 
-  const tagFont: TagFontPreset = prefs.tagFont ?? "ui";
+  const tagFont: TagFontPreset = prefs.tagFont;
   let tagStack = uiStack;
   if (tagFont === "mono") {
     tagStack = monoStack;
@@ -161,29 +109,8 @@ export function applyAppearance(prefs: AppearanceSettings): void {
   root.style.setProperty("--font-tag-size", `${prefs.tagFontSize}px`);
 }
 
-export function extractAppearance(settings: StudioSettings): AppearanceSettings {
-  return {
-    locale: settings.locale,
-    appearance: settings.appearance,
-    palette: settings.palette,
-    accent: settings.accent,
-    uiFont: settings.uiFont,
-    uiFontCustom: settings.uiFontCustom,
-    monoFont: settings.monoFont,
-    monoFontCustom: settings.monoFontCustom,
-    uiFontSize: settings.uiFontSize,
-    monoFontSize: settings.monoFontSize,
-    tagFont: settings.tagFont,
-    tagFontCustom: settings.tagFontCustom,
-    tagFontSize: settings.tagFontSize,
-    showTagTranslations: settings.showTagTranslations === "off" ? "off" : "on",
-  };
-}
-
 export function loadCachedAppearance(): AppearanceSettings {
-  const parsed = readStorageJson<Partial<AppearanceSettings>>(STORAGE_KEY, {});
-  const locale: Locale = parsed.locale === "en-US" ? "en-US" : "zh-CN";
-  return { ...DEFAULT_APPEARANCE, ...parsed, locale };
+  return selectAppearance(readStorageJson<unknown>(STORAGE_KEY, {}));
 }
 
 export function saveCachedAppearance(prefs: AppearanceSettings): void {

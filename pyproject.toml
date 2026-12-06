@@ -25,11 +25,15 @@ dependencies = ["psutil>=7.0"]
 [project.optional-dependencies]
 cloud = ["google-colab-cli>=0.8.1,<0.9"]
 studio = [
+    "filelock>=4.3.2,<5",
     "pillow>=10.4",
     "numpy>=1.26,<3",
     "onnxruntime-directml>=1.24; sys_platform == 'win32'",
     "onnxruntime>=1.24; sys_platform != 'win32'",
+    "urllib3>=2.6,<3",
     "websocket-client>=1.8",
+    "opencv-python-headless>=4.12",
+    "scikit-image>=0.25",
 ]
 
 [dependency-groups]
@@ -50,22 +54,25 @@ where = ["src"]
 [tool.setuptools.package-data]
 "comfy_kit" = ["py.typed"]
 "comfy_kit.cloud.remote" = ["*.py"]
-"comfy_studio" = ["py.typed"]
+"comfy_studio" = ["py.typed", "settings.json"]
+"comfy_studio.vision.character_colors" = ["THIRD_PARTY.md"]
 "comfy_studio.lora.configs" = ["*.toml", "*.txt"]
 "comfy_studio.lora.remote" = ["*.py"]
 
 [tool.basedpyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 exclude = ["custom_nodes", "runtime"]
+# Third-party numerical helpers retain their upstream annotations.
+ignore = ["src/comfy_studio/vision/character_colors/palette_core.py"]
 extraPaths = ["src"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
 src = ["src", "tests"]
-extend-exclude = ["custom_nodes", "runtime"]
+extend-exclude = ["custom_nodes", "runtime", "src/comfy_studio/vision/character_colors/palette_core.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID"]

@@ -57,6 +57,13 @@ def run_lora_tagging(
     excluded = load_exclude_set(project_dir)
     images = [item for item in discover_raw_images(project_dir) if not is_excluded(item.rel_path, excluded)]
     cache = {} if force else load_raw_tags_cache(project_dir)
+    stored_tags = (
+        asset_store.get_asset_tags_many(
+            item.sha256 for item in images if not isinstance(cache.get(item.sha256, {}).get("categories"), dict)
+        )
+        if asset_store is not None and not force
+        else {}
+    )
     pending: list[RawImage] = []
     cached_hits = 0
 
@@ -66,7 +73,7 @@ def run_lora_tagging(
             existing.update(rel_path=item.rel_path, group_folder=item.group_folder)
             cached_hits += 1
             continue
-        entries = asset_store.get_asset_tags(item.sha256) if asset_store is not None and not force else []
+        entries = stored_tags.get(item.sha256)
         if entries:
             categories: dict[str, dict[str, float]] = {}
             for entry in entries:

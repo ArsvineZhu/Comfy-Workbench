@@ -24,6 +24,34 @@ from helpers import load_default_cfg
 class ComputeAndPromptHubTests(StudioTestCase):
     STUDIO_TOKEN = "hub-secret"
 
+    def test_colab_start_reports_query_and_can_cancel_it(self) -> None:
+        started = threading.Event()
+
+        def blocked_sessions(*, cancel_event: threading.Event | None = None) -> list[SessionInfo]:
+            started.set()
+            if cancel_event is None or not cancel_event.wait(5):
+                raise RuntimeError("query did not receive cancellation")
+            raise ColabCliError("任务已取消。")
+
+        with (
+            patch("comfy_studio.services.compute_manager.load_kit_config", return_value=load_default_cfg()),
+            patch("comfy_studio.services.compute_manager.colab_runner.list_sessions", side_effect=blocked_sessions),
+            patch("comfy_studio.services.compute_manager.colab_runner.create_session") as create,
+        ):
+            job_id = str(self.call("/api/compute/colab/up", {"gpu": "L4", "session": "comfy-l4"})["job"]["id"])
+            self.assertTrue(started.wait(5))
+            initial = self.call(f"/api/jobs/{job_id}?offset=0")
+            self.assertTrue(any("查询已有 Colab 会话" in line for line in initial["lines"]))
+            self.call(f"/api/jobs/{job_id}/cancel", {})
+            result: dict[str, Any] = {}
+            for _ in range(60):
+                result = self.call(f"/api/jobs/{job_id}?offset=0")
+                if result["status"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(result["status"], "cancelled")
+        create.assert_not_called()
+
     def test_compute_status_with_mocked_colab(self) -> None:
         session = SessionInfo("comfy-l4", "ep-1", "L4", "standard", "highmem")
         usage = UsageInfo(balance=100.0, rate_hourly=2.5, active_assignments=1)
@@ -48,6 +76,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
             patch("comfy_studio.api.runtime_bridge.request_json", side_effect=fake_json),
         ):
             status = self.call("/api/compute/status")
+            studio_inst = self.call("/api/studio/instance?refresh=1")
 
         self.assertTrue(status["colabAvailable"])
         self.assertEqual(status["usage"]["estimatedHours"], 40.0)
@@ -57,7 +86,6 @@ class ComputeAndPromptHubTests(StudioTestCase):
         self.assertEqual(seen_timeouts["http://127.0.0.1:8199/system_stats"], 5.0)
         self.assertEqual(seen_timeouts["http://127.0.0.1:8188/system_stats"], 1.5)
 
-        studio_inst = status["studioInstance"]
         self.assertTrue(studio_inst["active"]["online"])
         self.assertEqual(studio_inst["active"]["url"], "http://127.0.0.1:8199")
         self.assertEqual(studio_inst["active"]["name"], "comfy-l4")
@@ -193,7 +221,12 @@ class ComputeAndPromptHubTests(StudioTestCase):
                 time.sleep(0.05)
         self.assertEqual(snap.get("status"), "succeeded")
         stop_mock.assert_called_once_with(cpu_sess)
-        create_mock.assert_called_once_with("comfy-l4", gpu="L4")
+        create_mock.assert_called_once()
+        self.assertEqual(create_mock.call_args.args, ("comfy-l4",))
+        self.assertEqual(create_mock.call_args.kwargs["gpu"], "L4")
+        self.assertEqual(create_mock.call_args.kwargs["retries"], 0)
+        self.assertTrue(callable(create_mock.call_args.kwargs["on_output"]))
+        self.assertTrue(any("查询已有 Colab 会话" in line for line in snap["lines"]))
         deploy_mock.assert_called_once()
 
     def test_native_colab_proxy_command_and_tunnel_failure_surfacing(self) -> None:
@@ -266,7 +299,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
             patch("comfy_studio.services.compute_manager.probe_endpoint", side_effect=probe),
             patch.object(ctx.comfy_bridge, "resolve_instances", side_effect=refresh),
         ):
-            ctx.compute.restore_tunnel_in_background()
+            _ = ctx.compute.restore_tunnel_in_background()
             self.assertTrue(refreshed.wait(3))
             assert run.call_args is not None
             self.assertEqual(run.call_args.kwargs["session"], "custom-comfy")
@@ -275,6 +308,27 @@ class ComputeAndPromptHubTests(StudioTestCase):
             self.assertTrue(run.call_args.kwargs["reconnect"])
             self.assertFalse(run.call_args.kwargs["clear_stale_slots"])
             replace_tunnel.assert_not_called()
+
+    def test_startup_lists_cloud_sessions_only_when_a_tracked_target_is_known(self) -> None:
+        manager = self.server.context.compute
+        session = SessionInfo("comfy-l4", "from-cli", "L4", "standard", "GPU")
+        with (
+            patch("comfy_studio.services.compute_manager._safe_kit_config", return_value=load_default_cfg()),
+            patch("comfy_studio.services.compute_manager.is_port_open", return_value=False),
+            patch("comfy_studio.services.compute_manager.find_tracked_session_name", return_value=None) as tracked,
+            patch(
+                "comfy_studio.services.compute_manager.colab_runner.list_sessions", return_value=[session]
+            ) as catalog,
+            patch.object(manager, "_connect_tunnel", return_value=False) as connect,
+        ):
+            manager.restore_tunnel_in_background().join(timeout=3)
+            catalog.assert_not_called()
+            tracked.return_value = "comfy-l4"
+            manager.restore_tunnel_in_background().join(timeout=3)
+            catalog.assert_called_once()
+            assert connect.call_args is not None
+            self.assertEqual(connect.call_args.args[1], "comfy-l4")
+            self.assertEqual(connect.call_args.kwargs, {"replace": False})
 
     def test_stalled_tunnel_deadline_stops_tunnel_streams_stderr_and_raises(self) -> None:
         sess = SessionInfo("comfy-l4", "ep-1", "L4", "Standard", "GPU")
@@ -336,7 +390,7 @@ class ComputeAndPromptHubTests(StudioTestCase):
             patch("comfy_studio.api.runtime_bridge.discover_active_tunnels", return_value={"comfy-t4": 8188}),
             patch("comfy_studio.api.runtime_bridge.request_json", side_effect=fake_json),
         ):
-            found = runtime_bridge.instances(include_models=False)
+            found = runtime_bridge.instances(http=self.server.context.comfy_http, include_models=False)
 
         self.assertEqual(len([i for i in found if i["url"] == "http://127.0.0.1:8188"]), 1)
         colab = next(i for i in found if i["url"] == "http://127.0.0.1:8188")

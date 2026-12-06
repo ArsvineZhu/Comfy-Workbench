@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import struct
@@ -20,7 +19,6 @@ from PIL import Image, PngImagePlugin
 
 from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
 from comfy_studio.api.server import StudioServer
-from comfy_studio.studio.comfy_protocol import encode_multipart_image
 from comfy_studio.studio.intelligence.danbooru_lexicon import DanbooruLexicon, LexiconEntry
 from comfy_studio.studio.intelligence.llm_settings import LlmSettings, decompose_scene_with_llm
 from comfy_studio.studio.intelligence.scene_to_tags import resolve_scene_to_tags
@@ -342,17 +340,10 @@ class UnifiedStudioTests(StudioTestCase):
         self.assertEqual(status_q, 200)
         self.assertEqual(view_bytes, sample_bytes)
 
-        body, ctype = encode_multipart_image("image", "ref.png", sample_png_bytes((18, 18)), "image/png", {})
-        req = urllib.request.Request(
-            f"{self.url}/api/studio/media/upload",
-            data=body,
-            headers={"Content-Type": ctype, "Authorization": f"Bearer {self.STUDIO_TOKEN}"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            uploaded = json.loads(resp.read())
+        reference_bytes = sample_png_bytes((18, 18))
+        uploaded = self.call("/api/studio/media/upload?filename=ref.png", reference_bytes)
         self.assertTrue(uploaded["relativePath"].startswith("studio/"))
-        self.assertTrue((self.comfy_dir / "input" / uploaded["relativePath"]).is_file())
+        self.assertEqual((self.comfy_dir / "input" / uploaded["relativePath"]).read_bytes(), reference_bytes)
 
         staged = self.call("/api/studio/media/stage-output", {"scope": "output", "path": "render_01.png"})
         self.assertTrue(staged["widgetValue"].startswith("studio/"))
@@ -362,9 +353,6 @@ class UnifiedStudioTests(StudioTestCase):
         prev_status, prev_bytes = self.call_raw("/api/studio/media/model-preview?kind=lora&path=demo_style.safetensors")
         self.assertEqual((prev_status, len(prev_bytes) > 0), (200, True))
 
-        b64 = base64.b64encode(sample_png_bytes((12, 12))).decode()
-        uploaded_b64 = self.call("/api/studio/media/upload", {"filename": "clip.png", "imageBase64": b64})
-        self.assertEqual(uploaded_b64["subfolder"], "studio")
         self.assertTrue(self.call("/api/studio/media/file?scope=output&path=render_01.png", method="DELETE")["ok"])
         self.assertFalse(out_img.exists())
 
@@ -453,10 +441,7 @@ class UnifiedStudioTests(StudioTestCase):
         (web_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
 
         auth_srv = StudioServer(0, data_dir=Path(self.tmp.name) / "web_auth", token="web-tok", web_root=web_dir)
-        auth_th = threading.Thread(target=auth_srv.serve_forever, daemon=True)
-        auth_th.start()
-        self.addCleanup(self.stop_http_server, auth_srv, auth_th)
-        base = f"http://127.0.0.1:{auth_srv.server_port}"
+        base = self.use_http_server(auth_srv)
 
         opener = urllib.request.build_opener(_NoRedirect())
         with self.assertRaises(urllib.error.HTTPError) as redir_exc:
@@ -485,10 +470,7 @@ class UnifiedStudioTests(StudioTestCase):
             exc.exception.close()
 
         open_srv = StudioServer(0, data_dir=Path(self.tmp.name) / "web_open", token="", web_root=web_dir)
-        open_th = threading.Thread(target=open_srv.serve_forever, daemon=True)
-        open_th.start()
-        self.addCleanup(self.stop_http_server, open_srv, open_th)
-        open_url = f"http://127.0.0.1:{open_srv.server_port}/api/studio/workflows"
+        open_url = self.use_http_server(open_srv) + "/api/studio/workflows"
         with urllib.request.urlopen(open_url, timeout=5) as open_resp:
             self.assertEqual(open_resp.status, 200)
 

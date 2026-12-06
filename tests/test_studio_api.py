@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -16,8 +15,8 @@ import numpy as np
 from _studio_test_helpers import StudioTestCase, sample_png_bytes
 from comfy_kit import __version__
 from comfy_studio.api.server import StudioServer
-from comfy_studio.api.settings_store import read_settings, write_settings
 from comfy_studio.cli import parser
+from comfy_studio.settings import WorkbenchSettings
 from comfy_studio.vision.translations import TagTranslator
 from comfy_studio.vision.u2net import SubjectMask
 
@@ -29,7 +28,7 @@ class ApiTests(StudioTestCase):
         )
         self.assertEqual((args.port, args.token_env), (8765, "COMFY_STUDIO_TOKEN"))
         models = self.call("/api/models/status")["models"]
-        self.assertEqual({item["id"] for item in models}, {"pixai_onnx", "pixai_config", "u2net"})
+        self.assertEqual({item["id"] for item in models}, {"pixai_onnx", "pixai_config", "u2net", "watermark_detector"})
         self.assertIn("expectedBytes", models[0])
         with patch.object(
             self.server.context.model_store, "download", return_value=self.server.context.model_store.status_all()[0]
@@ -66,10 +65,7 @@ class ApiTests(StudioTestCase):
 
     def test_tokenless_thumb_url_returns_200(self) -> None:
         open_srv = StudioServer(0, data_dir=Path(self.tmp.name) / "open_thumb", token="")
-        open_th = threading.Thread(target=open_srv.serve_forever, daemon=True)
-        open_th.start()
-        self.addCleanup(self.stop_http_server, open_srv, open_th)
-        base = f"http://127.0.0.1:{open_srv.server_port}"
+        base = self.use_http_server(open_srv)
 
         asset = open_srv.context.import_bytes(sample_png_bytes((40, 32), (80, 140, 220)))
         sha = str(asset["sha256"])
@@ -202,8 +198,9 @@ class ApiTests(StudioTestCase):
 
     def test_settings_fonts_and_tag_translate_endpoint(self) -> None:
         settings_path = Path(self.tmp.name) / "settings.json"
-        saved = write_settings(
-            settings_path,
+        another_process = WorkbenchSettings(settings_path)
+        saved = self.call(
+            "/api/system/settings",
             {
                 "locale": "en-US",
                 "appearance": "system",
@@ -219,18 +216,22 @@ class ApiTests(StudioTestCase):
                 "tagFontCustom": "Cascadia Code",
                 "tagFontSize": "12",
             },
-        )
+        )["settings"]
         self.assertEqual((saved["locale"], saved["palette"], saved["accent"]), ("en-US", "slate", "indigo"))
         self.assertEqual(
             (saved["tagFont"], saved["tagFontCustom"], saved["tagFontSize"]), ("jetbrains", "Cascadia Code", "12")
         )
-        cleared = write_settings(settings_path, {"uiFontCustom": "", "monoFontCustom": "", "tagFontCustom": ""})
+        cleared = self.call("/api/system/settings", {"uiFontCustom": "", "monoFontCustom": "", "tagFontCustom": ""})[
+            "settings"
+        ]
         self.assertEqual((cleared["uiFontCustom"], cleared["monoFontCustom"], cleared["tagFontCustom"]), ("", "", ""))
-        self.assertEqual(read_settings(settings_path)["uiFontCustom"], "")
-        with self.assertRaises(ValueError):
-            write_settings(settings_path, {"palette": "neon"})
-        with self.assertRaises(ValueError):
-            write_settings(settings_path, {"tagFont": "comic_sans"})
+        self.assertEqual(another_process.snapshot(), cleared)
+        self.assertEqual(self.call_raw("/api/system/settings", {"locale": "zh-CN", "palette": "neon"})[0], 400)
+        self.assertEqual(self.call_raw("/api/system/settings", {"tagFont": "comic_sans"})[0], 400)
+        self.assertEqual(self.call("/api/system/info")["settings"], cleared)
+        another_process.update({"visionCompute": "local"})
+        merged = self.call("/api/system/settings", {"appearance": "light"})["settings"]
+        self.assertEqual((merged["locale"], merged["visionCompute"], merged["appearance"]), ("en-US", "local", "light"))
 
         fonts_res = self.call("/api/system/fonts")
         self.assertIsInstance(fonts_res["fonts"], list)

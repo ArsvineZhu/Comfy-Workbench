@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, Sparkles, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -6,9 +7,8 @@ import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { cn, errorMessage, shortModelName } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
 import type { PromptCollection } from "@/studio/contracts/document";
-import type { ModelCatalogItem } from "@/studio/contracts/media";
+import { studioQueries } from "@/studio/queries";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { normalizeTokenKey, splitRawPrompt } from "@/studio/document/raw";
 import { findCharacterLoraControl } from "@/studio/lib/workflowControls";
@@ -22,6 +22,7 @@ interface SwapCharacterModalProps {
   controls: WorkflowControlField[];
   currentCharacterLora: string;
   currentCharacterStrength: number;
+  activeInstanceUrl?: string;
   onConfirm: (opts: SwapCharacterOptions) => Promise<void>;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
@@ -39,6 +40,7 @@ export function SwapCharacterModal({
   controls,
   currentCharacterLora,
   currentCharacterStrength,
+  activeInstanceUrl,
   onConfirm,
   onNotify,
 }: SwapCharacterModalProps) {
@@ -51,7 +53,7 @@ export function SwapCharacterModal({
   const [wardrobeMode, setWardrobeMode] = useState<"keep" | "replace">("keep");
   const [wardrobeRaw, setWardrobeRaw] = useState("");
   const [loraQuery, setLoraQuery] = useState("");
-  const [catalog, setCatalog] = useState<ModelCatalogItem[]>([]);
+  const { data: catalog } = useQuery({ ...studioQueries.models("lora", activeInstanceUrl), enabled: open });
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -67,27 +69,11 @@ export function SwapCharacterModal({
     setWardrobeRaw(collection.shared.wardrobe.map((t) => t.raw).join(", "));
     setLoraQuery("");
 
-    let cancelled = false;
-    void studioApi
-      .listModels("lora")
-      .then((res) => {
-        if (!cancelled) {
-          setCatalog(res.items);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCatalog([]);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [collection, currentCharacterLora, currentCharacterStrength, open, t]);
 
   const loraOptions = useMemo<LoraOption[]>(() => {
     const map = new Map<string, LoraOption>();
-    for (const item of catalog) {
+    for (const item of catalog?.items ?? []) {
       map.set(item.relativePath, {
         value: item.relativePath,
         label: item.name,

@@ -9,11 +9,13 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from comfy_kit.cloud import colab_sdk_adapter
-from comfy_kit.host_tools import child_session, find_tool, stop_child
+from comfy_kit.host_tools import child_session, find_tool, run_captured_process, stop_child
 
 
 class GpuUnavailableError(colab_sdk_adapter.ColabCliError):
@@ -25,6 +27,8 @@ class TooManySessionsError(colab_sdk_adapter.ColabCliError):
 
 
 UNTRACKED_SESSION_NAME = "?"
+_QUERY_TIMEOUT_S = 20.0
+_ASSIGN_TIMEOUT_S = 180.0
 
 
 @dataclass(frozen=True)
@@ -107,27 +111,22 @@ def _run_capture(
     *,
     retries: int = 0,
     timeout: float | None = None,
+    cancel_event: threading.Event | None = None,
+    on_output: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     exe = find_colab_exe()
     total_attempts = max(1, retries + 1)
     for attempt in range(total_attempts):
-        try:
-            res = subprocess.run(
-                [exe, *args],
-                env=_base_env(extra_env),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            if attempt + 1 >= total_attempts:
-                return subprocess.CompletedProcess([exe, *args], 124, "", f"ReadTimeout: timed out after {timeout}s")
-            time.sleep(min(2.0 * (attempt + 1), 6.0))
-            continue
-        if res.returncode == 0 or attempt + 1 >= total_attempts:
+        res = run_captured_process(
+            [exe, *args],
+            env=_base_env(extra_env),
+            timeout=timeout,
+            cancel_event=cancel_event,
+            on_output=on_output,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise colab_sdk_adapter.ColabCliError("任务已取消。")
+        if res.returncode in (0, 124) or attempt + 1 >= total_attempts:
             return res
         combined = (res.stdout or "") + "\n" + (res.stderr or "")
         if not is_transient_transport_error(combined):
@@ -136,9 +135,19 @@ def _run_capture(
     return subprocess.CompletedProcess([exe, *args], 1, "", "")
 
 
-def _run_colab_checked(args: list[str], *, label: str, retries: int = 2, timeout: float | None = None) -> str:
-    res = _run_capture(args, retries=retries, timeout=timeout)
+def _run_colab_checked(
+    args: list[str],
+    *,
+    label: str,
+    retries: int = 2,
+    timeout: float | None = None,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    res = _run_capture(args, retries=retries, timeout=timeout, cancel_event=cancel_event)
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    if res.returncode == 124:
+        operation = {"sessions": "查询 Colab 会话", "usage": "查询 Colab 额度"}.get(label, f"执行 Colab 命令 {label}")
+        raise colab_sdk_adapter.ColabCliError(f"{operation}超时。请检查网络、代理或 Google 账号连接后重试。")
     if res.returncode != 0:
         raise colab_sdk_adapter.ColabCliError(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
     return combined
@@ -170,32 +179,45 @@ def parse_usage(output: str) -> UsageInfo:
     return UsageInfo(balance=float(b.group(1)), rate_hourly=float(r.group(1)), active_assignments=int(a.group(1)))
 
 
-def list_sessions() -> list[SessionInfo]:
-    return parse_sessions(_run_colab_checked(["sessions"], label="sessions"))
+def list_sessions(*, cancel_event: threading.Event | None = None) -> list[SessionInfo]:
+    return parse_sessions(
+        _run_colab_checked(["sessions"], label="sessions", timeout=_QUERY_TIMEOUT_S, cancel_event=cancel_event)
+    )
 
 
 def get_usage() -> UsageInfo:
-    return parse_usage(_run_colab_checked(["usage"], label="usage"))
+    return parse_usage(_run_colab_checked(["usage"], label="usage", timeout=_QUERY_TIMEOUT_S))
 
 
 def get_session_status(name: str) -> str:
-    res = _run_capture(["status", "-s", name], retries=2)
+    res = _run_capture(["status", "-s", name], retries=1, timeout=_QUERY_TIMEOUT_S)
     return ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
 
 
-def create_session(name: str, gpu: str | None = None, retries: int | None = None) -> None:
+def create_session(
+    name: str,
+    gpu: str | None = None,
+    retries: int | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+    on_output: Callable[[str], None] | None = None,
+) -> None:
     args = ["new", "-s", name]
     if gpu and gpu.upper() != "CPU":
         args.extend(["--gpu", gpu.upper()])
     extra = {"COLAB_CLI_ASSIGN_RETRIES": str(retries)} if retries is not None else None
-    res = _run_capture(args, extra_env=extra)
+    res = _run_capture(args, extra_env=extra, timeout=_ASSIGN_TIMEOUT_S, cancel_event=cancel_event, on_output=on_output)
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
     if res.returncode == 0:
         return
+    if res.returncode == 124:
+        raise colab_sdk_adapter.ColabCliError(
+            f"申请 {gpu or 'CPU'} 会话超时。云端分配结果暂不明确。请先刷新云端状态后决定是否重试。"
+        )
     if _HTTP_503_RE.search(combined):
-        raise GpuUnavailableError(f"GPU {gpu or 'CPU'} currently unavailable (503 Service Unavailable).")
+        raise GpuUnavailableError(f"Colab 返回 503。暂时未能分配 {gpu or 'CPU'}。可以稍后重试或选择其他 GPU。")
     if _HTTP_412_RE.search(combined):
-        raise TooManySessionsError("Colab active assignment limit reached (HTTP 412).")
+        raise TooManySessionsError("Colab 已达到同时运行的会话数量上限 (HTTP 412)。")
     raise colab_sdk_adapter.ColabCliError(f"`colab {' '.join(args)}` failed (exit {res.returncode}):\n{combined}")
 
 

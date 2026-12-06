@@ -7,7 +7,6 @@ import io
 import json
 import os
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -19,7 +18,9 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_studio.api.server import StudioServer
+from helpers import serve_http_server, stop_http_server
 
 
 def sample_png_bytes(size: tuple[int, int] = (32, 24), color: tuple[int, int, int] = (220, 40, 70)) -> bytes:
@@ -133,42 +134,42 @@ class StudioTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.enterContext(patch("comfy_studio.api.runtime_bridge.list_sessions", return_value=[]))
+        self.enterContext(patch("comfy_studio.api.runtime_bridge.discover_active_tunnels", return_value={}))
+        self.enterContext(
+            patch("comfy_studio.api.runtime_bridge.request_json", side_effect=ConnectionError("Offline test runtime"))
+        )
+        self.enterContext(
+            patch("comfy_kit.cloud.colab_runner.get_usage", side_effect=ColabCliError("Offline test runtime"))
+        )
         self.server = StudioServer(0, data_dir=Path(self.tmp.name), token=self.STUDIO_TOKEN)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self.stop_http_server, self.server, self.thread)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.url = self.use_http_server(self.server)
 
-    @staticmethod
-    def stop_http_server(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+    def use_http_server(self, server: ThreadingHTTPServer) -> str:
+        thread, url = serve_http_server(server)
+        self.addCleanup(stop_http_server, server, thread)
+        return url
 
     def start_http_server(self, handler_cls: type[BaseHTTPRequestHandler]) -> str:
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-        th = threading.Thread(target=srv.serve_forever, daemon=True)
-        th.start()
-        self.addCleanup(self.stop_http_server, srv, th)
-        return f"http://127.0.0.1:{srv.server_port}"
+        return self.use_http_server(ThreadingHTTPServer(("127.0.0.1", 0), handler_cls))
 
     def request(
         self,
         path: str,
-        data: dict[str, Any] | None = None,
+        data: dict[str, Any] | bytes | None = None,
         *,
         method: str | None = None,
         auth: bool = True,
         origin: str | None = None,
     ) -> tuple[int, bytes, Message[str, str]]:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/octet-stream" if isinstance(data, bytes) else "application/json"}
         if auth:
             headers["Authorization"] = f"Bearer {self.STUDIO_TOKEN}"
         if origin:
             headers["Origin"] = origin
         req = urllib.request.Request(
             self.url + path,
-            data=json.dumps(data).encode("utf-8") if data is not None else None,
+            data=data if isinstance(data, bytes) else json.dumps(data).encode("utf-8") if data is not None else None,
             headers=headers,
             method=method,
         )
@@ -179,7 +180,9 @@ class StudioTestCase(unittest.TestCase):
             with err:
                 return err.code, err.read(), err.headers
 
-    def call(self, path: str, data: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
+    def call(
+        self, path: str, data: dict[str, Any] | bytes | None = None, *, method: str | None = None
+    ) -> dict[str, Any]:
         status, raw, _ = self.request(path, data, method=method)
         self.assertEqual(status, 200, raw.decode(errors="replace"))
         return cast(dict[str, Any], json.loads(raw))

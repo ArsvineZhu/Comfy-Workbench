@@ -6,8 +6,8 @@ import type { CustomTagOverlay, KeywordRequest, SpellcheckHit, TagCandidate } fr
 
 let worker: Worker | undefined;
 let nextId = 0;
-let customSyncedRevision: string | undefined;
-let customSyncAttempted = false;
+let customTags: CustomTagsResponse | undefined;
+let workerRevision = "";
 let customSyncPromise: Promise<void> | undefined;
 
 const pending = new Map<number, (reply: KeywordReply) => void>();
@@ -30,7 +30,7 @@ function keywordWorker(): Worker {
     }
     instance.terminate();
     worker = undefined;
-    customSyncedRevision = undefined;
+    workerRevision = "";
     for (const [id, resolver] of pending) {
       resolver({ id, error: event.message || "Keyword dictionary failed to load" });
     }
@@ -92,42 +92,36 @@ function toPlainOverlay(data: CustomTagsResponse): CustomTagOverlay | null {
 }
 
 async function ensureCustomOverlaySynced(signal?: AbortSignal): Promise<void> {
-  if (!canUseWorker() || customSyncAttempted) {
+  signal?.throwIfAborted();
+  if (customTags && (customTags.entries.length > 0 ? customTags.revision : "") === workerRevision) {
     return;
   }
   customSyncPromise ??= (async () => {
-    try {
-      const data = await studioApi.getCustomTags();
-      const overlay = toPlainOverlay(data);
-      if (!overlay) {
-        customSyncAttempted = true;
-        return;
-      }
-      if (customSyncedRevision === overlay.revision) {
-        customSyncAttempted = true;
-        return;
-      }
-      await requestKeywordWorker({ kind: "applyCustomTags", overlay });
-      customSyncedRevision = overlay.revision;
-      customSyncAttempted = true;
-    } catch {
-      // Allow subsequent calls to retry sync.
-    } finally {
-      customSyncPromise = undefined;
+    if (!customTags) {
+      const fetched = await studioApi.getCustomTags();
+      customTags ??= fetched;
     }
-  })();
+    const overlay = toPlainOverlay(customTags);
+    const revision = overlay?.revision ?? "";
+    if (revision !== workerRevision) {
+      await requestKeywordWorker({ kind: "applyCustomTags", overlay });
+      workerRevision = revision;
+    }
+  })().catch(() => {
+    // Searches can use the bundled dictionary while the overlay is unavailable.
+  }).finally(() => {
+    customSyncPromise = undefined;
+  });
   await customSyncPromise;
   signal?.throwIfAborted();
 }
 
-export async function applyCustomTags(data: CustomTagsResponse | null): Promise<void> {
-  if (!canUseWorker()) {
-    return;
+export async function applyCustomTags(data: CustomTagsResponse): Promise<void> {
+  customTags = data;
+  if (worker) {
+    await customSyncPromise;
+    await ensureCustomOverlaySynced();
   }
-  customSyncAttempted = true;
-  const overlay = data ? toPlainOverlay(data) : null;
-  await requestKeywordWorker({ kind: "applyCustomTags", overlay });
-  customSyncedRevision = overlay?.revision;
 }
 
 export async function searchKeywords(request: KeywordRequest, signal?: AbortSignal): Promise<TagCandidate[]> {

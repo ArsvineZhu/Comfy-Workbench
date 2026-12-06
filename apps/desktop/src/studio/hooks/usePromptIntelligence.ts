@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
@@ -7,7 +8,6 @@ import { studioApi } from "@/studio/api";
 import type {
   LintRulesDocument,
   LlmSettingsPatch,
-  LlmSettingsPublic,
   TagCategory,
 } from "@/studio/contracts/intelligence";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
@@ -16,44 +16,34 @@ import { lintCompiledPrompt } from "@/studio/document/lint";
 import { normalizeTokenKey, stripWeightFromRaw } from "@/studio/document/raw";
 import { applyCustomTags, lookupAndCheckTags } from "@/studio/integrations/keyword/keywordClient";
 import type { SpellcheckHit } from "@/studio/integrations/keyword/keywordTypes";
+import { studioQueries } from "@/studio/queries";
 
 const EMPTY_TRANSLATIONS: ReadonlyMap<string, string | null> = new Map();
 
 export function usePromptIntelligence(options: {
   compiled: CompiledSceneOutput | null;
   lintEnabled: boolean;
+  discoveryOpen: boolean;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const tRef = useRef(t);
   tRef.current = t;
   const showZh = useShowTagTranslations();
-  const [lintRules, setLintRules] = useState<LintRulesDocument | null>(null);
-  const [llmSettings, setLlmSettings] = useState<LlmSettingsPublic | null>(null);
+  const rulesQuery = useQuery(studioQueries.lintRules());
+  const llmQuery = useQuery({ ...studioQueries.llmSettings(), enabled: options.discoveryOpen });
+  const lintRules = rulesQuery.data ?? null;
   const [translations, setTranslations] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const [knownHits, setKnownHits] = useState<ReadonlyMap<string, SpellcheckHit>>(() => new Map());
   const [checkNonce, setCheckNonce] = useState(0);
   const onNotifyRef = useRef(options.onNotify);
   onNotifyRef.current = options.onNotify;
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [rules, custom, llm] = await Promise.all([
-        studioApi.getLintRules(),
-        studioApi.getCustomTags(),
-        studioApi.getLlmSettings(),
-      ]);
-      setLintRules(rules);
-      setLlmSettings(llm);
-      await applyCustomTags(custom);
-    } catch (err) {
-      onNotifyRef.current(errorMessage(err), "error");
-    }
-  }, []);
-
+  const queryError = rulesQuery.error ?? (options.discoveryOpen ? llmQuery.error : null);
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    if (queryError) onNotifyRef.current(errorMessage(queryError), "error");
+  }, [queryError]);
 
   const allRawTags = useMemo(() => {
     if (!options.compiled) {
@@ -129,21 +119,25 @@ export function usePromptIntelligence(options: {
 
   const saveLintRules = useCallback(async (next: LintRulesDocument) => {
     const saved = await studioApi.saveLintRules(next);
-    setLintRules(saved);
+    const { queryKey } = studioQueries.lintRules();
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, saved);
     onNotifyRef.current(tRef.current("studio.rulesSaved"));
     return saved;
-  }, []);
+  }, [queryClient]);
 
   const saveLlmSettings = useCallback(async (patch: LlmSettingsPatch) => {
     const saved = await studioApi.saveLlmSettings(patch);
-    setLlmSettings(saved);
+    const { queryKey } = studioQueries.llmSettings();
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, saved);
     onNotifyRef.current(tRef.current("studio.llmSettingsSaved"));
     return saved;
-  }, []);
+  }, [queryClient]);
 
   return {
     lintRules,
-    llmSettings,
+    llmSettings: llmQuery.data ?? null,
     translations: showZh ? translations : EMPTY_TRANSLATIONS,
     diagnostics,
     whitelistTag,

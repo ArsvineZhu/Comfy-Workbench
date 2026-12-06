@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from comfy_studio.lora.color_calibration import calibrate_lora_project, publish_color_profile
 from comfy_studio.lora.project import ProjectPaths, atomic_write_json
-from comfy_studio.paths import resolve_color_profile_dirs, resolve_local_comfy_root
+from comfy_studio.paths import resolve_color_profile_dirs
 
 from . import lora_workspace as ws
 
@@ -21,7 +21,7 @@ _CALIBRATION_FILENAME = "color_calibration.json"
 
 def resolve_publish_dirs(ctx: StudioContext) -> list[Path]:
     """Return runtime directories where `.json` CIELAB calibration profiles are published."""
-    return resolve_color_profile_dirs(data_dir=ctx.data_dir, comfy_root=resolve_local_comfy_root())
+    return resolve_color_profile_dirs(data_dir=ctx.data_dir, comfy_root=ctx.local_runtime.existing_root)
 
 
 def _read_json_dict(path: Path) -> dict[str, Any] | None:

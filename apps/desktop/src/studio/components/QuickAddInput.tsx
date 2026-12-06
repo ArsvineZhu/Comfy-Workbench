@@ -133,7 +133,7 @@ export function QuickAddInput({ placeholder, onAddRaw, className }: QuickAddInpu
       </div>
 
       {open && candidates.length > 0 ? (
-        <div className="surface-glass absolute left-0 right-0 top-9 z-40 max-h-72 overflow-y-auto rounded-xl border p-1 shadow-[var(--shadow-overlay)]">
+        <div className="surface-glass motion-view absolute left-0 right-0 top-9 z-40 max-h-72 overflow-y-auto rounded-xl border p-1 shadow-[var(--shadow-overlay)]">
           {candidates.map((item, idx) => (
             <button
               key={item.canonical}

@@ -35,5 +35,6 @@
 # ssh_startup_timeout = 120
 
 [studio]
-# Optional portable Comfy Workbench data directory (relative to this file or absolute). Defaults to `studio_data/`.
+# Portable data directory for both desktop and browser mode. Relative paths are relative to this file.
+# COMFY_STUDIO_DATA_DIR or an explicit comfy-studio --data-dir take precedence. Restart the app after editing.
 # data_dir = "studio_data"

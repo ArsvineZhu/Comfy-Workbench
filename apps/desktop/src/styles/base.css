@@ -44,29 +44,38 @@
     outline-offset: 2px;
   }
 
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+  .auto-hide-scrollbars,
+  .auto-hide-scrollbars * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
   }
 
-  ::-webkit-scrollbar-track {
-    background: transparent;
+  .auto-hide-scrollbars[data-scrollbar-active],
+  .auto-hide-scrollbars [data-scrollbar-active] {
+    scrollbar-color: var(--fg-muted) transparent;
   }
 
-  ::-webkit-scrollbar-thumb {
-    background: var(--border-strong);
-    border-radius: 9999px;
-  }
+  @supports not (scrollbar-color: auto) {
+    .auto-hide-scrollbars,
+    .auto-hide-scrollbars * { scrollbar-width: auto; }
 
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--fg-muted);
+    .auto-hide-scrollbars::-webkit-scrollbar,
+    .auto-hide-scrollbars ::-webkit-scrollbar { width: 6px; height: 6px; }
+
+    .auto-hide-scrollbars::-webkit-scrollbar-thumb,
+    .auto-hide-scrollbars ::-webkit-scrollbar-thumb { background: transparent; border-radius: 9999px; }
+
+    .auto-hide-scrollbars[data-scrollbar-active]::-webkit-scrollbar-thumb,
+    .auto-hide-scrollbars [data-scrollbar-active]::-webkit-scrollbar-thumb {
+      background: var(--fg-muted);
+    }
   }
 }
 
 .surface-glass {
   background-color: var(--glass-bg);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(150%) blur(12px);
+  backdrop-filter: saturate(150%) blur(12px);
   border-color: var(--glass-border);
 }
 

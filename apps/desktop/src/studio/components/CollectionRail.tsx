@@ -60,19 +60,19 @@ export function CollectionRail({
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-sidebar)] backdrop-blur-md">
-      <div className="p-2.5 space-y-2 border-b border-[var(--border-hairline)]">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-          <span className="mr-auto text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+      <div>
+        <div className="studio-navigation-row studio-collection-heading flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2.5 py-1">
+          <span className="studio-collection-heading__label mr-auto text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
             {t("studio.collectionsScenes")}
           </span>
-          <span className="text-[10px] tabular-mono text-[var(--fg-quaternary)]">
+          <span className="studio-collection-heading__label text-[10px] tabular-mono text-[var(--fg-quaternary)]">
             {saving ? t("studio.saving") : dirty ? t("studio.waitingToSync") : t("studio.saved")}
           </span>
           <search className="contents" aria-label={t("studio.filterCollections")}>
             <CompactSearchInput value={query} onValueChange={setQuery} label={t("studio.filterCollections")} />
           </search>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="studio-heading-row flex items-center gap-1 border-b border-[var(--border-hairline)] px-2.5 py-1">
           <Button size="sm" variant="secondary" className="flex-1" onClick={onCreateCollection}>
             <FolderPlus className="h-3.5 w-3.5" />
             {t("studio.newCollection")}

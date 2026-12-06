@@ -1,0 +1,110 @@
+@keyframes motion-surface-in {
+  from { opacity: 0; scale: 0.98; }
+  to { opacity: 1; scale: 1; }
+}
+
+@keyframes motion-surface-out {
+  from { opacity: 1; scale: 1; }
+  to { opacity: 0; scale: 0.98; }
+}
+
+@keyframes motion-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes motion-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes motion-collapse-open {
+  from { height: 0; opacity: 0; overflow: hidden; }
+  99% { overflow: hidden; }
+  to { height: var(--radix-collapsible-content-height); opacity: 1; overflow: visible; }
+}
+
+@keyframes motion-collapse-close {
+  from { height: var(--radix-collapsible-content-height); opacity: 1; }
+  to { height: 0; opacity: 0; }
+}
+
+@layer components {
+  .motion-surface {
+    transform-origin: var(--radix-popover-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-select-content-transform-origin, center))));
+  }
+
+  .motion-collapse[data-state="closed"] { overflow: hidden; }
+  .motion-image[data-image-loaded="false"] { opacity: 0; }
+  .motion-expandable-field { width: 2rem; }
+  .motion-expandable-field[data-state="open"] { width: 100%; }
+  .motion-compact-search { width: 1.75rem; flex-shrink: 0; }
+  .motion-compact-search[data-state="open"] { width: 100%; min-width: 0; flex-shrink: 1; }
+
+  .motion-presence { opacity: 1; }
+
+  .workspace-panels {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .workspace-panel {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-app);
+    opacity: 1;
+  }
+
+  .workspace-panel[hidden] { display: none; opacity: 0; }
+}
+
+.motion-presence[hidden] { display: none; opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .motion-surface[data-state="open"],
+  .motion-surface[data-state="delayed-open"],
+  .motion-surface[data-state="instant-open"] {
+    animation: motion-surface-in var(--motion-quick) var(--motion-ease);
+  }
+
+  .motion-surface[data-state="closed"] {
+    animation: motion-surface-out var(--motion-quick) ease-in;
+  }
+
+  .ui-dialog__overlay[data-state="open"] { animation: motion-fade-in var(--motion-standard) ease-out; }
+  .ui-dialog__overlay[data-state="closed"] { animation: motion-fade-out var(--motion-quick) ease-in; }
+  .ui-dialog[data-state="open"] { animation: motion-fade-in var(--motion-standard) var(--motion-ease); }
+  .ui-dialog[data-state="closed"] { animation: motion-fade-out var(--motion-quick) ease-in; }
+  .motion-collapse[data-state="open"] { animation: motion-collapse-open var(--motion-standard) var(--motion-ease); }
+  .motion-collapse[data-state="closed"] { animation: motion-collapse-close var(--motion-quick) ease-in; }
+  .motion-view { animation: motion-fade-in var(--motion-quick) ease-out; }
+  .motion-image {
+    transition: opacity var(--motion-standard) ease-out,
+      filter var(--motion-quick) ease-out,
+      transform var(--motion-quick) ease-out;
+  }
+  .motion-expandable-field,
+  .motion-compact-search { transition: width var(--motion-standard) var(--motion-ease); }
+
+  .motion-presence {
+    transition: opacity var(--motion-quick) ease-out, display var(--motion-quick);
+    transition-behavior: allow-discrete;
+  }
+
+  .workspace-panel {
+    transition: opacity var(--motion-quick) ease-out, display var(--motion-quick);
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .workspace-panel:not([hidden]) { opacity: 0; }
+    .motion-presence:not([hidden]) { opacity: 0; }
+  }
+}

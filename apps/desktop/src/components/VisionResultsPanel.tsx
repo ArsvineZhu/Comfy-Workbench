@@ -5,9 +5,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { InfoTip } from "@/components/ui/tooltip";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import "./VisionResultsPanel.css";
 
 const CATEGORY_ORDER = ["character", "copyright", "artist", "style", "general", "meta", "rating"];
 const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
@@ -25,6 +27,9 @@ interface VisionResultsPanelProps {
   detail: AssetDetail | null;
   tagThreshold: number;
   analyzing: boolean;
+  characterColors: string[] | null;
+  extractingCharacterColors: boolean;
+  onExtractCharacterColors: () => void;
   onAnalyze: () => void;
   onCopy: (text: string, hint: string) => void;
   onSendToStudio?: (tags: string) => void;
@@ -34,6 +39,9 @@ export function VisionResultsPanel({
   detail,
   tagThreshold,
   analyzing,
+  characterColors,
+  extractingCharacterColors,
+  onExtractCharacterColors,
   onAnalyze,
   onCopy,
   onSendToStudio,
@@ -74,6 +82,34 @@ export function VisionResultsPanel({
 
   return (
     <div className="space-y-4 min-w-0">
+      <Card>
+        <CardHeader className="vision-character-colors__header">
+          <div className="vision-character-colors__heading">
+            <Palette className="vision-character-colors__icon" />
+            <CardTitle>{t("vision.results.characterColorsTitle")}</CardTitle>
+            <InfoTip text={t("vision.results.characterColorsTip")} />
+          </div>
+          <Button size="sm" variant="ghost" disabled={!detail || extractingCharacterColors} onClick={onExtractCharacterColors}>
+            {extractingCharacterColors ? <Loader2 className="vision-character-colors__icon animate-spin" /> : <Sparkles className="vision-character-colors__icon" />}
+            {t("vision.results.extractCharacterColors")}
+          </Button>
+        </CardHeader>
+        <CardContent className="vision-character-colors__content">
+          {characterColors?.length ? (
+            <div className="vision-character-colors__grid">
+              {characterColors.map((hex) => (
+                <button key={hex} type="button" onClick={() => onCopy(hex, t("vision.toast.copiedHex", { hex }))}
+                  className="vision-character-colors__swatch">
+                  <div className="vision-character-colors__color" style={{ backgroundColor: hex }} />
+                  <div className="vision-character-colors__value tabular-mono">{hex}</div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="vision-character-colors__empty">{t("vision.results.noCharacterColors")}</div>
+          )}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2">

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowRight, CloudDownload, ImagePlus, RefreshCw, RotateCcw, Send, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, CloudDownload, Eye, ImagePlus, RefreshCw, RotateCcw, Send, Trash2 } from "lucide-react";
 import type { ControlValue } from "@/api/history";
+import type { VisionSource } from "@/api/vision";
 import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
 import { RunParamsCard } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
@@ -13,11 +15,16 @@ import { nsfwCheckForStudioMedia } from "@/lib/nsfw";
 import { copyText } from "@/lib/platform";
 import { cn, formatBytes } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
-import type { GalleryItem, GallerySourceInfo, ImageMetadataResponse } from "@/studio/contracts/media";
-import { stageGalleryItem } from "@/studio/lib/media";
+import type { GalleryItem } from "@/studio/contracts/media";
+import { galleryVisionSource, stageGalleryItem } from "@/studio/lib/media";
+import { GALLERY_PAGE_SIZE, studioQueries } from "@/studio/queries";
+import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeGalleryViewProps {
+  activeInstanceUrl?: string;
+  onSendToVision: (source: VisionSource) => Promise<boolean>;
+  sendingToVision: boolean;
   onSendPromptToScene: (positive: string, negative: string) => void;
   onRestoreRunParams?: (payload: {
     title: string;
@@ -42,64 +49,60 @@ const SOURCE_BADGE: Record<NonNullable<GalleryItem["source"]>, MessageKey> = {
 };
 
 export function NativeGalleryView({
+  activeInstanceUrl = "",
+  onSendToVision,
+  sendingToVision,
   onSendPromptToScene,
   onRestoreRunParams,
   onUseAsWorkflowInput,
   onNotify,
 }: NativeGalleryViewProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [scope, setScope] = useState<"output" | "input">("output");
   const [query, setQuery] = useState("");
-  const [items, setItems] = useState<GalleryItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextOffset, setNextOffset] = useState<number | null>(null);
-  const [sourceInfo, setSourceInfo] = useState<GallerySourceInfo | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [selected, setSelected] = useState<GalleryItem | null>(null);
-  const [metadata, setMetadata] = useState<ImageMetadataResponse | null>(null);
+  const [selection, setSelection] = useState<{ item: GalleryItem; instanceUrl: string } | null>(null);
+  const selected = selection && (selection.item.source !== "remote" || selection.instanceUrl === activeInstanceUrl)
+    ? selection.item : null;
+  const options = studioQueries.gallery(scope, debouncedQuery, scope === "output" ? activeInstanceUrl : "");
+  const gallery = useInfiniteQuery(options);
+  const metadataQuery = useQuery(studioQueries.metadata(selected, activeInstanceUrl));
+  const metadata = metadataQuery.data;
+  const pages = gallery.data?.pages;
+  const items = useMemo(() => pages?.flatMap((page) => page.items) ?? [], [pages]);
+  const newestPage = pages?.at(-1);
+  const loading = gallery.isFetching;
 
-  const loadImages = useCallback(
-    async (offset = 0) => {
-      setLoading(true);
-      try {
-        const res = await studioApi.listGalleryImages(scope, query, offset, 80);
-        setItems((prev) => (offset === 0 ? res.items : [...prev, ...res.items]));
-        setTotal(res.total);
-        setNextOffset(res.nextOffset);
-        setSourceInfo(res.sourceInfo ?? null);
-      } catch (err) {
-        const notice = formatErrorNotice(err);
-        onNotify(notice.message, "error", notice.detail);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [onNotify, query, scope],
-  );
+  const reloadGallery = async () => {
+    await queryClient.fetchQuery({
+      queryKey: options.queryKey,
+      queryFn: async ({ signal }) => ({
+        pages: [await studioApi.listGalleryImages(scope, debouncedQuery, 0, GALLERY_PAGE_SIZE, { signal, refresh: true })],
+        pageParams: [0],
+      }),
+      staleTime: 0,
+    }).catch(() => undefined); // The gallery query presents failures for both automatic and manual reads.
+  };
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadImages(0), 120);
+    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 120);
     return () => window.clearTimeout(timer);
-  }, [loadImages]);
+  }, [query]);
 
-  const inspectItem = async (item: GalleryItem) => {
-    setSelected(item);
-    setMetadata(null);
-    try {
-      const meta = await studioApi.getImageMetadata(item.scope, item.relativePath, item.localSha256);
-      setMetadata(meta);
-    } catch (err) {
-      if (item.source !== "archived") {
-        const notice = formatErrorNotice(err);
-        onNotify(notice.message, "error", notice.detail);
-      }
+  const queryError = gallery.error ?? (selected?.source !== "archived" ? metadataQuery.error : null);
+  useEffect(() => {
+    if (queryError) {
+      const notice = formatErrorNotice(queryError);
+      onNotify(notice.message, "error", notice.detail);
     }
-  };
+  }, [onNotify, queryError]);
 
   const handleStage = async (item: GalleryItem) => {
     try {
       const staged = await stageGalleryItem(item);
+      void invalidateStudioMedia(queryClient, "input");
       onUseAsWorkflowInput(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
       onNotify(t("studio.stagedInput", { name: staged.filename }));
     } catch (err) {
@@ -111,11 +114,8 @@ export function NativeGalleryView({
   const handleDelete = async (item: GalleryItem) => {
     try {
       await studioApi.deleteGalleryImage(item.scope, item.relativePath);
-      setItems((prev) => prev.filter((x) => x.id !== item.id));
-      if (selected?.id === item.id) {
-        setSelected(null);
-        setMetadata(null);
-      }
+      setSelection((current) => current?.item.id === item.id ? null : current);
+      void invalidateStudioMedia(queryClient, item.scope);
       onNotify(t("studio.imageDeleted"));
     } catch (err) {
       const notice = formatErrorNotice(err);
@@ -128,7 +128,7 @@ export function NativeGalleryView({
     try {
       const res = await studioApi.syncGalleryOutputs();
       onNotify(t("studio.cloudSyncDone", { added: res.syncedCount, skipped: res.skippedCount }));
-      void loadImages(0);
+      void invalidateStudioMedia(queryClient, "output");
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotify(notice.message, "error", notice.detail);
@@ -138,7 +138,7 @@ export function NativeGalleryView({
   };
 
   const nsfwCheckFor = (item: GalleryItem) =>
-    nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256);
+    nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256, item.remote);
 
   return (
     <div className="flex h-full flex-col min-h-0">
@@ -146,7 +146,10 @@ export function NativeGalleryView({
         <SegmentedControl
           size="sm"
           value={scope}
-          onValueChange={setScope}
+          onValueChange={(next) => {
+            setScope(next);
+            setSelection(null);
+          }}
           options={[
             { value: "output", label: t("studio.sourceOutput") },
             { value: "input", label: t("studio.sourceInput") },
@@ -154,7 +157,7 @@ export function NativeGalleryView({
         />
         <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
           <SearchInput value={query} onValueChange={setQuery} placeholder={t("studio.searchImagePaths")} />
-          {scope === "output" && sourceInfo?.activeInstance?.online ? (
+          {scope === "output" && newestPage?.sourceInfo?.activeInstance?.online ? (
             <Button
               size="sm"
               variant="outline"
@@ -180,7 +183,8 @@ export function NativeGalleryView({
                     .uploadInputImage(file)
                     .then(() => {
                       setScope("input");
-                      void loadImages(0);
+                      setSelection(null);
+                      void invalidateStudioMedia(queryClient, "input");
                       onNotify(t("studio.imageUploaded", { name: file.name }));
                     })
                     .catch((err) => {
@@ -192,24 +196,24 @@ export function NativeGalleryView({
               }}
             />
           </label>
-          <Button size="icon-sm" variant="ghost" onClick={() => void loadImages(0)} disabled={loading}>
+          <Button size="icon-sm" variant="ghost" onClick={() => void reloadGallery()} disabled={loading} aria-label={t("common.refresh")}>
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
           </Button>
         </div>
       </div>
 
-      {sourceInfo ? (
+      {newestPage?.sourceInfo ? (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-1.5 text-[11px] text-[var(--fg-muted)] shrink-0">
-          <span>{t("studio.galleryTotal")} {total} {t("studio.images")}</span>
-          <Badge>{t("studio.localSource")} {sourceInfo.localCount}</Badge>
-          {scope === "output" && sourceInfo.archivedCount > 0 ? (
-            <Badge variant="blue">{t("studio.archivedSource")} {sourceInfo.archivedCount}</Badge>
+          <span>{t("studio.galleryTotal")} {newestPage.total} {t("studio.images")}</span>
+          <Badge>{t("studio.localSource")} {newestPage.sourceInfo.localCount}</Badge>
+          {scope === "output" && newestPage.sourceInfo.archivedCount > 0 ? (
+            <Badge variant="blue">{t("studio.archivedSource")} {newestPage.sourceInfo.archivedCount}</Badge>
           ) : null}
-          {scope === "output" && sourceInfo.remoteCount > 0 ? (
-            <Badge variant="green">{t("studio.cloudOnline")} {sourceInfo.remoteCount}</Badge>
+          {scope === "output" && newestPage.sourceInfo.remoteCount > 0 ? (
+            <Badge variant="green">{t("studio.cloudOnline")} {newestPage.sourceInfo.remoteCount}</Badge>
           ) : null}
           <InfoTip
-            text={t("studio.gallerySourceDetails", { path: sourceInfo.localDir ?? t("studio.notSet") })}
+            text={t("studio.gallerySourceDetails", { path: newestPage.sourceInfo.localDir ?? t("studio.notSet") })}
           />
         </div>
       ) : null}
@@ -229,7 +233,7 @@ export function NativeGalleryView({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => void inspectItem(item)}
+                    onClick={() => setSelection({ item, instanceUrl: activeInstanceUrl })}
                     className={cn(
                       "group relative aspect-square overflow-hidden rounded-xl border bg-[var(--bg-stage)] text-left transition-all cursor-pointer",
                       selected?.id === item.id
@@ -260,9 +264,9 @@ export function NativeGalleryView({
             </div>
           )}
 
-          {nextOffset !== null ? (
+          {gallery.hasNextPage ? (
             <div className="flex justify-center pt-1">
-              <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadImages(nextOffset)}>
+              <Button size="sm" variant="outline" disabled={loading} onClick={() => void gallery.fetchNextPage()}>
                 {loading ? t("studio.loading") : t("studio.loadMore")}
               </Button>
             </div>
@@ -301,6 +305,10 @@ export function NativeGalleryView({
               <Button size="sm" variant="primary" shape="pill" onClick={() => void handleStage(selected)}>
                 <ArrowRight className="h-3.5 w-3.5" />
                 {t("studio.setInput")}
+              </Button>
+              <Button size="sm" variant="secondary" disabled={sendingToVision} onClick={() => void onSendToVision(galleryVisionSource(selected))}>
+                <Eye className="h-3.5 w-3.5" />
+                {t(sendingToVision ? "studio.sendingToVision" : "studio.sendToVision")}
               </Button>
               {metadata?.runRecord?.params && onRestoreRunParams ? (
                 <Button

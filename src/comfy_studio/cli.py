@@ -6,18 +6,15 @@ import argparse
 import json
 import os
 import sys
-from dataclasses import asdict
+from contextlib import redirect_stderr
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any
 
-from comfy_studio.api.routes_core import StudioContext, camel
-from comfy_studio.api.server import serve
-from comfy_studio.lora import colab_ops
-from comfy_studio.lora.color_calibration import calibrate_folder, publish_color_profile
-from comfy_studio.lora.train_builder import build_train_plan
-from comfy_studio.paths import atomic_write_json
-from comfy_studio.services import lora_calibration, lora_item_ops
-from comfy_studio.services import lora_workspace as ws
+from comfy_studio.paths import default_data_dir
+from comfy_studio.settings import settings_schema
+
+if TYPE_CHECKING:
+    from comfy_studio.api.routes_core import StudioContext
 
 
 def parser() -> argparse.ArgumentParser:
@@ -30,6 +27,9 @@ def parser() -> argparse.ArgumentParser:
     server.add_argument("--web", action="store_true")
     server.add_argument("--open", action="store_true")
     server.add_argument("--token-env", default="COMFY_STUDIO_TOKEN")
+    server.add_argument("--backend-log", action="store_true", help=argparse.SUPPRESS)
+    server.add_argument("--desktop-sidecar", action="store_true", help=argparse.SUPPRESS)
+    commands.add_parser("settings").add_subparsers(dest="action", required=True).add_parser("schema")
     models = commands.add_parser("models").add_subparsers(dest="action", required=True)
     models.add_parser("status")
     download = models.add_parser("download")
@@ -89,6 +89,17 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _execute_with_ctx(ctx: StudioContext, args: argparse.Namespace) -> Any:
+    from dataclasses import asdict
+    from typing import cast
+
+    from comfy_studio.api.routes_core import camel
+    from comfy_studio.lora import colab_ops
+    from comfy_studio.lora.color_calibration import calibrate_folder, publish_color_profile
+    from comfy_studio.lora.train_builder import build_train_plan
+    from comfy_studio.paths import atomic_write_json
+    from comfy_studio.services import lora_calibration, lora_item_ops
+    from comfy_studio.services import lora_workspace as ws
+
     if args.command == "models":
         if args.action == "status":
             return {"models": [camel(asdict(item)) for item in ctx.model_store.status_all()]}
@@ -180,7 +191,11 @@ def _execute_with_ctx(ctx: StudioContext, args: argparse.Namespace) -> Any:
 
 
 def execute(args: argparse.Namespace) -> Any:
+    if args.command == "settings":
+        return settings_schema()
     if args.command == "serve":
+        from comfy_studio.api.server import serve
+
         port = 8765 if (args.web and args.port == 0) else args.port
         serve(
             port,
@@ -188,8 +203,11 @@ def execute(args: argparse.Namespace) -> Any:
             data_dir=args.data_dir,
             token=os.environ.get(args.token_env, ""),
             open_browser=bool(args.open),
+            desktop_sidecar=bool(args.desktop_sidecar),
         )
         return None
+    from comfy_studio.api.routes_core import StudioContext
+
     ctx = StudioContext(args.data_dir)
     try:
         return _execute_with_ctx(ctx, args)
@@ -199,6 +217,20 @@ def execute(args: argparse.Namespace) -> Any:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "serve" and args.backend_log:
+        try:
+            args.data_dir = (args.data_dir or default_data_dir()).expanduser().resolve()
+            args.data_dir.mkdir(parents=True, exist_ok=True)
+            log = (args.data_dir / "backend-stderr.log").open("w", encoding="utf-8", buffering=1)
+        except OSError as exc:
+            print(f"Unable to open backend log: {exc}", file=sys.stderr)
+        else:
+            with log, redirect_stderr(log):
+                return _run(args)
+    return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         result = execute(args)
     except (OSError, ValueError, RuntimeError, KeyError, ImportError) as exc:

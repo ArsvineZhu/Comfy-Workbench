@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hubQueries } from "@/api/hubQueries";
 import {
-  type LoraBaseModelOption,
-  type LoraColabReadiness,
   type LoraItem,
-  type LoraMaskRect,
-  type LoraProject,
   type LoraProjectDetail,
   type LoraQuickTagGroup,
   loraApi,
 } from "@/api/lora";
+import type { ImageRegion } from "@/api/vision";
 import type { JobSnapshot, VisionComputeMode } from "@/api/system";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useI18n } from "@/i18n";
@@ -17,86 +16,65 @@ import { toDisplayTag } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
 
 export function useLoraProject({
+  active,
+  trainingOpen,
+  baseModelsNeeded,
   editingPaused,
   onStartJob,
   onNotify,
 }: {
+  active: boolean;
+  trainingOpen: boolean;
+  baseModelsNeeded: boolean;
   editingPaused: boolean;
   onStartJob: (job: JobSnapshot) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }) {
   const { t } = useI18n();
-  const lastFocusSyncRef = useRef(0);
-  const [projects, setProjects] = useState<LoraProject[]>([]);
-  const [selectedName, setSelectedName] = useState("");
-  const [detail, setDetail] = useState<LoraProjectDetail | null>(null);
-  const [baseModels, setBaseModels] = useState<LoraBaseModelOption[]>([]);
-  const [readiness, setReadiness] = useState<LoraColabReadiness | null>(null);
-  const [readinessLoading, setReadinessLoading] = useState(false);
-  const [preset, setPreset] = useState<"lora" | "locon">("locon");
-  const [targetSteps, setTargetSteps] = useState(1600);
+  const queryClient = useQueryClient();
+  const projectsQuery = useQuery({ ...hubQueries.loraProjects(), enabled: active });
+  const projects = projectsQuery.data?.projects ?? [];
+  const [preferredName, setSelectedName] = useState("");
+  const selectedName = projects.find((project) => project.name === preferredName)?.name ?? projects[0]?.name ?? "";
+  const projectQuery = useQuery({ ...hubQueries.loraProject(selectedName), enabled: active && Boolean(selectedName) });
+  const detail = projectQuery.data ?? null;
+  const { data: baseModels } = useQuery({ ...hubQueries.loraBaseModels(), enabled: active && baseModelsNeeded });
+  const readinessQuery = useQuery({ ...hubQueries.loraReadiness(selectedName), enabled: active && trainingOpen && Boolean(selectedName) });
+  const [form, setForm] = useState<{ name: string; preset: "lora" | "locon"; targetSteps: number } | null>(null);
+  const selectedForm = form?.name === selectedName ? form : null;
+  const preset = selectedForm?.preset ?? detail?.project.preset ?? "locon";
+  const targetSteps = selectedForm?.targetSteps ?? detail?.project.targetSteps ?? 1600;
 
   const { busyKey: effectiveBusy, isBusy: anyBusy, run } = useAsyncAction((msg) => onNotify(msg, "error"));
 
   const loadReadiness = async (name: string) => {
-    if (!name) {
-      setReadiness(null);
-      return;
-    }
-    setReadinessLoading(true);
-    try {
-      const res = await loraApi.getColabReadiness(name);
-      setReadiness(res);
-    } catch {
-      setReadiness(null);
-    } finally {
-      setReadinessLoading(false);
+    if (name) {
+      await queryClient.invalidateQueries({ queryKey: hubQueries.loraReadiness(name).queryKey });
     }
   };
 
   const reloadDetailOnly = async (name: string, syncForm = true) => {
-    const loaded = await loraApi.getProject(name);
-    setDetail(loaded);
+    const options = hubQueries.loraProject(name);
+    await queryClient.cancelQueries({ queryKey: options.queryKey });
+    await queryClient.fetchQuery({ ...options, staleTime: 0 });
     if (syncForm) {
-      setPreset(loaded.project.preset);
-      setTargetSteps(loaded.project.targetSteps ?? 1600);
+      setForm((current) => current?.name === name ? null : current);
     }
   };
 
-  const loadProjects = async (preferName?: string) => {
-    try {
-      const { projects: list } = await loraApi.listProjects();
-      setProjects(list);
-      const next = preferName ?? (list.some((p) => p.name === selectedName) ? selectedName : list[0]?.name ?? "");
-      setSelectedName(next);
-      if (next) {
-        await reloadDetailOnly(next, true);
-        void loadReadiness(next);
-      } else {
-        setDetail(null);
-        setReadiness(null);
-      }
-    } catch (err) {
-      onNotify(errorMessage(err), "error");
-    }
-  };
-
+  const queryError = projectsQuery.error ?? projectQuery.error;
   useEffect(() => {
-    void loraApi.listBaseModels().then((res) => setBaseModels(res.models)).catch(() => undefined);
-    void loadProjects();
-  }, []);
+    if (active && queryError) {
+      onNotify(errorMessage(queryError), "error");
+    }
+  }, [active, onNotify, queryError]);
 
   useEffect(() => {
     const syncOnFocus = () => {
-      if (document.visibilityState === "hidden" || !selectedName || anyBusy || editingPaused) {
+      if (!active || document.hidden || !selectedName || anyBusy || editingPaused) {
         return;
       }
-      const nowMs = Date.now();
-      if (nowMs - lastFocusSyncRef.current < 2000) {
-        return;
-      }
-      lastFocusSyncRef.current = nowMs;
-      void reloadDetailOnly(selectedName, false).catch(() => undefined);
+      void queryClient.fetchQuery({ ...hubQueries.loraProject(selectedName), staleTime: 2_000 }).catch(() => undefined);
     };
     window.addEventListener("focus", syncOnFocus);
     document.addEventListener("visibilitychange", syncOnFocus);
@@ -104,16 +82,11 @@ export function useLoraProject({
       window.removeEventListener("focus", syncOnFocus);
       document.removeEventListener("visibilitychange", syncOnFocus);
     };
-  }, [selectedName, anyBusy, editingPaused]);
+  }, [active, anyBusy, editingPaused, queryClient, selectedName]);
 
-  const selectProject = async (name: string) => {
+  const selectProject = (name: string) => {
     setSelectedName(name);
-    try {
-      await reloadDetailOnly(name, true);
-      void loadReadiness(name);
-    } catch (err) {
-      onNotify(errorMessage(err), "error");
-    }
+    setForm(null);
   };
 
   const createProject = async (payload: {
@@ -125,12 +98,22 @@ export function useLoraProject({
   }) => {
     try {
       const { project } = await loraApi.createProject(payload);
-      await loadProjects(project.name);
+      const queryKey = hubQueries.loraProjects().queryKey;
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, (prev) => ({
+        projects: [...(prev?.projects ?? []).filter((item) => item.name !== project.name), project],
+      }));
+      selectProject(project.name);
+      void queryClient.invalidateQueries({ queryKey });
       onNotify(t("lora.toast.created", { name: project.name }));
     } catch (err) {
       onNotify(errorMessage(err), "error");
       throw err;
     }
+  };
+
+  const updateDetail = (update: (previous: LoraProjectDetail) => LoraProjectDetail) => {
+    queryClient.setQueryData(hubQueries.loraProject(selectedName).queryKey, (previous) => previous && update(previous));
   };
 
   const patchConfig = async (patch: {
@@ -165,6 +148,11 @@ export function useLoraProject({
       const backendTag = res.compute?.backend === "cloud" ? t("prompts.instanceCloud") : t("prompts.instanceLocal");
       onNotify(t("lora.toast.tagged", { backend: backendTag, added: res.newlyTagged, cached: res.cachedHits }));
     });
+
+  const scanWatermarks = () => run("watermark-scan", async () => {
+    const { job } = await loraApi.scanWatermarks(selectedName);
+    onStartJob(job);
+  });
 
   const prepareProject = () =>
     run("prepare", async () => {
@@ -258,7 +246,7 @@ export function useLoraProject({
     });
   };
 
-  const saveMasks = async (sha256: string, maskRects: LoraMaskRect[]) => {
+  const saveMasks = async (sha256: string, maskRects: ImageRegion[]) => {
     if (!selectedName) {
       return;
     }
@@ -266,11 +254,8 @@ export function useLoraProject({
       "masks",
       async () => {
         const res = await loraApi.updateMasks(selectedName, { sha256, maskRects });
-        setDetail((prev) =>
-          prev
-            ? { ...prev, items: prev.items.map((it) => (it.sha256 === sha256 ? { ...it, maskRects: res.maskRects } : it)) }
-            : prev,
-        );
+        updateDetail((prev) => ({ ...prev, items: prev.items.map((it) => it.sha256 === sha256 ? { ...it, maskRects: res.maskRects } : it) }));
+        void queryClient.invalidateQueries({ queryKey: hubQueries.loraProject(selectedName).queryKey });
         onNotify(
           res.maskRects.length > 0
             ? t("lora.toast.masksSaved", { count: res.maskRects.length })
@@ -352,7 +337,7 @@ export function useLoraProject({
     }
     await run("calibration", async () => {
       const res = await loraApi.calibrateProject(selectedName, payload);
-      setDetail((prev) => (prev ? { ...prev, calibration: res.calibration } : prev));
+      updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
       onNotify(
         t("lora.toast.calibrated", {
           regimes: res.calibration.profile.regimes.length,
@@ -368,7 +353,7 @@ export function useLoraProject({
     }
     await run("calibration-override", async () => {
       const res = await loraApi.overrideCalibration(selectedName, { relPath, regime });
-      setDetail((prev) => (prev ? { ...prev, calibration: res.calibration } : prev));
+      updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
       onNotify(t("lora.toast.calibrationUpdated"));
     });
   };
@@ -377,20 +362,21 @@ export function useLoraProject({
     projects,
     selectedName,
     detail,
-    baseModels,
-    readiness,
-    readinessLoading,
+    baseModels: baseModels?.models ?? [],
+    readiness: readinessQuery.data ?? null,
+    readinessLoading: readinessQuery.isFetching,
     effectiveBusy,
     anyBusy,
     preset,
-    setPreset,
+    setPreset: (value: "lora" | "locon") => setForm({ name: selectedName, preset: value, targetSteps }),
     targetSteps,
-    setTargetSteps,
+    setTargetSteps: (value: number) => setForm({ name: selectedName, preset, targetSteps: value }),
     loadReadiness,
     selectProject,
     createProject,
     patchConfig,
     tagProject,
+    scanWatermarks,
     prepareProject,
     syncRaw,
     auditProject,

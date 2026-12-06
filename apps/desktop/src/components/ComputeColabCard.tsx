@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ActionTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
+import { GPU_OPTIONS } from "@/lib/settings";
 
 interface ComputeColabCardProps {
   status: ComputeStatus | null;
@@ -98,9 +99,7 @@ export function ComputeColabCard({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="L4">NVIDIA L4</SelectItem>
-                  <SelectItem value="A100">NVIDIA A100</SelectItem>
-                  <SelectItem value="T4">NVIDIA T4</SelectItem>
+                  {GPU_OPTIONS.map((option) => <SelectItem key={option} value={option}>NVIDIA {option}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>

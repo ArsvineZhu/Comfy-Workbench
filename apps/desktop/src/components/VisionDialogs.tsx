@@ -4,14 +4,18 @@ import type { LoraProject } from "@/api/lora";
 import type { AssetSummary } from "@/api/vision";
 import { ZoomableMediaDialog } from "@/components/ImageViewer";
 import { SafeMediaFrame } from "@/components/SafeImage";
+import { WatermarkRegionCanvas } from "@/components/WatermarkRegionCanvas";
 import { type SubjectPreviewMode, VisionSubjectCanvas } from "@/components/VisionSubjectCanvas";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { InfoTip } from "@/components/ui/tooltip";
 import { type MessageKey, useI18n } from "@/i18n";
+import type { WatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
-import { cn, formatBytes } from "@/lib/utils";
+import { formatBytes } from "@/lib/utils";
+import "./VisionPreview.css";
 
 const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; labelKey: MessageKey }> = [
   { id: "original", labelKey: "vision.mode.original" },
@@ -26,7 +30,7 @@ function VisionModeTabs({ mode, maskUrl, onModeChange }: {
 }) {
   const { t } = useI18n();
   return (
-    <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5">
+    <div className="vision-preview__modes">
       {PREVIEW_MODES.map((item) => {
         const disabled = item.id !== "original" && !maskUrl;
         const active = mode === item.id;
@@ -38,10 +42,7 @@ function VisionModeTabs({ mode, maskUrl, onModeChange }: {
             aria-pressed={active}
             title={disabled ? t("vision.mode.disabledHint") : undefined}
             onClick={() => onModeChange(item.id)}
-            className={cn(
-              "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-              active ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]" : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-            )}
+            className="vision-preview__mode"
           >
             {t(item.labelKey)}
           </button>
@@ -57,20 +58,28 @@ interface VisionAssetFrameProps {
   mode: SubjectPreviewMode;
   threshold: number;
   width: string | undefined;
+  regions?: WatermarkRegions;
+  regionEditing?: boolean;
+  regionDisabled?: boolean;
 }
 
-function VisionAssetFrame({ asset, maskUrl, mode, threshold, width }: VisionAssetFrameProps) {
+function VisionAssetFrame({ asset, maskUrl, mode, threshold, width, regions, regionEditing = false, regionDisabled = false }: VisionAssetFrameProps) {
   const check = nsfwCheckForAsset(asset.sha256);
+  const image = <VisionSubjectCanvas imageUrl={resolveBackendUrl(asset.imageUrl)} maskUrl={maskUrl}
+    mode={mode} threshold={threshold} alt={asset.sha256} />;
   return (
-    <div className="mx-auto" style={{ width, aspectRatio: `${asset.width} / ${asset.height}` }}>
+    <div className="vision-preview__frame" style={{ width, aspectRatio: `${asset.width} / ${asset.height}` }}>
       <SafeMediaFrame
         nsfwKey={check.id}
         check={check}
         knownVerdict={asset.nsfw ?? null}
-        className="h-full w-full rounded-lg border border-[var(--border-hairline)]"
+        presentation="featured"
+        className="vision-preview__media"
       >
-        <VisionSubjectCanvas imageUrl={resolveBackendUrl(asset.imageUrl)} maskUrl={maskUrl}
-          mode={mode} threshold={threshold} alt={asset.sha256} />
+        {regions ? <WatermarkRegionCanvas rects={regions.rects} candidates={regions.candidates} editing={regionEditing}
+          disabled={regionDisabled} onChange={regions.onChange} removeOnImage={false} className="h-full w-full">
+          {image}
+        </WatermarkRegionCanvas> : image}
       </SafeMediaFrame>
     </div>
   );
@@ -83,6 +92,9 @@ interface VisionPreviewCardProps {
   threshold: number;
   onModeChange: (mode: SubjectPreviewMode) => void;
   onZoom: () => void;
+  regions: WatermarkRegions;
+  regionEditing: boolean;
+  regionDisabled: boolean;
 }
 
 export function VisionPreviewCard({
@@ -92,23 +104,25 @@ export function VisionPreviewCard({
   threshold,
   onModeChange,
   onZoom,
+  regions,
+  regionEditing,
+  regionDisabled,
 }: VisionPreviewCardProps) {
   const { t } = useI18n();
   const ratio = asset.width / asset.height;
-  const width = `min(100cqw - 1.625rem, ${asset.width}px, min(62dvh, 38rem) * ${ratio})`;
   return (
-    <div className="@container">
-      <div className="mx-auto w-fit max-w-full space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <VisionModeTabs mode={mode} maskUrl={maskUrl} onModeChange={onModeChange} />
-          <div className="flex items-center gap-2 text-[11px] tabular-mono text-[var(--fg-secondary)]">
-            <span>{asset.width}×{asset.height} · {formatBytes(asset.sizeBytes)}</span>
-            <Button size="icon-sm" variant="outline" onClick={onZoom} aria-label={t("vision.zoomPreview")}>
-              <ZoomIn className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+    <div className="vision-preview">
+      <div className="vision-preview__modes-row"><VisionModeTabs mode={mode} maskUrl={maskUrl} onModeChange={onModeChange} /></div>
+      <div className="vision-preview__image" style={{ "--vision-width": `${asset.width}px`, "--vision-ratio": ratio } as React.CSSProperties}>
+        <VisionAssetFrame asset={asset} maskUrl={maskUrl} mode={mode} threshold={threshold} width="100%"
+          regions={regions} regionEditing={regionEditing} regionDisabled={regionDisabled} />
+        <div className="vision-preview__actions surface-glass">
+          <InfoTip side="bottom" className="vision-preview__info"
+            text={t("vision.imageInfo", { width: asset.width, height: asset.height, size: formatBytes(asset.sizeBytes) })} />
+          <Button size="icon-sm" variant="ghost" className="vision-preview__zoom" onClick={onZoom} aria-label={t("vision.zoomPreview")}>
+            <ZoomIn />
+          </Button>
         </div>
-        <VisionAssetFrame asset={asset} maskUrl={maskUrl} mode={mode} threshold={threshold} width={width} />
       </div>
     </div>
   );

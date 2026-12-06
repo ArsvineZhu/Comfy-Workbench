@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 from http.server import ThreadingHTTPServer
@@ -322,10 +321,7 @@ class StudioSceneReproTests(StudioTestCase):
 
     def test_upload_stage_output_and_run_workflow_auto_recovery_from_asset_store(self) -> None:
         pose_bytes = sample_png_bytes((20, 20), (10, 180, 90))
-        uploaded = self.call(
-            "/api/studio/media/upload",
-            {"filename": "pose_ref.png", "imageBase64": base64.b64encode(pose_bytes).decode()},
-        )
+        uploaded = self.call("/api/studio/media/upload?filename=pose_ref.png", pose_bytes)
         pose_sha = str(uploaded["sha256"])
         self.assertEqual(len(pose_sha), 64)
         self.assertIn(pose_sha, str(uploaded["assetThumbUrl"]))
@@ -498,13 +494,7 @@ class StudioSceneReproTests(StudioTestCase):
             self.assertEqual(self.call("/api/studio/instance?refresh=1")["active"]["url"], cloud_url)
             raw = sample_png_bytes((20, 16), (14, 90, 180))
             with patch.object(RecordingComfyServer, "drop_upload_reply", True):
-                uploaded = self.call(
-                    "/api/studio/media/upload",
-                    {
-                        "filename": "reference.png",
-                        "imageBase64": base64.b64encode(raw).decode(),
-                    },
-                )
+                uploaded = self.call("/api/studio/media/upload?filename=reference.png", raw)
             name = uploaded["filename"]
             self.assertEqual(RecordingComfyServer.upload_records, [{"name": name, "overwrite": "true"}] * 2)
             self.assertEqual(RecordingComfyServer.staged_inputs, {(int(cloud_url.rsplit(":", 1)[1]), name)})

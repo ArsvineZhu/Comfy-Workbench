@@ -17,10 +17,10 @@ This package is a pure headless ComfyUI inference node pack (7 nodes + `on_promp
 
 ## Verification
 
-From the Comfy Workbench repository root (or via `uv run python scripts/verify_repo.py`):
+From the Comfy Workbench repository root:
 
 ```sh
-uv run ruff check custom_nodes/ComfyUI-Prompt-IDE
-uv run basedpyright --project custom_nodes/ComfyUI-Prompt-IDE/pyproject.toml --pythonpath <torch-python>
-uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch python -m unittest discover -s custom_nodes/ComfyUI-Prompt-IDE/tests -t custom_nodes/ComfyUI-Prompt-IDE -v
+uv run --no-sync python scripts/verify_repo.py prompt-ide --prompt-ide-python <torch-python>
 ```
+
+Use `--install-torch` instead of `--prompt-ide-python` to provision a CPU environment. See [development checks](../../docs/agent-workflow.md#检查与耗时).

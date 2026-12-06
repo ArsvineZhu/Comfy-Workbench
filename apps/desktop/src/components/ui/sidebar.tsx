@@ -1,26 +1,32 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import "./sidebar.css";
 
 interface SidebarProps {
   open: boolean;
   width?: number;
+  desktopWidth?: number;
   className?: string;
   children: React.ReactNode;
 }
 
-export function Sidebar({ open, width, className, children }: SidebarProps) {
-  if (!open) {
-    return null;
-  }
+export function Sidebar({ open, width, desktopWidth = 236, className, children }: SidebarProps) {
   return (
     <aside
-      style={width !== undefined ? { width } : undefined}
+      style={{
+        "--sidebar-width": width !== undefined ? `${width}px` : "100%",
+        "--sidebar-desktop-width": `${desktopWidth}px`,
+      } as React.CSSProperties}
+      data-state={open ? "open" : "closed"}
+      data-layout={width !== undefined ? "horizontal" : "responsive"}
+      aria-hidden={!open}
+      inert={!open}
       className={cn(
-        "shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] backdrop-blur-md flex flex-col min-h-0 overflow-hidden",
+        "ui-sidebar",
         className,
       )}
     >
-      {children}
+      <div className="ui-sidebar__content">{children}</div>
     </aside>
   );
 }

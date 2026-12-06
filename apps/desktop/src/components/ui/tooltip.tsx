@@ -17,7 +17,7 @@ function TooltipContent({
       <TooltipPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          "surface-glass z-50 max-w-xs rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--fg-primary)] shadow-[var(--shadow-overlay)]",
+          "surface-glass motion-surface z-50 max-w-xs rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--fg-primary)] shadow-[var(--shadow-overlay)]",
           className,
         )}
         {...props}
@@ -26,14 +26,18 @@ function TooltipContent({
   );
 }
 
-export function InfoTip({ text, side = "top" }: { text: string; side?: "top" | "bottom" | "left" | "right" }) {
+export function InfoTip({ text, side = "top", className }: {
+  text: string;
+  side?: "top" | "bottom" | "left" | "right";
+  className?: string;
+}) {
   return (
     <Tooltip delayDuration={200}>
       <TooltipTrigger asChild>
         <button
           type="button"
           aria-label={text}
-          className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] cursor-help"
+          className={cn("inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] cursor-help", className)}
         >
           <Info className="h-3.5 w-3.5" strokeWidth={1.6} />
         </button>

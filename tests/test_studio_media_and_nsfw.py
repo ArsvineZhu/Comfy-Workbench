@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import queue
 import struct
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -74,6 +77,25 @@ class StudioMediaAndNsfwTests(StudioTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.comfy_dir = self.setup_mock_comfy_root("mock_comfy")
+
+    def test_gallery_details_read_current_metadata_even_when_list_timestamp_is_unchanged(self) -> None:
+        path = self.comfy_dir / "output" / "sample.png"
+
+        def write_image(prompt: str) -> None:
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text("parameters", prompt)
+            with Image.new("RGB", (8, 8)) as image:
+                image.save(path, pnginfo=metadata)
+
+        endpoint = "/api/studio/media/metadata?scope=output&path=sample.png"
+        write_image("beach")
+        before = path.stat()
+        self.assertEqual(self.call(endpoint)["positive"], "beach")
+        self.call("/api/studio/media/images?scope=output")
+        write_image("field")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(path.stat().st_size, before.st_size)
+        self.assertEqual(self.call(endpoint)["positive"], "field")
 
     def test_models_provenance_disk_cache_and_deployed_persistence(self) -> None:
         local_lora = self.comfy_dir / "models" / "loras" / "local_char.safetensors"
@@ -191,6 +213,77 @@ class StudioMediaAndNsfwTests(StudioTestCase):
             synced_2 = self.call("/api/studio/media/sync", {})
             self.assertEqual(synced_2["syncedCount"], 0)
             self.assertGreaterEqual(synced_2["skippedCount"], 1)
+
+    def test_remote_gallery_refreshes_snapshot_and_keeps_instances_separate(self) -> None:
+        class GalleryComfy(FakeComfyServer):
+            render = "render-a.png"
+            prompt_id = "one"
+            extra = False
+
+            def do_GET(self) -> None:
+                if not self.path.startswith("/history?"):
+                    super().do_GET()
+                    return
+                history = {
+                    self.prompt_id: {"outputs": {"8": {"images": [{"filename": self.render, "type": "output"}]}}}
+                }
+                if self.extra:
+                    history["newer"] = {"outputs": {"8": {"images": [{"filename": "later.png", "type": "output"}]}}}
+                self._reply_json(history)
+
+        class OtherComfy(GalleryComfy):
+            render = "new-a.png"
+            prompt_id = "one"
+            extra = False
+
+        first, second = self.start_http_server(GalleryComfy), self.start_http_server(OtherComfy)
+        instances = [
+            {"id": url, "url": url, "name": name, "kind": "local", "online": True}
+            for url, name in ((first, "First"), (second, "Second"))
+        ]
+        route = "/api/studio/media/images?scope=output&source=remote&limit=24"
+        with patch("comfy_studio.api.runtime_bridge.instances", return_value=instances):
+            self.call("/api/studio/instance", {"url": first}, method="POST")
+            self.assertEqual(self.call(route)["items"][0]["filename"], "render-a.png")
+            GalleryComfy.render = "new-a.png"
+            self.assertEqual(self.call(route)["items"][0]["filename"], "render-a.png")
+            first_item = self.call(route + "&refresh=true")["items"][0]
+            self.assertEqual(first_item["filename"], "new-a.png")
+            local_data = sample_png_bytes(color=(180, 90, 30))
+            (self.comfy_dir / "output" / "new-a.png").write_bytes(local_data)
+            result, body = self.call_raw(first_item["imageUrl"])
+            self.assertEqual(result, 200)
+            remote_data = sample_png_bytes((24, 24), (60, 120, 220))
+            self.assertEqual(body, remote_data)
+            origin_query = urllib.parse.urlencode({"scope": "output", "path": "new-a.png", "instance": first})
+            metadata = self.call(f"/api/studio/media/metadata?{origin_query}")
+            self.assertEqual((metadata["item"]["width"], metadata["item"]["height"]), (24, 24))
+            staged = self.call(
+                "/api/studio/media/stage-output", {"scope": "output", "path": "new-a.png", "instance": first}
+            )
+            self.assertEqual(staged["sha256"], hashlib.sha256(remote_data).hexdigest())
+            self.call(
+                "/api/media/nsfw/check",
+                {"items": [{"id": "first", "scope": "output", "path": "new-a.png", "remote": first_item["remote"]}]},
+            )
+            self.assertIn("nsfw", self.call(route)["items"][0])
+            GalleryComfy.extra = True
+            items = self.call(route + "&refresh=true")["items"]
+            self.assertEqual(
+                next(item for item in items if item["filename"] == "new-a.png")["thumbUrl"], first_item["thumbUrl"]
+            )
+            GalleryComfy.prompt_id = "replacement"
+            items = self.call(route + "&refresh=true")["items"]
+            self.assertNotEqual(
+                next(item for item in items if item["filename"] == "new-a.png")["thumbUrl"], first_item["thumbUrl"]
+            )
+            self.call("/api/studio/instance", {"url": second}, method="POST")
+            second_item = self.call(route)["items"][0]
+            self.assertEqual(second_item["filename"], first_item["filename"])
+            self.assertNotEqual(second_item["imageUrl"], first_item["imageUrl"])
+            self.assertNotEqual(second_item["thumbUrl"], first_item["thumbUrl"])
+            self.assertNotIn("nsfw", second_item)
+            self.assertEqual(self.call_raw(first_item["imageUrl"])[0], 409)
 
     def test_nsfw_guard_tiers_cache_and_settings(self) -> None:
         settings_res = self.call("/api/system/settings")

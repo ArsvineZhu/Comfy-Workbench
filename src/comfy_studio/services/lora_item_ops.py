@@ -20,10 +20,10 @@ from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.types import as_opt_table
 from comfy_studio.assets.models import LoraProjectItem
 from comfy_studio.db import utc_now_iso
+from comfy_studio.image_regions import parse_mask_rects
 from comfy_studio.lora.audit import cleaned_general_tags, inspect_images
 from comfy_studio.lora.masks import (
     load_watermark_masks,
-    parse_mask_rects,
     prune_watermark_masks,
     set_image_watermark_masks,
 )
@@ -118,6 +118,10 @@ def add_item(ctx: StudioContext, name: str, body: dict[str, Any]) -> None:
                 ts,
             )
         )
+        if previous is None and sha not in load_watermark_masks(root):
+            confirmed_regions = store.get_watermark_regions(sha)
+            if confirmed_regions:
+                set_image_watermark_masks(root, sha, confirmed_regions)
         store.touch_lora_project(name, ts)
 
 
@@ -206,18 +210,16 @@ def delete_raw_items(
     with ctx.lock:
         before_shas = {item.sha256 for item in ctx.asset_store.list_lora_items(project_name)}
     remaining = ws.sync_raw_dir(ctx, project_name, root)
-    with ctx.lock:
-        after_shas = {item.sha256 for item in ctx.asset_store.list_lora_items(project_name)}
+    after_shas = {item.sha256 for item in remaining}
     for stale_sha in cleaned_shas:
         if stale_sha in before_shas and stale_sha not in after_shas:
             deleted_count = max(deleted_count, 1)
 
-    keep_shas = {item.sha256 for item in discover_raw_images(root)}
-    prune_watermark_masks(root, keep_shas)
+    prune_watermark_masks(root, after_shas)
     ws.invalidate_cached_audit(paths)
     with ctx.lock:
         ctx.asset_store.touch_lora_project(project_name, utc_now_iso())
-    return {"ok": True, "deletedCount": deleted_count, "remainingCount": remaining}
+    return {"ok": True, "deletedCount": deleted_count, "remainingCount": len(remaining)}
 
 
 def update_item_masks(
@@ -472,7 +474,7 @@ def prepare(ctx: StudioContext, name: str) -> dict[str, Any]:
 
 
 def tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any]) -> dict[str, Any]:
-    ws.sync_raw_dir(ctx, name, root)
+    raw_images = ws.sync_raw_dir(ctx, name, root)
     cfg = load_project_config(root)
     force = bool(body.get("force", False))
     vision_mode = str(body.get("visionCompute") or ctx.get_settings()["visionCompute"])
@@ -484,15 +486,13 @@ def tag_project(ctx: StudioContext, name: str, root: Path, body: dict[str, Any])
     if vision_mode in {"auto", "cloud"}:
         excluded = load_exclude_set(root)
         cache = {} if force else load_raw_tags_cache(root)
-        active = [item for item in discover_raw_images(root) if not is_excluded(item.rel_path, excluded)]
-        pending_items: list[tuple[str, Path]] = []
-        with ctx.lock:
-            for item in active:
-                if not force and item.sha256 in cache:
-                    continue
-                if not force and ctx.asset_store.get_asset_tags(item.sha256):
-                    continue
-                pending_items.append((item.sha256, item.path))
+        active = {
+            item.sha256: item.path
+            for item in raw_images
+            if not is_excluded(item.rel_path, excluded) and item.sha256 not in cache
+        }
+        tagged = ctx.asset_store.get_asset_tags_many(active) if not force else {}
+        pending_items = [(sha, path) for sha, path in active.items() if sha not in tagged]
         if pending_items:
             try:
                 cloud_session, batch = run_colab_vision_batch(

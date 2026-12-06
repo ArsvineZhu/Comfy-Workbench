@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
@@ -26,18 +27,15 @@ CREATE TABLE IF NOT EXISTS archived_runs (
     raw_json TEXT NOT NULL,
     params_json TEXT NOT NULL DEFAULT '{}'
 );
+CREATE INDEX IF NOT EXISTS archived_runs_by_creation ON archived_runs (created_at DESC, submission_id);
 """
 
-_SELECT_ONE_SQL = (
+_SELECT_SUMMARY = (
     "SELECT submission_id, instance_kind, instance_name, workflow_id, state, created_at, updated_at, "
-    "title, positive, negative, documents_json, outputs_json, raw_json, params_json "
-    "FROM archived_runs WHERE submission_id = ?"
+    "title, positive, negative, outputs_json, params_json"
 )
-_SELECT_ALL_SQL = (
-    "SELECT submission_id, instance_kind, instance_name, workflow_id, state, created_at, updated_at, "
-    "title, positive, negative, documents_json, outputs_json, raw_json, params_json "
-    "FROM archived_runs ORDER BY created_at DESC, submission_id"
-)
+_RUN_ORDER = "ORDER BY created_at DESC, submission_id"
+type _RunSummary = tuple[str, str, str, str, str, str, str, str, str, str, str, str]
 
 
 class PromptStore:
@@ -62,28 +60,34 @@ class PromptStore:
         self.close()
 
     def get_run(self, submission_id: str, *, include_raw: bool = True) -> dict[str, Any] | None:
-        row = cast(
-            tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str] | None,
-            self._db.query_one(_SELECT_ONE_SQL, (submission_id,)),
-        )
+        return self._select_run("submission_id = ?", (submission_id,), include_raw=include_raw)
+
+    def _select_run(
+        self, predicate: str, params: Sequence[object], *, include_raw: bool = False
+    ) -> dict[str, Any] | None:
+        columns = _SELECT_SUMMARY + (", documents_json, raw_json" if include_raw else "")
+        row = self._db.query_one(f"{columns} FROM archived_runs WHERE {predicate} {_RUN_ORDER} LIMIT 1", params)
         if row is None:
             return None
-        return self._run_dict(row, include_raw=include_raw)
+        run = self._run_dict(cast(_RunSummary, row[:12]))
+        if include_raw:
+            run["documents"] = json.loads(cast(str, row[12]))
+            run["raw"] = json.loads(cast(str, row[13]))
+        return run
 
     def list_runs(self) -> list[dict[str, Any]]:
         rows = cast(
-            list[tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str]],
-            self._db.query_all(_SELECT_ALL_SQL),
+            list[_RunSummary],
+            self._db.query_all(f"{_SELECT_SUMMARY} FROM archived_runs {_RUN_ORDER}"),
         )
-        return [self._run_dict(row, include_raw=False) for row in rows]
+        return [self._run_dict(row) for row in rows]
 
-    def gallery_runs(self, limit: int | None = None) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    def gallery_runs(self) -> list[tuple[str, str, list[dict[str, Any]]]]:
         rows = cast(
             list[tuple[str, str, str]],
             self._db.query_all(
                 "SELECT updated_at, positive, outputs_json FROM archived_runs WHERE outputs_json != '[]' "
-                "ORDER BY updated_at DESC, submission_id LIMIT ?",
-                (limit if limit is not None else -1,),
+                "ORDER BY updated_at DESC, submission_id",
             ),
         )
         return [
@@ -98,24 +102,27 @@ class PromptStore:
         sha256: str | None = None,
         filename: str | None = None,
         subfolder: str = "",
+        instance_url: str | None = None,
     ) -> dict[str, Any] | None:
         if submission_id:
             found = self.get_run(submission_id)
             if found is not None:
                 return found
-        runs = self.list_runs()
         if sha256:
-            for run in runs:
-                for out in cast(list[dict[str, Any]], run.get("outputs") or []):
-                    if out.get("localSha256") == sha256:
-                        return run
+            found = self._select_run(
+                "EXISTS (SELECT 1 FROM json_each(outputs_json) WHERE value ->> 'localSha256' = ?)",
+                (sha256,),
+            )
+            if found is not None:
+                return found
         if filename:
-            clean_sub = subfolder.strip().strip("/")
-            for run in runs:
-                for out in cast(list[dict[str, Any]], run.get("outputs") or []):
-                    out_sub = str(out.get("subfolder") or "").strip().strip("/")
-                    if out.get("filename") == filename and (not clean_sub or out_sub == clean_sub):
-                        return run
+            folder = subfolder.strip().strip("/")
+            return self._select_run(
+                "EXISTS (SELECT 1 FROM json_each(outputs_json) WHERE value ->> 'filename' = ? "
+                "AND (? = '' OR trim(trim(value ->> 'subfolder'), '/') = ?)) "
+                "AND (? IS NULL OR json_extract(raw_json, '$.instanceUrl') = ?)",
+                (filename, folder, folder, instance_url, instance_url),
+            )
         return None
 
     def upsert_run(self, record: dict[str, Any]) -> None:
@@ -156,19 +163,15 @@ class PromptStore:
         self._db.execute("DELETE FROM archived_runs WHERE submission_id = ?", (submission_id,))
 
     @staticmethod
-    def _run_dict(
-        row: tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str],
-        *,
-        include_raw: bool,
-    ) -> dict[str, Any]:
-        sid, kind, name, wf_id, state, created, updated, title, pos, neg, docs_s, outs_s, raw_s, params_s = row
+    def _run_dict(row: _RunSummary) -> dict[str, Any]:
+        sid, kind, name, wf_id, state, created, updated, title, pos, neg, outs_s, params_s = row
         parsed_params: object = {}
         if params_s:
             try:
                 parsed_params = json.loads(params_s)
             except ValueError:
                 parsed_params = {}
-        payload: dict[str, Any] = {
+        return {
             "submissionId": sid,
             "instanceKind": kind,
             "instanceName": name,
@@ -184,7 +187,3 @@ class PromptStore:
             if isinstance(parsed_params, dict) and parsed_params
             else None,
         }
-        if include_raw:
-            payload["documents"] = cast(list[dict[str, Any]], json.loads(docs_s))
-            payload["raw"] = cast(dict[str, Any], json.loads(raw_s))
-        return payload

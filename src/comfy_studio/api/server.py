@@ -7,10 +7,11 @@ import json
 import mimetypes
 import os
 import queue
+import sys
+import threading
+import time
 import urllib.parse
 import webbrowser
-from email.parser import BytesParser
-from email.policy import default as email_policy
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,20 +56,6 @@ def _default_web_root() -> Path | None:
         return None
 
 
-def _parse_multipart_upload(content_type: str, raw_body: bytes) -> dict[str, Any]:
-    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-    message = BytesParser(policy=email_policy).parsebytes(header_bytes + raw_body)
-    if not message.is_multipart():
-        raise ValueError("Expected multipart form payload")
-    for part in message.iter_parts():
-        if part.get_param("name", header="content-disposition") == "image":
-            filename = str(part.get_filename() or "upload.png")
-            payload = part.get_payload(decode=True)
-            if isinstance(payload, (bytes, bytearray)):
-                return {"filename": filename, "rawBytes": bytes(payload)}
-    raise ValueError("Missing 'image' multipart field")
-
-
 class StudioServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -87,6 +74,7 @@ class StudioServer(ThreadingHTTPServer):
         self.web_root = web_root if web_root is not None else _default_web_root()
         self.context = StudioContext(data_dir, self.token)
         super().__init__((host, port), StudioHandler)
+        self.context.batches.start()
 
     def server_close(self) -> None:
         self.context.close()
@@ -94,6 +82,8 @@ class StudioServer(ThreadingHTTPServer):
 
 
 class StudioHandler(BaseHTTPRequestHandler):
+    _started_at: float | None = None
+
     @property
     def studio_server(self) -> StudioServer:
         return cast(StudioServer, self.server)
@@ -113,6 +103,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
+        if self._started_at is not None:
+            duration_ms = (time.perf_counter() - self._started_at) * 1000
+            self.send_header("Server-Timing", f"workbench;dur={duration_ms:.2f}")
         if cache_control:
             self.send_header("Cache-Control", cache_control)
         if extra_headers:
@@ -122,6 +115,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if origin in _ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Timing-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
@@ -234,6 +228,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         self._headers(204, "text/plain", 0)
 
     def _handle(self, method: str) -> None:
+        self._started_at = time.perf_counter()
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
@@ -255,10 +250,17 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if length < 0:
+                raise ValueError("Invalid Content-Length")
             raw_bytes = self.rfile.read(length) if length else b""
-            ctype = self.headers.get("Content-Type", "")
-            if path == "/api/studio/media/upload" and method == "POST" and "multipart/form-data" in ctype.lower():
-                payload = _parse_multipart_upload(ctype, raw_bytes)
+            if path == "/api/studio/media/upload" and method == "POST":
+                content_type = self.headers.get_content_type()
+                if content_type != "application/octet-stream" and not content_type.startswith("image/"):
+                    self._json(415, {"error": "Expected a binary image upload"})
+                    return
+                if len(raw_bytes) != length:
+                    raise ValueError("Incomplete image upload")
+                payload = {"rawBytes": raw_bytes}
             else:
                 raw_body: object = json.loads(raw_bytes) if raw_bytes else {}
                 if not isinstance(raw_body, dict):
@@ -281,7 +283,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if isinstance(result, tuple):
                 content, mime = result
                 immutable = path.startswith("/api/assets/") or (
-                    path == "/api/studio/media/thumb" and bool(query.get("v", [""])[0])
+                    path == "/api/studio/media/thumb" and bool(query.get("v", [""])[0]) and not query.get("instance")
                 )
                 cache_hdr = "public, max-age=31536000, immutable" if immutable else "private, max-age=300"
                 self._headers(200, mime, len(content), cache_control=cache_hdr)
@@ -320,16 +322,32 @@ def serve(
     token: str | None = None,
     web_root: Path | None = None,
     open_browser: bool = False,
+    desktop_sidecar: bool = False,
 ) -> None:
+    if desktop_sidecar and (host != "127.0.0.1" or not token or open_browser):
+        raise ValueError("Desktop service requires a loopback address, a token, and a parent process.")
     server = StudioServer(port, host=host, data_dir=data_dir, token=token, web_root=web_root)
     display_host = "127.0.0.1" if host == "0.0.0.0" else host  # noqa: S104 - normalize bind-all to loopback
     url = f"http://{display_host}:{server.server_port}"
-    print(url, flush=True)
-    if open_browser:
-        open_url = f"{url}/#token={server.token}" if server.token else f"{url}/"
-        _ = webbrowser.open(open_url)
     try:
-        server.context.compute.restore_tunnel_in_background()
+        if desktop_sidecar:
+            stdin_fd = sys.stdin.fileno()
+
+            def watch_parent() -> None:
+                try:
+                    while os.read(stdin_fd, 4096):
+                        pass
+                finally:
+                    server.shutdown()
+
+            print(json.dumps({"event": "ready", "port": server.server_port}), flush=True)
+            threading.Thread(target=watch_parent, name="desktop-parent", daemon=True).start()
+        else:
+            print(url, flush=True)
+        if open_browser:
+            open_url = f"{url}/#token={server.token}" if server.token else f"{url}/"
+            _ = webbrowser.open(open_url)
+        _ = server.context.compute.restore_tunnel_in_background()
         server.serve_forever()
     finally:
         server.server_close()

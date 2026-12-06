@@ -3,6 +3,7 @@ import { Search, X } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
+import "./search-input.css";
 
 interface SearchInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> {
   value: string;
@@ -20,17 +21,17 @@ export function SearchInput({
   return (
     <div
       className={cn(
-        "relative flex h-8 w-full items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 text-xs transition-colors focus-within:border-[var(--focus-ring)]",
+        "ui-search",
         className,
       )}
     >
-      <Search className="mr-1.5 h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.75} />
+      <Search className="ui-search__icon" strokeWidth={1.75} />
       <input
         type="text"
         value={value}
         onChange={(e) => onValueChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full bg-transparent text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+        className="ui-search__input"
         {...props}
       />
       {value ? (
@@ -38,9 +39,9 @@ export function SearchInput({
           type="button"
           onClick={() => onValueChange("")}
           aria-label={t("search.clear")}
-          className="ml-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
+          className="ui-search__clear"
         >
-          <X className="h-3 w-3" />
+          <X className="ui-search__clear-icon" />
         </button>
       ) : null}
     </div>
@@ -67,7 +68,7 @@ export function CompactSearchInput({ label, id, value, onValueChange }: {
   }, [editing, open]);
 
   return (
-    <div ref={root} className={open ? "w-full min-w-0" : "shrink-0"}
+    <div ref={root} className="motion-compact-search" data-state={open ? "open" : "closed"}
       onBlur={(event) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
           setEditing(false);

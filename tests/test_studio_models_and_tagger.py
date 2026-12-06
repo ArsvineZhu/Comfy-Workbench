@@ -50,7 +50,7 @@ class ModelStoreTests(unittest.TestCase):
                 ):
                     self.assertEqual(default_data_dir(), root / "work" / "studio_data")
             store = StudioModelStore(root)
-            self.assertEqual(len(store.status_all()), 3)
+            self.assertIn("watermark_detector", {model.id for model in store.status_all()})
             self.assertEqual(store.models_dir, root / "models")
             status = store.status("pixai_onnx")
             self.assertFalse(status.installed)

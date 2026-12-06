@@ -5,47 +5,39 @@ from __future__ import annotations
 import json
 import os
 import sys
-import threading
-import tomllib
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import cast
+from tempfile import NamedTemporaryFile
+from typing import IO, cast
+
+from comfy_kit.manifest import find_repo_root, load_local_overrides, local_runtime_endpoint
 
 
 def find_studio_repo_root() -> Path:
     """Locate the repository root containing `manifest.toml`."""
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        if (parent / "manifest.toml").is_file():
-            return parent
-    raise FileNotFoundError("Could not locate repository root containing manifest.toml")
+    return _find_studio_repo_root(os.environ.get("COMFY_KIT_HOME"))
 
 
-def resolve_local_toml_path() -> Path | None:
-    """Return the active `local.toml` path from `COMFY_KIT_LOCAL` or repo root if present."""
-    env_local = os.environ.get("COMFY_KIT_LOCAL", "").strip()
-    if env_local:
-        candidate = Path(env_local).expanduser().resolve()
-        return candidate if candidate.is_file() else None
+@lru_cache(maxsize=4)
+def _find_studio_repo_root(_home: str | None) -> Path:
+    return find_repo_root(start=Path(__file__).parent)
+
+
+def studio_repo_root() -> Path | None:
     try:
-        candidate = (find_studio_repo_root() / "local.toml").resolve()
+        return find_studio_repo_root()
     except FileNotFoundError:
         return None
-    return candidate if candidate.is_file() else None
 
 
-def resolve_local_toml_section(section: str) -> tuple[dict[str, object], Path] | None:
-    """Read one top-level table from `local.toml`, returning `(table, toml_path)` or `None`."""
-    toml_path = resolve_local_toml_path()
-    if toml_path is None:
-        return None
+def _studio_overrides(repo_root: Path | None) -> tuple[dict[str, object], Path | None]:
     try:
-        parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    raw_section = parsed.get(section)
-    if not isinstance(raw_section, dict):
-        return None
-    return {str(k): v for k, v in cast(dict[object, object], raw_section).items()}, toml_path
+        return load_local_overrides(repo_root)
+    except (OSError, ValueError):
+        return {}, None
 
 
 def default_data_dir() -> Path:
@@ -53,48 +45,43 @@ def default_data_dir() -> Path:
     if override := os.environ.get("COMFY_STUDIO_DATA_DIR", "").strip():
         return Path(override).expanduser().resolve()
 
-    studio_cfg = resolve_local_toml_section("studio")
-    if studio_cfg is not None:
-        table, toml_path = studio_cfg
-        raw_dir = table.get("data_dir")
+    repo_root = studio_repo_root()
+    overrides, toml_path = _studio_overrides(repo_root)
+    studio = overrides.get("studio")
+    if isinstance(studio, dict) and toml_path is not None:
+        raw_dir = cast(dict[str, object], studio).get("data_dir")
         if isinstance(raw_dir, str) and raw_dir.strip():
             candidate = Path(raw_dir.strip()).expanduser()
             return (candidate if candidate.is_absolute() else (toml_path.parent / candidate)).resolve()
 
-    try:
-        return (find_studio_repo_root() / "studio_data").resolve()
-    except FileNotFoundError:
-        pass
+    if repo_root is not None:
+        return (repo_root / "studio_data").resolve()
 
     if getattr(sys, "frozen", False):
         return (Path(sys.executable).resolve().parent / "studio_data").resolve()
     return (Path.cwd() / "studio_data").resolve()
 
 
-def resolve_local_comfy_root() -> Path | None:
-    """Resolve the local ComfyUI installation directory from `local.toml`."""
-    local_cfg = resolve_local_toml_section("local")
-    if local_cfg is None:
-        return None
-    table, toml_path = local_cfg
-    raw_root = table.get("comfy_root")
-    if not isinstance(raw_root, str) or not raw_root.strip():
-        return None
-    candidate = Path(raw_root.strip()).expanduser()
-    resolved = candidate.resolve() if candidate.is_absolute() else (toml_path.parent / candidate).resolve()
-    return resolved if resolved.is_dir() else None
+@dataclass(frozen=True, slots=True)
+class LocalRuntime:
+    comfy_root: Path | None
+    ports: tuple[int, ...]
+
+    @property
+    def existing_root(self) -> Path | None:
+        return self.comfy_root if self.comfy_root is not None and self.comfy_root.is_dir() else None
 
 
-def resolve_local_ports() -> list[int]:
-    """Return loopback ComfyUI probe ports prioritizing `[local].port` from `local.toml`."""
-    ports = [8188, 8189]
-    local_cfg = resolve_local_toml_section("local")
-    if local_cfg is not None:
-        table, _ = local_cfg
-        port = table.get("port")
-        if type(port) is int and 0 < port < 65536 and port not in ports:
-            ports.insert(0, port)
-    return ports
+def resolve_studio_runtime() -> LocalRuntime:
+    repo_root = studio_repo_root()
+    overrides, source = _studio_overrides(repo_root)
+    try:
+        root, port = local_runtime_endpoint(repo_root, overrides, source)
+    except (OSError, ValueError):
+        root, port = None, None
+    defaults = (8188, 8189)
+    ports = (port, *defaults) if port is not None and port not in defaults else defaults
+    return LocalRuntime(root, ports)
 
 
 def resolve_color_profile_dirs(data_dir: Path | None = None, comfy_root: Path | None = None) -> list[Path]:
@@ -106,16 +93,24 @@ def resolve_color_profile_dirs(data_dir: Path | None = None, comfy_root: Path | 
     return dirs
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Atomically write bytes to `path` via a PID/TID-scoped temporary file."""
+@contextmanager
+def atomic_output(path: Path) -> Generator[IO[bytes]]:
+    """Replace `path` only after its new contents are complete."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp: Path | None = None
     try:
-        tmp.write_bytes(data)
+        with NamedTemporaryFile(mode="wb", prefix=f".{path.name}.", dir=path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            yield stream.file
         os.replace(tmp, path)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    with atomic_output(path) as stream:
+        _ = stream.write(data)
 
 
 def atomic_write_text(path: Path, text: str) -> None:

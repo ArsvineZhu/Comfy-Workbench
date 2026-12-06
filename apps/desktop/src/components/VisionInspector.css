@@ -1,0 +1,31 @@
+.vision-inspector__scroll {
+  padding: 0.875rem;
+}
+
+.vision-inspector__scroll > * + * {
+  margin-top: 1rem;
+}
+
+.vision-inspector__section {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 0.875rem;
+}
+
+.vision-inspector__footer {
+  padding: 0.875rem;
+}
+
+@media (max-height: 700px) {
+  .vision-inspector__scroll,
+  .vision-inspector__footer {
+    padding-block: 0.5rem;
+  }
+
+  .vision-inspector__scroll > * + * {
+    margin-top: 0.5rem;
+  }
+
+  .vision-inspector__section {
+    padding-top: 0.5rem;
+  }
+}

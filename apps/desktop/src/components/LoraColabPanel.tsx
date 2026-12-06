@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
+import { GPU_OPTIONS } from "@/lib/settings";
 
 interface LoraColabPanelProps {
   preset: "lora" | "locon";
@@ -46,8 +47,6 @@ interface LoraColabPanelProps {
     },
   ) => void;
 }
-
-const GPU_OPTIONS: GpuPreset[] = ["L4", "A100", "T4"];
 
 function matchesInstanceGpu(inst: ComfyInstance, gpu: GpuPreset): boolean {
   const needle = gpu.toLowerCase();

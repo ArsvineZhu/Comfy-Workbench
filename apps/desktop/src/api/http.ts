@@ -1,9 +1,4 @@
-import {
-  getBackendConfig,
-  getCachedBackendConfigSync,
-  isTauriRuntime,
-  pingTauriBackend,
-} from "@/lib/platform";
+import { getBackendConfig, getCachedBackendConfigSync } from "@/lib/platform";
 
 export class ApiError extends Error {
   readonly code: string;
@@ -269,9 +264,6 @@ export async function fetchStaticJson<T>(url: string): Promise<T> {
 }
 
 export async function pingBackend(): Promise<boolean> {
-  if (isTauriRuntime()) {
-    return pingTauriBackend();
-  }
   try {
     const resp = await fetch("/health", { cache: "no-store" });
     return resp.ok;

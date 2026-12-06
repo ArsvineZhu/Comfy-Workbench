@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import queue
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
+from functools import partial
+from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
@@ -19,11 +19,13 @@ import websocket
 
 from comfy_studio.db import utc_now_iso
 
-from .comfy_protocol import decode_preview, encode_multipart_image, extract_image_outputs
-from .types import JsonObject, StudioApiError, format_comfy_http_error, is_json_dict
+from .comfy_http import ComfyHttp
+from .comfy_protocol import decode_preview, extract_image_outputs, multipart_image
+from .types import JsonObject, StudioApiError, is_json_dict
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _INSTANCES_TTL_S = 15.0
+_HISTORY_TTL_S = 5.0
 
 
 def validate_instance_url(raw_url: str) -> str:
@@ -35,86 +37,32 @@ def validate_instance_url(raw_url: str) -> str:
     return cleaned
 
 
-def _http_bytes(
-    url: str,
-    payload: object | None = None,
-    *,
-    method: str | None = None,
-    headers: Mapping[str, str] | None = None,
-    raw_body: bytes | None = None,
-    timeout: float = 12.0,
-) -> tuple[bytes, str]:
-    body: bytes | None = raw_body
-    req_headers: dict[str, str] = dict(headers or {})
-    if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req_headers.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ctype = str(resp.headers.get("Content-Type") or "application/octet-stream")
-            return resp.read(), ctype
-    except urllib.error.HTTPError as exc:
-        with exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-        summary, details = format_comfy_http_error(exc.code, detail)
-        raise StudioApiError(
-            "COMFYUI_HTTP_ERROR",
-            summary,
-            status=502,
-            details=details,
-            retryable=exc.code >= 500,
-        ) from exc
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise StudioApiError(
-            "COMFYUI_UNREACHABLE",
-            f"无法连接 ComfyUI 实例: {exc}",
-            status=503,
-            retryable=True,
-        ) from exc
-
-
-def _http_json(
-    url: str,
-    payload: object | None = None,
-    *,
-    method: str | None = None,
-    headers: Mapping[str, str] | None = None,
-    raw_body: bytes | None = None,
-    timeout: float = 12.0,
-) -> JsonObject:
-    raw, _ = _http_bytes(url, payload, method=method, headers=headers, raw_body=raw_body, timeout=timeout)
-    try:
-        decoded: object = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise StudioApiError("COMFYUI_INVALID_JSON", "ComfyUI 返回内容不是有效 JSON。", status=502) from exc
-    if not is_json_dict(decoded):
-        raise StudioApiError("COMFYUI_INVALID_JSON", "ComfyUI 返回结果不是 JSON 对象。", status=502)
-    return decoded
-
-
 class ComfyEventBridge:
     """Manages active ComfyUI instance selection, API calls, and WebSocket->SSE relay."""
 
     def __init__(
         self,
         *,
+        http: ComfyHttp,
         instance_provider: Callable[[], list[dict[str, object]]],
         get_saved_url: Callable[[], str | None],
         set_saved_url: Callable[[str | None], None],
-        import_bytes: Callable[[bytes], dict[str, Any]],
+        download_output: Callable[[str, JsonObject, threading.Event], str],
         record_run: Callable[[dict[str, Any]], None],
     ) -> None:
+        self._http = http
         self._instance_provider = instance_provider
         self._get_saved_url = get_saved_url
         self._set_saved_url = set_saved_url
-        self._import_bytes = import_bytes
+        self._download_output = download_output
         self._record_run = record_run
 
         self.client_id = str(uuid4())
         self._lock = threading.RLock()
+        self._instance_probe_lock = threading.RLock()
         self._subscribers: set[queue.Queue[str]] = set()
-        self._object_info_cache: dict[str, tuple[float, JsonObject]] = {}
+        self._snapshots: dict[tuple[str, str], tuple[float, JsonObject]] = {}
+        self._pending_reads: dict[tuple[str, str], Future[JsonObject]] = {}
         self._instances_cache: tuple[float, JsonObject] | None = None
         self._run_interrupts: dict[str, threading.Event] = {}
         self._ws_url: str | None = None
@@ -221,13 +169,13 @@ class ComfyEventBridge:
         return payload
 
     def resolve_instances(self, *, force: bool = False) -> JsonObject:
-        now_t = time.monotonic()
-        with self._lock:
-            cached = self._instances_cache
-            if not force and cached is not None and (now_t - cached[0]) < _INSTANCES_TTL_S:
-                return dict(cached[1])
-        all_instances = self._instance_provider()
-        return self.seed_instances(all_instances, force=force)
+        with self._instance_probe_lock:
+            with self._lock:
+                cached = self._instances_cache
+                if not force and cached is not None and (time.monotonic() - cached[0]) < _INSTANCES_TTL_S:
+                    return dict(cached[1])
+            all_instances = self._instance_provider()
+            return self.seed_instances(all_instances, force=force)
 
     def try_get_object_info(self, *, allow_probe: bool = False) -> tuple[JsonObject | None, JsonObject]:
         resolved = self.resolve_instances(force=allow_probe)
@@ -236,17 +184,16 @@ class ComfyEventBridge:
         if not url or not bool(active.get("online")):
             return None, active
         try:
-            return self.get_object_info(base_url=url), active
+            return self.get_object_info(base_url=url, refresh=allow_probe), active
         except StudioApiError:
             return None, active
 
     def select_instance(self, raw_url: str | None) -> JsonObject:
-        if raw_url is None or not raw_url.strip():
-            self._set_saved_url(None)
-        else:
-            self._set_saved_url(validate_instance_url(raw_url))
-        self.invalidate_cache()
-        return self.resolve_instances(force=True)
+        url = validate_instance_url(raw_url) if raw_url and raw_url.strip() else None
+        with self._instance_probe_lock:
+            self._set_saved_url(url)
+            self.invalidate_cache()
+            return self.resolve_instances(force=True)
 
     def active_instance(self) -> JsonObject:
         active = cast(JsonObject, self.resolve_instances()["active"])
@@ -265,25 +212,56 @@ class ComfyEventBridge:
         with self._lock:
             self._instances_cache = None
             if url is None:
-                self._object_info_cache.clear()
+                self._snapshots.clear()
+                self._pending_reads.clear()
                 self._offline_miss_streak = 0
             else:
-                self._object_info_cache.pop(url, None)
+                for entries in (self._snapshots, self._pending_reads):
+                    for key in tuple(entries):
+                        if key[0] == url:
+                            del entries[key]
             if clear_debounce:
                 self._offline_miss_streak = 0
                 self._active_meta = {**self._active_meta, "online": False}
 
+    def _read_snapshot(self, url: str, path: str, *, ttl: float, timeout: float, refresh: bool) -> JsonObject:
+        key = (url, path)
+        with self._lock:
+            cached = self._snapshots.get(key)
+            if not refresh and cached is not None and time.monotonic() - cached[0] < ttl:
+                return cached[1]
+            pending = self._pending_reads.get(key)
+            future = pending if pending is not None else Future[JsonObject]()
+            if pending is None:
+                self._pending_reads[key] = future
+        if pending is not None:
+            try:
+                return pending.result(timeout=timeout)
+            except TimeoutError as exc:
+                raise StudioApiError(
+                    "COMFYUI_UNREACHABLE", "等待 ComfyUI 响应超时。", status=503, retryable=True
+                ) from exc
+        try:
+            info = self._http.json(f"{url}{path}", timeout=timeout)
+        except Exception as exc:
+            with self._lock:
+                if self._pending_reads.get(key) is future:
+                    del self._pending_reads[key]
+            future.set_exception(exc)
+            raise
+        with self._lock:
+            if self._pending_reads.get(key) is future:
+                del self._pending_reads[key]
+                self._snapshots.pop(key, None)
+                self._snapshots[key] = (time.monotonic(), info)
+                if len(self._snapshots) > 32:
+                    del self._snapshots[next(iter(self._snapshots))]
+        future.set_result(info)
+        return info
+
     def get_object_info(self, *, base_url: str | None = None, refresh: bool = False) -> JsonObject:
         url = validate_instance_url(base_url) if base_url else self.active_url()
-        now_t = time.monotonic()
-        with self._lock:
-            cached = self._object_info_cache.get(url)
-            if not refresh and cached is not None and (now_t - cached[0]) < 15.0:
-                return cached[1]
-        info = _http_json(f"{url}/object_info", timeout=15.0)
-        with self._lock:
-            self._object_info_cache[url] = (time.monotonic(), info)
-        return info
+        return self._read_snapshot(url, "/object_info", ttl=15.0, timeout=15.0, refresh=refresh)
 
     def submit_prompt(
         self, url: str, prompt_id: str, prompt_graph: Mapping[str, object], extra_data: JsonObject
@@ -296,7 +274,7 @@ class ComfyEventBridge:
             "extra_data": {**extra_data, "preview_method": "latent2rgb"},
         }
         try:
-            response = _http_json(f"{url}/prompt", body, method="POST", timeout=30.0)
+            response = self._http.json(f"{url}/prompt", body, method="POST", timeout=30.0)
             if response.get("prompt_id") == prompt_id:
                 return response
         except StudioApiError as exc:
@@ -304,11 +282,11 @@ class ComfyEventBridge:
                 raise
 
         # The monitor can find an accepted job after the response or the tunnel was lost.
-        return {"prompt_id": prompt_id}
+        return {"prompt_id": prompt_id, "acknowledged": False}
 
-    def _get_job(self, url: str, prompt_id: str) -> JsonObject | None:
+    def job_status(self, url: str, prompt_id: str) -> JsonObject | None:
         try:
-            return _http_json(f"{url}/api/jobs/{urllib.parse.quote(prompt_id, safe='')}", timeout=8.0)
+            return self._http.json(f"{url}/api/jobs/{urllib.parse.quote(prompt_id, safe='')}", timeout=8.0)
         except StudioApiError as exc:
             if exc.details.get("httpStatus") == 404:
                 return None
@@ -324,7 +302,7 @@ class ComfyEventBridge:
 
     def interrupt(self, url: str, prompt_id: str) -> JsonObject:
         job_id = urllib.parse.quote(prompt_id, safe="")
-        result = _http_json(f"{url}/api/jobs/{job_id}/cancel", {}, method="POST", timeout=8.0)
+        result = self._http.json(f"{url}/api/jobs/{job_id}/cancel", {}, method="POST", timeout=8.0)
         if result.get("cancelled"):
             with self._lock:
                 interrupted = self._run_interrupts.get(prompt_id)
@@ -342,32 +320,58 @@ class ComfyEventBridge:
         preview: bool = False,
         timeout: float = 20.0,
     ) -> tuple[bytes, str]:
+        url = self._view_url(filename, subfolder, image_type, base_url=base_url, preview=preview)
+        return self._http.bytes(url, timeout=timeout)
+
+    def download_view(
+        self,
+        filename: str,
+        subfolder: str,
+        image_type: str,
+        destination: Path,
+        *,
+        base_url: str | None = None,
+        timeout: float = 20.0,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        url = self._view_url(filename, subfolder, image_type, base_url=base_url, preview=False)
+        self._http.download(url, destination, timeout=timeout, stop_event=stop_event or self._stop_event)
+
+    def _view_url(self, filename: str, subfolder: str, image_type: str, *, base_url: str | None, preview: bool) -> str:
         url = base_url or self.active_url()
         params = {"filename": filename, "subfolder": subfolder, "type": image_type}
         if preview:
             params["preview"] = "webp;70"
         qs = urllib.parse.urlencode(params)
-        return _http_bytes(f"{url}/view?{qs}", timeout=timeout)
+        return f"{url}/view?{qs}"
 
     def has_input(self, base_url: str, relative_path: str) -> bool:
         subfolder, _, filename = relative_path.rpartition("/")
         qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": "input"})
         try:
-            _http_bytes(f"{base_url}/view?{qs}", method="HEAD", timeout=8.0)
+            self._http.bytes(f"{base_url}/view?{qs}", method="HEAD", timeout=8.0)
         except StudioApiError as exc:
             if exc.retryable or exc.details.get("httpStatus") == 404:
                 return False
             raise
         return True
 
-    def fetch_history(self, max_items: int = 60, *, timeout: float = 10.0) -> JsonObject:
-        url = self.active_url()
-        return _http_json(f"{url}/history?max_items={max(1, min(200, max_items))}", timeout=timeout)
+    def fetch_history(
+        self,
+        max_items: int = 60,
+        *,
+        timeout: float = 10.0,
+        base_url: str | None = None,
+        refresh: bool = True,
+    ) -> JsonObject:
+        url = validate_instance_url(base_url) if base_url else self.active_url()
+        path = f"/history?max_items={max(1, min(200, max_items))}"
+        return self._read_snapshot(url, path, ttl=_HISTORY_TTL_S, timeout=timeout, refresh=refresh)
 
     def upload_image(
         self,
         filename: str,
-        data: bytes,
+        data: bytes | Path,
         mime: str,
         *,
         base_url: str | None = None,
@@ -376,23 +380,14 @@ class ComfyEventBridge:
         overwrite: bool = False,
     ) -> JsonObject:
         url = base_url or self.active_url()
-        body, content_type = encode_multipart_image(
-            "image",
-            filename,
-            data,
-            mime,
-            {"subfolder": subfolder, "type": image_type, "overwrite": "true" if overwrite else "false"},
-        )
+        fields = {"subfolder": subfolder, "type": image_type, "overwrite": "true" if overwrite else "false"}
         retries = 2 if overwrite else 0
         while True:
             try:
-                return _http_json(
-                    f"{url}/upload/image",
-                    method="POST",
-                    raw_body=body,
-                    headers={"Content-Type": content_type},
-                    timeout=45.0,
-                )
+                with multipart_image("image", filename, data, mime, fields) as (body, headers):
+                    return self._http.json(
+                        f"{url}/upload/image", method="POST", raw_body=body, headers=headers, timeout=45.0
+                    )
             except StudioApiError as exc:
                 if not (exc.retryable or exc.code == "COMFYUI_INVALID_JSON") or not retries:
                     raise
@@ -472,7 +467,7 @@ class ComfyEventBridge:
         last_seen = time.monotonic()
         while not self._stop_event.is_set():
             try:
-                job = self._get_job(url, prompt_id)
+                job = self.job_status(url, prompt_id)
             except StudioApiError:
                 if time.monotonic() - last_seen >= 120:
                     error = "与 ComfyUI 的连接中断。无法确认任务状态。"
@@ -490,10 +485,14 @@ class ComfyEventBridge:
                     status = job.get("status")
                     if status == "completed":
                         expected = extract_image_outputs(job)
-                        for output in expected:
-                            sha = self._archive_output(url, output)
-                            if sha is not None:
-                                outputs.append({**output, "localSha256": sha})
+                        if expected:
+                            with ThreadPoolExecutor(max_workers=min(len(expected), 4)) as downloads:
+                                shas = downloads.map(partial(self._archive_output, url), expected)
+                                outputs = [
+                                    {**output, "localSha256": sha}
+                                    for output, sha in zip(expected, shas, strict=True)
+                                    if sha is not None
+                                ]
                         state = "succeeded" if len(expected) == len(outputs) else "failed"
                         if state == "failed":
                             error = f"ComfyUI 已完成生成。成功回传 {len(outputs)}/{len(expected)} 张图。"
@@ -524,10 +523,7 @@ class ComfyEventBridge:
             if self._stop_event.is_set():
                 break
             try:
-                data, _ = self.fetch_view(
-                    str(output["filename"]), str(output["subfolder"]), str(output["type"]), base_url=url, timeout=45.0
-                )
-                return str(self._import_bytes(data)["sha256"])
+                return self._download_output(url, output, self._stop_event)
             except (StudioApiError, OSError, ValueError):
                 if attempt < 2:
                     self._stop_event.wait(2.0 * (attempt + 1))

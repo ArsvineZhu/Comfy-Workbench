@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import threading
 import tomllib
@@ -19,8 +20,9 @@ from _studio_test_helpers import StudioTestCase
 from comfy_kit.cloud import colab_runner
 from comfy_studio.assets.models import AssetRecord
 from comfy_studio.assets.store import AssetStore
+from comfy_studio.image_regions import MaskRect
 from comfy_studio.lora import colab_ops
-from comfy_studio.lora.masks import MaskRect, apply_watermark_alpha_mask
+from comfy_studio.lora.masks import apply_watermark_alpha_mask
 from comfy_studio.lora.project import ProjectPaths, init_project
 from comfy_studio.lora.train_builder import build_train_plan, clear_resume_states
 from comfy_studio.services import lora_workspace as ws
@@ -31,6 +33,28 @@ def _rgba_pixel(img: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int, i
 
 
 class LoraWorkbenchTests(StudioTestCase):
+    def test_project_detail_refreshes_identity_when_an_image_is_replaced_in_place(self) -> None:
+        self.call("/api/lora/projects", {"name": "replace_image"}, method="POST")
+        raw_dir = Path(self.tmp.name) / "lora_projects" / "replace_image" / "01_raw"
+        sample = raw_dir / "sample.bmp"
+        Image.new("RGB", (16, 24), "red").save(sample)
+        route = "/api/lora/projects/replace_image"
+        original = self.call(route)["items"][0]
+        self.assertEqual(self.call(route)["items"][0]["sha256"], original["sha256"])
+
+        old_stat = sample.stat()
+        Image.new("RGB", (16, 24), "blue").save(sample)
+        os.utime(sample, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        new_stat = sample.stat()
+        self.assertEqual(new_stat.st_size, old_stat.st_size)
+        self.assertEqual(new_stat.st_mtime_ns, old_stat.st_mtime_ns)
+        new_image = self.call(route)["items"]
+        self.assertEqual(
+            [(item["relPath"], item["sha256"]) for item in new_image],
+            [("sample.bmp", hashlib.sha256(sample.read_bytes()).hexdigest())],
+        )
+        self.assertNotEqual(new_image[0]["sha256"], original["sha256"])
+
     def test_sync_repairs_stale_source_path_handles_missing_raw_dir_and_tag_cleanup(self) -> None:
         self.call("/api/lora/projects", {"name": "sync_fix", "preset": "locon", "triggerWord": ""}, method="POST")
         root = Path(self.tmp.name) / "lora_projects" / "sync_fix"

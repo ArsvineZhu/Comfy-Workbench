@@ -1,10 +1,13 @@
-import { FolderPlus, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { FolderPlus, ListMinus, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import type { VisionComputeMode } from "@/api/system";
+import { VisionWatermarkPanel } from "@/components/VisionWatermarkPanel";
+import type { WatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n";
+import "./VisionInspector.css";
 
 interface VisionInspectorProps {
   selectedSha: string | null;
@@ -23,7 +26,18 @@ interface VisionInspectorProps {
   onVisionComputeChange: (value: VisionComputeMode) => void;
   onAnalyze: (paletteOnly: boolean) => void;
   onOpenLoraDialog: () => void;
-  onRequestDelete: () => void;
+  onRemove: () => void;
+  watermark: WatermarkRegions;
+  watermarkEnabled: boolean;
+  onWatermarkEnabledChange: (value: boolean) => void;
+  watermarkConfidence: number;
+  onWatermarkConfidenceChange: (value: number) => void;
+  regionEditing: boolean;
+  onRegionEditingChange: (value: boolean) => void;
+  regionDirty: boolean;
+  regionSaving: boolean;
+  onSaveRegions: () => void;
+  onDiscardRegions: () => void;
 }
 
 export function VisionInspector({
@@ -43,12 +57,24 @@ export function VisionInspector({
   onVisionComputeChange,
   onAnalyze,
   onOpenLoraDialog,
-  onRequestDelete,
+  onRemove,
+  watermark,
+  watermarkEnabled,
+  onWatermarkEnabledChange,
+  watermarkConfidence,
+  onWatermarkConfidenceChange,
+  regionEditing,
+  onRegionEditingChange,
+  regionDirty,
+  regionSaving,
+  onSaveRegions,
+  onDiscardRegions,
 }: VisionInspectorProps) {
   const { t } = useI18n();
 
   return (
-    <aside className="w-[276px] shrink-0 min-h-0 overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 p-3.5 space-y-4">
+    <aside className="flex w-[276px] shrink-0 min-h-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50">
+      <div className="vision-inspector__scroll min-h-0 flex-1 overflow-y-auto">
       <div className="space-y-3">
         <div className="text-[11px] font-semibold tracking-tight text-[var(--fg-primary)]">
           {t("vision.inspector.displayGroup")}
@@ -82,7 +108,7 @@ export function VisionInspector({
         </div>
       </div>
 
-      <div className="space-y-3 border-t border-[var(--border-hairline)] pt-3.5">
+      <div className="vision-inspector__section space-y-3">
         <div className="flex items-center justify-between text-[11px]">
           <span className="font-semibold text-[var(--fg-primary)]">{t("vision.inspector.u2netGroup")}</span>
           <Switch checked={useMask} onCheckedChange={onUseMaskChange} />
@@ -120,8 +146,11 @@ export function VisionInspector({
         ) : null}
       </div>
 
-      <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
-        <div className="space-y-1">
+      <VisionWatermarkPanel regions={watermark} enabled={watermarkEnabled} onEnabledChange={onWatermarkEnabledChange}
+        confidence={watermarkConfidence} onConfidenceChange={onWatermarkConfidenceChange} editing={regionEditing}
+        onEditingChange={onRegionEditingChange} dirty={regionDirty} saving={regionSaving}
+        onSave={onSaveRegions} onDiscard={onDiscardRegions} />
+      <div className="vision-inspector__section space-y-1">
           <span className="text-[11px] text-[var(--fg-secondary)]">{t("vision.inspector.computeLocation")}</span>
           <Select value={visionCompute} onValueChange={(v) => onVisionComputeChange(v as VisionComputeMode)}>
             <SelectTrigger>
@@ -133,8 +162,10 @@ export function VisionInspector({
               <SelectItem value="local">{t("vision.inspector.computeLocal")}</SelectItem>
             </SelectContent>
           </Select>
-        </div>
+      </div>
+      </div>
 
+      <div className="vision-inspector__footer shrink-0 space-y-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
         <Button
           variant="primary"
           className="w-full"
@@ -159,9 +190,9 @@ export function VisionInspector({
             size="sm"
             variant="destructive"
             disabled={!selectedSha}
-            onClick={onRequestDelete}
+            onClick={onRemove}
           >
-            <Trash2 className="h-3 w-3" />
+            <ListMinus className="h-3 w-3" />
             {t("vision.inspector.deleteAsset")}
           </Button>
         </div>

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
+from os import stat_result
 from pathlib import Path
+from stat import S_ISREG
 from typing import cast
 
 from comfy_studio.paths import (
@@ -310,16 +314,101 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = (
+            ("creation_time", ctypes.c_int64),
+            ("last_access_time", ctypes.c_int64),
+            ("last_write_time", ctypes.c_int64),
+            ("change_time", ctypes.c_int64),
+            ("file_attributes", wintypes.DWORD),
+        )
+        change_time: int
+
+    _FILE_BASIC_INFO = 0  # FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
+    _kernel32 = ctypes.WinDLL("kernel32")
+    _get_file_info = _kernel32.GetFileInformationByHandleEx
+    _get_file_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(_FileBasicInfo), wintypes.DWORD)
+    _get_file_info.restype = wintypes.BOOL
+    _get_volume_info = _kernel32.GetVolumeInformationByHandleW
+    _get_volume_info.argtypes = (
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    )
+    _get_volume_info.restype = wintypes.BOOL
+
+    def _windows_file_change_time(path: Path, st: stat_result, supported_volumes: dict[int, bool]) -> int | None:
+        # Windows st_ctime is creation time. NTFS and ReFS expose independent ChangeTime.
+        supported = supported_volumes.get(st.st_dev)
+        if supported is False:
+            return None
+        with path.open("rb") as stream:
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            if supported is None:
+                filesystem = ctypes.create_unicode_buffer(32)
+                supported = bool(
+                    _get_volume_info(handle, None, 0, None, None, None, filesystem, len(filesystem))
+                    and filesystem.value.casefold() in {"ntfs", "refs"}
+                )
+                supported_volumes[st.st_dev] = supported
+                if not supported:
+                    return None
+            info = _FileBasicInfo()
+            if (
+                _get_file_info(handle, _FILE_BASIC_INFO, ctypes.byref(info), ctypes.sizeof(info))
+                and info.change_time > 0
+            ):
+                return info.change_time
+        return None
+
+
+@lru_cache(maxsize=16384)
+def _cached_raw_image_digest(path: Path, _signature: tuple[int, int, int, int, int]) -> str:
+    return sha256_file(path)
+
+
 def discover_raw_images(project_dir: Path) -> list[RawImage]:
     paths = ProjectPaths(project_dir.resolve())
     if not paths.raw_dir.is_dir():
         return []
     found: list[RawImage] = []
+    supported_volumes: dict[int, bool] = {}
     for candidate in sorted(paths.raw_dir.rglob("*"), key=lambda p: p.as_posix().casefold()):
-        if not candidate.is_file() or candidate.suffix.lower() not in IMAGE_SUFFIXES:
+        if candidate.suffix.lower() not in IMAGE_SUFFIXES:
             continue
         rel = candidate.relative_to(paths.raw_dir)
         if any(part.startswith(".") for part in rel.parts):
+            continue
+        try:
+            st = candidate.stat()
+        except OSError:
+            continue
+        if not S_ISREG(st.st_mode):
+            continue
+        try:
+            change_time = (
+                _windows_file_change_time(candidate, st, supported_volumes)
+                if sys.platform == "win32"
+                else st.st_ctime_ns
+            )
+            digest = (
+                sha256_file(candidate)
+                if change_time is None
+                else _cached_raw_image_digest(
+                    candidate, (st.st_ino, st.st_dev, st.st_mtime_ns, change_time, st.st_size)
+                )
+            )
+        except FileNotFoundError:
             continue
         rel_posix = rel.as_posix()
         group = rel.parts[0] if len(rel.parts) > 1 else "_root"
@@ -328,8 +417,8 @@ def discover_raw_images(project_dir: Path) -> list[RawImage]:
                 path=candidate,
                 rel_path=rel_posix,
                 group_folder=group,
-                sha256=sha256_file(candidate),
-                size_bytes=int(candidate.stat().st_size),
+                sha256=digest,
+                size_bytes=st.st_size,
             )
         )
     return found

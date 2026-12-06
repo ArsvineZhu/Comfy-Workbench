@@ -110,6 +110,16 @@ uv run --no-dev --extra cloud comfy-cloud down comfy-l4
 
 Comfy Workbench 在同仓库下提供 Tauri v2 桌面端、浏览器 Web SPA 与 `comfy-studio` 控制面 CLI，所有合集/场景、素材库、U²-Net 主体蒙版缓存、运行历史与 LoRA 工程集中保存在便携目录 `studio_data/`。工作台分为 **Studio**（三层继承提示词编排、离线双语查词与拼写检查、纯黑实时预览舞台与工作流检查器）与 **Hub**（ONNX / Colab 视觉主体抠图与 Oklab 取色、运行历史 Diff 回溯、端到端 SDXL LoRA / LoCon 训练、Colab 算力运维与悬浮终端）。架构说明见 [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md)。
 
+「素材与视觉」用于分析主动选择的图片：可导入、粘贴、截图，或从图库和生成记录中添加。生成过程图不会自动加入；将图片移出工作台时，原图及其分析结果仍会保留。
+
+分析图像时会在本机提取角色特征色，并与 Oklab 主体色板分别显示；也可以单独重新提取，点击色块复制色值。特征色提取不需要下载模型，所需图像处理依赖在当前 Windows 环境中约占 260 MiB（解压后）。
+
+「素材与视觉」可在分析图像时自动检查水印，并在右侧面板审核候选区域或手工框选；LoRA 工坊也可批量检查素材。加入 LoRA 的图片会带上已确认区域，训练时以蒙版忽略这些区域。首次检查会按需下载约 10.6 MiB 的 [YOLO11 水印检测模型](https://huggingface.co/ayan4m1/Watermark-Detection-YOLO11-ONNX)（AGPL-3.0），检测在本机运行。
+
+Windows x64 便携包解压后即可打开 `Comfy Workbench.exe`，工作台数据随解压目录保存。使用带有 WebView2 的 Windows 机器运行，按需连接本机 ComfyUI 或云端算力。在 Windows x64 上从源码构建便携 ZIP 的命令为 `uv run --no-sync python scripts/build_windows_portable.py`，产物位于 `dist/portable/`。
+
+从源码启动桌面端前，用 `uv sync --locked --extra studio --extra cloud` 准备控制面的开发环境。
+
 ```sh
 .\studio.ps1           # Windows 启动桌面端（-Dev 热重载，-Web 浏览器网页模式）
 ./studio.sh            # Linux / macOS 启动桌面端（--dev 热重载，--web 浏览器网页模式）
@@ -126,4 +136,4 @@ uv run --no-dev --extra cloud --extra studio comfy-studio serve --web --open
 
 ## 维护
 
-有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。全仓库静态检查与前后端测试可执行 `uv run python scripts/verify_repo.py`。仓库架构索引、术语与修改规范请参阅 [INDEX.md](INDEX.md)、[GLOSSARY.md](GLOSSARY.md) 和 [仓库维护指南](AGENTS.md)。
+有私有 Release 写入权限时，可以用 `uv run --no-dev comfy-kit release publish` 上传通过清单校验的模型，再用 `release status` 查看 Release。按修改范围运行检查，入口和示例见[开发与 Agent 指南](docs/agent-workflow.md)。仓库架构索引、术语与修改规范请参阅 [INDEX.md](INDEX.md)、[GLOSSARY.md](GLOSSARY.md) 和[仓库维护指南](AGENTS.md)。

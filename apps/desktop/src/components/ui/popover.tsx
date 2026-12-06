@@ -1,6 +1,7 @@
 import * as React from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/lib/utils";
+import "./popover.css";
 
 export const Popover = PopoverPrimitive.Root;
 export const PopoverTrigger = PopoverPrimitive.Trigger;
@@ -17,7 +18,7 @@ export function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "surface-glass z-50 w-80 rounded-2xl border p-4 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)] outline-none",
+          "surface-glass ui-popover motion-surface",
           className,
         )}
         {...props}

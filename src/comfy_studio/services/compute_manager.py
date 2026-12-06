@@ -11,12 +11,13 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from comfy_kit.cloud import colab_runner, remote_scripts
-from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
+from comfy_kit.cloud.colab_sdk_adapter import ColabCliError, find_tracked_session_name
 from comfy_kit.cloud.deploy import deploy_and_tunnel
 from comfy_kit.cloud.remote_io import find_session, pick_session
 from comfy_kit.cloud.share import start_share_tunnel
@@ -67,38 +68,48 @@ class ComputeManager:
     def close(self) -> None:
         with self._tunnel_lock:
             self._closed.set()
+            workers = tuple(self._tunnel_threads.values())
         self.stop_tunnel_manager(None)
+        deadline = time.monotonic() + 2.0
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join(max(0.0, deadline - time.monotonic()))
 
-    def restore_tunnel_in_background(self) -> None:
-        threading.Thread(target=self._restore_tunnel, daemon=True, name="colab-tunnel-restore").start()
+    def restore_tunnel_in_background(self) -> threading.Thread:
+        thread = threading.Thread(target=self._restore_tunnel, daemon=True, name="colab-tunnel-restore")
+        thread.start()
+        return thread
 
     def _restore_tunnel(self) -> None:
         try:
-            cfg = _safe_kit_config()
-            if cfg is None or self._closed.is_set():
-                return
-            sessions = colab_runner.list_sessions()
             with self._tunnel_lock:
                 if self._closed.is_set():
                     return
                 saved = self._ctx.studio_store.get_kv(_LAST_COLAB_TUNNEL)
-                settings = self._ctx.get_settings()
-            local_port = cfg.colab.local_port
-            remote_port = cfg.colab.remote_port
-            if is_json_dict(saved):
-                endpoint = saved.get("endpoint")
-                selected = next((item for item in sessions if item.endpoint == endpoint and item.is_tracked), None)
-                saved_local = saved.get("localPort")
-                saved_remote = saved.get("remotePort")
-                if type(saved_local) is int and 0 < saved_local <= 65535:
-                    local_port = saved_local
-                if type(saved_remote) is int and 0 < saved_remote <= 65535:
-                    remote_port = saved_remote
-            else:
-                tracked = [item for item in sessions if item.is_tracked]
-                selected = find_session(tracked, cfg.colab.session) or find_session(
-                    tracked, f"comfy-{settings['defaultGpu'].lower()}"
+            cfg = _safe_kit_config()
+            if cfg is None or self._closed.is_set():
+                return
+            saved = saved if is_json_dict(saved) else {}
+            endpoint = saved.get("endpoint")
+            saved_local = saved.get("localPort")
+            saved_remote = saved.get("remotePort")
+            local_port = saved_local if type(saved_local) is int and 0 < saved_local <= 65535 else cfg.colab.local_port
+            remote_port = (
+                saved_remote if type(saved_remote) is int and 0 < saved_remote <= 65535 else cfg.colab.remote_port
+            )
+            if is_port_open(local_port):
+                return
+            if isinstance(endpoint, str) and endpoint:
+                selected = next(
+                    (item for item in colab_runner.list_sessions() if item.endpoint == endpoint and item.is_tracked),
+                    None,
                 )
+            else:
+                gpu = self._ctx.get_settings()["defaultGpu"]
+                name = find_tracked_session_name((cfg.colab.session, f"comfy-{gpu.lower()}"))
+                if name is None:
+                    return
+                selected = find_session([item for item in colab_runner.list_sessions() if item.is_tracked], name)
             if selected is None:
                 return
             if self._connect_tunnel(cfg, selected.name, local_port, remote_port, replace=False):
@@ -131,9 +142,11 @@ class ComputeManager:
         *,
         log_fn: Callable[[str], None],
         stop_tunnels: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> str:
         """Reuse a hardware-compatible Colab session or provision a fresh one."""
-        sessions = colab_runner.list_sessions()
+        log_fn("正在查询已有 Colab 会话…")
+        sessions = colab_runner.list_sessions(cancel_event=cancel_event)
         existing = find_session(sessions, requested_session) if requested_session else None
         matching = [s for s in sessions if _hardware_matches(s.hardware, gpu)]
 
@@ -160,8 +173,9 @@ class ComputeManager:
 
         chosen = requested_session or f"comfy-{gpu.lower()}"
         log_fn(f"正在申请 {gpu} 会话 {chosen}…")
-        colab_runner.create_session(chosen, gpu=gpu)
-        refreshed = colab_runner.list_sessions()
+        colab_runner.create_session(chosen, gpu=gpu, retries=0, cancel_event=cancel_event, on_output=log_fn)
+        log_fn(f"{gpu} 会话已分配。正在确认云端状态…")
+        refreshed = colab_runner.list_sessions(cancel_event=cancel_event)
         created = find_session(refreshed, chosen) or next((s for s in refreshed if not s.is_tracked), None)
         if created is not None and not created.is_tracked:
             with contextlib.suppress(ColabCliError, OSError):
@@ -253,23 +267,13 @@ class ComputeManager:
     def status(self) -> dict[str, Any]:
         cfg = _safe_kit_config()
         settings = self._ctx.get_settings()
-        all_instances = runtime_bridge.instances()
-        seeded = self._ctx.comfy_bridge.seed_instances(all_instances)
-
-        usage_dict: dict[str, Any] | None = None
-        usage_error = ""
-        colab_available = False
-        try:
-            usage = colab_runner.get_usage()
-            colab_available = True
-            usage_dict = {
-                "balance": usage.balance,
-                "rateHourly": usage.rate_hourly,
-                "activeAssignments": usage.active_assignments,
-                "estimatedHours": round(usage.balance / usage.rate_hourly, 1) if usage.rate_hourly > 0 else None,
-            }
-        except (ColabCliError, OSError, ValueError) as exc:
-            usage_error = str(exc)
+        # Quota and endpoint discovery have independent upstream calls.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            usage_result = pool.submit(self._colab_usage)
+            all_instances = runtime_bridge.instances(
+                http=self._ctx.comfy_http, local_ports=self._ctx.refresh_local_runtime().ports
+            )
+            usage_dict, usage_error = usage_result.result()
 
         prefer_kind = "colab" if settings["computeTarget"] == "cloud" else "local"
         active_url = next(
@@ -291,14 +295,26 @@ class ComputeManager:
             "defaultTarget": settings["computeTarget"],
             "defaultGpu": settings["defaultGpu"],
             "defaultStageProfile": settings["defaultStageProfile"],
-            "colabAvailable": colab_available,
+            "colabAvailable": usage_dict is not None,
             "usage": usage_dict,
             "usageError": usage_error,
             "instances": all_instances,
             "activeComfyUrl": active_url,
-            "studioInstance": seeded,
             "localConfig": local_cfg,
         }
+
+    @staticmethod
+    def _colab_usage() -> tuple[dict[str, Any] | None, str]:
+        try:
+            usage = colab_runner.get_usage()
+        except (ColabCliError, OSError, ValueError) as exc:
+            return None, str(exc)
+        return {
+            "balance": usage.balance,
+            "rateHourly": usage.rate_hourly,
+            "activeAssignments": usage.active_assignments,
+            "estimatedHours": round(usage.balance / usage.rate_hourly, 1) if usage.rate_hourly > 0 else None,
+        }, ""
 
     def colab_up(self, body: dict[str, Any]) -> dict[str, Any]:
         cfg = load_kit_config()
@@ -311,8 +327,8 @@ class ComputeManager:
         profile = str(body.get("profile") or settings["defaultStageProfile"] or cfg.colab.stage_profile)
         ephemeral = bool(body.get("ephemeral", False))
 
-        def _task(log: Callable[[str], None], _stop: threading.Event) -> dict[str, Any]:
-            chosen = self.ensure_colab_session(session, gpu, log_fn=log, stop_tunnels=True)
+        def _task(log: Callable[[str], None], stop: threading.Event) -> dict[str, Any]:
+            chosen = self.ensure_colab_session(session, gpu, log_fn=log, stop_tunnels=True, cancel_event=stop)
             rc = deploy_and_tunnel(
                 cfg,
                 chosen,

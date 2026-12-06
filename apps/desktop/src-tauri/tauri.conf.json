@@ -17,6 +17,9 @@
       "height": 860,
       "minWidth": 960,
       "minHeight": 640,
+      "visible": false,
+      "backgroundColor": "#111113",
+      "scrollBarStyle": "fluentOverlay",
       "dragDropEnabled": false
     }],
     "security": { "csp": null }

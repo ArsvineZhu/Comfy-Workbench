@@ -20,7 +20,7 @@ export function ExpandableField({ label, children, disabled, className }: {
   }, [open]);
 
   return (
-    <div className={cn("min-w-0 max-w-full", open ? "w-full" : "w-fit", className)}>
+    <div className={cn("motion-expandable-field min-w-0 max-w-full", className)} data-state={open ? "open" : "closed"}>
       {!open ? (
         <Button type="button" size="icon-sm" variant="outline" className="h-8 w-8"
           disabled={disabled} aria-label={label} title={label} aria-expanded={false} aria-controls={id}
@@ -32,7 +32,7 @@ export function ExpandableField({ label, children, disabled, className }: {
         id={id}
         ref={field}
         hidden={!open}
-        className="w-full transition-[width] duration-150 ease-out starting:w-8 motion-reduce:transition-none"
+        className="w-full"
         onBlur={(event) => {
           if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
             setOpen(false);

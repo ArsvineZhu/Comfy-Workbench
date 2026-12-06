@@ -17,6 +17,26 @@ export interface AssetSummary {
   nsfw?: NsfwVerdict | null;
 }
 
+export type VisionSource =
+  | { sha256: string }
+  | { scope: "input" | "output"; path: string; instance?: string };
+
+export interface ImageRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface WatermarkCandidate extends ImageRegion {
+  confidence: number;
+}
+
+interface WatermarkState {
+  maskRects: ImageRegion[];
+  candidates: WatermarkCandidate[] | null;
+}
+
 export interface AssetTag {
   category: string;
   tag: string;
@@ -71,19 +91,38 @@ export interface TagTranslationEntry {
 }
 
 export const visionApi = {
-  listAssets: () => request<{ assets: AssetSummary[] }>("/api/assets"),
+  getCharacterColors: (sha: string) => request<{ colors: string[] | null }>(`/api/vision/character-colors/${sha}`),
+  extractCharacterColors: (sha: string) => request<{ colors: string[] }>(
+    `/api/vision/character-colors/${sha}`, { method: "POST", body: "{}" },
+  ),
+  getWatermarkRegions: (sha: string) => request<WatermarkState>(`/api/vision/watermarks/${sha}`),
+  saveWatermarkRegions: (sha: string, maskRects: ImageRegion[]) => request<{ maskRects: ImageRegion[] }>(
+    `/api/vision/watermarks/${sha}`, { method: "PUT", body: JSON.stringify({ maskRects }) },
+  ),
+  detectWatermarks: (sha: string) => request<{ candidates: WatermarkCandidate[] }>(
+    `/api/vision/watermarks/${sha}/detect`, { method: "POST", body: "{}" },
+  ),
+  dismissWatermarkSuggestions: (sha: string) => request<{ ok: boolean }>(
+    `/api/vision/watermarks/${sha}/suggestions`, { method: "DELETE" },
+  ),
+  listAssets: () => request<{ assets: AssetSummary[] }>("/api/vision/workspace"),
+  listStoredAssets: () => request<{ assets: AssetSummary[] }>("/api/assets"),
+  addToWorkspace: (source: VisionSource) => request<{ asset: AssetSummary }>(
+    "sha256" in source ? "/api/vision/workspace" : "/api/studio/media/vision",
+    { method: "POST", body: JSON.stringify(source) },
+  ),
   checkMediaNsfw: (items: NsfwCheckItem[]) =>
     request<{ results: Record<string, NsfwVerdict> }>("/api/media/nsfw/check", {
       method: "POST",
       body: JSON.stringify({ items }),
     }),
   importAssetBase64: (imageBase64: string, filename = "clipboard.png") =>
-    request<{ asset: AssetSummary }>("/api/assets/import", {
+    request<{ asset: AssetSummary }>("/api/vision/workspace", {
       method: "POST",
       body: JSON.stringify({ imageBase64, filename }),
     }),
   getAssetDetail: (sha: string) => request<AssetDetail>(`/api/assets/${sha}`),
-  deleteAsset: (sha: string) => request<{ ok: boolean }>(`/api/assets/${sha}`, { method: "DELETE" }),
+  removeFromWorkspace: (sha: string) => request<{ ok: boolean }>(`/api/vision/workspace/${sha}`, { method: "DELETE" }),
   analyzeAsset: (
     sha: string,
     params: {

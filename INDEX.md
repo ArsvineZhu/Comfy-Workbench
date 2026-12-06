@@ -12,6 +12,7 @@ Comfy Workbench 采用统一控制面与无头 ComfyUI 执行架构，前端工�
 - [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) & [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json) — 随仓库分发的两套生产工作流（分别为 9 个与 8 个子图）。
 - [data/tags/](data/tags/) & [scripts/build_tag_dictionary.py](scripts/build_tag_dictionary.py) — 15.5 万 Danbooru 双语词库源与 `compact-v1` 构建脚本。
 - [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md) — Comfy Workbench（Studio & Hub）统一架构与双端集成设计。
+- [docs/agent-workflow.md](docs/agent-workflow.md) — Agent 与开发者的入口、离线验证和模拟环境。
 
 ## 运维与云端工具链（`src/comfy_kit/`）
 
@@ -23,11 +24,11 @@ Comfy Workbench 采用统一控制面与无头 ComfyUI 执行架构，前端工�
 
 ## Comfy Workbench 控制面与前端（`src/comfy_studio/` & `apps/desktop/`）
 
-- `src/comfy_studio/{db,paths,tags}.py` — 共享基础设施：唯一 `sqlite3` WAL 连接与 schema 管理（`db.py`）、`local.toml` 与本机 ComfyUI 路径解析（`paths.py`）、共享标签规范化（`tags.py`）。
+- `src/comfy_studio/{db,paths,settings,tags}.py` — SQLite、控制面路径、工作台偏好和标签规范化的归属。宿主机 TOML 由 `comfy_kit.manifest` 读取，工作台偏好定义在 `src/comfy_studio/settings.json`。
 - `src/comfy_studio/services/` — 业务服务层：`lora_workspace.py`、`lora_item_ops.py`、`lora_auto_train.py`、`lora_calibration.py`、`media_nsfw.py`、`compute_manager.py`、`studio_runner.py`。
 - `src/comfy_studio/studio/` — Studio 领域与持久化：v2 合集/场景/预设校验（`validation.py`）与存储（`store.py`、`prompt_store.py`）、ComfyUI WebSocket/SSE 事件桥与运行归档（`comfy_bridge.py`）、LiteGraph 编译与工作流模式（`workflows/`）、本地图库/元数据/模型扫描（`media/`）、语义冲突规则/自定义白名单/OpenAI 兼容配词（`intelligence/`）。
 - `src/comfy_studio/assets/` — SHA-256 去重资产库（原图、U²-Net 灰度主体蒙版 PNG、标签、Oklab 色板、运行历史与 LoRA 项目索引）。
-- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配、PixAI Tagger、U²-Net 主体提取、Oklab 主色聚类与 NSFW 脱敏守卫。
+- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配、PixAI Tagger、U²-Net 主体提取、Oklab 主色聚类、角色特征色提取、水印检测与 NSFW 脱敏守卫。水印检测模型约 10.6 MiB，首次检查时按需下载。
 - `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、打标、数据集审计、CIELAB 色彩校准、预处理与 Colab 训练编排。
 - `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 精简 HTTP 路由与控制面入口（`/api/studio/*`、`/api/history/*`、`/api/assets/*`、`/api/vision/*`、`/api/lora/*`、`/api/compute/*`）、SSE 实时流 `/api/studio/events` 与浏览器 SPA 静态托管。
 - [apps/desktop/](apps/desktop/) — 统一 React 19 + TypeScript + Tailwind CSS v4 + Radix UI 全栈前端（Tauri v2 与 Web 双端共享）：Studio（`src/studio/api.ts`、合集/场景编排、离线双语词典与拼写检查 Web Worker、纯黑实时预览舞台与工作流检查器）、Hub（`src/views/HubShell.tsx`）、统一 HTTP 与领域 API（`src/api/{http,system,vision,history,compute,lora,studioEvents}.ts`）、共享 Hooks（`src/hooks/{useBackendRuntime,useJobPoller,useDebouncedKeepaliveSave,useKeywordSearch}.ts`）、工具层（`src/lib/{nsfw,storage,tagNormalize}.ts`）与前端边界测试（`src/architecture.test.ts`）。

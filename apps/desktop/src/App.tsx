@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Cpu,
@@ -10,6 +11,9 @@ import {
   Terminal,
 } from "lucide-react";
 import { formatErrorNotice } from "@/api/http";
+import { hubQueries } from "@/api/hubQueries";
+import { createWorkbenchQueryClient } from "@/api/queryClient";
+import { type VisionSource, visionApi } from "@/api/vision";
 import {
   type AppSpace,
   type HubTab,
@@ -17,29 +21,30 @@ import {
   type VisionComputeMode,
   systemApi,
 } from "@/api/system";
-import { AppPreferencesDialog } from "@/components/AppPreferencesDialog";
 import { ErrorDetailDialog } from "@/components/ErrorDetailDialog";
 import { NsfwShieldToggle } from "@/components/SafeImage";
 import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
-import { TerminalTray, type TerminalTrayMode } from "@/components/TerminalTray";
+import type { TerminalTrayMode } from "@/components/TerminalTray";
+import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useBackendRuntime } from "@/hooks/useBackendRuntime";
 import { useJobPoller } from "@/hooks/useJobPoller";
+import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
 import { NsfwGuardProvider } from "@/hooks/useNsfwGuard";
 import { TagTranslationDisplayProvider } from "@/hooks/useTagTranslations";
 import { I18nProvider, useI18n } from "@/i18n";
-import {
-  type AppearanceSettings,
-  applyAppearance,
-  loadCachedAppearance,
-} from "@/lib/appearance";
+import { applyAppearance } from "@/lib/appearance";
 import { canOpenLocalPath, copyText, openLocalPath, readBrowserBootstrapToken } from "@/lib/platform";
+import type { AppearanceSettings } from "@/lib/settings";
 import { cn } from "@/lib/utils";
-import { StudioWorkspace } from "@/studio/components/StudioWorkspace";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
-import { HubShell } from "@/views/HubShell";
+
+const loadStudioWorkspace = () => import("@/studio/components/StudioWorkspace");
+const loadHubShell = () => import("@/views/HubShell");
+const loadPreferences = () => import("@/components/AppPreferencesDialog");
+const loadTerminal = () => import("@/components/TerminalTray");
 
 function parseRoute(pathname: string): { space: AppSpace; hubTab: HubTab } {
   const clean = pathname.replace(/\/+$/, "") || "/studio";
@@ -57,22 +62,31 @@ function buildRoutePath(space: AppSpace, hubTab: HubTab): string {
   return space === "studio" ? "/studio" : `/hub/${hubTab}`;
 }
 
-export function App() {
-  const [prefs, setPrefs] = useState<AppearanceSettings>(() => loadCachedAppearance());
+export function App({ initialAppearance }: { initialAppearance: AppearanceSettings }) {
+  const [prefs, setPrefs] = useState(initialAppearance);
+  const [queryClient] = useState(createWorkbenchQueryClient);
 
   useEffect(() => {
     readBrowserBootstrapToken();
     applyAppearance(prefs);
+    if (prefs.appearance === "system") {
+      const media = window.matchMedia("(prefers-color-scheme: dark)");
+      const update = () => applyAppearance(prefs);
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
   }, [prefs]);
 
   return (
-    <I18nProvider locale={prefs.locale}>
-      <TagTranslationDisplayProvider enabled={prefs.showTagTranslations !== "off"}>
-        <TooltipProvider>
-          <AppShell prefs={prefs} onPrefsChange={setPrefs} />
-        </TooltipProvider>
-      </TagTranslationDisplayProvider>
-    </I18nProvider>
+    <QueryClientProvider client={queryClient}>
+      <I18nProvider locale={prefs.locale}>
+        <TagTranslationDisplayProvider enabled={prefs.showTagTranslations !== "off"}>
+          <TooltipProvider>
+            <AppShell prefs={prefs} onPrefsChange={setPrefs} />
+          </TooltipProvider>
+        </TagTranslationDisplayProvider>
+      </I18nProvider>
+    </QueryClientProvider>
   );
 }
 
@@ -84,6 +98,7 @@ function AppShell({
   onPrefsChange: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
 }) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const initialRoute = useMemo(
     () => parseRoute(typeof window !== "undefined" ? window.location.pathname : "/studio"),
     [],
@@ -91,14 +106,22 @@ function AppShell({
 
   const [space, setSpace] = useState<AppSpace>(initialRoute.space);
   const [hubTab, setHubTab] = useState<HubTab>(initialRoute.hubTab);
+  const [studioVisited, setStudioVisited] = useState(() => initialRoute.space === "studio");
   const [hubVisited, setHubVisited] = useState(() => initialRoute.space === "hub");
+  const StudioWorkspace = useWorkspaceModule(loadStudioWorkspace, studioVisited)?.StudioWorkspace;
+  const HubShell = useWorkspaceModule(loadHubShell, hubVisited)?.HubShell;
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= 960,
   );
   const [studioRailToggleTick, setStudioRailToggleTick] = useState(0);
   const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const AppPreferencesDialog = useWorkspaceModule(loadPreferences, prefsOpen)?.AppPreferencesDialog;
+  const TerminalTray = useWorkspaceModule(loadTerminal, terminalMode !== "closed")?.TerminalTray;
   const [inboundDraft, setInboundDraft] = useState<StudioInboundDraft | null>(null);
+  const [inboundVisionSha, setInboundVisionSha] = useState<string | null>(null);
+  const [sendingToVision, setSendingToVision] = useState(false);
+  const sendingVisionRef = useRef(false);
   const [banner, setBanner] = useState<{
     id: number;
     msg: string;
@@ -110,7 +133,7 @@ function AppShell({
   const [backendReady, setBackendReady] = useState(false);
 
   const bannerSeqRef = useRef(0);
-  const refreshAllRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const refreshAfterJobRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     if (!banner || bannerHovered || errorDetail !== null) {
@@ -128,11 +151,12 @@ function AppShell({
   }, []);
 
   const jobPoller = useJobPoller(() => {
-    void refreshAllRef.current();
+    refreshAfterJobRef.current();
   });
 
   const runtime = useBackendRuntime({
     space,
+    hubTab,
     prefs,
     onPrefsChange,
     activeJobIdRef: jobPoller.activeJobIdRef,
@@ -144,7 +168,14 @@ function AppShell({
       instanceOffline: t("instance.offline"),
     },
   });
-  refreshAllRef.current = runtime.refreshAll;
+  refreshAfterJobRef.current = () => {
+    void runtime.refreshEnvironment();
+    if (space === "hub" && hubTab === "compute") {
+      void runtime.refreshCompute();
+    } else {
+      void queryClient.invalidateQueries({ queryKey: hubQueries.computeStatus().queryKey });
+    }
+  };
 
   useEffect(() => {
     if (runtime.backendOnline) {
@@ -156,7 +187,9 @@ function AppShell({
     (nextSpace: AppSpace, nextHubTab: HubTab = hubTab) => {
       setSpace(nextSpace);
       setHubTab(nextHubTab);
-      if (nextSpace === "hub") {
+      if (nextSpace === "studio") {
+        setStudioVisited(true);
+      } else {
         setHubVisited(true);
       }
       if (typeof window !== "undefined") {
@@ -169,12 +202,41 @@ function AppShell({
     [hubTab],
   );
 
+  const sendToVision = useCallback(async (source: VisionSource): Promise<boolean> => {
+    if (sendingVisionRef.current) return false;
+    sendingVisionRef.current = true;
+    setSendingToVision(true);
+    try {
+      const { asset } = await visionApi.addToWorkspace(source);
+      const queryKey = hubQueries.assets().queryKey;
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, (previous) => ({
+        assets: [asset, ...(previous?.assets ?? []).filter((item) => item.sha256 !== asset.sha256)],
+      }));
+      setInboundVisionSha(asset.sha256);
+      navigateTo("hub", "vision");
+      void queryClient.invalidateQueries({ queryKey });
+      return true;
+    } catch (error) {
+      const notice = formatErrorNotice(error);
+      notify(notice.message, "error", notice.detail);
+      return false;
+    } finally {
+      sendingVisionRef.current = false;
+      setSendingToVision(false);
+    }
+  }, [navigateTo, notify, queryClient]);
+
+  const consumeVisionSelection = useCallback(() => setInboundVisionSha(null), []);
+
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseRoute(window.location.pathname);
       setSpace(parsed.space);
       setHubTab(parsed.hubTab);
-      if (parsed.space === "hub") {
+      if (parsed.space === "studio") {
+        setStudioVisited(true);
+      } else {
         setHubVisited(true);
       }
     };
@@ -205,7 +267,7 @@ function AppShell({
   const handleStartJob = (job: JobSnapshot) => {
     jobPoller.attachJob(job);
     setTerminalMode((m) => (m === "closed" ? "floating" : m));
-    runtime.refreshJobsList();
+    void runtime.refreshJobsList();
   };
 
   const sendDraftToStudio = (draft: Omit<StudioInboundDraft, "id">) => {
@@ -273,7 +335,8 @@ function AppShell({
                 void runtime.handleUpdateSettings({ visionCompute: mode })
               }
               onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
-              onRefresh={() => void runtime.refreshAll()}
+              onOpen={() => void runtime.refreshEnvironment()}
+              onRefresh={() => void runtime.refreshEnvironment(true)}
             />
             <Button
               size="icon-sm"
@@ -292,7 +355,7 @@ function AppShell({
             onMouseEnter={() => setBannerHovered(true)}
             onMouseLeave={() => setBannerHovered(false)}
             className={cn(
-              "fixed bottom-10 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
+              "motion-view fixed bottom-10 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
               banner.tone === "error"
                 ? "border-[var(--geist-red)]/40 bg-[var(--bg-surface)]/95 text-[var(--geist-red)]"
                 : "border-[var(--geist-blue)]/35 bg-[var(--bg-surface)]/95 text-[var(--fg-primary)]",
@@ -351,36 +414,47 @@ function AppShell({
             <span>{t("studio.startingBackend")}</span>
           </div>
         ) : (
-          <>
-            <div className={cn("flex flex-1 flex-col min-h-0 overflow-hidden", space !== "studio" && "hidden")}>
-              <StudioWorkspace
-                railToggleTick={studioRailToggleTick}
-                activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
-                inboundDraft={inboundDraft}
-                onConsumeInboundDraft={() => setInboundDraft(null)}
-                onNotify={notify}
-              />
-            </div>
+          <div className="workspace-panels">
+            {studioVisited ? (
+              <div className="workspace-panel" hidden={space !== "studio"} inert={space !== "studio"}>
+                {StudioWorkspace ? (
+                  <StudioWorkspace
+                    railToggleTick={studioRailToggleTick}
+                    activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
+                    inboundDraft={inboundDraft}
+                    onConsumeInboundDraft={() => setInboundDraft(null)}
+                    onSendToVision={sendToVision}
+                    sendingToVision={sendingToVision}
+                    onNotify={notify}
+                  />
+                ) : <WorkspaceLoading />}
+              </div>
+            ) : null}
             {hubVisited ? (
-              <div className={cn("flex flex-1 flex-col min-h-0 overflow-hidden", space !== "hub" && "hidden")}>
-                <HubShell
+              <div className="workspace-panel" hidden={space !== "hub"} inert={space !== "hub"}>
+                {HubShell ? <HubShell
                   hubTab={hubTab}
                   isVisible={space === "hub"}
                   sidebarOpen={sidebarOpen}
                   systemInfo={runtime.systemInfo}
                   computeStatus={runtime.computeStatus}
-                  activeJob={jobPoller.activeJob}
+                  activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
+                  inboundVisionSha={inboundVisionSha}
+                  onConsumeVisionSelection={consumeVisionSelection}
+                  onSendToVision={sendToVision}
+                  sendingToVision={sendingToVision}
+                  activeJob={jobPoller.missing ? null : jobPoller.activeJob}
                   onSelectTab={(tab) => navigateTo("hub", tab)}
                   onSendDraftToStudio={sendDraftToStudio}
                   onUpdateSettings={runtime.handleUpdateSettings}
                   onStartJob={handleStartJob}
                   onOpenConsole={() => setTerminalMode("floating")}
-                  onRefreshAll={runtime.refreshAll}
+                  onRefreshAll={runtime.refreshCompute}
                   onNotify={notify}
-                />
+                /> : <WorkspaceLoading />}
               </div>
             ) : null}
-          </>
+          </div>
         )}
 
         <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--fg-muted)]">
@@ -421,9 +495,11 @@ function AppShell({
           </div>
         </footer>
 
-        <TerminalTray
+        {TerminalTray && <TerminalTray
           mode={terminalMode}
           job={jobPoller.activeJob}
+          reconnecting={jobPoller.reconnecting}
+          missing={jobPoller.missing}
           jobs={runtime.jobs}
           onModeChange={setTerminalMode}
           onSelectJob={(id) => {
@@ -433,7 +509,7 @@ function AppShell({
           onCancel={(id) =>
             void systemApi
               .cancelJob(id)
-              .then(() => runtime.refreshAll())
+              .then(() => runtime.refreshJobsList())
               .catch((e) => {
                 const notice = formatErrorNotice(e);
                 notify(notice.message, "error", notice.detail);
@@ -449,14 +525,14 @@ function AppShell({
               notify(notice.message, "error", notice.detail);
             })
           }
-        />
+        />}
 
-        <AppPreferencesDialog
+        {AppPreferencesDialog && <AppPreferencesDialog
           open={prefsOpen}
           onOpenChange={setPrefsOpen}
           prefs={prefs}
           onChangePrefs={runtime.handlePrefsPatch}
-        />
+        />}
 
         <ErrorDetailDialog
           open={errorDetail !== null}

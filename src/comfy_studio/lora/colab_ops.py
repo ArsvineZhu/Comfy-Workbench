@@ -38,7 +38,7 @@ def build_lora_toolchain_tar_gz() -> bytes:
         marker = tarfile.TarInfo("src/comfy_studio/__init__.py")
         marker.size = 0
         archive.addfile(marker, io.BytesIO())
-        for shared_name in ("paths.py", "tags.py"):
+        for shared_name in ("image_regions.py", "paths.py", "tags.py"):
             archive.add(studio_pkg_dir / shared_name, arcname=f"src/comfy_studio/{shared_name}", recursive=False)
         for path in sorted(lora_dir.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts and path.suffix not in {".pyc", ".pyo"}:

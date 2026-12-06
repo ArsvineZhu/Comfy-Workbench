@@ -13,7 +13,7 @@ export function ContextMenuContent({
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
         className={cn(
-          "surface-glass z-50 min-w-44 overflow-hidden rounded-xl border p-1 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)] outline-none",
+          "surface-glass motion-surface z-50 min-w-44 overflow-hidden rounded-xl border p-1 text-[var(--fg-primary)] shadow-[var(--shadow-overlay)] outline-none",
           className,
         )}
         {...props}

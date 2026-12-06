@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -19,6 +21,47 @@ from helpers import load_default_cfg
 
 
 class TestColabRunnerAndSsh(unittest.TestCase):
+    def test_colab_capture_streams_and_cleans_up_a_hung_process_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "child-finished"
+            child = f"import pathlib,time; time.sleep(1.5); pathlib.Path({str(marker)!r}).write_text('late')"
+            parent = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                "print('waiting for Colab', flush=True); time.sleep(10)"
+            )
+            output: list[str] = []
+            result = host_tools.run_captured_process(
+                [sys.executable, "-u", "-c", parent], env=os.environ.copy(), timeout=0.6, on_output=output.append
+            )
+            self.assertEqual(result.returncode, 124)
+            self.assertIn("waiting for Colab", output)
+            time.sleep(1.6)
+            self.assertFalse(marker.exists(), "timed-out child process survived its parent")
+
+    def test_colab_capture_can_cancel_a_silent_query(self) -> None:
+        cancel = threading.Event()
+        started = threading.Event()
+        exit_codes: list[int] = []
+
+        def run() -> None:
+            result = host_tools.run_captured_process(
+                [sys.executable, "-u", "-c", "import time; print('checking', flush=True); time.sleep(10)"],
+                env=os.environ.copy(),
+                timeout=20,
+                cancel_event=cancel,
+                on_output=lambda _line: started.set(),
+            )
+            exit_codes.append(result.returncode)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(started.wait(5))
+        cancel.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(exit_codes, [130])
+
     def test_parse_sessions_and_usage(self) -> None:
         sample = (
             "[comfy-l4] gpu-l4-s-ass1a1-p7blq7zji9m9 | Hardware: L4 | Shape: Standard | Variant: GPU\n"
@@ -53,13 +96,27 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             with (
                 mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
                 mock.patch(
-                    "comfy_kit.cloud.colab_runner.subprocess.run",
+                    "comfy_kit.cloud.colab_runner.run_captured_process",
                     return_value=subprocess.CompletedProcess(["colab.exe"], 1, "", msg),
                 ),
             ):
                 with self.assertRaises(exc_type) as ctx:
                     colab_runner.create_session("comfy-l4", gpu="L4")
                 self.assertIs(type(ctx.exception), exc_type)
+
+    def test_session_query_timeout_does_not_report_gpu_unavailability(self) -> None:
+        with (
+            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+            mock.patch(
+                "comfy_kit.cloud.colab_runner.run_captured_process",
+                return_value=subprocess.CompletedProcess(["colab.exe"], 124, "", "ReadTimeout"),
+            ) as run,
+            self.assertRaises(colab_sdk_adapter.ColabCliError) as ctx,
+        ):
+            colab_runner.list_sessions()
+        self.assertNotIsInstance(ctx.exception, colab_runner.GpuUnavailableError)
+        self.assertIn("超时", str(ctx.exception))
+        self.assertEqual(run.call_count, 1)
 
     def test_mount_drive_and_exec_retries(self) -> None:
         with (
@@ -123,7 +180,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch(
-                "comfy_kit.cloud.colab_runner.subprocess.run",
+                "comfy_kit.cloud.colab_runner.run_captured_process",
                 side_effect=[
                     subprocess.CompletedProcess(["colab.exe"], 1, "", "SSLError: UNEXPECTED_EOF_WHILE_READING"),
                     subprocess.CompletedProcess(["colab.exe"], 0, sample_sess, ""),
@@ -137,7 +194,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch(
-                "comfy_kit.cloud.colab_runner.subprocess.run",
+                "comfy_kit.cloud.colab_runner.run_captured_process",
                 return_value=subprocess.CompletedProcess(["colab.exe"], 1, "", "InvalidSessionError"),
             ) as mock_fail,
             mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
@@ -152,7 +209,7 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             with (
                 mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
                 mock.patch(
-                    "comfy_kit.cloud.colab_runner.subprocess.run",
+                    "comfy_kit.cloud.colab_runner.run_captured_process",
                     side_effect=[
                         subprocess.CompletedProcess(["colab.exe"], 1, "", "SSLEOFError"),
                         subprocess.CompletedProcess(["colab.exe"], 0, "[colab] Uploaded", ""),
