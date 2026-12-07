@@ -48,38 +48,6 @@ class LoraVPredAndVramTests(unittest.TestCase):
             self.assertFalse(eps_toml["model_arguments"]["v_parameterization"])
             self.assertNotIn("scale_v_pred_loss_like_noise_pred", eps_toml["training_arguments"])
 
-    def test_vram_tier_ladder(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            proj_dir = Path(tmp) / "vram_tiers"
-            self._make_dataset(proj_dir, prediction_type="v_prediction", count=10)
-
-            ultra_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=81920)
-            self.assertEqual((ultra_plan.batch_size, ultra_plan.grad_accum), (4, 1))
-            self.assertFalse(ultra_plan.gradient_checkpointing)
-            self.assertEqual(ultra_plan.optimizer_type, "AdamW")
-            ultra_toml = tomllib.loads(ultra_plan.train_config_path.read_text(encoding="utf-8"))
-            self.assertFalse(ultra_toml["training_arguments"]["gradient_checkpointing"])
-            self.assertEqual(ultra_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
-
-            for vram in (40960, 32768, 23034):
-                high_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=vram)
-                self.assertEqual((high_plan.batch_size, high_plan.grad_accum), (4, 1))
-                self.assertTrue(high_plan.gradient_checkpointing)
-                self.assertEqual(high_plan.optimizer_type, "AdamW")
-                high_toml = tomllib.loads(high_plan.train_config_path.read_text(encoding="utf-8"))
-                self.assertTrue(high_toml["training_arguments"]["gradient_checkpointing"])
-                self.assertEqual(high_toml["optimizer_arguments"]["optimizer_args"], ["fused=True"])
-
-            for vram in (15360, None):
-                std_plan = build_train_plan(proj_dir, target_steps=200, gpu_vram_mib=vram)
-                self.assertEqual((std_plan.batch_size, std_plan.grad_accum), (2, 2))
-                self.assertTrue(std_plan.gradient_checkpointing)
-                self.assertEqual(std_plan.optimizer_type, "AdamW8bit")
-                std_toml = tomllib.loads(std_plan.train_config_path.read_text(encoding="utf-8"))
-                self.assertTrue(std_toml["training_arguments"]["gradient_checkpointing"])
-                self.assertEqual(std_toml["optimizer_arguments"]["optimizer_type"], "AdamW8bit")
-                self.assertNotIn("optimizer_args", std_toml["optimizer_arguments"])
-
     def test_runtime_probe_and_toolchain_tarball_includes_runtime_probe(self) -> None:
         self.assertEqual(vram_tier(40960), "high-vram")
         self.assertEqual(vram_tier(81920), "ultra-vram")

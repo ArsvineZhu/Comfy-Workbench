@@ -19,6 +19,12 @@ PROMPT_IDE_PKG_DIR = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE" / "prompt_ide"
 
 
 class _ModeOutputs(Protocol):
+    use_scene: bool
+    use_estimated_pose: bool
+    use_controlnet: bool
+    use_ipadapter: bool
+    main_denoise: float
+
     def outputs(self) -> tuple[bool | float, ...]: ...
 
 
@@ -120,6 +126,20 @@ def _sample_graph(mode_overrides: Mapping[str, object] | None = None) -> dict[st
 
 
 class WorkflowModesParityTests(unittest.TestCase):
+    def test_modes_follow_scene_and_control_settings(self) -> None:
+        for compute in (_load_prompt_ide_modes().compute_modes, studio_modes.compute_modes):
+            scene = compute(_base_inputs())
+            self.assertTrue(scene.use_scene)
+            self.assertTrue(scene.use_estimated_pose)
+            self.assertAlmostEqual(scene.main_denoise, 0.72)
+
+            empty = compute({**_base_inputs(), "source": "empty", "pose_source": "drawn", "controlnet_strength": 0.0})
+            self.assertFalse(empty.use_scene)
+            self.assertFalse(empty.use_estimated_pose)
+            self.assertFalse(empty.use_controlnet)
+            self.assertTrue(empty.use_ipadapter)
+            self.assertEqual(empty.main_denoise, 1.0)
+
     def test_compute_modes_outputs_match_across_variants(self) -> None:
         ide_modes = _load_prompt_ide_modes()
         cases: list[dict[str, object]] = [

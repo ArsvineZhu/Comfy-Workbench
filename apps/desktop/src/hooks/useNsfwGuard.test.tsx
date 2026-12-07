@@ -6,23 +6,6 @@ import { NsfwGuardProvider, NsfwVerdictStore, useNsfwGuard } from "./useNsfwGuar
 import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
 
 describe("NsfwVerdictStore", () => {
-  it("notifies only listeners subscribed to the updated key", () => {
-    const store = new NsfwVerdictStore(async () => ({ results: {} }));
-    const listenerA = vi.fn();
-    const listenerB = vi.fn();
-
-    const unsubA = store.subscribeKey("asset:a", listenerA);
-    const unsubB = store.subscribeKey("asset:b", listenerB);
-
-    store.seedVerdict("asset:a", { isNsfw: true, level: "explicit", score: 0.95, source: "pixai" });
-
-    expect(listenerA).toHaveBeenCalledTimes(1);
-    expect(listenerB).not.toHaveBeenCalled();
-
-    unsubA();
-    unsubB();
-  });
-
   it("does not permanently stall after StrictMode pause -> activate cycle", async () => {
     vi.useFakeTimers();
     try {

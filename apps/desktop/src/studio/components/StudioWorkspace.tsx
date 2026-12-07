@@ -330,8 +330,6 @@ export function StudioWorkspace({
               onOpenPresets={() => setPresetsOpen(true)}
             />
           ) : null}
-          saving={studio.saving}
-          dirty={studio.dirty}
           onSelectCollection={(id) => void studio.selectCollection(id)}
           onCreateCollection={() =>
             void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))
@@ -526,8 +524,10 @@ export function StudioWorkspace({
           progress={runner.progress}
           livePreviewUrl={runner.livePreviewUrl}
           completedImages={runner.completedImages}
+          task={runner.task}
           onRun={handleRun}
           onInterrupt={() => void runner.interrupt()}
+          onResume={() => void runner.resume()}
           compiledPositive={studio.compiled?.positive}
           lastRunTrace={runner.lastRunTrace}
           onPinSeed={(seed) => {

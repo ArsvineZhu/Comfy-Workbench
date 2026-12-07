@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -56,7 +55,7 @@ class VisionWorkspaceTests(StudioTestCase):
     def test_import_and_gallery_selection_add_to_workspace(self) -> None:
         imported = self.call(
             "/api/vision/workspace",
-            {"imageBase64": base64.b64encode(sample_png_bytes()).decode()},
+            sample_png_bytes(),
         )["asset"]
         root = Path(self.tmp.name) / "comfy"
         (root / "output").mkdir(parents=True)

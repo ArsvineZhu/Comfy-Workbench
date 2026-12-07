@@ -7,13 +7,14 @@ import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
 import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { nsfwCheckForAsset, nsfwCheckForStudioMedia } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type { GalleryItem } from "@/studio/contracts/media";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { REFERENCE_GALLERY_LIMIT, useReferenceGallery } from "@/studio/hooks/useReferenceGallery";
-import { stageGalleryItem } from "@/studio/lib/media";
+import { galleryImageCheck, stageGalleryItem } from "@/studio/lib/media";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
 import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { useI18n } from "@/i18n";
@@ -52,7 +53,7 @@ function GalleryPickerPopover({
   const handlePick = async (item: GalleryItem) => {
     setStagingId(item.id);
     try {
-      const staged = await stageGalleryItem(item);
+      const staged = await stageGalleryItem(item, activeInstanceUrl);
       void invalidateStudioMedia(queryClient, "input");
       onSelect(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
       setOpen(false);
@@ -84,28 +85,11 @@ function GalleryPickerPopover({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-0.5 text-[11px]">
-            {(
-              [
-                ["output", t("studio.sourceOutput")],
-                ["input", t("studio.sourceInput")],
-              ] as const
-            ).map(([nextScope, label]) => (
-              <button
-                key={nextScope}
-                type="button"
-                onClick={() => setScope(nextScope)}
-                className={cn(
-                  "rounded px-2 py-0.5 cursor-pointer transition-colors",
-                  scope === nextScope
-                    ? "bg-[var(--cta-bg)] text-[var(--cta-fg)] font-medium"
-                    : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl kind="selection" size="sm" value={scope} onValueChange={setScope}
+            options={[
+              { value: "output", label: t("studio.sourceOutput") },
+              { value: "input", label: t("studio.sourceInput") },
+            ]} />
           <span className="text-[10px] text-[var(--fg-muted)]">{t("studio.recent")} {REFERENCE_GALLERY_LIMIT} {t("studio.images")}</span>
         </div>
 
@@ -119,7 +103,7 @@ function GalleryPickerPopover({
         ) : (
           <div className="grid max-h-56 grid-cols-4 gap-1.5 overflow-y-auto pr-0.5">
             {items.map((item, index) => {
-              const check = nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256, item.remote);
+              const check = galleryImageCheck(item);
               return (
                 <button
                   key={item.id}
@@ -210,7 +194,7 @@ function ImageSlotControl({
     }
     setUploading(true);
     try {
-      const staged = await studioApi.uploadInputImage(file);
+      const staged = await studioApi.uploadInputImage(file, activeInstanceUrl);
       void invalidateStudioMedia(queryClient, "input");
       setUploadSeq((s) => s + 1);
       onChange(staged.widgetValue, staged.sha256 ?? null);

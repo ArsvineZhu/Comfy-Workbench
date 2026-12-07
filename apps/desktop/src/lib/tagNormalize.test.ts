@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   diffTagLists,
-  formatTagCount,
   mergeUniqueTags,
   splitTags,
   toCanonicalTagKey,
@@ -32,14 +31,5 @@ describe("tagNormalize helpers", () => {
       added: ["blue eyes"],
       removed: ["smile"],
     });
-  });
-
-  it("formats tag popularity counts", () => {
-    expect(formatTagCount(42)).toBe("42");
-    expect(formatTagCount(1250)).toBe("1.3k");
-    expect(formatTagCount(2000)).toBe("2k");
-    expect(formatTagCount(45600)).toBe("46k");
-    expect(formatTagCount(2500000)).toBe("2.5M");
-    expect(formatTagCount(5000000)).toBe("5M");
   });
 });

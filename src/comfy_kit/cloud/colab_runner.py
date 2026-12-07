@@ -15,11 +15,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from comfy_kit.cloud import colab_sdk_adapter
-from comfy_kit.host_tools import child_session, find_tool, run_captured_process, stop_child
+from comfy_kit.host_tools import find_tool, run_captured_process
 
 
 class GpuUnavailableError(colab_sdk_adapter.ColabCliError):
     """Raised when Colab rejects GPU provisioning with 503 Service Unavailable."""
+
+
+class ColabTransportError(colab_sdk_adapter.ColabCliError):
+    """A timeout or transient failure communicating with Colab."""
+
+
+class AssignmentUncertainError(ColabTransportError):
+    """The connection failed before the assignment result could be confirmed."""
 
 
 class TooManySessionsError(colab_sdk_adapter.ColabCliError):
@@ -147,9 +155,10 @@ def _run_colab_checked(
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
     if res.returncode == 124:
         operation = {"sessions": "查询 Colab 会话", "usage": "查询 Colab 额度"}.get(label, f"执行 Colab 命令 {label}")
-        raise colab_sdk_adapter.ColabCliError(f"{operation}超时。请检查网络、代理或 Google 账号连接后重试。")
+        raise ColabTransportError(f"{operation}超时。请检查网络、代理或 Google 账号连接后重试。")
     if res.returncode != 0:
-        raise colab_sdk_adapter.ColabCliError(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
+        error_type = ColabTransportError if is_transient_transport_error(combined) else colab_sdk_adapter.ColabCliError
+        raise error_type(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
     return combined
 
 
@@ -211,13 +220,15 @@ def create_session(
     if res.returncode == 0:
         return
     if res.returncode == 124:
-        raise colab_sdk_adapter.ColabCliError(
+        raise AssignmentUncertainError(
             f"申请 {gpu or 'CPU'} 会话超时。云端分配结果暂不明确。请先刷新云端状态后决定是否重试。"
         )
     if _HTTP_503_RE.search(combined):
         raise GpuUnavailableError(f"Colab 返回 503。暂时未能分配 {gpu or 'CPU'}。可以稍后重试或选择其他 GPU。")
     if _HTTP_412_RE.search(combined):
         raise TooManySessionsError("Colab 已达到同时运行的会话数量上限 (HTTP 412)。")
+    if is_transient_transport_error(combined):
+        raise AssignmentUncertainError(f"申请 {gpu or 'CPU'} 时连接中断。正在等待确认分配结果。")
     raise colab_sdk_adapter.ColabCliError(f"`colab {' '.join(args)}` failed (exit {res.returncode}):\n{combined}")
 
 
@@ -301,50 +312,6 @@ def mount_drive(name: str, drive_root: str) -> None:
             )
 
 
-def _stream_process(
-    cmd: list[str],
-    extra_env: dict[str, str] | None = None,
-    *,
-    stream: bool = True,
-) -> tuple[int, str]:
-    proc = subprocess.Popen(
-        cmd,
-        env=_base_env(extra_env),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **child_session(),
-    )
-    if proc.stdout is None:
-        raise colab_sdk_adapter.ColabCliError("Missing stdout pipe when streaming colab CLI process.")
-    lines: list[str] = []
-    ws_aborted = False
-    try:
-        for line in proc.stdout:
-            lines.append(line)
-            if stream:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            if "RuntimeError: Connection was lost." in line:
-                ws_aborted = True
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    stop_child(proc)
-                break
-    except KeyboardInterrupt:
-        stop_child(proc)
-        raise
-    try:
-        rc = proc.wait(timeout=5.0)
-    except subprocess.TimeoutExpired:
-        stop_child(proc)
-        rc = 1
-    return (rc if (rc != 0 or not ws_aborted) else 1), "".join(lines)
-
-
 def exec_script(
     name: str,
     script_text: str,
@@ -370,11 +337,29 @@ def exec_script(
         args.extend(["-f", tmp_path])
 
         for attempt in range(max_retries + 1):
-            rc, out = _stream_process(args, stream=stream)
+            lost_connection = threading.Event()
+
+            def on_output(line: str, *, lost: threading.Event = lost_connection) -> None:
+                if stream:
+                    print(line, flush=True)
+                if "RuntimeError: Connection was lost." in line:
+                    lost.set()
+
+            result = run_captured_process(
+                args,
+                env=_base_env(),
+                timeout=timeout if timeout > 0 else None,
+                cancel_event=lost_connection,
+                on_output=on_output,
+            )
+            rc = 1 if lost_connection.is_set() else result.returncode
+            out = (result.stdout or "") + (result.stderr or "")
 
             ws_lost = "RuntimeError: Connection was lost." in out
             if rc == 0 and not ws_lost:
                 return 0, out
+            if rc == 124:
+                return rc, out
             if (ws_lost or is_transient_transport_error(out)) and attempt < max_retries:
                 delay = min(2.0 * (attempt + 1), 6.0)
                 reason = "WebSocket connection lost" if ws_lost else "Transient transport error"

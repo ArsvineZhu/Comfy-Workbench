@@ -109,7 +109,7 @@ class StudioMediaAndNsfwTests(StudioTestCase):
 
         deployed_cache = merge_deployed_remote_model(None, session="colab-1", filename="deployed_locon.safetensors")
         with StudioStore(self.server.context.db_path) as store:
-            _ = store.put_kv("remote_model_catalog_v1", deployed_cache)
+            store.save_remote_catalog("colab", "colab-1", deployed_cache)
 
         catalog = list_models(
             "lora",
@@ -283,7 +283,7 @@ class StudioMediaAndNsfwTests(StudioTestCase):
             self.assertNotEqual(second_item["imageUrl"], first_item["imageUrl"])
             self.assertNotEqual(second_item["thumbUrl"], first_item["thumbUrl"])
             self.assertNotIn("nsfw", second_item)
-            self.assertEqual(self.call_raw(first_item["imageUrl"])[0], 409)
+            self.assertEqual(self.call_raw(first_item["imageUrl"]), (200, remote_data))
 
     def test_nsfw_guard_tiers_cache_and_settings(self) -> None:
         settings_res = self.call("/api/system/settings")
@@ -466,6 +466,9 @@ class StudioMediaAndNsfwTests(StudioTestCase):
                     "sceneTitle": "Scene A",
                 },
             )
+            submission_id = run_resp["id"]
+            _ = self.wait_for_batch_state(submission_id, "running")
+            run_resp = self.call(f"/api/history/runs/{submission_id}")
             self.assertEqual(run_resp["params"]["summary"]["steps"], 36)
             self.assertEqual(run_resp["params"]["summary"]["cfg"], 7.5)
             self.assertEqual(run_resp["params"]["collectionTitle"], "Demo Col")

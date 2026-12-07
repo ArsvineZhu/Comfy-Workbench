@@ -6,16 +6,19 @@ import hashlib
 import io
 import mimetypes
 import os
-import re
+import shutil
 import stat
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
-from uuid import uuid4
+from threading import Event, Lock
+from typing import cast
 
 from PIL import Image, ImageOps
 
-from comfy_studio.paths import atomic_write_bytes, safe_rel_path
+from comfy_studio.paths import atomic_output, atomic_write_bytes, safe_rel_path
 from comfy_studio.studio.comfy_bridge import ComfyEventBridge
 from comfy_studio.studio.types import JsonObject, StudioApiError
 
@@ -31,16 +34,7 @@ def _safe_rel(raw_path: str) -> str:
     return norm
 
 
-def _safe_filename(name: str) -> str:
-    path = Path(name)
-    suffix = path.suffix.lower()
-    if suffix not in IMAGE_EXTENSIONS:
-        raise StudioApiError("INVALID_QUERY", "仅支持 PNG / WebP / JPEG 图片格式。", details={"filename": name})
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", path.stem).strip("._") or f"upload-{uuid4().hex[:8]}"
-    return f"{stem}{suffix}"
-
-
-def _resolve_local_file(comfy_root: Path | None, scope: str, rel_path: str) -> Path | None:
+def resolve_local_image(comfy_root: Path | None, scope: str, rel_path: str) -> Path | None:
     if scope not in {"output", "input"}:
         raise StudioApiError("INVALID_QUERY", "目录范围必须是 output 或 input。", details={"scope": scope})
     clean = _safe_rel(rel_path)
@@ -88,7 +82,7 @@ def _local_item(
     return item
 
 
-def _iter_local_images(root: Path, q: str) -> Iterator[tuple[str, str, os.stat_result]]:
+def _iter_local_images(root: Path) -> Iterator[tuple[str, os.stat_result]]:
     directories = [""]
     while directories:
         directory = directories.pop()
@@ -99,16 +93,44 @@ def _iter_local_images(root: Path, q: str) -> Iterator[tuple[str, str, os.stat_r
                     try:
                         if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
                             directories.append(rel)
-                        elif (not q or q in rel.lower()) and os.path.splitext(entry.name)[
-                            1
-                        ].lower() in IMAGE_EXTENSIONS:
+                        elif os.path.splitext(entry.name)[1].lower() in IMAGE_EXTENSIONS:
                             st = entry.stat()
                             if stat.S_ISREG(st.st_mode):
-                                yield rel, entry.name, st
+                                yield rel, st
                     except OSError:
                         continue
         except OSError:
             continue
+
+
+_INDEX_LOCK = Lock()
+_DIRECTORY_INDEX: OrderedDict[Path, tuple[float, list[tuple[str, os.stat_result]]]] = OrderedDict()
+
+
+def invalidate_local_gallery(root: Path) -> None:
+    with _INDEX_LOCK:
+        _DIRECTORY_INDEX.pop(root.resolve(), None)
+
+
+def _local_index(root: Path, refresh: bool) -> list[tuple[str, os.stat_result]]:
+    with _INDEX_LOCK:
+        cached = _DIRECTORY_INDEX.get(root)
+        if refresh or cached is None or time.monotonic() - cached[0] >= 3:
+            cached = (time.monotonic(), list(_iter_local_images(root)))
+            _DIRECTORY_INDEX[root] = cached
+        _DIRECTORY_INDEX.move_to_end(root)
+        if len(_DIRECTORY_INDEX) > 8:
+            _DIRECTORY_INDEX.popitem(last=False)
+        return cached[1]
+
+
+@lru_cache(maxsize=1024)
+def _local_image_sha(path: Path, _modified: int, _changed: int) -> str | None:
+    try:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        return None
 
 
 def list_gallery_images(
@@ -131,35 +153,39 @@ def list_gallery_images(
     q = query.strip().lower()
     # Store lightweight metadata before pagination; only sliced page items open image headers.
     candidates: list[tuple[int, str, os.stat_result | None, JsonObject | None]] = []
-    seen_rels: set[str] = set()
-    seen_names: set[str] = set()
     local_dir: Path | None = None
     local_count = 0
+    local_positions: dict[str, tuple[int, os.stat_result]] = {}
     if comfy_root is not None:
         root = (comfy_root / scope).resolve()
         if root.is_dir():
             local_dir = root
-            for rel, name, st in _iter_local_images(root, q):
-                seen_rels.add(rel)
-                seen_names.add(name.lower())
+            for rel, st in _local_index(root, refresh):
+                if q and q not in rel.lower():
+                    continue
                 local_count += 1
+                local_positions[rel] = (len(candidates), st)
                 candidates.append((st.st_mtime_ns, rel, st, None))
 
     archived_count = 0
+    archived_refs: set[tuple[str, str]] = set()
+    duplicates: set[int] = set()
     if scope == "output" and archived_items:
         for ts_ns, rel, item in archived_items:
-            fname = str(item.get("filename") or Path(rel).name).lower()
-            if rel in seen_rels or fname in seen_names:
-                continue
             hay = f"{rel} {item.get('promptText', '')}".lower()
             if q and q not in hay:
                 continue
-            seen_rels.add(rel)
-            seen_names.add(fname)
             archived_count += 1
             entry = dict(item)
             entry.pop("promptText", None)
+            if isinstance(submission := entry.pop("submissionId", None), str):
+                archived_refs.add((submission, rel))
             entry["source"] = "archived"
+            local = local_positions.get(rel)
+            if local_dir is not None and local and entry.get("sizeBytes") == local[1].st_size:
+                index, st = local
+                if _local_image_sha(local_dir / rel, st.st_mtime_ns, st.st_ctime_ns) == entry.get("localSha256"):
+                    duplicates.add(index)
             candidates.append((ts_ns, rel, None, entry))
 
     remote_count = 0
@@ -167,16 +193,18 @@ def list_gallery_images(
     if scope == "output" and bridge is not None and (is_online or lightweight):
         for ts_ns, rel, item in collect_remote_history_items(
             bridge,
-            seen_rels,
             q,
-            max_runs=min(limit, 60) if lightweight else 60,
             lightweight=lightweight,
             base_url=str((active_instance or {}).get("url") or "") or None,
             refresh=refresh,
         ):
+            if isinstance(submission := item.pop("submissionId", None), str) and (submission, rel) in archived_refs:
+                continue
             remote_count += 1
             candidates.append((ts_ns, rel, None, item))
 
+    if duplicates:
+        candidates = [entry for index, entry in enumerate(candidates) if index not in duplicates]
     candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     total = len(candidates)
     page = candidates[offset : offset + limit]
@@ -223,7 +251,7 @@ def read_scoped_bytes(
     base_url: str | None = None,
     remote_timeout: float = 20.0,
 ) -> tuple[bytes, str]:
-    local_file = _resolve_local_file(comfy_root, scope, rel_path)
+    local_file = resolve_local_image(comfy_root, scope, rel_path)
     if local_file is not None:
         mime, _ = mimetypes.guess_type(local_file.name)
         return local_file.read_bytes(), mime or "image/png"
@@ -274,7 +302,7 @@ def get_or_create_thumbnail(
     version: str = "",
 ) -> Path:
     width = max(64, min(512, max_width))
-    local_file = _resolve_local_file(comfy_root, scope, rel_path)
+    local_file = resolve_local_image(comfy_root, scope, rel_path)
     if local_file is not None:
         st = local_file.stat()
         stamp_key = f"local:{scope}:{rel_path}:{st.st_size}:{st.st_mtime_ns}:{width}"
@@ -315,15 +343,18 @@ def sync_remote_outputs(
     *,
     bridge: ComfyEventBridge,
     comfy_root: Path | None,
-    import_bytes: Callable[[bytes], dict[str, Any]],
+    archive: Callable[[str, JsonObject, Event], str],
+    image_path: Callable[[str], Path],
+    instance_url: str,
     max_items: int = 40,
 ) -> JsonObject:
     """Download recent online ComfyUI output images to local output folder and asset store."""
-    hist = bridge.fetch_history(max_items=max_items)
+    hist = bridge.fetch_history(max_items=max_items, base_url=instance_url)
     out_root = (comfy_root / "output").resolve() if comfy_root is not None else None
     synced = 0
     skipped = 0
     entries = iter_remote_output_images(hist)
+    stop = Event()
     for _idx, fname, sub, rel, _version in entries:
         dest: Path | None = None
         if out_root is not None:
@@ -338,13 +369,15 @@ def sync_remote_outputs(
                 skipped += 1
                 continue
         try:
-            raw, _ = bridge.fetch_view(fname, sub, "output")
+            sha = archive(instance_url, {"filename": fname, "subfolder": sub, "type": "output"}, stop)
         except StudioApiError:
             continue
         if dest is not None:
-            atomic_write_bytes(dest, raw)
-        import_bytes(raw)
+            with image_path(sha).open("rb") as source, atomic_output(dest) as output:
+                shutil.copyfileobj(source, output, 256 * 1024)
         synced += 1
+    if out_root is not None and synced:
+        invalidate_local_gallery(out_root)
     return {"syncedCount": synced, "skippedCount": skipped, "totalRemote": len(entries)}
 
 
@@ -356,7 +389,7 @@ def read_image_metadata(
     bridge: ComfyEventBridge | None = None,
     base_url: str | None = None,
 ) -> JsonObject:
-    local_file = _resolve_local_file(None if base_url else comfy_root, scope, rel_path)
+    local_file = resolve_local_image(None if base_url else comfy_root, scope, rel_path)
     if local_file is not None and comfy_root is not None:
         st = local_file.stat()
         size, info = read_current_image_info(local_file)
@@ -428,101 +461,9 @@ def _upload_to_instance(
     return str(uploaded.get("name") or filename), str(uploaded.get("subfolder") or "studio")
 
 
-def upload_input_bytes(
-    filename: str,
-    data: bytes,
-    *,
-    bridge: ComfyEventBridge | None = None,
-    comfy_root: Path | None = None,
-    base_url: str | None = None,
-    overwrite: bool = False,
-    import_bytes: Callable[[bytes], dict[str, Any]] | None = None,
-) -> JsonObject:
-    if not data:
-        raise StudioApiError("INVALID_QUERY", "上传的图片内容为空。")
-    base_url = _active_upload_url(bridge, base_url)
-    safe_name = _safe_filename(filename)
-    sha256: str | None = None
-    asset_thumb_url: str | None = None
-    asset_image_url: str | None = None
-    if import_bytes is not None:
-        asset = import_bytes(data)
-        raw_sha = asset.get("sha256")
-        if isinstance(raw_sha, str) and raw_sha:
-            sha256 = raw_sha
-            safe_name = f"asset-{sha256[:16]}{Path(safe_name).suffix}"
-            overwrite = True
-        raw_thumb = asset.get("thumbUrl")
-        if isinstance(raw_thumb, str) and raw_thumb:
-            asset_thumb_url = raw_thumb
-        raw_img = asset.get("imageUrl")
-        if isinstance(raw_img, str) and raw_img:
-            asset_image_url = raw_img
-
-    if bridge is not None and base_url:
-        fname, sub = _upload_to_instance(bridge, base_url, safe_name, data, overwrite=overwrite)
-        rel = f"{sub}/{fname}"
-        return _staged_payload(
-            rel, fname, sub, sha256=sha256, asset_thumb_url=asset_thumb_url, asset_image_url=asset_image_url
-        )
-    if comfy_root is None:
-        raise StudioApiError("COMFYUI_OFFLINE", "ComfyUI 未连接且未配置本地目录。", status=503)
-    target_dir = (comfy_root / "input" / "studio").resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    dest = (target_dir / safe_name).resolve()
-    if dest.parent != target_dir:
-        raise StudioApiError("INVALID_QUERY", "参考图目标超出允许的输入目录。")
-    if sha256:
-        try:
-            existing = dest.stat()
-        except FileNotFoundError:
-            pass
-        else:
-            if stat.S_ISREG(existing.st_mode) and existing.st_size == len(data):
-                rel = dest.relative_to((comfy_root / "input").resolve()).as_posix()
-                return _staged_payload(
-                    rel,
-                    dest.name,
-                    "studio",
-                    sha256=sha256,
-                    asset_thumb_url=asset_thumb_url,
-                    asset_image_url=asset_image_url,
-                )
-    if dest.exists() and not overwrite:
-        dest = target_dir / f"{dest.stem}-{uuid4().hex[:6]}{dest.suffix}"
-    atomic_write_bytes(dest, data)
-    rel = dest.relative_to((comfy_root / "input").resolve()).as_posix()
-    return _staged_payload(
-        rel, dest.name, "studio", sha256=sha256, asset_thumb_url=asset_thumb_url, asset_image_url=asset_image_url
-    )
-
-
-def stage_image_to_input(
-    scope: str,
-    rel_path: str,
-    *,
-    comfy_root: Path | None = None,
-    bridge: ComfyEventBridge | None = None,
-    base_url: str | None = None,
-    import_bytes: Callable[[bytes], dict[str, Any]] | None = None,
-) -> JsonObject:
-    raw, _ = read_scoped_bytes(
-        scope, rel_path, comfy_root=None if base_url else comfy_root, bridge=bridge, base_url=base_url
-    )
-    return upload_input_bytes(
-        Path(_safe_rel(rel_path)).name,
-        raw,
-        bridge=bridge,
-        comfy_root=comfy_root,
-        base_url=base_url,
-        import_bytes=import_bytes,
-    )
-
-
 def stage_asset_to_input(
     sha256: str,
     *,
-    filename: str | None = None,
     image_path_fn: Callable[[str], Path],
     bridge: ComfyEventBridge | None = None,
     comfy_root: Path | None = None,
@@ -531,12 +472,7 @@ def stage_asset_to_input(
     image_url_fn: Callable[[str], str] | None = None,
 ) -> JsonObject:
     asset_path = image_path_fn(sha256)
-    candidate_ext = Path(filename).suffix.lower() if filename else ""
-    if candidate_ext not in IMAGE_EXTENSIONS:
-        candidate_ext = asset_path.suffix.lower()
-    if candidate_ext not in IMAGE_EXTENSIONS:
-        candidate_ext = ".png"
-    target_name = f"asset-{sha256[:16]}{candidate_ext}"
+    target_name = f"asset-{sha256[:16]}{asset_path.suffix}"
     relative_path = f"studio/{target_name}"
     base_url = _active_upload_url(bridge, base_url)
     if bridge is not None and base_url:
@@ -546,14 +482,27 @@ def stage_asset_to_input(
             name, sub = _upload_to_instance(bridge, base_url, target_name, asset_path, overwrite=True)
             staged = _staged_payload(f"{sub}/{name}", name, sub)
     else:
-        staged = upload_input_bytes(
-            target_name,
-            asset_path.read_bytes(),
-            bridge=bridge,
-            comfy_root=comfy_root,
-            base_url=base_url,
-            overwrite=True,
-        )
+        if comfy_root is None:
+            raise StudioApiError("COMFYUI_OFFLINE", "ComfyUI 未连接且未配置本地目录。", status=503)
+        input_dir = (comfy_root / "input").resolve()
+        target = (input_dir / relative_path).resolve()
+        if not target.is_relative_to(input_dir):
+            raise StudioApiError("INVALID_QUERY", "参考图目标超出允许的输入目录。")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            staged_stat = target.stat()
+            reused = (
+                stat.S_ISREG(staged_stat.st_mode)
+                and staged_stat.st_size == asset_path.stat().st_size
+                and _local_image_sha(target, staged_stat.st_mtime_ns, staged_stat.st_ctime_ns) == sha256
+            )
+        except OSError:
+            reused = False
+        if not reused:
+            with asset_path.open("rb") as source, atomic_output(target) as output:
+                shutil.copyfileobj(source, output, 256 * 1024)
+            invalidate_local_gallery(input_dir)
+        staged = _staged_payload(relative_path, target_name, "studio")
     staged["sha256"] = sha256
     if thumb_url_fn is not None:
         staged["assetThumbUrl"] = thumb_url_fn(sha256)
@@ -563,8 +512,10 @@ def stage_asset_to_input(
 
 
 def delete_local_gallery_image(scope: str, rel_path: str, *, comfy_root: Path | None = None) -> bool:
-    target = _resolve_local_file(comfy_root, scope, rel_path)
+    target = resolve_local_image(comfy_root, scope, rel_path)
     if target is None:
         raise StudioApiError("NOT_FOUND", "仅支持删除本地磁盘上的图片文件。", status=404)
     target.unlink()
+    if comfy_root is not None:
+        invalidate_local_gallery(comfy_root / scope)
     return True

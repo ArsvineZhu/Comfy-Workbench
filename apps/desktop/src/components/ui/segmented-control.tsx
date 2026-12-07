@@ -1,5 +1,7 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { GlassSelection } from "./liquidGlass/GlassSelection";
+import { useSegmentedDrag } from "./useSegmentedDrag";
 import "./segmented-control.css";
 
 export interface SegmentedOption<T extends string> {
@@ -7,6 +9,7 @@ export interface SegmentedOption<T extends string> {
   label: React.ReactNode;
   icon?: React.ReactNode;
   disabled?: boolean;
+  title?: string;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -14,7 +17,7 @@ interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   size?: "sm" | "md";
-  variant?: "default" | "toolbar";
+  variant?: "default" | "toolbar" | "glass";
   kind?: "tabs" | "selection";
   className?: string;
   "aria-label"?: string;
@@ -30,25 +33,31 @@ export function SegmentedControl<T extends string>({
   className,
   "aria-label": ariaLabel,
 }: SegmentedControlProps<T>) {
+  const selectedIndex = options.findIndex((option) => option.value === value);
+  const glass = variant === "glass";
+  const enabledIndices = options.flatMap((option, index) => option.disabled ? [] : [index]);
+  const select = (index: number) => {
+    const option = options[index];
+    if (option) onValueChange(option.value);
+  };
+  const drag = useSegmentedDrag(selectedIndex, glass, enabledIndices, select);
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const enabled = options.filter((opt) => !opt.disabled);
-    if (enabled.length < 2) {
+    if (enabledIndices.length < 2) {
       return;
     }
-    const idx = enabled.findIndex((opt) => opt.value === value);
+    const idx = enabledIndices.indexOf(selectedIndex);
     if (idx < 0) {
       return;
     }
-    const nextIndex = event.key === "ArrowRight" ? (idx + 1) % enabled.length
-      : event.key === "ArrowLeft" ? (idx - 1 + enabled.length) % enabled.length
+    const nextIndex = event.key === "ArrowRight" ? (idx + 1) % enabledIndices.length
+      : event.key === "ArrowLeft" ? (idx - 1 + enabledIndices.length) % enabledIndices.length
         : event.key === "Home" ? 0
-          : event.key === "End" ? enabled.length - 1 : -1;
-    const next = enabled[nextIndex];
-    if (!next) return;
+          : event.key === "End" ? enabledIndices.length - 1 : -1;
+    const next = enabledIndices[nextIndex];
+    if (next === undefined) return;
     event.preventDefault();
-    onValueChange(next.value);
-    const optionIndex = options.findIndex((option) => option.value === next.value);
-    event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[optionIndex]?.focus();
+    select(next);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
   };
 
   return (
@@ -56,10 +65,20 @@ export function SegmentedControl<T extends string>({
       role={kind === "tabs" ? "tablist" : "group"}
       aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
+      style={glass ? { "--segment-count": options.length, "--segment-index": selectedIndex } as React.CSSProperties : undefined}
+      onPointerDown={glass ? drag.start : undefined}
+      onPointerMove={glass ? drag.move : undefined}
+      onPointerUp={glass ? (event) => drag.finish(event, true) : undefined}
+      onPointerCancel={glass ? (event) => drag.finish(event, false) : undefined}
+      onLostPointerCapture={glass ? (event) => drag.finish(event, false) : undefined}
+      onClickCapture={glass ? (event) => {
+        if (drag.suppressClick.current && event.detail > 0) event.stopPropagation();
+        drag.suppressClick.current = false;
+      } : undefined}
       className={cn(
         "segmented-control",
         size === "sm" ? "segmented-control--sm" : "segmented-control--md",
-        variant === "toolbar" && "segmented-control--toolbar",
+        variant !== "default" && `segmented-control--${variant}`,
         className,
       )}
     >
@@ -74,16 +93,20 @@ export function SegmentedControl<T extends string>({
             aria-pressed={kind === "selection" ? active : undefined}
             tabIndex={kind === "tabs" ? (active ? 0 : -1) : undefined}
             disabled={opt.disabled}
+            title={opt.title}
             onClick={() => onValueChange(opt.value)}
-            className={cn(
-              "segmented-control__tab",
-            )}
+            className="segmented-control__tab"
           >
             {opt.icon}
             <span className="truncate">{opt.label}</span>
           </button>
         );
       })}
+      {glass && selectedIndex >= 0 && (
+        <div className="segmented-control__glass-indicator" aria-hidden="true">
+          <GlassSelection />
+        </div>
+      )}
     </div>
   );
 }

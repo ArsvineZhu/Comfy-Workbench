@@ -135,6 +135,13 @@ class BatchStore:
     def list(self) -> list[JsonObject]:
         return self._summaries(None)
 
+    def latest_single(self) -> JsonObject | None:
+        row = self._db.query_one(
+            "SELECT b.id FROM studio_batches b JOIN studio_batch_items i ON i.batch_id=b.id AND i.id=b.id "
+            "ORDER BY i.status IN ('completed','failed','cancelled'), b.created_at DESC, b.id LIMIT 1"
+        )
+        return self.get(str(row[0])) if row is not None else None
+
     def _summaries(self, batch_id: str | None) -> list[JsonObject]:
         rows = self._db.query_all(
             "SELECT b.id, b.collection_id, b.title, b.instance_name, b.instance_url, b.created_at, b.updated_at, "

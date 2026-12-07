@@ -27,8 +27,7 @@ export function useReferenceGallery(open: boolean, scope: GalleryItem["scope"], 
   const localItems = stored.data?.items;
   const remoteItems = showRemote ? remote.data?.items : undefined;
   const items = useMemo(() => {
-    const seen = new Set(localItems?.map((item) => item.relativePath));
-    return [...(localItems ?? []), ...(remoteItems ?? []).filter((item) => !seen.has(item.relativePath))]
+    return [...(localItems ?? []), ...(remoteItems ?? [])]
       .sort((a, b) => b.modifiedAt - a.modifiedAt)
       .slice(0, REFERENCE_GALLERY_LIMIT);
   }, [localItems, remoteItems]);

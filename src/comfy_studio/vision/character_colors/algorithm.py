@@ -8,11 +8,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from skimage.color import deltaE_ciede2000
 
 from . import palette_core as palette
-from .accent_colors import same_color_family
+from .accent_colors import augment_palette, hue_candidates, same_color_family
 
 
 def skin_candidates(rgb: np.ndarray, foreground: np.ndarray) -> np.ndarray:
@@ -59,7 +59,7 @@ def skin_mask(rgb: np.ndarray, foreground: np.ndarray) -> np.ndarray:
     return skin
 
 
-def automatic_mask(image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
+def automatic_mask(image: Image.Image) -> np.ndarray:
     rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
     rgb = rgba[..., :3].copy()
     h, w = rgb.shape[:2]
@@ -69,16 +69,38 @@ def automatic_mask(image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
         cut = np.zeros((h, w), np.uint8)
         margin_x, margin_y = max(1, w // 20), max(1, h // 20)
         rect = (margin_x, margin_y, w - 2 * margin_x, h - 2 * margin_y)
-        cv2.setRNGSeed(0)
-        cv2.grabCut(
-            rgb,
-            cut,
-            rect,
-            np.zeros((1, 65), dtype=np.float64),
-            np.zeros((1, 65), dtype=np.float64),
-            5,
-            cv2.GC_INIT_WITH_RECT,
+        interior_size = max(0, rect[2]) * max(0, rect[3])
+        colors = np.unique(rgb.reshape(-1, 3), axis=0)
+        border = np.concatenate(
+            [
+                rgb[:margin_y].reshape(-1, 3),
+                rgb[-margin_y:].reshape(-1, 3),
+                rgb[:, :margin_x].reshape(-1, 3),
+                rgb[:, -margin_x:].reshape(-1, 3),
+            ]
         )
+        # GrabCut fits five Gaussian components. It can hang when a very small
+        # palette occurs both inside the rectangle and along the image border.
+        whole_image = (
+            interior_size < 5
+            or h * w - interior_size < 5
+            or (len(colors) < 5 and len(np.unique(border, axis=0)) == len(colors))
+        )
+        if whole_image:
+            return np.ones((h, w), dtype=bool)
+        cv2.setRNGSeed(0)
+        try:
+            cv2.grabCut(
+                rgb,
+                cut,
+                rect,
+                np.zeros((1, 65), dtype=np.float64),
+                np.zeros((1, 65), dtype=np.float64),
+                5,
+                cv2.GC_INIT_WITH_RECT,
+            )
+        except cv2.error as error:
+            raise ValueError("The image's subject could not be separated for color extraction.") from error
         foreground = (cut == cv2.GC_FGD) | (cut == cv2.GC_PR_FGD)
         if np.mean(foreground) < 0.01:
             candidates = []
@@ -112,10 +134,10 @@ def automatic_mask(image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
                         best, best_size = overlap, size
             if best is not None and best_size >= foreground.size * 0.01:
                 foreground = best
-    return foreground, skin_mask(rgb, foreground)
+    return foreground
 
 
-def foreground_weights(image: Image.Image, foreground: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def foreground_weights(image: Image.Image, foreground: np.ndarray) -> np.ndarray:
     """Include a low-confidence band around an opaque image's estimated foreground."""
     rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
     h, w = rgba.shape[:2]
@@ -128,8 +150,7 @@ def foreground_weights(image: Image.Image, foreground: np.ndarray) -> tuple[np.n
         region = cv2.dilate(foreground.astype(np.uint8), kernel) > 0
     region = region & (rgba[..., 3] > 127)
     skin = skin_mask(rgba[..., :3].copy(), region)
-    weights = np.where(foreground, 1.0, 0.35) * (region & ~skin)
-    return weights, skin
+    return np.where(foreground, 1.0, 0.35) * (region & ~skin)
 
 
 def select_colors(colors: list[dict], max_colors: int) -> list[dict]:
@@ -189,31 +210,22 @@ def select_colors(colors: list[dict], max_colors: int) -> list[dict]:
     return result
 
 
-def extract(
-    path: Path, max_colors: int = 3, mask_path: Path | None = None, debug: bool = False, include_evidence: bool = False
-) -> list[dict[str, object]]:
-    data = palette.prepare_data(str(path))
-    stability = palette.analyze_scale_stability(data)
-    adjacency, _ = palette.build_adjacency_graph(data)
-    source_metrics = palette.compute_color_metrics(data, adjacency, stability)
+def extract(path: Path, max_colors: int = 3) -> list[dict[str, object]]:
+    try:
+        with Image.open(path) as source:
+            data = palette.prepare_data(source)
+            image = source.convert("RGBA")
+    except UnidentifiedImageError as error:
+        raise ValueError(f"Not a valid image file: {error}") from error
+    source_metrics = palette.compute_color_metrics(data)
     h, w = data.image_shape
-    with Image.open(path) as source:
-        image = source.convert("RGBA")
-    original_size = image.size
     image = image.resize((w, h), Image.Resampling.LANCZOS)
     pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)
     rgba = np.asarray(image, dtype=np.uint8)
-    foreground = None
-    if mask_path:
-        with Image.open(mask_path) as source:
-            if source.size != original_size:
-                raise ValueError("The mask must have the same dimensions as the input image")
-            mask = source.convert("L").resize((w, h), Image.Resampling.NEAREST)
-        weights = (np.asarray(mask) > 127).astype(np.float64)
-    else:
-        foreground, _ = automatic_mask(image)
-        weights, _ = foreground_weights(image, foreground)
-    pixel_weight_map = weights
+    foreground = automatic_mask(image)
+    weights = foreground_weights(image, foreground)
+    if not np.any(foreground & (weights > 0)):
+        raise ValueError("Could not identify non-skin colors in the subject.")
     valid = weights > 0
     pixel_weights = weights[valid]
     total_weight = float(pixel_weights.sum())
@@ -228,7 +240,7 @@ def extract(
     metrics: dict = {}
     average_rgb = {}
     for i, b in enumerate(bins):
-        key = tuple(int(value) for value in b)
+        key = (int(b[0]), int(b[1]), int(b[2]))
         if mass[i] < 5 or key not in source_metrics:
             continue
         metrics[key] = dataclasses.replace(source_metrics[key], coverage=float(mass[i] / total_weight))
@@ -236,7 +248,7 @@ def extract(
     if not metrics:
         raise ValueError("No stable color candidates found in the selected foreground")
     groups = palette.cluster_into_families(metrics, threshold=22.0)
-    opaque_auto = foreground is not None and np.mean(rgba[..., 3] < 128) <= 0.01
+    opaque_auto = np.mean(rgba[..., 3] < 128) <= 0.01
     if opaque_auto:
         encoded = palette.encode_bins(data.coarse_binned)
         border = np.zeros((h, w), dtype=bool)
@@ -263,7 +275,7 @@ def extract(
         coherence = float(np.average([metrics[key].coherence for key in group], weights=group_weights))
         global_contrast = float(np.linalg.norm(center - image_center))
         background_penalty = 1.0
-        if opaque_auto and foreground is not None:
+        if opaque_auto:
             codes = np.array([palette.encode_bin_key(key) for key in group], dtype=np.int64)
             family_pixels = np.isin(encoded, codes)
             family_count = int(family_pixels.sum())
@@ -293,13 +305,8 @@ def extract(
     colors.sort(key=lambda color: -color["score"])
     if not colors:
         raise ValueError("No color candidate survived the foreground filter")
-    if debug:
-        return colors
     base = select_colors(colors, max_colors)
-    from .accent_colors import augment_palette, hue_candidates
-
-    accent_foreground = foreground if foreground is not None else valid
-    can_use_outside = foreground is not None and np.mean(rgba[..., 3] < 128) <= 0.01 and np.mean(foreground) >= 0.01
+    can_use_outside = opaque_auto and np.mean(foreground) >= 0.01
     outside_skin = skin_candidates(pixels, rgba[..., 3] > 127) if can_use_outside else None
-    accents = hue_candidates(image, accent_foreground, pixel_weight_map, outside_skin)
-    return augment_palette(colors, base, accents, max_colors, include_evidence)
+    accents = hue_candidates(image, weights, outside_skin)
+    return augment_palette(colors, base, accents, max_colors)

@@ -103,7 +103,8 @@ def _runtime() -> _OrtModule:
 
 def select_providers(prefer_gpu: bool = True) -> list[str]:
     available = _runtime().get_available_providers()
-    gpu_order = ("DmlExecutionProvider", "CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider")
+    # A DirectML device hang can terminate the desktop's shared Python service.
+    gpu_order = ("CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider")
     providers = [provider for provider in gpu_order if provider in available] if prefer_gpu else []
     return [*providers, "CPUExecutionProvider"]
 

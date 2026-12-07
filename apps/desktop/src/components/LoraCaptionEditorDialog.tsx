@@ -41,7 +41,7 @@ interface LoraCaptionEditorDialogProps {
   onNavigate: (delta: -1 | 1) => void;
   onSaveCaption: (sha256: string, captionOverride: string | null) => Promise<void>;
   onSaveMasks: (sha256: string, maskRects: ImageRegion[]) => Promise<void>;
-  onSaveQuickTagGroups: (next: LoraQuickTagGroup[] | null) => Promise<void> | void;
+  onSaveQuickTagGroups: (next: LoraQuickTagGroup[] | null) => Promise<boolean>;
   onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
   onDeleteItem: (item: LoraItem) => Promise<void>;
   onAddToBlacklist: (tag: string) => Promise<void> | void;

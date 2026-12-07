@@ -107,10 +107,14 @@ def run_captured_process(
     timeout: float | None,
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
+    hide_window: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Capture a process while allowing cancellation and cleaning up its descendants."""
     if cancel_event is not None and cancel_event.is_set():
         return subprocess.CompletedProcess(cmd, 130, "", "")
+    process_flags = child_session()
+    if hide_window and sys.platform == "win32":
+        process_flags["creationflags"] = process_flags.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     proc = subprocess.Popen(
         cmd,
         env=env,
@@ -120,7 +124,7 @@ def run_captured_process(
         text=True,
         encoding="utf-8",
         errors="replace",
-        **child_session(),
+        **process_flags,
     )
     if proc.stdout is None or proc.stderr is None:
         stop_child(proc)

@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from datetime import datetime
 from stat import S_ISREG
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
@@ -66,6 +67,35 @@ class StudioBatchService:
     def retains_run(self, submission_id: str) -> bool:
         return self._store.retains_run(submission_id)
 
+    def latest_single(self) -> JsonObject:
+        return {"batch": self._store.latest_single()}
+
+    def create_single(self, name: str, body: JsonObject) -> JsonObject:
+        request_id = body.get("requestId")
+        batch_id = validate_uuid(request_id, "requestId") if request_id is not None else str(uuid4())
+        collection_id = str(body.get("collectionId") or "")
+        if replay := self._replay(batch_id, collection_id):
+            return replay
+        target = self._target(body.get("instanceUrl"))
+        title = str(body.get("title") or name.removesuffix(".json"))
+        workflow = load_workflow_json(name, comfy_root=self._ctx.local_runtime.existing_root)
+        item = self._scene_request(batch_id, str(body.get("sceneId") or ""), title, name, workflow, body)
+        return self._enqueue(batch_id, collection_id, title, target, [item])
+
+    def _target(self, expected_url: object) -> BatchTarget:
+        active = self._ctx.comfy_bridge.active_instance()
+        target = BatchTarget(str(active["kind"]), str(active["name"]), str(active["url"]))
+        if expected_url is not None and expected_url != target.url:
+            raise StudioApiError("INSTANCE_CHANGED", "推理实例已切换。请重新提交。", status=409)
+        return target
+
+    @staticmethod
+    def _scene_request(
+        submission_id: str, scene_id: str, title: str, name: str, workflow: JsonObject, body: JsonObject
+    ) -> SceneRequest:
+        seed = secrets.randbelow(2**48 - 1) + 1 if body.get("randomSeed") else None
+        return SceneRequest(submission_id, scene_id, title, name, workflow, body, seed)
+
     def create(self, body: JsonObject) -> JsonObject:
         cid = validate_uuid(body.get("collectionId"), "collectionId")
         request_id = body.get("requestId")
@@ -79,11 +109,7 @@ class StudioBatchService:
         selected = body.get("scenes")
         if not is_object_list(selected) or not selected:
             raise StudioApiError("INVALID_REQUEST", "请选择要生成的场景。")
-        active = self._ctx.comfy_bridge.active_instance()
-        target = BatchTarget(str(active["kind"]), str(active["name"]), str(active["url"]))
-        expected_url = body.get("instanceUrl")
-        if expected_url is not None and expected_url != target.url:
-            raise StudioApiError("INSTANCE_CHANGED", "推理实例已切换。请重新打开批量生成。", status=409)
+        target = self._target(body.get("instanceUrl"))
         items: list[SceneRequest] = []
         seen: set[str] = set()
         workflows: dict[str, JsonObject] = {}
@@ -107,8 +133,12 @@ class StudioBatchService:
                 "sceneId": sid,
                 "sceneTitle": scene_title,
             }
-            seed = secrets.randbelow(2**48 - 1) + 1 if snapshot.get("randomSeed") is True else None
-            items.append(SceneRequest(str(uuid4()), sid, scene_title, name, workflows[name], snapshot, seed))
+            items.append(self._scene_request(str(uuid4()), sid, scene_title, name, workflows[name], snapshot))
+        return self._enqueue(batch_id, cid, title, target, items)
+
+    def _enqueue(
+        self, batch_id: str, cid: str, title: str, target: BatchTarget, items: list[SceneRequest]
+    ) -> JsonObject:
         try:
             self._store.create(batch_id, cid, title, target, items)
         except DbError:
@@ -240,9 +270,7 @@ class StudioBatchService:
             else:
                 self._observe(item, self._endpoint(item.target), record)
         except (StudioApiError, OSError, ValueError) as exc:
-            retryable = isinstance(exc, OSError) or (
-                isinstance(exc, StudioApiError) and (exc.retryable or exc.status in {429, 502, 503, 504})
-            )
+            retryable = isinstance(exc, OSError) or (isinstance(exc, StudioApiError) and exc.retryable)
             if retryable:
                 delay = min(30, 2 ** min(item.attempts + 1, 5))
                 self._save(
@@ -259,7 +287,7 @@ class StudioBatchService:
     def _submit(self, item: BatchItem, endpoint: JsonObject) -> None:
         self._save(item, status="preparing")
         scene = self._store.request(item.submission_id)
-        record, extra, payload = prepare_workflow_run(
+        record, extra, prompt = prepare_workflow_run(
             self._ctx,
             scene.workflow_name,
             scene.workflow,
@@ -285,7 +313,7 @@ class StudioBatchService:
         response = self._ctx.comfy_bridge.submit_prompt(
             str(endpoint["url"]),
             item.submission_id,
-            cast(JsonObject, payload["actualPrompt"]),
+            prompt,
             extra,
         )
         self._save(
@@ -297,6 +325,7 @@ class StudioBatchService:
 
     def _observe(self, item: BatchItem, endpoint: JsonObject, record: dict[str, Any]) -> None:
         url = str(endpoint["url"])
+        self._ctx.comfy_bridge.watch_run(item.submission_id, url)
         job = self._ctx.comfy_bridge.job_status(url, item.submission_id)
         now = time.time()
         if job is None:
@@ -311,6 +340,7 @@ class StudioBatchService:
             return
         status = job.get("status")
         if status == "completed":
+            self._ctx.comfy_bridge.unwatch_run(item.submission_id)
             self._save(item, status="downloading", expected=_required_outputs(job), attempts=0, next_at=0)
         elif status == "cancelled":
             self._finish(item, record, "cancelled")
@@ -320,7 +350,10 @@ class StudioBatchService:
             self._finish(item, record, "failed", error=str(message or "工作流执行出错。"))
         else:
             if self._store.is_cancelled(item.submission_id):
-                _ = self._ctx.comfy_bridge.interrupt(url, item.submission_id)
+                cancelled = self._ctx.comfy_bridge.interrupt(url, item.submission_id)
+                if cancelled.get("cancelled"):
+                    self._finish(item, record, "cancelled")
+                    return
             self._save(
                 item,
                 status="running" if status in {"in_progress", "running"} else "waiting",
@@ -410,11 +443,15 @@ class StudioBatchService:
     def _finish(self, item: BatchItem, record: dict[str, Any] | None, status: str, *, error: str = "") -> None:
         if self._stop.is_set():
             return
+        self._ctx.comfy_bridge.unwatch_run(item.submission_id)
         if record is not None:
             record["state"] = {"completed": "succeeded", "cancelled": "interrupted"}.get(status, status)
-            record["updatedAt"] = utc_now_iso()
+            finished_at = utc_now_iso()
+            record["updatedAt"] = finished_at
+            duration = datetime.fromisoformat(finished_at) - datetime.fromisoformat(record["createdAt"])
+            record["params"] = {**record["params"], "durationMs": max(0, round(duration.total_seconds() * 1000))}
             if error:
-                record["params"] = {**(record.get("params") or {}), "errorMessage": error}
+                record["params"]["errorMessage"] = error
             self._ctx.record_studio_run(record)
         self._save(item, status=status, error=error, output_changed=record is not None)
 

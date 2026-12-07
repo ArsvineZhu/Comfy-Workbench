@@ -27,17 +27,15 @@ export function VisionWatermarkPanel({ regions, enabled, onEnabledChange, confid
   return (
     <section className="vision-inspector__section space-y-2.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="font-semibold text-[var(--fg-primary)]">{t("vision.watermark.enable")}
-          <span className="ml-1.5 font-normal text-[var(--fg-muted)]">{t("vision.watermark.local")}</span>
-        </span>
+        <span className="font-semibold text-[var(--fg-primary)]">{t("vision.watermark.enable")}</span>
         <Switch checked={enabled} onCheckedChange={onEnabledChange} aria-label={t("vision.watermark.enable")} />
       </div>
       {enabled ? <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)]">
           <span>{t("vision.watermark.confidence")}</span><span className="tabular-mono">{confidence.toFixed(2)}</span>
         </div>
-        <Slider value={[confidence]} min={0.25} max={0.9} step={0.05}
-          aria-label={t("vision.watermark.confidence")} onValueChange={(values) => values[0] !== undefined && onConfidenceChange(values[0])} />
+        <Slider value={confidence} min={0.25} max={0.9} step={0.05}
+          aria-label={t("vision.watermark.confidence")} onValueChange={onConfidenceChange} />
       </div> : null}
       <Button size="sm" variant={editing ? "secondary" : "outline"} className="w-full" disabled={unavailable}
         aria-pressed={editing} onClick={() => onEditingChange(!editing)}>

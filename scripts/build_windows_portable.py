@@ -97,7 +97,7 @@ def embed_python(runtime: Path, workspace: Path, source_archive: Path | None) ->
     )
     wheel_dir = workspace / "wheels"
     run_tool("uv", "build", "--wheel", "--out-dir", str(wheel_dir), cwd=wheel_source)
-    (wheel,) = wheel_dir.glob("comfy_kit-*.whl")
+    (wheel,) = wheel_dir.glob("*.whl")
     run_tool("uv", *install, "--no-deps", str(wheel))
     # Wheel launchers point at the build directory. The shipped launcher finds Python beside itself.
     run_tool(
@@ -140,6 +140,9 @@ def build(output: Path, target: Path, python_archive: Path | None) -> Path:
         raise ValueError("Build the Windows x64 portable archive on a Windows x64 host")
     project = cast(dict[str, str], tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"])
     version = project["version"]
+    desktop = cast(dict[str, str], tomllib.loads((TAURI / "Cargo.toml").read_text(encoding="utf-8"))["package"])
+    if desktop["version"] != version:
+        raise ValueError(f"Workbench version mismatch: Python {version}, desktop {desktop['version']}")
     name = f"Comfy-Workbench-{version}-windows-x64"
     archive = output / f"{name}.zip"
     if archive.exists():

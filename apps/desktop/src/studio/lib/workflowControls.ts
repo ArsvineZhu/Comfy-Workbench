@@ -3,10 +3,6 @@ import type { WorkflowControlField } from "@/studio/contracts/workflow";
 
 export const BATCH_SIZES = [1, 2, 4] as const;
 
-export function isValidBatchSize(value: unknown): value is (typeof BATCH_SIZES)[number] {
-  return typeof value === "number" && (BATCH_SIZES as readonly number[]).includes(value);
-}
-
 export function findWorkflowControl(
   controls: readonly WorkflowControlField[],
   bindingOrInput: string,

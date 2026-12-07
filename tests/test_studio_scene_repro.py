@@ -151,7 +151,11 @@ class RecordingComfyServer(FakeComfyServer):
             )
             self._reply_json(info)
             return
-        if self.path.startswith("/view?") and type(self).view_404:
+        if (
+            self.path.startswith("/view?")
+            and type(self).view_404
+            and parse_qs(urlsplit(self.path).query).get("type") == ["input"]
+        ):
             self.send_response(404)
             self.end_headers()
             return
@@ -358,7 +362,7 @@ class StudioSceneReproTests(StudioTestCase):
         ]
         with patch("comfy_studio.api.runtime_bridge.instances", return_value=fake_inst):
             self.call("/api/studio/instance?refresh=1")
-            run_resp = self.call(
+            run_resp = self.complete_workflow(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl, portrait",
@@ -373,8 +377,7 @@ class StudioSceneReproTests(StudioTestCase):
                     "batchSize": 2,
                 },
             )
-            self.assertEqual(run_resp["seedUsed"], 555666)
-            self.assertEqual(run_resp["inputAssets"], {"14:image": pose_sha})
+            self.assertEqual(run_resp["params"]["seedUsed"], 555666)
             self.assertEqual(run_resp["params"]["inputAssets"], {"14:image": pose_sha})
             self.assertEqual(run_resp["params"]["overrides"]["110:batch_size"], 2)
             self.assertEqual(len(RecordingComfyServer.upload_records), 1)
@@ -389,7 +392,7 @@ class StudioSceneReproTests(StudioTestCase):
             legacy_input = self.comfy_dir / "input" / "studio" / "legacy_ref.png"
             legacy_input.parent.mkdir(parents=True, exist_ok=True)
             legacy_input.write_bytes(sample_png_bytes((16, 16), (200, 120, 30)))
-            legacy_run = self.call(
+            legacy_run = self.complete_workflow(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl, legacy",
@@ -398,7 +401,7 @@ class StudioSceneReproTests(StudioTestCase):
                     "randomSeed": False,
                 },
             )
-            legacy_sha = str(legacy_run["inputAssets"]["35:image"])
+            legacy_sha = str(legacy_run["params"]["inputAssets"]["35:image"])
             self.assertEqual(len(legacy_sha), 64)
             self.assertEqual(len(RecordingComfyServer.upload_records), 2)
             self.assertEqual(
@@ -419,12 +422,12 @@ class StudioSceneReproTests(StudioTestCase):
             run_url = "/api/studio/workflows/CunnyLite-EX-V1.json/run"
             with patch("comfy_studio.api.runtime_bridge.instances", return_value=colab_inst):
                 self.call("/api/studio/instance?refresh=1")
-                self.call(run_url, remote_run)
+                self.complete_workflow(run_url, remote_run)
                 self.assertEqual(len(RecordingComfyServer.upload_records), 3)
-                self.call(run_url, remote_run)
+                self.complete_workflow(run_url, remote_run)
                 self.assertEqual(len(RecordingComfyServer.upload_records), 3)
                 with patch.object(RecordingComfyServer, "staged_input_exists", False):
-                    self.call(run_url, remote_run)
+                    self.complete_workflow(run_url, remote_run)
                 self.assertEqual(len(RecordingComfyServer.upload_records), 4)
 
     def test_comfy_http_400_validation_error_parsing_and_passthrough(self) -> None:
@@ -471,16 +474,12 @@ class StudioSceneReproTests(StudioTestCase):
         ]
         with patch("comfy_studio.api.runtime_bridge.instances", return_value=fake_inst):
             self.call("/api/studio/instance?refresh=1")
-            status, raw = self.call_raw(
+            batch = self.call(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {"positive": "1girl", "negative": "lowres", "overrides": {}, "randomSeed": False},
             )
-        self.assertEqual(status, 502)
-        payload = json.loads(raw)
-        self.assertEqual(payload["code"], "COMFYUI_HTTP_ERROR")
-        self.assertIn("LoadImage(14)", payload["message"])
-        self.assertEqual(payload["details"]["nodeErrors"][0]["nodeId"], "14")
-        self.assertEqual(payload["details"]["nodeErrors"][0]["classType"], "LoadImage")
+            failed = self.wait_for_batch_state(batch["id"], "failed")
+            self.assertIn("LoadImage(14)", failed["error"])
 
     def test_reference_upload_stays_on_selected_cloud_after_probe_miss_and_lost_reply(self) -> None:
         cloud_url = self.start_http_server(RecordingComfyServer)
@@ -511,7 +510,7 @@ class StudioSceneReproTests(StudioTestCase):
             self.call("/api/studio/instance?refresh=1")
 
             # 1. Remote missing default placeholders auto-disables pose/reference/eraseMask toggles
-            run_defaults = self.call(
+            run_defaults = self.complete_workflow(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl",
@@ -533,7 +532,7 @@ class StudioSceneReproTests(StudioTestCase):
             self.assertNotIn("92", RecordingComfyServer.graph)
 
             # 2. Explicitly cleared image slots also disable their toggles
-            run_cleared = self.call(
+            run_cleared = self.complete_workflow(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl",
@@ -554,7 +553,7 @@ class StudioSceneReproTests(StudioTestCase):
             self.assertFalse(run_cleared["params"]["overrides"]["98:mask_erase_enabled"])
 
             # 3. Img2img (source == "scene") without valid scene image fails clearly with 400 MISSING_INPUT_IMAGE
-            status, raw = self.call_raw(
+            batch = self.call(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl",
@@ -563,16 +562,14 @@ class StudioSceneReproTests(StudioTestCase):
                     "randomSeed": False,
                 },
             )
-            self.assertEqual(status, 400)
-            err = json.loads(raw)
-            self.assertEqual(err["code"], "MISSING_INPUT_IMAGE")
-            self.assertIn("图生图模式", err["message"])
+            failed = self.wait_for_batch_state(batch["id"], "failed")
+            self.assertIn("图生图模式", failed["error"])
 
             # 4. Local input/ file pushed automatically to remote Colab when missing from remote LoadImage list
             local_pose = self.comfy_dir / "input" / "studio" / "local_pose.png"
             local_pose.parent.mkdir(parents=True, exist_ok=True)
             local_pose.write_bytes(sample_png_bytes((18, 18), (50, 210, 140)))
-            run_pushed = self.call(
+            run_pushed = self.complete_workflow(
                 "/api/studio/workflows/CunnyLite-EX-V1.json/run",
                 {
                     "positive": "1girl, pose",
@@ -581,7 +578,7 @@ class StudioSceneReproTests(StudioTestCase):
                     "randomSeed": False,
                 },
             )
-            pushed_sha = str(run_pushed["inputAssets"]["14:image"])
+            pushed_sha = str(run_pushed["params"]["inputAssets"]["14:image"])
             self.assertEqual(len(pushed_sha), 64)
             self.assertTrue(run_pushed["params"]["overrides"]["98:controlnet_enabled"])
             self.assertEqual(

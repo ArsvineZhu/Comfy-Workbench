@@ -14,6 +14,8 @@ interface VisionInspectorProps {
   hasMask: boolean;
   hasProjects: boolean;
   analyzing: boolean;
+  analysisError: string;
+  onShowAnalysisError: () => void;
   tagThreshold: number;
   colorCount: number;
   useMask: boolean;
@@ -45,6 +47,8 @@ export function VisionInspector({
   hasMask,
   hasProjects,
   analyzing,
+  analysisError,
+  onShowAnalysisError,
   tagThreshold,
   colorCount,
   useMask,
@@ -85,11 +89,12 @@ export function VisionInspector({
             <span className="tabular-mono">{tagThreshold.toFixed(2)}</span>
           </div>
           <Slider
-            value={[tagThreshold]}
+            value={tagThreshold}
             min={0.1}
             max={0.8}
             step={0.02}
-            onValueChange={(vals) => vals[0] !== undefined && onTagThresholdChange(vals[0])}
+            aria-label={t("vision.inspector.tagThreshold")}
+            onValueChange={onTagThresholdChange}
           />
         </div>
 
@@ -99,11 +104,12 @@ export function VisionInspector({
             <span className="tabular-mono">{colorCount}</span>
           </div>
           <Slider
-            value={[colorCount]}
+            value={colorCount}
             min={3}
             max={8}
             step={1}
-            onValueChange={(vals) => vals[0] !== undefined && onColorCountChange(vals[0])}
+            aria-label={t("vision.inspector.colorCount")}
+            onValueChange={onColorCountChange}
           />
         </div>
       </div>
@@ -111,7 +117,7 @@ export function VisionInspector({
       <div className="vision-inspector__section space-y-3">
         <div className="flex items-center justify-between text-[11px]">
           <span className="font-semibold text-[var(--fg-primary)]">{t("vision.inspector.u2netGroup")}</span>
-          <Switch checked={useMask} onCheckedChange={onUseMaskChange} />
+          <Switch checked={useMask} onCheckedChange={onUseMaskChange} aria-label={t("vision.inspector.u2netGroup")} />
         </div>
 
         {useMask ? (
@@ -122,11 +128,12 @@ export function VisionInspector({
                 <span className="tabular-mono">{threshold.toFixed(2)}</span>
               </div>
               <Slider
-                value={[threshold]}
+                value={threshold}
                 min={0.2}
                 max={0.85}
                 step={0.05}
-                onValueChange={(vals) => vals[0] !== undefined && onThresholdChange(vals[0])}
+                aria-label={t("vision.inspector.subjectThreshold")}
+                onValueChange={onThresholdChange}
               />
             </div>
 
@@ -166,6 +173,9 @@ export function VisionInspector({
       </div>
 
       <div className="vision-inspector__footer shrink-0 space-y-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        {analysisError ? <button type="button" className="vision-inspector__error" onClick={onShowAnalysisError}>
+          {t("vision.inspector.analysisError")}
+        </button> : null}
         <Button
           variant="primary"
           className="w-full"

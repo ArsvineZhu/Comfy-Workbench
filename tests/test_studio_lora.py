@@ -28,7 +28,7 @@ from comfy_studio.lora.audit import (
 )
 from comfy_studio.lora.audit_data import build_audit_data
 from comfy_studio.lora.prepare import run_prepare
-from comfy_studio.lora.project import ProjectPaths, discover_raw_images, init_project, normalize_tag
+from comfy_studio.lora.project import ProjectPaths, discover_raw_images, init_project
 from comfy_studio.lora.remote import run_train
 from comfy_studio.lora.train_builder import build_train_plan
 from comfy_studio.services.lora_item_ops import build_plan_summary
@@ -58,12 +58,6 @@ def checker(size: tuple[int, int]) -> Image.Image:
 
 
 class LoraPipelineTests(unittest.TestCase):
-    def test_normalize_tag(self) -> None:
-        self.assertEqual(normalize_tag("long_hair"), "long hair")
-        self.assertEqual(normalize_tag("watercolor_(medium)"), "watercolor (medium)")
-        for tag in ("^_^", "o_o", ">_<"):
-            self.assertEqual(normalize_tag(tag), tag)
-
     def test_sdxl_bucket(self) -> None:
         self.assertEqual(assign_sdxl_bucket(800, 1200), (768, 1152))
         width, height = assign_sdxl_bucket(600, 900, no_upscale=True)

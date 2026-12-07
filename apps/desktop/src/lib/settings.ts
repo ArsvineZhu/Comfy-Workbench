@@ -25,4 +25,12 @@ function resolveSettings<T extends Definitions>(definitions: T, input: unknown):
 
 export const selectAppearance = (input: unknown) => resolveSettings(schema.appearance, input);
 export const DEFAULT_COMPUTE = resolveSettings(schema.compute, {});
+export const ACCENT_OPTIONS = Object.keys(schema.appearance.accent.choices) as AppearanceSettings["accent"][];
+export const FONT_OPTIONS = {
+  ui: Object.keys(schema.appearance.uiFont.choices) as AppearanceSettings["uiFont"][],
+  mono: Object.keys(schema.appearance.monoFont.choices) as AppearanceSettings["monoFont"][],
+  tag: Object.keys(schema.appearance.tagFont.choices) as AppearanceSettings["tagFont"][],
+  monoSize: Object.keys(schema.appearance.monoFontSize.choices) as AppearanceSettings["monoFontSize"][],
+  tagSize: Object.keys(schema.appearance.tagFontSize.choices) as AppearanceSettings["tagFontSize"][],
+};
 export const GPU_OPTIONS = Object.keys(schema.compute.defaultGpu.choices) as ComputeSettings["defaultGpu"][];

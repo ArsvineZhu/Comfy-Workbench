@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import io
 import json
 import math
 import re
@@ -43,7 +41,7 @@ from comfy_studio.lora.project import (
     update_exclude_file,
 )
 from comfy_studio.lora.tagger import run_lora_tagging
-from comfy_studio.paths import atomic_write_bytes
+from comfy_studio.paths import atomic_output
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
 
 from . import lora_workspace as ws
@@ -139,18 +137,21 @@ def import_batch_files(ctx: StudioContext, project_name: str, root: Path, files:
         if target_dir.parent != paths.raw_dir.resolve():
             raise ValueError("Group folder escapes 01_raw")
         target_dir.mkdir(parents=True, exist_ok=True)
-        encoded = str(entry.get("imageBase64", "")).split(",", 1)[-1]
-        data = base64.b64decode(encoded, validate=True)
-        with Image.open(io.BytesIO(data)) as img:
-            img.load()
+        sha = str(entry.get("sha256") or "")
+        source = ctx.image_path(sha)
         stem = _SAFE_FILE_RE.sub("_", Path(raw_name).stem).strip("._-") or "image"
-        sha = hashlib.sha256(data).hexdigest()
         target = (target_dir / f"{stem}{suffix}").resolve()
-        if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() != sha:
-            target = (target_dir / f"{stem}_{sha[:8]}{suffix}").resolve()
         if target.parent != target_dir:
             raise ValueError("Image filename escapes group directory")
-        atomic_write_bytes(target, data)
+        if target.is_file():
+            with target.open("rb") as existing:
+                matches = hashlib.file_digest(existing, "sha256").hexdigest() == sha
+            if not matches:
+                target = (target_dir / f"{stem}_{sha}{suffix}").resolve()
+                if target.parent != target_dir:
+                    raise ValueError("Image filename escapes group directory")
+        with source.open("rb") as data, atomic_output(target) as output:
+            shutil.copyfileobj(data, output, length=256 * 1024)
         imported += 1
     ws.sync_raw_dir(ctx, project_name, root)
     return imported

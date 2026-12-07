@@ -82,18 +82,23 @@ class PromptStore:
         )
         return [self._run_dict(row) for row in rows]
 
-    def gallery_runs(self) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    def gallery_runs(self) -> list[tuple[str, str, str, str, list[dict[str, Any]]]]:
         rows = cast(
-            list[tuple[str, str, str]],
+            list[tuple[str, str, str, str, str]],
             self._db.query_all(
-                "SELECT updated_at, positive, outputs_json FROM archived_runs WHERE outputs_json != '[]' "
+                "SELECT submission_id, workflow_id, updated_at, positive, outputs_json "
+                "FROM archived_runs WHERE outputs_json != '[]' "
                 "ORDER BY updated_at DESC, submission_id",
             ),
         )
         return [
-            (updated_at, positive, cast(list[dict[str, Any]], json.loads(outputs)))
-            for updated_at, positive, outputs in rows
+            (submission, workflow, updated_at, positive, cast(list[dict[str, Any]], json.loads(outputs)))
+            for submission, workflow, updated_at, positive, outputs in rows
         ]
+
+    def gallery_stamp(self) -> tuple[object, ...]:
+        row = self._db.query_one("SELECT count(*), max(updated_at) FROM archived_runs WHERE outputs_json != '[]'")
+        return tuple(row) if row is not None else ()
 
     def find_run_by_output(
         self,
@@ -115,13 +120,13 @@ class PromptStore:
             )
             if found is not None:
                 return found
-        if filename:
+        if filename and instance_url:
             folder = subfolder.strip().strip("/")
             return self._select_run(
                 "EXISTS (SELECT 1 FROM json_each(outputs_json) WHERE value ->> 'filename' = ? "
-                "AND (? = '' OR trim(trim(value ->> 'subfolder'), '/') = ?)) "
-                "AND (? IS NULL OR json_extract(raw_json, '$.instanceUrl') = ?)",
-                (filename, folder, folder, instance_url, instance_url),
+                "AND trim(COALESCE(value ->> 'subfolder', ''), '/') = ?) "
+                "AND json_extract(raw_json, '$.instanceUrl') = ?",
+                (filename, folder, instance_url),
             )
         return None
 

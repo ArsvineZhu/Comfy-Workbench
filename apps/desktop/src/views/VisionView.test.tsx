@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { I18nProvider } from "@/i18n";
+import { hubCatalog } from "@/i18n/hubCatalog";
 import { VisionView } from "./VisionView";
 
 const api = vi.hoisted(() => ({
@@ -13,96 +15,112 @@ const api = vi.hoisted(() => ({
   getCharacterColors: vi.fn(), extractCharacterColors: vi.fn(),
 }));
 vi.mock("@/api/vision", () => ({ visionApi: api }));
-vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key, locale: "zh-CN" }) }));
 vi.mock("@/components/SafeImage", () => ({
   SafeImage: ({ alt }: { alt: string }) => <img alt={alt} />,
   SafeMediaFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("@/components/VisionSubjectCanvas", () => ({ VisionSubjectCanvas: () => <div>preview</div> }));
-vi.mock("@/components/VisionResultsPanel", () => ({ VisionResultsPanel: ({ detail, characterColors, onExtractCharacterColors }: {
-  detail: { palette?: { averageHex: string } | null } | null;
-  characterColors: string[] | null;
-  onExtractCharacterColors: () => void;
-}) => <div>{detail?.palette?.averageHex ?? "results"}{characterColors?.join(",")}
-  <button onClick={onExtractCharacterColors}>extract colors</button></div> }));
 vi.mock("@/components/ScreenCropModal", () => ({ ScreenCropModal: () => null }));
 vi.mock("./VisionGalleryPicker", () => ({ VisionGalleryPicker: () => null }));
 
-it("runs watermark detection with image analysis and offers the result for review", async () => {
-  const asset = { sha256: "a".repeat(64), sourcePath: "sample.png", width: 600, height: 900,
-    mimeType: "image/png", sizeBytes: 42, createdAt: "", updatedAt: "", imageUrl: "/sample", maskUrl: null };
-  const suggestion = { x: 0.7, y: 0.8, w: 0.2, h: 0.1, confidence: 0.91 };
+const asset = { sha256: "a".repeat(64), sourcePath: "sample.png", width: 600, height: 900,
+  mimeType: "image/png", sizeBytes: 42, createdAt: "", updatedAt: "", imageUrl: "/sample", maskUrl: null };
+const palette = { isSubject: false, coverage: 1, averageHex: "#123456", selectedAverageHex: "#123456",
+  swatches: [{ hex: "#123456", r: 18, g: 52, b: 86, fraction: 1 }] };
+
+function setupResponses() {
+  vi.resetAllMocks();
   api.listAssets.mockResolvedValue({ assets: [asset] });
   api.getAssetDetail.mockResolvedValue({ asset, tags: [], palette: null });
   api.getWatermarkRegions.mockResolvedValue({ maskRects: [], candidates: null });
   api.getCharacterColors.mockResolvedValue({ colors: null });
-  api.extractCharacterColors.mockResolvedValue({ colors: ["#DC4630"] });
   api.saveWatermarkRegions.mockImplementation(async (_sha, maskRects) => ({ maskRects }));
-  api.analyzeAsset.mockResolvedValue({ asset, tags: [], palette: { averageHex: "#123456" } });
-  let finishDetection: (result: { candidates: typeof suggestion[] }) => void = () => undefined;
-  api.detectWatermarks.mockImplementation(() => new Promise((resolve) => { finishDetection = resolve; }));
+}
+
+function findButton(container: Element, label: string) {
+  return [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(label));
+}
+
+async function settle() {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+function TestPage() {
+  const [notice, setNotice] = useState("");
+  return <>
+    <VisionView defaultVisionCompute="local" inboundSha={null} onConsumeInboundSha={() => undefined}
+      onSendToVision={async () => true} sendingToVision={false} onNotify={(message) => setNotice(message)} />
+    <div role="status">{notice}</div>
+  </>;
+}
+
+it("shows colors and permits further analysis while a slow watermark check is still running", async () => {
+  setupResponses();
+  api.analyzeAsset.mockResolvedValue({ asset, tags: [], palette });
+  api.extractCharacterColors.mockResolvedValue({ colors: ["#DC4630"] });
+  let finishWatermark: (result: { candidates: { x: number; y: number; w: number; h: number; confidence: number }[] }) => void = () => undefined;
+  api.detectWatermarks.mockImplementation(() => new Promise((resolve) => { finishWatermark = resolve; }));
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const client = createWorkbenchQueryClient();
-  const notify = vi.fn();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><TooltipProvider>
-      <VisionView defaultVisionCompute="local" inboundSha={null} onConsumeInboundSha={() => undefined}
-        onSendToVision={async () => true} sendingToVision={false} onNotify={notify} />
-    </TooltipProvider></QueryClientProvider>));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const button = [...container.querySelectorAll("button")].find((element) => element.textContent?.includes("vision.inspector.analyze"));
-    expect(button).toBeDefined();
-    await act(async () => button?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(api.analyzeAsset).toHaveBeenCalledWith(asset.sha256, expect.anything());
-    expect(api.detectWatermarks).toHaveBeenCalledWith(asset.sha256);
-    expect(api.extractCharacterColors).toHaveBeenCalledWith(asset.sha256);
-    expect(container.textContent).toContain("#123456");
+    await act(async () => root.render(<QueryClientProvider client={client}><I18nProvider locale="en-US" messages={hubCatalog}>
+      <TooltipProvider><TestPage /></TooltipProvider>
+    </I18nProvider></QueryClientProvider>));
+    await settle();
+    const analyze = findButton(container, "Analyze Image");
+    expect(analyze).toBeDefined();
+    await act(async () => analyze?.click());
+    await settle();
     expect(container.textContent).toContain("#DC4630");
-    await act(async () => finishDetection({ candidates: [suggestion] }));
-    expect(container.textContent).toContain("vision.watermark.suggestions");
-    const findButton = (text: string) => [...container.querySelectorAll("button")].find((element) => element.textContent?.includes(text));
-    await act(async () => findButton("vision.watermark.acceptAll")?.click());
-    await act(async () => findButton("vision.watermark.save")?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const editButton = findButton("vision.watermark.edit");
-    expect(editButton?.getAttribute("aria-pressed")).toBe("true");
-    await act(async () => editButton?.click());
-    api.detectWatermarks.mockResolvedValueOnce({ candidates: [suggestion] });
-    await act(async () => button?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(editButton?.getAttribute("aria-pressed")).toBe("false");
-    const watermarkSwitch = container.querySelector<HTMLButtonElement>('button[aria-label="vision.watermark.enable"]');
-    expect(watermarkSwitch).not.toBeNull();
-    await act(async () => watermarkSwitch?.click());
-    api.detectWatermarks.mockClear();
-    await act(async () => button?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(api.detectWatermarks).not.toHaveBeenCalled();
-    await act(async () => watermarkSwitch?.click());
-    api.analyzeAsset.mockResolvedValueOnce({ asset, tags: [], palette: { averageHex: "#abcdef" } });
-    api.detectWatermarks.mockRejectedValueOnce(new Error("offline"));
-    await act(async () => button?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(container.textContent).toContain("#abcdef");
-    expect(notify).toHaveBeenCalledWith("vision.watermark.analysisError", "error");
-    api.extractCharacterColors.mockRejectedValueOnce(new Error("no foreground"));
-    await act(async () => findButton("extract colors")?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(container.textContent).toContain("#DC4630");
-    expect(notify).toHaveBeenCalledWith("vision.results.characterColorsError", "error");
-    let finishImage: (value: unknown) => void = () => undefined;
-    api.analyzeAsset.mockImplementationOnce(() => new Promise((resolve) => { finishImage = resolve; }));
-    api.detectWatermarks.mockResolvedValueOnce({ candidates: [{ x: 0.1, y: 0.1, w: 0.1, h: 0.1, confidence: 0.8 }] });
-    await act(async () => button?.click());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(editButton?.getAttribute("aria-pressed")).toBe("true");
-    expect(container.textContent).toContain("vision.watermark.suggestions");
-    await act(async () => finishImage({ asset, tags: [], palette: null }));
+    expect(analyze?.disabled).toBe(false);
+
+    await act(async () => analyze?.click());
+    await settle();
+    expect(api.detectWatermarks).toHaveBeenCalledTimes(1);
+    await act(async () => finishWatermark({ candidates: [{ x: 0.7, y: 0.8, w: 0.2, h: 0.1, confidence: 0.91 }] }));
+    await act(async () => findButton(container, "Add all")?.click());
+    await act(async () => findButton(container, "Save regions")?.click());
+    await settle();
+    expect(api.saveWatermarkRegions).toHaveBeenCalledWith(asset.sha256, [{ x: 0.7, y: 0.8, w: 0.2, h: 0.1 }]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports color and image failures immediately even if watermark detection has not finished", async () => {
+  setupResponses();
+  let failImage: (error: Error) => void = () => undefined;
+  let finishWatermark: (value: { candidates: [] }) => void = () => undefined;
+  api.analyzeAsset.mockImplementation(() => new Promise((_resolve, reject) => { failImage = reject; }));
+  api.detectWatermarks.mockImplementation(() => new Promise((resolve) => { finishWatermark = resolve; }));
+  api.extractCharacterColors.mockRejectedValue(new Error("No usable foreground"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const client = createWorkbenchQueryClient();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><I18nProvider locale="en-US" messages={hubCatalog}>
+      <TooltipProvider><TestPage /></TooltipProvider>
+    </I18nProvider></QueryClientProvider>));
+    await settle();
+    const analyze = findButton(container, "Analyze Image");
+    await act(async () => analyze?.click());
+    await settle();
+    expect(container.textContent).toContain("No usable foreground");
+
+    await act(async () => failImage(new Error("Tagger unavailable")));
+    expect(container.textContent).toContain("Tagger unavailable");
+    expect(analyze?.disabled).toBe(false);
+    await act(async () => finishWatermark({ candidates: [] }));
   } finally {
     await act(async () => root.unmount());
     client.clear();

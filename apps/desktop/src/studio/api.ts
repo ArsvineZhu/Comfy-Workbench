@@ -1,4 +1,4 @@
-import { request } from "@/api/http";
+import { request, uploadImage } from "@/api/http";
 import type { CreateBatchRequest, StudioBatch } from "./contracts/batch";
 import type {
   CollectionBundle,
@@ -28,7 +28,6 @@ import type {
 } from "./contracts/media";
 import type {
   WorkflowRunRequest,
-  WorkflowRunResponse,
   WorkflowSchemaResponse,
   WorkflowSummary,
 } from "./contracts/workflow";
@@ -83,19 +82,16 @@ export const studioApi = {
     }),
 
   listWorkflows: () => request<{ workflows: WorkflowSummary[] }>("/api/studio/workflows"),
-  getWorkflowSchema: (name: string) =>
-    request<WorkflowSchemaResponse>(`/api/studio/workflows/${encodeURIComponent(name)}`),
-  runWorkflow: (name: string, req: WorkflowRunRequest) =>
-    request<WorkflowRunResponse>(`/api/studio/workflows/${encodeURIComponent(name)}/run`, {
+  getWorkflowSchema: (name: string, instance = "") =>
+    request<WorkflowSchemaResponse>(`/api/studio/workflows/${encodeURIComponent(name)}?${new URLSearchParams({ instance })}`),
+  runWorkflow: (name: string, req: WorkflowRunRequest & { requestId: string; instanceUrl?: string }) =>
+    request<StudioBatch>(`/api/studio/workflows/${encodeURIComponent(name)}/run`, {
       method: "POST",
       body: JSON.stringify(req),
     }),
-  interruptWorkflow: (submissionId: string) =>
-    request<{ cancelled: boolean }>("/api/studio/workflows/interrupt", {
-      method: "POST",
-      body: JSON.stringify({ submissionId }),
-    }),
-
+  activeRun: (signal: AbortSignal) => request<{ batch: StudioBatch | null }>("/api/studio/batches/current", { signal }),
+  getBatch: (id: string, signal: AbortSignal) =>
+    request<StudioBatch>(`/api/studio/batches/${encodeURIComponent(id)}`, { signal }),
   listBatches: (signal?: AbortSignal) => request<{ batches: StudioBatch[] }>("/api/studio/batches", { signal }),
   createBatch: (batch: CreateBatchRequest) => request<StudioBatch>("/api/studio/batches", {
     method: "POST",
@@ -104,13 +100,13 @@ export const studioApi = {
   updateBatch: (id: string, action: "resume" | "cancel") =>
     request<StudioBatch>(`/api/studio/batches/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
 
-  listGalleryImages: (scope: "output" | "input", q = "", offset = 0, limit = 60, options?: { signal?: AbortSignal; refresh?: boolean; source?: "all" | "stored" | "remote" }) =>
+  listGalleryImages: (scope: "output" | "input", q = "", offset = 0, limit = 60, options?: { signal?: AbortSignal; refresh?: boolean; source?: "all" | "stored" | "remote"; instance?: string }) =>
     request<GalleryListResponse>(
-      `/api/studio/media/images?scope=${scope}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${limit}${options?.refresh ? "&refresh=true" : ""}${options?.source ? `&source=${options.source}` : ""}`,
+      `/api/studio/media/images?${new URLSearchParams({ scope, q, offset: String(offset), limit: String(limit), source: options?.source ?? "all", instance: options?.instance ?? "", refresh: options?.refresh ? "1" : "0" })}`,
       { signal: options?.signal },
     ),
-  listRecentReferenceImages: (scope: "output" | "input", source: "stored" | "remote", limit: number) =>
-    request<GalleryListResponse>(`/api/studio/media/images?${new URLSearchParams({ scope, source, limit: String(limit) })}`, {
+  listRecentReferenceImages: (scope: "output" | "input", source: "stored" | "remote", limit: number, instance = "") =>
+    request<GalleryListResponse>(`/api/studio/media/images?${new URLSearchParams({ scope, source, instance, limit: String(limit) })}`, {
       signal: AbortSignal.timeout(source === "remote" ? 6000 : 8000),
     }),
   getImageMetadata: (
@@ -127,32 +123,26 @@ export const studioApi = {
     request<{ ok: boolean }>(`/api/studio/media/file?scope=${scope}&path=${encodeURIComponent(path)}`, {
       method: "DELETE",
     }),
-  stageOutputToInput: (scope: "output" | "input", path: string, instance?: string) =>
+  stageOutputToInput: (scope: "output" | "input", path: string, instance?: string, targetInstance?: string) =>
     request<StagedInputResponse>("/api/studio/media/stage-output", {
       method: "POST",
-      body: JSON.stringify({ scope, path, instance }),
+      body: JSON.stringify({ scope, path, instance, targetInstance }),
     }),
-  stageAssetToInput: (sha256: string, filename?: string) =>
+  stageAssetToInput: (sha256: string, targetInstance?: string) =>
     request<StagedInputResponse>("/api/studio/media/stage-output", {
       method: "POST",
-      body: JSON.stringify(filename ? { sha256, filename } : { sha256 }),
+      body: JSON.stringify({ sha256, targetInstance }),
     }),
-  uploadInputImage: (file: File) => {
-    const query = new URLSearchParams({ filename: file.name });
-    return request<StagedInputResponse>(`/api/studio/media/upload?${query}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file,
-    });
-  },
-  syncGalleryOutputs: () =>
+  uploadInputImage: (file: File, instanceUrl?: string) =>
+    uploadImage<StagedInputResponse>(`/api/studio/media/upload?${new URLSearchParams(instanceUrl ? { instance: instanceUrl } : {})}`, file),
+  syncGalleryOutputs: (instance?: string) =>
     request<SyncGalleryOutputsResponse>("/api/studio/media/sync", {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ instance }),
     }),
-  listModels: (kind: "lora" | "checkpoint", q = "", refresh = false) =>
+  listModels: (kind: "lora" | "checkpoint", q = "", refresh = false, instance = "") =>
     request<ModelCatalogResponse>(
-      `/api/studio/media/models?kind=${kind}&q=${encodeURIComponent(q)}${refresh ? "&refresh=1" : ""}`,
+      `/api/studio/media/models?${new URLSearchParams({ kind, q, instance, refresh: refresh ? "1" : "0" })}`,
     ),
 
   getLintRules: () => request<LintRulesDocument>("/api/studio/intelligence/lint-rules"),

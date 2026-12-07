@@ -9,6 +9,7 @@ import { type SubjectPreviewMode, VisionSubjectCanvas } from "@/components/Visio
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
 import { type MessageKey, useI18n } from "@/i18n";
@@ -30,25 +31,11 @@ function VisionModeTabs({ mode, maskUrl, onModeChange }: {
 }) {
   const { t } = useI18n();
   return (
-    <div className="vision-preview__modes">
-      {PREVIEW_MODES.map((item) => {
+    <SegmentedControl kind="selection" size="sm" value={mode}
+      onValueChange={onModeChange} options={PREVIEW_MODES.map((item) => {
         const disabled = item.id !== "original" && !maskUrl;
-        const active = mode === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            disabled={disabled}
-            aria-pressed={active}
-            title={disabled ? t("vision.mode.disabledHint") : undefined}
-            onClick={() => onModeChange(item.id)}
-            className="vision-preview__mode"
-          >
-            {t(item.labelKey)}
-          </button>
-        );
-      })}
-    </div>
+        return { value: item.id, label: t(item.labelKey), disabled, title: disabled ? t("vision.mode.disabledHint") : undefined };
+      })} />
   );
 }
 
@@ -117,7 +104,7 @@ export function VisionPreviewCard({
         <VisionAssetFrame asset={asset} maskUrl={maskUrl} mode={mode} threshold={threshold} width="100%"
           regions={regions} regionEditing={regionEditing} regionDisabled={regionDisabled} />
         <div className="vision-preview__actions surface-glass">
-          <InfoTip side="bottom" className="vision-preview__info"
+          <InfoTip side="left" className="vision-preview__info"
             text={t("vision.imageInfo", { width: asset.width, height: asset.height, size: formatBytes(asset.sizeBytes) })} />
           <Button size="icon-sm" variant="ghost" className="vision-preview__zoom" onClick={onZoom} aria-label={t("vision.zoomPreview")}>
             <ZoomIn />

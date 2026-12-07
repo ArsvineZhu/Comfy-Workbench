@@ -1,3 +1,5 @@
 """Portable ComfyUI kit for local RTX GPUs and Google Colab."""
 
-__version__ = "1.0.1"
+from importlib.metadata import version
+
+__version__ = version("Comfy-Workbench")

@@ -164,47 +164,6 @@ class UnifiedStudioTests(StudioTestCase):
         wf_names = {w["name"] for w in wfs}
         self.assertTrue({"CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"}.issubset(wf_names))
 
-        self.assertEqual(
-            self.call_status(
-                "/api/studio/workflows/CunnyLite-EX-V1.json/state",
-                {"values": {"width": 896}},
-                method="PUT",
-            ),
-            404,
-        )
-        schema = self.call("/api/studio/workflows/CunnyLite-EX-V1.json")
-        self.assertTrue(schema["controls"])
-        self.assertIsNone(schema["updatedAt"])
-        for ctrl in schema["controls"]:
-            self.assertIn(ctrl.get("scope"), {"collection", "scene"})
-            if ctrl.get("kind") == "image":
-                self.assertEqual(ctrl.get("scope"), "scene")
-            if (
-                ctrl.get("bindingKey") in {"checkpoint", "characterLora", "characterStrength", "styleLora"}
-                or ctrl.get("inputName") == "calibration_profile"
-            ):
-                self.assertEqual(ctrl.get("scope"), "collection")
-        width_ctrl = next(c for c in schema["controls"] if c.get("bindingKey") == "width")
-        self.assertEqual(width_ctrl["scope"], "scene")
-
-        for wf_name in ("CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"):
-            wf_schema = schema if wf_name == "CunnyLite-EX-V1.json" else self.call(f"/api/studio/workflows/{wf_name}")
-            by_key = {c["key"]: c for c in wf_schema["controls"]}
-            image_controls = {
-                c.get("bindingKey"): c.get("enabledBy")
-                for c in wf_schema["controls"]
-                if c.get("kind") == "image" and c.get("bindingKey")
-            }
-            self.assertEqual(image_controls.get("pose"), "98:controlnet_enabled")
-            self.assertEqual(image_controls.get("drawnPose"), "98:controlnet_enabled")
-            self.assertEqual(image_controls.get("reference"), "98:ipadapter_enabled")
-            self.assertEqual(image_controls.get("eraseMask"), "98:mask_erase_enabled")
-            self.assertIsNone(image_controls.get("scene"))
-            for eb in image_controls.values():
-                if eb is not None:
-                    self.assertIn(eb, by_key)
-                    self.assertEqual(by_key[eb]["kind"], "boolean")
-
         sse_lines: list[str] = []
         sse_ready = threading.Event()
 
@@ -226,13 +185,6 @@ class UnifiedStudioTests(StudioTestCase):
 
         run_url = "/api/studio/workflows/CunnyLite-EX-V1.json/run"
         with (
-            patch.object(self.server.context, "record_studio_run", side_effect=RuntimeError("archive failed")),
-            patch.object(self.server.context.comfy_bridge, "submit_prompt") as submit,
-        ):
-            self.assertEqual(self.call_status(run_url, {}), 500)
-            submit.assert_not_called()
-
-        with (
             patch.object(FakeComfyServer, "drop_prompt_response", True),
             patch.object(FakeComfyServer, "failed_downloads", 1),
         ):
@@ -248,7 +200,8 @@ class UnifiedStudioTests(StudioTestCase):
                     "sceneTitle": "Test scene",
                 },
             )
-            prompt_id = run_res["promptId"]
+            prompt_id = run_res["id"]
+            _ = self.wait_for_batch_state(prompt_id, "reconnecting", "downloading")
             self.assertEqual(prompt_id, FakeComfyServer.last_prompt_id)
             self.assertEqual(FakeComfyServer.preview_method, "latent2rgb")
             bridge = self.server.context.comfy_bridge
@@ -269,7 +222,7 @@ class UnifiedStudioTests(StudioTestCase):
             )
             reader.join(timeout=4.0)
 
-            run_path = f"/api/history/runs/{run_res['submissionId']}"
+            run_path = f"/api/history/runs/{run_res['id']}"
             run = self.call(run_path)
             deadline = time.monotonic() + 6
             while run["state"] == "running" and time.monotonic() < deadline:
@@ -281,7 +234,7 @@ class UnifiedStudioTests(StudioTestCase):
             status, image_bytes = self.call_raw(image_url)
             self.assertEqual(status, 200)
             self.assertEqual(image_bytes, sample_png_bytes((24, 24), (60, 120, 220)))
-            archived = self.server.context.prompt_store.get_run(run_res["submissionId"])
+            archived = self.server.context.prompt_store.get_run(run_res["id"])
             assert archived is not None
             self.assertEqual(archived["documents"], [{"kind": "scene", "id": "test-scene", "title": "Test scene"}])
         self.assertTrue(FakeComfyServer.graph)
@@ -297,10 +250,11 @@ class UnifiedStudioTests(StudioTestCase):
 
         with patch.object(FakeComfyServer, "job_status", "pending"):
             queued = self.call("/api/studio/workflows/CunnyLite-EX-V1.json/run", {})
-            run_path = f"/api/history/runs/{queued['submissionId']}"
-            self.assertTrue(
-                self.call("/api/studio/workflows/interrupt", {"submissionId": queued["submissionId"]})["cancelled"]
-            )
+            batch_id = queued["id"]
+            _ = self.wait_for_batch_state(batch_id, "waiting")
+            self.call(f"/api/studio/batches/{batch_id}/cancel", {})
+            _ = self.wait_for_batch_state(batch_id, "cancelled")
+            run_path = f"/api/history/runs/{batch_id}"
             run = self.call(run_path)
             deadline = time.monotonic() + 6
             while run["state"] == "running" and time.monotonic() < deadline:

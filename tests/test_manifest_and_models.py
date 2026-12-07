@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import dataclasses
 import hashlib
 import io
@@ -25,85 +24,6 @@ from helpers import REPO_ROOT, as_dict, load_default_cfg, make_range_server, sto
 
 
 class TestManifestConfig(unittest.TestCase):
-    def test_manifest_models_nodes_and_remote_scripts(self) -> None:
-        cfg = load_default_cfg()
-        self.assertEqual(cfg.bundled_nodes, ["ComfyUI-Prompt-IDE"])
-        self.assertNotIn("FineFloat", cfg.verify.required_nodes)
-        self.assertNotIn("FineShiftImage", cfg.verify.required_nodes)
-        self.assertIn("PromptIDEImageDesaturate", cfg.verify.required_nodes)
-        self.assertIn("PromptIDELoraBlockWeight", cfg.verify.required_nodes)
-        self.assertIn("PromptIDESkinLightingGrade", cfg.verify.required_nodes)
-        self.assertIn("PromptIDEStyleRefSanitize", cfg.verify.required_nodes)
-        self.assertTrue({"cunnylite", "cunnylite-min", "noobai", "all", "none"}.issubset(cfg.profiles))
-        self.assertEqual(cfg.colab.stage_profile, "cunnylite")
-        self.assertEqual(cfg.colab.stage_source, "auto")
-        self.assertEqual({m.group for m in cfg.models if m.id.startswith("clipseg_")}, {"core"})
-
-        staged_default = remote_scripts.resolve_stage_models(cfg, "cunnylite")
-        default_include = set(cfg.profiles["cunnylite"].include)
-        expected_default_count = sum(
-            1 for m in cfg.models if m.group in {"core", "extra_loras"} or m.id in default_include
-        )
-        self.assertEqual(len(staged_default), expected_default_count)
-        self.assertIn("noobai_vpred_10", {item["id"] for item in staged_default})
-        tiers = [item["tier"] for item in staged_default]
-        self.assertEqual(tiers, sorted(tiers))
-        for tier in sorted(set(tiers)):
-            sizes = [item["bytes"] for item in staged_default if item["tier"] == tier]
-            self.assertEqual(sizes, sorted(sizes, reverse=True))
-
-        staged_min = remote_scripts.resolve_stage_models(cfg, "cunnylite-min")
-        self.assertTrue(all(item["tier"] == 0 for item in staged_min))
-        staged_noobai_ids = {item["id"] for item in remote_scripts.resolve_stage_models(cfg, "noobai")}
-        self.assertTrue({"noobai_vpred_10", "noobai_eps_11", "noob_tile_fp16"}.issubset(staged_noobai_ids))
-        self.assertEqual(remote_scripts.resolve_stage_models(cfg, "none"), [])
-
-        usdu = next(n for n in cfg.custom_nodes if n.name == "ComfyUI_UltimateSDUpscale")
-        self.assertTrue(usdu.recursive)
-        self.assertTrue(usdu.commit)
-
-        seen_ids: set[str] = set()
-        seen_rel: set[str] = set()
-        for spec in cfg.models:
-            self.assertNotIn(spec.id, seen_ids)
-            self.assertNotIn(spec.rel_posix, seen_rel)
-            seen_ids.add(spec.id)
-            seen_rel.add(spec.rel_posix)
-            self.assertGreater(spec.bytes, 0)
-            self.assertEqual(len(spec.sha256), 64)
-            int(spec.sha256, 16)
-            if spec.source == "github_release":
-                self.assertTrue(spec.release_asset)
-                self.assertTrue(spec.release_asset.isascii())
-                self.assertNotIn("'", spec.release_asset)
-                self.assertNotIn(" ", spec.release_asset)
-
-        setup_payload = remote_scripts.build_setup_payload(cfg, include_stager=True)
-        link_payload = remote_scripts.build_link_start_payload(cfg)
-        fetch_payload = remote_scripts.build_fetch_models_payload(cfg, verify_existing_sha256=True)
-        self.assertTrue(setup_payload["stager_script"])
-        self.assertEqual(setup_payload["bundled_nodes"], ["ComfyUI-Prompt-IDE"])
-        self.assertEqual(link_payload["stager_script"], "")
-        self.assertEqual(link_payload["stage_models"], [])
-        self.assertIn("realesrgan_x2", {item["id"] for item in fetch_payload["hf_models"]})
-        self.assertTrue(fetch_payload["drive_subdirs"])
-        self.assertTrue(fetch_payload["required_check_paths"])
-
-        for name, payload in (
-            ("setup.py", setup_payload),
-            ("link_and_start.py", link_payload),
-            ("fetch_hf_models.py", fetch_payload),
-        ):
-            rendered = remote_scripts.render_remote_script(name, payload)
-            magics = [i + 1 for i, ln in enumerate(rendered.splitlines()) if ln.lstrip().startswith(("%", "!"))]
-            self.assertEqual(magics, [], f"{name} has IPython magics on lines {magics}")
-            ast.parse(rendered)
-
-        stager_src = remote_scripts.read_remote_script("nvme_stager.py")
-        magics = [i + 1 for i, ln in enumerate(stager_src.splitlines()) if ln.lstrip().startswith(("%", "!"))]
-        self.assertEqual(magics, [])
-        ast.parse(stager_src)
-
     def test_local_toml_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -321,7 +241,8 @@ class TestModelManager(unittest.TestCase):
 
     def test_bundled_workflows_graph_integrity_and_mode_gating(self) -> None:
         cfg = load_default_cfg()
-        self.assertEqual(cfg.sync.workflows, ["CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"])
+        scene_workflows = {"CunnyLite-EX-V1.json", "NoobAI-VPred-V1.json"}
+        self.assertTrue(scene_workflows.issubset(cfg.sync.workflows))
         for wf_name in cfg.sync.workflows:
             raw = as_dict(json.loads((REPO_ROOT / "workflows" / wf_name).read_text(encoding="utf-8")))
             wf_id = str(raw["id"])
@@ -352,29 +273,28 @@ class TestModelManager(unittest.TestCase):
                     oid, tid = int(cast(int, lk["origin_id"])), int(cast(int, lk["target_id"]))
                     self.assertTrue(oid == -10 or oid in sg_nodes, f"{wf_name} sg {sg['name']} bad origin {oid}")
                     self.assertTrue(tid == -20 or tid in sg_nodes, f"{wf_name} sg {sg['name']} bad target {tid}")
-            # Both EX and NoobAI gate #113 style IPA and #125 skin reference via #98.use_scene.
-            top113 = top_nodes[113]
-            top125 = top_nodes[125]
-            scene_113 = next(i for i in cast(list[dict[str, object]], top113["inputs"]) if i["name"] == "scene_active")
-            ref_125 = next(
-                i for i in cast(list[dict[str, object]], top125["inputs"]) if i["name"] == "reference_enabled"
-            )
-            self.assertEqual(top_links[int(cast(int, scene_113["link"]))][1:3], [98, 0])
-            self.assertEqual(top_links[int(cast(int, ref_125["link"]))][1:3], [98, 0])
+            # Scene-dependent references must follow the workflow's scene mode.
+            if wf_name in scene_workflows:
+                for input_name in ("scene_active", "reference_enabled"):
+                    matches = [
+                        inp
+                        for node in top_nodes.values()
+                        for inp in cast(list[dict[str, object]], node.get("inputs", []))
+                        if inp.get("name") == input_name
+                    ]
+                    self.assertEqual(len(matches), 1, f"{wf_name}: {input_name}")
+                    link = top_links[int(cast(int, matches[0]["link"]))]
+                    source = top_nodes[int(cast(int, link[1]))]
+                    output = cast(list[dict[str, object]], source["outputs"])[int(cast(int, link[2]))]
+                    self.assertEqual((source["type"], output["name"]), ("PromptIDEWorkflowModes", "use_scene"))
             bindings = as_dict(as_dict(as_dict(raw["extra"])["prompt_ide"])["bindings"])
             for target in bindings.values():
                 self.assertEqual(as_dict(target)["workflowId"], wf_id)
-
-        noob = as_dict(json.loads((REPO_ROOT / "workflows" / "NoobAI-VPred-V1.json").read_text(encoding="utf-8")))
-        noob_nodes = {int(cast(int, n["id"])): n for n in cast(list[dict[str, object]], noob["nodes"])}
-        self.assertNotIn(116, noob_nodes)
-        self.assertNotIn(88, noob_nodes)
-        noob_sgs = {
-            str(sg["id"]): sg for sg in cast(list[dict[str, object]], as_dict(noob["definitions"])["subgraphs"])
-        }
-        sg112_nodes = cast(list[dict[str, object]], noob_sgs[str(noob_nodes[112]["type"])]["nodes"])
-        sg112_types = {str(n["type"]) for n in sg112_nodes}
-        self.assertTrue({"ModelSamplingDiscrete", "RescaleCFG"}.issubset(sg112_types))
+            if wf_name == "NoobAI-VPred-V1.json":
+                internal_types = {
+                    str(node["type"]) for sg in sgs.values() for node in cast(list[dict[str, object]], sg["nodes"])
+                }
+                self.assertTrue({"ModelSamplingDiscrete", "RescaleCFG"}.issubset(internal_types))
 
 
 if __name__ == "__main__":

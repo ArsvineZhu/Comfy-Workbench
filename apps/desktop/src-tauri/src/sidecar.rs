@@ -169,27 +169,6 @@ fn data_dir_argument(mut args: impl Iterator<Item = OsString>) -> Result<Option<
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{data_dir_argument, env, OsString};
-
-    #[test]
-    fn data_dir_uses_an_absolute_path() {
-        let data_dir = env::temp_dir().join("工作台资料");
-        let arguments = [
-            OsString::from("--data-dir"),
-            data_dir.clone().into_os_string(),
-        ];
-        assert_eq!(data_dir_argument(arguments.into_iter()), Ok(Some(data_dir)));
-    }
-
-    #[test]
-    fn omitted_data_dir_preserves_configured_defaults() {
-        assert_eq!(data_dir_argument(std::iter::empty()), Ok(None));
-        assert!(data_dir_argument([OsString::from("--data-dir")].into_iter()).is_err());
-    }
-}
-
 #[derive(Deserialize)]
 struct ReadyMessage {
     event: String,

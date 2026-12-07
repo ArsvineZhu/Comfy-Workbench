@@ -4,7 +4,7 @@ import type { LintRulesDocument } from "@/studio/contracts/intelligence";
 import { compileCollectionScene } from "./compile";
 import { createHistory, pushHistory, redoHistory, undoHistory } from "./history";
 import { lintCompiledPrompt } from "./lint";
-import { createCollection, createPreset, createSection, createToken, moveTokenInSections, moveTokenToWardrobe } from "./model";
+import { createCollection, createPreset, createSection, createToken, moveSceneToken } from "./model";
 import { applyWeightToRaw, normalizeTokenKey, parseWeightFromRaw, splitRawPrompt } from "./raw";
 
 describe("prompt raw syntax and weights", () => {
@@ -130,22 +130,19 @@ describe("lint rules, diagnostics, and undo history", () => {
     const s1 = createSection("主体", [a1, a2]);
     const s2 = createSection("场景", [b1]);
     const s3 = createSection("空分组", []);
+    const scene = { ...createCollection().scenes[0]!, sections: [s1, s2, s3] };
 
-    const movedToEmpty = moveTokenInSections([s1, s2, s3], a1.id, s1.id, s3.id);
-    expect(movedToEmpty[0]?.tokens.map((t) => t.id)).toEqual([a2.id]);
-    expect(movedToEmpty[2]?.tokens.map((t) => t.id)).toEqual([a1.id]);
+    const movedToEmpty = moveSceneToken(scene, a1.id, `section:${s1.id}`, `section:${s3.id}`);
+    expect(movedToEmpty.sections[0]?.tokens).toEqual([a2]);
+    expect(movedToEmpty.sections[2]?.tokens).toEqual([a1]);
 
-    const insertedBefore = moveTokenInSections(movedToEmpty, a2.id, s1.id, s2.id, b1.id);
-    expect(insertedBefore[1]?.tokens.map((t) => t.id)).toEqual([a2.id, b1.id]);
+    const insertedBefore = moveSceneToken(movedToEmpty, a2.id, `section:${s1.id}`, `section:${s2.id}`, b1.id);
+    expect(insertedBefore.sections[1]?.tokens).toEqual([a2, b1]);
 
-    const reordered = moveTokenInSections(insertedBefore, b1.id, s2.id, s2.id, a2.id);
-    expect(reordered[1]?.tokens.map((t) => t.id)).toEqual([b1.id, a2.id]);
+    const reordered = moveSceneToken(insertedBefore, b1.id, `section:${s2.id}`, `section:${s2.id}`, a2.id);
+    expect(reordered.sections[1]?.tokens).toEqual([b1, a2]);
 
-    const sameNoop = moveTokenInSections(reordered, b1.id, s2.id, s2.id, b1.id);
-    expect(sameNoop[1]?.tokens.map((t) => t.id)).toEqual([b1.id, a2.id]);
-
-    const missingTarget = moveTokenInSections(reordered, b1.id, s2.id, "non-existent");
-    expect(missingTarget[1]?.tokens.map((t) => t.id)).toEqual([b1.id, a2.id]);
+    expect(moveSceneToken(reordered, b1.id, `section:${s2.id}`, "section:missing")).toBe(reordered);
   });
 
   it("moves the existing weighted token into the active scene wardrobe and keeps shared clothes in append mode", () => {
@@ -155,14 +152,19 @@ describe("lint rules, diagnostics, and undo history", () => {
     const scene = { ...collection.scenes[0]!, sections: [section] };
     collection.shared.wardrobe = [createToken("green coat")];
 
-    const moved = moveTokenToWardrobe(scene, section.id, token.id);
+    const moved = moveSceneToken(scene, token.id, `section:${section.id}`, "wardrobe");
     expect(moved.sections[0]?.tokens).toEqual([]);
     expect(moved.override.wardrobeTokens[0]).toBe(token);
     expect(moved.override.wardrobeMode).toBe("patch");
     expect(compileCollectionScene(collection, null, moved).positive).toBe("green coat, (blue scarf:1.2)");
-    expect(moveTokenToWardrobe(moved, section.id, token.id)).toBe(moved);
+    const negative = moveSceneToken(moved, token.id, "wardrobe", "negative");
+    expect(negative.override.wardrobeTokens).toEqual([]);
+    expect(compileCollectionScene(collection, null, negative).negative).toBe("(blue scarf:1.2)");
+    const restored = moveSceneToken(negative, token.id, "negative", `section:${section.id}`);
+    expect(restored.sections[0]?.tokens[0]).toBe(token);
+    expect(restored.negative).toEqual([]);
 
     const replacing = { ...scene, override: { ...scene.override, wardrobeMode: "replace" as const } };
-    expect(moveTokenToWardrobe(replacing, section.id, token.id).override.wardrobeMode).toBe("replace");
+    expect(moveSceneToken(replacing, token.id, `section:${section.id}`, "wardrobe").override.wardrobeMode).toBe("replace");
   });
 });

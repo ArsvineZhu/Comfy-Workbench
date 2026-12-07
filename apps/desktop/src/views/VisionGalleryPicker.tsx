@@ -2,16 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import { type VisionSource, visionApi } from "@/api/vision";
+import { hubQueries } from "@/api/hubQueries";
+import type { VisionSource } from "@/api/vision";
 import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CompactSearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useI18n } from "@/i18n";
-import { nsfwCheckForAsset, nsfwCheckForStudioMedia } from "@/lib/nsfw";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
 import type { GalleryItem } from "@/studio/contracts/media";
-import { galleryVisionSource } from "@/studio/lib/media";
+import { galleryImageCheck, galleryVisionSource } from "@/studio/lib/media";
 import { studioQueries } from "@/studio/queries";
 
 interface VisionGalleryPickerProps {
@@ -37,8 +38,7 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
     ...studioQueries.gallery(scope === "input" ? "input" : "output", query, scope === "remote" ? activeInstanceUrl : "", scope === "remote" ? "remote" : "stored"),
     enabled: open && scope !== "assets" && (scope !== "remote" || Boolean(activeInstanceUrl)),
   });
-  const stored = useQuery({ queryKey: ["assets", "stored"], queryFn: visionApi.listStoredAssets,
-    enabled: open && scope === "assets", staleTime: 0 });
+  const stored = useQuery({ ...hubQueries.storedAssets(), enabled: open && scope === "assets" });
   const items = useMemo(() => gallery.data?.pages.flatMap((page) => page.items) ?? [], [gallery.data]);
   const storedAssets = (stored.data?.assets ?? []).filter((asset) =>
     !query || asset.sha256.includes(query.toLowerCase()) || asset.sourcePath.toLowerCase().includes(query.toLowerCase()));
@@ -84,7 +84,7 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
           ) : items.length ? (
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
               {items.map((item) => {
-                const check = nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256, item.remote);
+                const check = galleryImageCheck(item);
                 return (
                   <button key={item.id} type="button" disabled={sending} onClick={() => void pick(item)}
                     title={item.filename} aria-label={item.filename}

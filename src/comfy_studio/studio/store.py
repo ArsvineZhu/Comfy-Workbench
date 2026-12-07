@@ -348,3 +348,27 @@ class StudioStore:
             (key, encoded, ts),
         )
         return ts
+
+    def comfy_client_id(self) -> str:
+        with self._db.transaction() as conn:
+            key = "comfy_client_id"
+            conn.execute(
+                "INSERT INTO studio_kv VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING",
+                (key, json.dumps(str(uuid4())), utc_now_iso()),
+            )
+            row = conn.execute("SELECT value_json FROM studio_kv WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise RuntimeError("Unable to store ComfyUI client identity")
+            return str(json.loads(cast(str, row[0])))
+
+    def remote_catalog(self, kind: str = "", target: str = "") -> object:
+        if target:
+            return self.get_kv(f"remote_model_catalog:{kind}:{target}")
+        row = self._db.query_one(
+            "SELECT value_json FROM studio_kv WHERE key GLOB 'remote_model_catalog:*' "
+            "ORDER BY updated_at DESC, key LIMIT 1"
+        )
+        return json.loads(cast(str, row[0])) if row is not None else None
+
+    def save_remote_catalog(self, kind: str, target: str, catalog: JsonObject) -> None:
+        self.put_kv(f"remote_model_catalog:{kind}:{target}", catalog)

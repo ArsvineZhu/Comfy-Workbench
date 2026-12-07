@@ -14,7 +14,7 @@ from dataclasses import asdict, replace
 from functools import cached_property
 from pathlib import Path
 from stat import S_ISREG
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any, BinaryIO, cast
 
 from PIL import Image
@@ -32,6 +32,7 @@ from comfy_studio.paths import (
     resolve_studio_runtime,
     studio_repo_root,
 )
+from comfy_studio.services.character_colors import CharacterColorWorker
 from comfy_studio.services.compute_manager import ComputeManager
 from comfy_studio.services.media_nsfw import NsfwMediaService
 from comfy_studio.services.studio_batches import StudioBatchService
@@ -43,7 +44,6 @@ from comfy_studio.studio.prompt_store import PromptStore
 from comfy_studio.studio.store import StudioStore
 from comfy_studio.studio.types import JsonObject
 from comfy_studio.tags import unified_tags_json_path
-from comfy_studio.vision.character_colors import extract_character_colors
 from comfy_studio.vision.cloud_vision import run_colab_vision_batch
 from comfy_studio.vision.model_store import StudioModelStore
 from comfy_studio.vision.oklab import analyze_image
@@ -122,10 +122,10 @@ class StudioContext:
             instance_provider=self._discover_instances,
             get_saved_url=self._get_saved_instance_url,
             set_saved_url=self._set_saved_instance_url,
-            download_output=self.archive_comfy_output,
-            record_run=self.record_studio_run,
+            client_id=self.studio_store.comfy_client_id(),
         )
         self.nsfw_service = NsfwMediaService(self)
+        self.character_colors = CharacterColorWorker()
         self.batches = StudioBatchService(self)
 
     @cached_property
@@ -172,6 +172,7 @@ class StudioContext:
             return str(self.import_file(destination)["sha256"])
 
     def close(self) -> None:
+        self.character_colors.close()
         self.batches.close()
         self.compute.close()
         self.nsfw_service.close()
@@ -223,11 +224,14 @@ class StudioContext:
         return self.mask_dir / f"{validate_sha(sha256)}.png"
 
     def mask_url(self, sha256: str) -> str:
-        return self._asset_media_url(sha256, "mask")
+        return self._asset_media_url(sha256, "mask", v=self.mask_path(sha256).stat().st_mtime_ns)
 
     def asset_json(self, asset: AssetRecord, *, nsfw: dict[str, object] | None = None) -> dict[str, Any]:
         resolved = self.resolve_stored_path(asset.source_path)
-        mask_url = self.mask_url(asset.sha256) if self.mask_path(asset.sha256).is_file() else None
+        try:
+            mask_url = self.mask_url(asset.sha256)
+        except FileNotFoundError:
+            mask_url = None
         payload: dict[str, Any] = camel(asdict(asset)) | {
             "imageUrl": self.image_url(asset.sha256),
             "thumbUrl": self.thumb_url(asset.sha256),
@@ -253,6 +257,22 @@ class StudioContext:
     def import_bytes(self, data: bytes) -> dict[str, Any]:
         with io.BytesIO(data) as stream:
             return self._import_image(stream, hashlib.sha256(data).hexdigest(), len(data))
+
+    def import_stream(self, source: io.BufferedIOBase, size: int) -> dict[str, Any]:
+        if size <= 0:
+            raise ValueError("图片内容为空。")
+        digest = hashlib.sha256()
+        with TemporaryFile(dir=self.data_dir) as stream:
+            left = size
+            while left:
+                block = source.read(min(left, 256 * 1024))
+                if not block:
+                    raise ValueError("图片上传未完整接收。")
+                digest.update(block)
+                stream.write(block)
+                left -= len(block)
+            stream.seek(0)
+            return self._import_image(stream, digest.hexdigest(), size)
 
     def add_vision_asset(self, sha256: str) -> dict[str, Any]:
         asset = self.asset(sha256)
@@ -523,12 +543,7 @@ def route(
             nsfw_map = ctx.nsfw_service.peek_assets([item.sha256 for item in items])
             return {"assets": [ctx.asset_json(item, nsfw=nsfw_map.get(item.sha256)) for item in items]}
         if method == "POST":
-            if "imageBase64" in body:
-                data = base64.b64decode(str(body["imageBase64"]).split(",", 1)[-1], validate=True)
-                sha = str(ctx.import_bytes(data)["sha256"])
-            else:
-                sha = str(body.get("sha256", ""))
-            return {"asset": ctx.add_vision_asset(sha)}
+            return {"asset": ctx.add_vision_asset(str(body.get("sha256", "")))}
     if len(parts) == 4 and parts[:3] == ["api", "vision", "workspace"] and method == "DELETE":
         ctx.asset_store.remove_vision_asset(validate_sha(parts[3]))
         return {"ok": True}
@@ -538,7 +553,9 @@ def route(
         if method == "GET":
             return {"colors": ctx.asset_store.get_character_colors(sha)}
         if method == "POST":
-            colors = extract_character_colors(ctx.image_path(sha))
+            if body.get("reuseCached") is True and (saved_colors := ctx.asset_store.get_character_colors(sha)):
+                return {"colors": saved_colors}
+            colors = ctx.character_colors.extract(ctx.image_path(sha))
             ctx.asset_store.set_character_colors(sha, colors, utc_now_iso())
             return {"colors": colors}
     if len(parts) in (4, 5) and parts[:3] == ["api", "vision", "watermarks"]:
@@ -568,12 +585,6 @@ def route(
             cast(dict[str, Any], entry) for entry in cast(list[object], raw_items) if isinstance(entry, dict)
         ]
         return {"results": ctx.nsfw_service.check_batch(checked)}
-    if path == "/api/assets/import" and method == "POST":
-        if "imageBase64" in body:
-            data = base64.b64decode(str(body["imageBase64"]).split(",", 1)[-1], validate=True)
-        else:
-            data = Path(str(body["path"])).expanduser().read_bytes()
-        return {"asset": ctx.import_bytes(data)}
     if len(parts) in (3, 4) and parts[:2] == ["api", "assets"]:
         sha = validate_sha(parts[2])
         if len(parts) == 4 and parts[3] == "image" and method == "GET":

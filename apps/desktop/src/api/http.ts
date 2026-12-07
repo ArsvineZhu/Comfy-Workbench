@@ -247,6 +247,14 @@ export function resolveBackendUrl(path: string): string {
   return appendAuthToken(full);
 }
 
+export function uploadImage<T>(path: string, image: Blob): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    body: image,
+    headers: { "Content-Type": image.type.startsWith("image/") ? image.type : "application/octet-stream" },
+  });
+}
+
 export async function fetchBlob(url: string, init?: RequestInit): Promise<Blob> {
   const response = await fetch(url, init);
   if (!response.ok) {

@@ -1,28 +1,18 @@
-import { useEffect, useState } from "react";
-import { Globe, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
-import {
-  type AccentPreset,
-  type AppearanceMode,
-  type Locale,
-  type MonoFontPreset,
-  type MonoFontSize,
-  type TagFontPreset,
-  type TagFontSize,
-  type UiFontPreset,
-  type UiFontSize,
-  systemApi,
-} from "@/api/system";
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Globe, Monitor, Moon, Palette, Search, Sun, Type } from "lucide-react";
+import { systemApi, type AppearanceMode, type Locale, type UiFontSize } from "@/api/system";
 import { FontCombobox } from "@/components/FontCombobox";
-import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SearchInput } from "@/components/ui/search-input";
+import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
+import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { InfoTip } from "@/components/ui/tooltip";
-import { useI18n } from "@/i18n";
-import type { MessageKey } from "@/i18n";
-import { ACCENT_SWATCHES, PALETTE_SWATCHES } from "@/lib/appearance";
-import type { AppearanceSettings } from "@/lib/settings";
-import { cn } from "@/lib/utils";
+import { type MessageKey, useI18n } from "@/i18n";
+import { PALETTE_SWATCHES } from "@/lib/appearance";
+import { ACCENT_OPTIONS, FONT_OPTIONS, type AppearanceSettings } from "@/lib/settings";
+import "./AppPreferencesDialog.css";
 
 interface AppPreferencesDialogProps {
   open: boolean;
@@ -31,400 +21,239 @@ interface AppPreferencesDialogProps {
   onChangePrefs: (patch: Partial<AppearanceSettings>) => void;
 }
 
-const UI_FONT_OPTIONS: Array<{ value: UiFontPreset; labelKey: MessageKey }> = [
-  { value: "system", labelKey: "prefs.uiFont.preset.system" },
-  { value: "inter", labelKey: "prefs.uiFont.preset.inter" },
-  { value: "noto", labelKey: "prefs.uiFont.preset.noto" },
-  { value: "serif", labelKey: "prefs.uiFont.preset.serif" },
-  { value: "custom", labelKey: "prefs.uiFont.preset.custom" },
-];
+type PageId = "appearance" | "language" | "typography";
+type SettingItem = {
+  id: string;
+  label: string;
+  details?: ReactNode;
+  wide?: boolean;
+  control: ReactNode;
+};
+type SettingsPage = {
+  id: PageId;
+  title: string;
+  icon: ReactNode;
+  groups: SettingItem[][];
+  preview?: ReactNode;
+};
 
-const MONO_FONT_OPTIONS: Array<{ value: MonoFontPreset; labelKey: MessageKey }> = [
-  { value: "system", labelKey: "prefs.monoFont.preset.system" },
-  { value: "jetbrains", labelKey: "prefs.monoFont.preset.jetbrains" },
-  { value: "cascadia", labelKey: "prefs.monoFont.preset.cascadia" },
-  { value: "fira", labelKey: "prefs.monoFont.preset.fira" },
-  { value: "sarasa", labelKey: "prefs.monoFont.preset.sarasa" },
-  { value: "custom", labelKey: "prefs.monoFont.preset.custom" },
-];
+const NO_FONTS: string[] = [];
 
-const TAG_FONT_OPTIONS: Array<{ value: TagFontPreset; labelKey: MessageKey }> = [
-  { value: "ui", labelKey: "prefs.tagFont.preset.ui" },
-  { value: "mono", labelKey: "prefs.tagFont.preset.mono" },
-  { value: "inter", labelKey: "prefs.tagFont.preset.inter" },
-  { value: "jetbrains", labelKey: "prefs.tagFont.preset.jetbrains" },
-  { value: "cascadia", labelKey: "prefs.tagFont.preset.cascadia" },
-  { value: "fira", labelKey: "prefs.tagFont.preset.fira" },
-  { value: "sarasa", labelKey: "prefs.tagFont.preset.sarasa" },
-  { value: "custom", labelKey: "prefs.tagFont.preset.custom" },
-];
-
-let cachedSystemFonts: string[] | null = null;
-
-export function AppPreferencesDialog({
-  open,
-  onOpenChange,
-  prefs,
-  onChangePrefs,
-}: AppPreferencesDialogProps) {
+function FontSetting<T extends string>({ options, preset, custom, fonts, label, namespace, onPreset, onFont }: {
+  options: readonly T[];
+  preset: T;
+  custom: string;
+  fonts: string[];
+  label: string;
+  namespace: "uiFont" | "monoFont" | "tagFont";
+  onPreset: (preset: T) => void;
+  onFont: (font: string) => void;
+}) {
   const { t } = useI18n();
-  const [systemFonts, setSystemFonts] = useState<string[]>(() => cachedSystemFonts ?? []);
+  return (
+    <FontCombobox label={label} preset={preset} custom={custom} fonts={fonts}
+      presets={options.filter((option) => option !== "custom").map((value) => ({
+        value, label: t(("prefs." + namespace + ".preset." + value) as MessageKey),
+      }))}
+      onPreset={onPreset} onFont={onFont} />
+  );
+}
 
-  useEffect(() => {
-    if (!open || cachedSystemFonts !== null) {
-      return;
-    }
-    let cancelled = false;
-    systemApi
-      .listSystemFonts()
-      .then((res) => {
-        cachedSystemFonts = res.fonts;
-        if (!cancelled) {
-          setSystemFonts(res.fonts);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+function FontSizeSetting<T extends string>({ value, choices, label, onChange }: {
+  value: T;
+  choices: readonly T[];
+  label: string;
+  onChange: (value: T) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const size = draft ?? Number(value);
+  return (
+    <div className="app-preferences__font-size">
+      <Slider value={size} min={Number(choices[0])} max={Number(choices.at(-1))} step={1}
+        aria-label={label} aria-valuetext={size + " px"}
+        onPointerCancel={() => setDraft(null)}
+        onValueChange={setDraft}
+        onValueCommit={(next) => {
+          const choice = choices.find((item) => Number(item) === next);
+          setDraft(null);
+          if (choice !== undefined && choice !== value) onChange(choice);
+        }} />
+      <span className="app-preferences__font-size-value tabular-mono" aria-hidden="true">{size} px</span>
+    </div>
+  );
+}
 
-  const previewTagSamples = t("prefs.preview.tagSamples")
-    .split(",")
-    .map((entry) => {
-      const [en = "", zh = ""] = entry.split("|");
-      return { en, zh };
-    });
+export function AppPreferencesDialog({ open, onOpenChange, prefs, onChangePrefs }: AppPreferencesDialogProps) {
+  const { t } = useI18n();
+  const [page, setPage] = useState<PageId>("appearance");
+  const [search, setSearch] = useState("");
+  const { data } = useQuery({
+    queryKey: ["runtime", "system-fonts"],
+    queryFn: systemApi.listSystemFonts,
+    enabled: open && (page === "typography" || search.trim() !== ""),
+    staleTime: Infinity,
+  });
+  const fonts = data?.fonts ?? NO_FONTS;
+
+  const modes: SegmentedOption<AppearanceMode>[] = [
+    { value: "dark", label: t("prefs.appearance.dark"), icon: <Moon /> },
+    { value: "light", label: t("prefs.appearance.light"), icon: <Sun /> },
+    { value: "system", label: t("prefs.appearance.system"), icon: <Monitor /> },
+  ];
+  const locales: SegmentedOption<Locale>[] = [
+    { value: "zh-CN", label: t("prefs.language.zh") },
+    { value: "en-US", label: t("prefs.language.en") },
+  ];
+  const uiSizes: SegmentedOption<UiFontSize>[] = [
+    { value: "compact", label: t("prefs.uiFont.compact") },
+    { value: "normal", label: t("prefs.uiFont.normal") },
+    { value: "comfortable", label: t("prefs.uiFont.comfortable") },
+  ];
+  const uiFontLabel = t("prefs.uiFont.label");
+  const monoFontLabel = t("prefs.monoFont.label");
+  const tagFontLabel = t("prefs.tagFont.label");
+  const bodySizeLabel = t("prefs.uiFont.sizeLabel");
+  const monoSizeLabel = t("prefs.monoFont.sizeLabel");
+  const tagSizeLabel = t("prefs.tagFont.sizeLabel");
+  const languageLabel = t("prefs.language.label");
+  const translationsLabel = t("prefs.tagTranslations.label");
+  const appearanceLabel = t("prefs.appearance.mode");
+
+  const pages: SettingsPage[] = [
+    {
+      id: "appearance", title: t("prefs.section.appearance"), icon: <Palette />,
+      groups: [[
+        { id: "mode", label: appearanceLabel,
+          control: <SegmentedControl kind="selection" size="sm" value={prefs.appearance}
+            options={modes} aria-label={appearanceLabel} onValueChange={(appearance) => onChangePrefs({ appearance })} /> },
+        { id: "palette", label: t("prefs.palette.label"), wide: true,
+          control: <div className="app-preferences__palette">
+            {PALETTE_SWATCHES.map((swatch) => (
+              <button key={swatch.id} type="button" aria-pressed={prefs.palette === swatch.id}
+                onClick={() => onChangePrefs({ palette: swatch.id })} className="app-preferences__palette-option">
+                <span className="app-preferences__palette-sample" aria-hidden="true"
+                  style={{ background: "linear-gradient(90deg, " + swatch.sidebar + " 50%, " + swatch.app + " 50%)" }} />
+                {t(("prefs.palette." + swatch.id) as MessageKey)}
+              </button>
+            ))}
+          </div> },
+        { id: "accent", label: t("prefs.accent.label"),
+          control: <div className="app-preferences__accent">
+            {ACCENT_OPTIONS.map((accent) => {
+              const label = t(("prefs.accent." + accent) as MessageKey);
+              return <button key={accent} type="button" title={label} aria-label={label}
+                aria-pressed={prefs.accent === accent} onClick={() => onChangePrefs({ accent })}
+                className="appearance-accent-swatch" data-accent-swatch={accent} />;
+            })}
+          </div> },
+      ]],
+    },
+    {
+      id: "language", title: t("prefs.section.language"), icon: <Globe />,
+      groups: [[
+        { id: "locale", label: languageLabel,
+          control: <SegmentedControl kind="selection" size="sm" value={prefs.locale}
+            options={locales} aria-label={languageLabel} onValueChange={(locale) => onChangePrefs({ locale })} /> },
+        { id: "translations", label: translationsLabel, details: <InfoTip text={t("prefs.tagTranslations.tip")} />,
+          control: <Switch checked={prefs.showTagTranslations !== "off"}
+            onCheckedChange={(checked) => onChangePrefs({ showTagTranslations: checked ? "on" : "off" })}
+            aria-label={translationsLabel} /> },
+      ]],
+    },
+    {
+      id: "typography", title: t("prefs.section.typography"), icon: <Type />,
+      groups: [
+        [
+          { id: "ui-font", label: uiFontLabel,
+            control: <FontSetting namespace="uiFont" label={uiFontLabel} options={FONT_OPTIONS.ui} fonts={fonts}
+              preset={prefs.uiFont} custom={prefs.uiFontCustom}
+              onPreset={(uiFont) => onChangePrefs({ uiFont })} onFont={(uiFontCustom) => onChangePrefs({ uiFont: "custom", uiFontCustom })} /> },
+          { id: "ui-size", label: bodySizeLabel,
+            control: <SegmentedControl kind="selection" size="sm" value={prefs.uiFontSize}
+              options={uiSizes} aria-label={bodySizeLabel} onValueChange={(uiFontSize) => onChangePrefs({ uiFontSize })} /> },
+        ],
+        [
+          { id: "mono-font", label: monoFontLabel,
+            control: <FontSetting namespace="monoFont" label={monoFontLabel} options={FONT_OPTIONS.mono} fonts={fonts}
+              preset={prefs.monoFont} custom={prefs.monoFontCustom}
+              onPreset={(monoFont) => onChangePrefs({ monoFont })} onFont={(monoFontCustom) => onChangePrefs({ monoFont: "custom", monoFontCustom })} /> },
+          { id: "mono-size", label: monoSizeLabel,
+            control: <FontSizeSetting label={monoSizeLabel} choices={FONT_OPTIONS.monoSize} value={prefs.monoFontSize}
+              onChange={(monoFontSize) => onChangePrefs({ monoFontSize })} /> },
+        ],
+        [
+          { id: "tag-font", label: tagFontLabel,
+            control: <FontSetting namespace="tagFont" label={tagFontLabel} options={FONT_OPTIONS.tag} fonts={fonts}
+              preset={prefs.tagFont} custom={prefs.tagFontCustom}
+              onPreset={(tagFont) => onChangePrefs({ tagFont })} onFont={(tagFontCustom) => onChangePrefs({ tagFont: "custom", tagFontCustom })} /> },
+          { id: "tag-size", label: tagSizeLabel,
+            control: <FontSizeSetting label={tagSizeLabel} choices={FONT_OPTIONS.tagSize} value={prefs.tagFontSize}
+              onChange={(tagFontSize) => onChangePrefs({ tagFontSize })} /> },
+        ],
+      ],
+      preview: (
+        <div className="app-preferences__preview">
+          <p>{t("prefs.preview.uiSample")}</p>
+          <p className="terminal-output">{t("prefs.preview.monoSample")}</p>
+          <div className="app-preferences__sample-tags">
+            {t("prefs.preview.tagSamples").split(",").map((entry) => {
+              const [en = "", zh = ""] = entry.split("|");
+              return <span key={en} className="font-tag">{en}
+                {prefs.showTagTranslations !== "off" && zh && zh !== en ? <span>{zh}</span> : null}
+              </span>;
+            })}
+          </div>
+        </div>
+      ),
+    },
+  ];
+
+  const needle = search.trim().toLocaleLowerCase(prefs.locale);
+  const visiblePages = needle ? pages.flatMap((item) => {
+    if (item.title.toLocaleLowerCase(prefs.locale).includes(needle)) return [item];
+    const groups = item.groups
+      .map((group) => group.filter((row) => row.label.toLocaleLowerCase(prefs.locale).includes(needle)))
+      .filter((group) => group.length);
+    return groups.length ? [{ ...item, groups }] : [];
+  }) : pages;
+  const active = visiblePages.find((item) => item.id === page) ?? visiblePages[0];
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto space-y-4">
-        <DialogTitle>{t("prefs.title")}</DialogTitle>
-
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--fg-secondary)]">
-            <Globe className="h-3.5 w-3.5" />
-            <span>{t("prefs.section.language")}</span>
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
-            <div className="flex items-center justify-between px-3 py-2">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.language.label")}</span>
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-                {(
-                  [
-                    ["zh-CN", "prefs.language.zh"],
-                    ["en-US", "prefs.language.en"],
-                  ] as Array<[Locale, MessageKey]>
-                ).map(([code, labelKey]) => (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => onChangePrefs({ locale: code })}
-                    className={cn(
-                      "rounded px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                      prefs.locale === code
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    {t(labelKey)}
-                  </button>
+    <Dialog open={open} onOpenChange={(next) => {
+      if (!next) setSearch("");
+      onOpenChange(next);
+    }}>
+      <DialogContent className="app-preferences" aria-describedby={undefined}>
+        <aside className="app-preferences__sidebar">
+          <DialogTitle className="app-preferences__title">{t("prefs.title")}</DialogTitle>
+          <SearchInput aria-label={t("prefs.search")} placeholder={t("prefs.search")} value={search} onValueChange={setSearch} />
+          <nav className="app-preferences__navigation" aria-label={t("prefs.title")}>
+            {visiblePages.map((item) => (
+              <button key={item.id} type="button" aria-current={active?.id === item.id ? "page" : undefined}
+                onClick={() => setPage(item.id)}>
+                {item.icon}<span>{item.title}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <section className="app-preferences__main">
+          <header className="app-preferences__header">
+            <h2>{active?.title ?? t("prefs.search")}</h2>
+          </header>
+          <div className="app-preferences__content" key={active?.id}>
+            {active ? active.groups.map((group) => (
+              <div key={group[0]?.id} className="app-preferences__group">
+                {group.map((item) => (
+                  <div key={item.id} className="app-preferences__row" data-wide={item.wide || undefined}>
+                    <div className="app-preferences__label">{item.label}{item.details}</div>
+                    {item.control}
+                  </div>
                 ))}
               </div>
-            </div>
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-primary)]">
-                <span>{t("prefs.tagTranslations.label")}</span>
-                <InfoTip text={t("prefs.tagTranslations.tip")} />
-              </span>
-              <Switch
-                checked={prefs.showTagTranslations !== "off"}
-                onCheckedChange={(checked) => onChangePrefs({ showTagTranslations: checked ? "on" : "off" })}
-                aria-label={t("prefs.tagTranslations.label")}
-              />
-            </div>
+            )) : <p className="app-preferences__empty"><Search aria-hidden="true" />{t("prefs.searchEmpty")}</p>}
+            {needle ? null : active?.preview}
           </div>
         </section>
-
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--fg-secondary)]">
-            <Palette className="h-3.5 w-3.5" />
-            <span>{t("prefs.section.appearance")}</span>
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
-            <div className="flex items-center justify-between gap-4 px-3 py-2.5">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.appearance.mode")}</span>
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-                {(
-                  [
-                    ["dark", "prefs.appearance.dark", Moon],
-                    ["light", "prefs.appearance.light", Sun],
-                    ["system", "prefs.appearance.system", Monitor],
-                  ] as Array<[AppearanceMode, MessageKey, typeof Moon]>
-                ).map(([mode, labelKey, Icon]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => onChangePrefs({ appearance: mode })}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                      prefs.appearance === mode
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    <Icon className="h-3 w-3" />
-                    <span>{t(labelKey)}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2 px-3 py-2.5">
-              <span className="block text-xs text-[var(--fg-primary)]">{t("prefs.palette.label")}</span>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {PALETTE_SWATCHES.map((swatch) => {
-                  const active = prefs.palette === swatch.id;
-                  const labelKey = `prefs.palette.${swatch.id}` as MessageKey;
-                  return (
-                    <button
-                      key={swatch.id}
-                      type="button"
-                      onClick={() => onChangePrefs({ palette: swatch.id })}
-                      className={cn(
-                        "flex items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium transition-colors cursor-pointer",
-                        active
-                          ? "border-[var(--geist-blue)] bg-[var(--geist-blue-soft)] text-[var(--fg-primary)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)]",
-                      )}
-                    >
-                      <span className="flex h-4 w-5 shrink-0 overflow-hidden rounded border border-white/15">
-                        <span className="w-2.5 h-full" style={{ backgroundColor: swatch.sidebar }} />
-                        <span className="w-2.5 h-full" style={{ backgroundColor: swatch.app }} />
-                      </span>
-                      <span className="truncate">{t(labelKey)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 px-3 py-2.5">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.accent.label")}</span>
-              <div className="flex items-center gap-2">
-                {ACCENT_SWATCHES.map((item) => {
-                  const active = prefs.accent === item.id;
-                  const labelKey = `prefs.accent.${item.id}` as MessageKey;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={t(labelKey)}
-                      aria-label={t(labelKey)}
-                      onClick={() => onChangePrefs({ accent: item.id as AccentPreset })}
-                      className={cn(
-                        "h-6 w-6 rounded-full border transition-transform cursor-pointer",
-                        active
-                          ? "scale-110 border-[var(--fg-primary)] ring-2 ring-[var(--geist-blue)]/50"
-                          : "border-white/20 hover:scale-105",
-                      )}
-                      style={{ backgroundColor: item.hex }}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--fg-secondary)]">
-            <Type className="h-3.5 w-3.5" />
-            <span>{t("prefs.section.typography")}</span>
-          </div>
-          <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.uiFont.label")}</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-44">
-                  <Select value={prefs.uiFont} onValueChange={(v) => onChangePrefs({ uiFont: v as UiFontPreset })}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {UI_FONT_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {t(opt.labelKey)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {prefs.uiFont === "custom" ? (
-                  <FontCombobox
-                    value={prefs.uiFontCustom}
-                    fonts={systemFonts}
-                    placeholder={t("prefs.uiFont.customPlaceholder")}
-                    onCommit={(nextValue) => onChangePrefs({ uiFontCustom: nextValue })}
-                    className="w-52"
-                  />
-                ) : null}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.uiFont.sizeLabel")}</span>
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-                {(
-                  [
-                    ["compact", "prefs.uiFont.compact"],
-                    ["normal", "prefs.uiFont.normal"],
-                    ["comfortable", "prefs.uiFont.comfortable"],
-                  ] as Array<[UiFontSize, MessageKey]>
-                ).map(([size, labelKey]) => (
-                  <button
-                    key={size}
-                    type="button"
-                    onClick={() => onChangePrefs({ uiFontSize: size })}
-                    className={cn(
-                      "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                      prefs.uiFontSize === size
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.monoFont.label")}</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-44">
-                  <Select value={prefs.monoFont} onValueChange={(v) => onChangePrefs({ monoFont: v as MonoFontPreset })}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {MONO_FONT_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {t(opt.labelKey)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {prefs.monoFont === "custom" ? (
-                  <FontCombobox
-                    value={prefs.monoFontCustom}
-                    fonts={systemFonts}
-                    placeholder={t("prefs.monoFont.customPlaceholder")}
-                    onCommit={(nextValue) => onChangePrefs({ monoFontCustom: nextValue })}
-                    className="w-52"
-                    inputClassName="tabular-mono"
-                  />
-                ) : null}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.monoFont.sizeLabel")}</span>
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 tabular-mono">
-                {(["11", "12", "13", "14"] as MonoFontSize[]).map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => onChangePrefs({ monoFontSize: sz })}
-                    className={cn(
-                      "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                      prefs.monoFontSize === sz
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    {sz}px
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.tagFont.label")}</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-44">
-                  <Select value={prefs.tagFont} onValueChange={(v) => onChangePrefs({ tagFont: v as TagFontPreset })}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {TAG_FONT_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {t(opt.labelKey)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {prefs.tagFont === "custom" ? (
-                  <FontCombobox
-                    value={prefs.tagFontCustom}
-                    fonts={systemFonts}
-                    placeholder={t("prefs.tagFont.customPlaceholder")}
-                    onCommit={(nextValue) => onChangePrefs({ tagFontCustom: nextValue })}
-                    className="w-52"
-                  />
-                ) : null}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="text-xs text-[var(--fg-primary)]">{t("prefs.tagFont.sizeLabel")}</span>
-              <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 tabular-mono">
-                {(["10", "11", "12", "13", "14"] as TagFontSize[]).map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => onChangePrefs({ tagFontSize: sz })}
-                    className={cn(
-                      "rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-                      prefs.tagFontSize === sz
-                        ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                        : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
-                    )}
-                  >
-                    {sz}px
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2 bg-[var(--bg-surface)] px-3 py-2.5">
-              <div className="text-xs text-[var(--fg-primary)]">{t("prefs.preview.uiSample")}</div>
-              <div className="terminal-output text-[var(--fg-secondary)]">{t("prefs.preview.monoSample")}</div>
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {previewTagSamples.map((sample) => (
-                  <span
-                    key={sample.en}
-                    className="font-tag inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2 py-0.5"
-                  >
-                    <span className="font-medium text-[var(--fg-primary)]">{sample.en}</span>
-                    {prefs.showTagTranslations !== "off" && sample.zh && sample.zh !== sample.en ? (
-                      <span className="text-[var(--fg-secondary)]">{sample.zh}</span>
-                    ) : null}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div className="flex justify-end pt-1">
-          <Button size="sm" variant="primary" onClick={() => onOpenChange(false)}>
-            {t("common.close")}
-          </Button>
-        </div>
       </DialogContent>
     </Dialog>
   );

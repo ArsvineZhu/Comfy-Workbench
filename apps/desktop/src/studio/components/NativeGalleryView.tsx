@@ -11,12 +11,11 @@ import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { InfoTip } from "@/components/ui/tooltip";
-import { nsfwCheckForStudioMedia } from "@/lib/nsfw";
 import { copyText } from "@/lib/platform";
 import { cn, formatBytes } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type { GalleryItem } from "@/studio/contracts/media";
-import { galleryVisionSource, stageGalleryItem } from "@/studio/lib/media";
+import { galleryImageCheck, galleryVisionSource, stageGalleryItem } from "@/studio/lib/media";
 import { GALLERY_PAGE_SIZE, studioQueries } from "@/studio/queries";
 import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { type MessageKey, useI18n } from "@/i18n";
@@ -79,7 +78,7 @@ export function NativeGalleryView({
     await queryClient.fetchQuery({
       queryKey: options.queryKey,
       queryFn: async ({ signal }) => ({
-        pages: [await studioApi.listGalleryImages(scope, debouncedQuery, 0, GALLERY_PAGE_SIZE, { signal, refresh: true })],
+        pages: [await studioApi.listGalleryImages(scope, debouncedQuery, 0, GALLERY_PAGE_SIZE, { signal, refresh: true, instance: activeInstanceUrl })],
         pageParams: [0],
       }),
       staleTime: 0,
@@ -101,7 +100,7 @@ export function NativeGalleryView({
 
   const handleStage = async (item: GalleryItem) => {
     try {
-      const staged = await stageGalleryItem(item);
+      const staged = await stageGalleryItem(item, activeInstanceUrl);
       void invalidateStudioMedia(queryClient, "input");
       onUseAsWorkflowInput(staged.widgetValue, staged.sha256 ?? item.localSha256 ?? null);
       onNotify(t("studio.stagedInput", { name: staged.filename }));
@@ -126,7 +125,7 @@ export function NativeGalleryView({
   const handleSyncRemote = async () => {
     setSyncing(true);
     try {
-      const res = await studioApi.syncGalleryOutputs();
+      const res = await studioApi.syncGalleryOutputs(activeInstanceUrl);
       onNotify(t("studio.cloudSyncDone", { added: res.syncedCount, skipped: res.skippedCount }));
       void invalidateStudioMedia(queryClient, "output");
     } catch (err) {
@@ -138,7 +137,7 @@ export function NativeGalleryView({
   };
 
   const nsfwCheckFor = (item: GalleryItem) =>
-    nsfwCheckForStudioMedia(item.scope, item.relativePath, item.localSha256, item.remote);
+    galleryImageCheck(item);
 
   return (
     <div className="flex h-full flex-col min-h-0">

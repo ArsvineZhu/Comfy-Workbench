@@ -289,8 +289,8 @@ wheels = [
 ]
 
 [[package]]
-name = "comfy-kit"
-version = "1.0.1"
+name = "comfy-workbench"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "psutil" },

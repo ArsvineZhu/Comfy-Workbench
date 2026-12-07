@@ -1,5 +1,4 @@
 import type {
-  AccentPreset,
   AppearanceMode,
   MonoFontPreset,
   PalettePreset,
@@ -38,14 +37,6 @@ export const PALETTE_SWATCHES: Array<{ id: PalettePreset; app: string; sidebar: 
   { id: "slate", app: "#0f1219", sidebar: "#141822", surface: "#181d29" },
   { id: "warm", app: "#141311", sidebar: "#1a1816", surface: "#201d1a" },
   { id: "oled", app: "#080809", sidebar: "#0e0e10", surface: "#131316" },
-];
-
-export const ACCENT_SWATCHES: Array<{ id: AccentPreset; hex: string }> = [
-  { id: "blue", hex: "#0a84ff" },
-  { id: "indigo", hex: "#7d7aff" },
-  { id: "emerald", hex: "#34d399" },
-  { id: "amber", hex: "#fbbf24" },
-  { id: "rose", hex: "#fb7185" },
 ];
 
 function quoteCustomFont(raw: string): string {

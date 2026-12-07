@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import mimetypes
+import threading
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from comfy_studio.paths import safe_rel_path
 from comfy_studio.services import studio_runner
 from comfy_studio.studio.intelligence.custom_tags import append_whitelist_tag, load_custom_tags
 from comfy_studio.studio.intelligence.danbooru_lexicon import load_lexicon
@@ -21,10 +24,9 @@ from comfy_studio.studio.media.gallery import (
     delete_local_gallery_image,
     get_or_create_thumbnail,
     read_scoped_bytes,
+    resolve_local_image,
     stage_asset_to_input,
-    stage_image_to_input,
     sync_remote_outputs,
-    upload_input_bytes,
 )
 from comfy_studio.studio.media.gallery_entries import gallery_remote_origin
 from comfy_studio.studio.media.models import find_sidecar_preview, resolve_model_file
@@ -57,9 +59,38 @@ def _extract_id_list(raw: object) -> list[str]:
     return [str(item) for item in raw]
 
 
-def _try_object_info(ctx: StudioContext) -> JsonObject | None:
-    obj_info, _ = ctx.comfy_bridge.try_get_object_info(allow_probe=False)
-    return obj_info
+def _gallery_asset(ctx: StudioContext, body: JsonObject) -> str:
+    scope = str(body.get("scope") or "output")
+    rel, _ = safe_rel_path(str(body.get("path") or ""))
+    instance = body.get("instance")
+    if isinstance(instance, str) and instance:
+        if scope not in {"input", "output"}:
+            raise StudioApiError("INVALID_QUERY", "未知的图库目录。")
+        path = PurePosixPath(rel)
+        url = gallery_remote_origin(ctx.comfy_bridge, instance)
+        return ctx.archive_comfy_output(
+            url,
+            {"filename": path.name, "subfolder": "" if str(path.parent) == "." else str(path.parent), "type": scope},
+            threading.Event(),
+        )
+    source = resolve_local_image(ctx.local_runtime.existing_root, scope, rel)
+    if source is None:
+        raise FileNotFoundError("找不到图库素材。")
+    return str(ctx.import_file(source)["sha256"])
+
+
+def _stage_asset(ctx: StudioContext, sha: str, instance: str) -> JsonObject:
+    if not is_valid_sha256(sha):
+        raise StudioApiError("INVALID_REQUEST", "sha256 必须是 64 位小写十六进制字符串。")
+    return stage_asset_to_input(
+        sha,
+        image_path_fn=ctx.image_path,
+        bridge=ctx.comfy_bridge,
+        comfy_root=ctx.local_runtime.existing_root,
+        base_url=gallery_remote_origin(ctx.comfy_bridge, instance) if instance else None,
+        thumb_url_fn=ctx.thumb_url,
+        image_url_fn=ctx.image_url,
+    )
 
 
 def route(
@@ -79,6 +110,9 @@ def route(
             return ctx.batches.list()
         if method == "POST":
             return ctx.batches.create(body)
+
+    if sub == ["batches", "current"] and method == "GET":
+        return ctx.batches.latest_single()
 
     if len(sub) >= 2 and sub[0] == "batches":
         if len(sub) == 2 and method == "GET":
@@ -168,30 +202,19 @@ def route(
     if sub == ["workflows"] and method == "GET":
         return {"workflows": list_workflow_summaries(comfy_root=comfy_root)}
 
-    if sub == ["workflows", "interrupt"] and method == "POST":
-        submission_id = body.get("submissionId")
-        run = ctx.prompt_store.get_run(submission_id) if isinstance(submission_id, str) else None
-        raw = run.get("raw") if run is not None and run.get("state") == "running" else None
-        if not is_json_dict(raw):
-            return {"cancelled": False}
-        url, prompt_id = raw.get("instanceUrl"), raw.get("promptId")
-        if not isinstance(url, str) or not isinstance(prompt_id, str):
-            return {"cancelled": False}
-        return ctx.comfy_bridge.interrupt(url, prompt_id)
-
     if len(sub) == 2 and sub[0] == "workflows" and method == "GET":
         wf_name = sub[1]
         return build_workflow_schema(
             wf_name,
             {},
             None,
-            object_info=_try_object_info(ctx),
+            object_info=ctx.comfy_bridge.try_get_object_info(instance_url=_query_str(query, "instance"))[0],
             comfy_root=comfy_root,
             data_dir=ctx.data_dir,
         )
 
     if len(sub) == 3 and sub[0] == "workflows" and sub[2] == "run" and method == "POST":
-        return studio_runner.run_workflow(ctx, sub[1], body)
+        return ctx.batches.create_single(sub[1], body)
 
     if sub == ["media", "images"] and method == "GET":
         return studio_runner.list_studio_gallery(
@@ -203,22 +226,21 @@ def route(
             comfy_root=comfy_root,
             source=_query_str(query, "source", "all"),
             refresh=_query_str(query, "refresh") in {"1", "true"},
+            instance_url=_query_str(query, "instance"),
         )
 
     if sub == ["media", "sync"] and method == "POST":
-        return sync_remote_outputs(bridge=ctx.comfy_bridge, comfy_root=comfy_root, import_bytes=ctx.import_bytes)
+        target = str(body.get("instance") or "")
+        return sync_remote_outputs(
+            bridge=ctx.comfy_bridge,
+            comfy_root=comfy_root,
+            archive=ctx.archive_comfy_output,
+            image_path=ctx.image_path,
+            instance_url=gallery_remote_origin(ctx.comfy_bridge, target) if target else ctx.comfy_bridge.active_url(),
+        )
 
     if sub == ["media", "vision"] and method == "POST":
-        instance = body.get("instance")
-        remote = gallery_remote_origin(ctx.comfy_bridge, instance) if isinstance(instance, str) and instance else None
-        data, _ = read_scoped_bytes(
-            str(body.get("scope") or "output"),
-            str(body.get("path") or ""),
-            comfy_root=None if remote else comfy_root,
-            bridge=ctx.comfy_bridge,
-            base_url=remote,
-        )
-        return {"asset": ctx.add_vision_asset(str(ctx.import_bytes(data)["sha256"]))}
+        return {"asset": ctx.add_vision_asset(_gallery_asset(ctx, body))}
 
     if sub == ["media", "view"] and method == "GET":
         instance = _query_str(query, "instance")
@@ -262,46 +284,11 @@ def route(
         return {"ok": True}
 
     if sub == ["media", "stage-output"] and method == "POST":
-        raw_sha = body.get("sha256")
-        if raw_sha is not None and raw_sha != "":
-            if not is_valid_sha256(raw_sha):
-                raise StudioApiError("INVALID_REQUEST", "sha256 必须是 64 位小写十六进制字符串。")
-            raw_fname = body.get("filename")
-            fname_opt = raw_fname if isinstance(raw_fname, str) and raw_fname.strip() else None
-            try:
-                return stage_asset_to_input(
-                    str(raw_sha),
-                    filename=fname_opt,
-                    image_path_fn=ctx.image_path,
-                    bridge=ctx.comfy_bridge,
-                    comfy_root=comfy_root,
-                    thumb_url_fn=ctx.thumb_url,
-                    image_url_fn=ctx.image_url,
-                )
-            except FileNotFoundError as exc:
-                raise StudioApiError(
-                    "NOT_FOUND", "找不到对应的资产图片。", status=404, details={"sha256": str(raw_sha)}
-                ) from exc
-        instance = body.get("instance")
-        return stage_image_to_input(
-            str(body.get("scope") or "output"),
-            str(body.get("path") or ""),
-            comfy_root=comfy_root,
-            bridge=ctx.comfy_bridge,
-            base_url=gallery_remote_origin(ctx.comfy_bridge, instance)
-            if isinstance(instance, str) and instance
-            else None,
-            import_bytes=ctx.import_bytes,
-        )
+        sha = str(body.get("sha256") or _gallery_asset(ctx, body))
+        return _stage_asset(ctx, sha, str(body.get("targetInstance") or ""))
 
     if sub == ["media", "upload"] and method == "POST":
-        filename = _query_str(query, "filename", "upload.png")
-        raw = body.get("rawBytes")
-        if not isinstance(raw, bytes):
-            raise StudioApiError("INVALID_REQUEST", "请提供上传图片数据。")
-        return upload_input_bytes(
-            filename, raw, bridge=ctx.comfy_bridge, comfy_root=comfy_root, import_bytes=ctx.import_bytes
-        )
+        return _stage_asset(ctx, str(body["sha256"]), _query_str(query, "instance"))
 
     if sub == ["media", "models"] and method == "GET":
         return studio_runner.list_studio_models(
@@ -310,6 +297,7 @@ def route(
             query=_query_str(query, "q"),
             refresh=_query_str(query, "refresh") in {"1", "true"},
             comfy_root=comfy_root,
+            instance_url=_query_str(query, "instance"),
         )
 
     if sub == ["media", "model-preview"] and method == "GET":

@@ -25,22 +25,45 @@ const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
 
 interface VisionResultsPanelProps {
   detail: AssetDetail | null;
+  hasAsset: boolean;
   tagThreshold: number;
   analyzing: boolean;
   characterColors: string[] | null;
   extractingCharacterColors: boolean;
+  characterColorsError: string;
   onExtractCharacterColors: () => void;
   onAnalyze: () => void;
   onCopy: (text: string, hint: string) => void;
   onSendToStudio?: (tags: string) => void;
 }
 
+function PaletteSwatches({ swatches, onCopy }: {
+  swatches: readonly { hex: string; fraction?: number }[];
+  onCopy: (hex: string) => void;
+}) {
+  return (
+    <div className="vision-palette__grid">
+      {swatches.map(({ hex, fraction }, index) => (
+        <button key={`${hex}-${index}`} type="button" className="vision-palette__swatch" onClick={() => onCopy(hex)}>
+          <div className="vision-palette__color" style={{ backgroundColor: hex }} />
+          <div className="vision-palette__value tabular-mono">
+            <span>{hex}</span>
+            {fraction === undefined ? null : <span className="vision-palette__fraction">{Math.round(fraction * 100)}%</span>}
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function VisionResultsPanel({
   detail,
+  hasAsset,
   tagThreshold,
   analyzing,
   characterColors,
   extractingCharacterColors,
+  characterColorsError,
   onExtractCharacterColors,
   onAnalyze,
   onCopy,
@@ -80,40 +103,45 @@ export function VisionResultsPanel({
       .sort((a, b) => b.score - a.score);
   }, [detail, tagThreshold, showNsfw, excludeMeta, omittedTags, categoryFilter, tagQuery]);
 
+  const colorSwatches = characterColors?.map((hex) => ({ hex })) ?? [];
+  const hasCharacterColors = colorSwatches.length > 0;
+  const copySwatch = (hex: string) => onCopy(hex, t("vision.toast.copiedHex", { hex }));
+  const extractButton = (
+    <Button size="sm" variant={hasCharacterColors ? "ghost" : "primary"}
+      disabled={!hasAsset || extractingCharacterColors} onClick={onExtractCharacterColors}>
+      {extractingCharacterColors ? <Loader2 className="animate-spin" /> : <Sparkles />}
+      {t("vision.results.extractCharacterColors")}
+    </Button>
+  );
+  const characterStatus = characterColorsError
+    ? t("vision.results.characterColorsError", { error: characterColorsError })
+    : t(extractingCharacterColors ? "vision.results.extractingCharacterColors" : "vision.results.noCharacterColors");
+
   return (
     <div className="space-y-4 min-w-0">
       <Card>
-        <CardHeader className="vision-character-colors__header">
-          <div className="vision-character-colors__heading">
-            <Palette className="vision-character-colors__icon" />
+        <CardHeader className="vision-palette__header">
+          <div className="vision-palette__heading">
+            <Palette className="vision-palette__icon" />
             <CardTitle>{t("vision.results.characterColorsTitle")}</CardTitle>
             <InfoTip text={t("vision.results.characterColorsTip")} />
           </div>
-          <Button size="sm" variant="ghost" disabled={!detail || extractingCharacterColors} onClick={onExtractCharacterColors}>
-            {extractingCharacterColors ? <Loader2 className="vision-character-colors__icon animate-spin" /> : <Sparkles className="vision-character-colors__icon" />}
-            {t("vision.results.extractCharacterColors")}
-          </Button>
+          {hasCharacterColors ? extractButton : null}
         </CardHeader>
-        <CardContent className="vision-character-colors__content">
-          {characterColors?.length ? (
-            <div className="vision-character-colors__grid">
-              {characterColors.map((hex) => (
-                <button key={hex} type="button" onClick={() => onCopy(hex, t("vision.toast.copiedHex", { hex }))}
-                  className="vision-character-colors__swatch">
-                  <div className="vision-character-colors__color" style={{ backgroundColor: hex }} />
-                  <div className="vision-character-colors__value tabular-mono">{hex}</div>
-                </button>
-              ))}
+        <CardContent className="vision-palette__content">
+          {hasCharacterColors ? <PaletteSwatches swatches={colorSwatches} onCopy={copySwatch} /> : null}
+          {!hasCharacterColors || extractingCharacterColors || characterColorsError ? (
+            <div className="vision-palette__status">
+              <span role="status" className={cn(characterColorsError && "vision-palette__error")}>{characterStatus}</span>
+              {hasCharacterColors ? null : extractButton}
             </div>
-          ) : (
-            <div className="vision-character-colors__empty">{t("vision.results.noCharacterColors")}</div>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       <Card>
-        <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-          <div className="flex items-center gap-2">
-            <Palette className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+        <CardHeader className="vision-palette__header">
+          <div className="vision-palette__heading">
+            <Palette className="vision-palette__icon" />
             <CardTitle>{t("vision.results.paletteTitle")}</CardTitle>
             {detail?.palette ? (
               <Badge variant={detail.palette.isSubject ? "blue" : "default"}>
@@ -137,26 +165,11 @@ export function VisionResultsPanel({
             </button>
           ) : null}
         </CardHeader>
-        <CardContent className="pt-3">
+        <CardContent className="vision-palette__content">
           {detail?.palette ? (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-              {detail.palette.swatches.map((swatch, idx) => (
-                <button
-                  key={`${swatch.hex}-${idx}`}
-                  type="button"
-                  onClick={() => onCopy(swatch.hex, t("vision.toast.copiedHex", { hex: swatch.hex }))}
-                  className="group flex flex-col overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
-                >
-                  <div className="h-10 w-full" style={{ backgroundColor: swatch.hex }} />
-                  <div className="flex items-center justify-between px-2 py-1 text-[11px] tabular-mono">
-                    <span className="font-medium text-[var(--fg-primary)]">{swatch.hex}</span>
-                    <span className="text-[var(--fg-muted)]">{Math.round(swatch.fraction * 100)}%</span>
-                  </div>
-                </button>
-              ))}
-            </div>
+            <PaletteSwatches swatches={detail.palette.swatches} onCopy={copySwatch} />
           ) : (
-            <div className="flex items-center justify-between gap-3 py-3 text-xs text-[var(--fg-muted)]">
+            <div className="vision-palette__status">
               <span>{t("vision.results.noPalette")}</span>
               <Button size="sm" variant="primary" disabled={analyzing} onClick={onAnalyze}>
                 {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}

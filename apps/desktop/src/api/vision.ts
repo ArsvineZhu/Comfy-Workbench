@@ -1,5 +1,5 @@
 import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
-import { request } from "./http";
+import { request, uploadImage } from "./http";
 
 export interface AssetSummary {
   sha256: string;
@@ -92,8 +92,8 @@ export interface TagTranslationEntry {
 
 export const visionApi = {
   getCharacterColors: (sha: string) => request<{ colors: string[] | null }>(`/api/vision/character-colors/${sha}`),
-  extractCharacterColors: (sha: string) => request<{ colors: string[] }>(
-    `/api/vision/character-colors/${sha}`, { method: "POST", body: "{}" },
+  extractCharacterColors: (sha: string, reuseCached = false) => request<{ colors: string[] }>(
+    `/api/vision/character-colors/${sha}`, { method: "POST", body: JSON.stringify({ reuseCached }) },
   ),
   getWatermarkRegions: (sha: string) => request<WatermarkState>(`/api/vision/watermarks/${sha}`),
   saveWatermarkRegions: (sha: string, maskRects: ImageRegion[]) => request<{ maskRects: ImageRegion[] }>(
@@ -116,11 +116,8 @@ export const visionApi = {
       method: "POST",
       body: JSON.stringify({ items }),
     }),
-  importAssetBase64: (imageBase64: string, filename = "clipboard.png") =>
-    request<{ asset: AssetSummary }>("/api/vision/workspace", {
-      method: "POST",
-      body: JSON.stringify({ imageBase64, filename }),
-    }),
+  importImage: (image: Blob) => uploadImage<{ asset: AssetSummary }>("/api/assets/import", image),
+  importToWorkspace: (image: Blob) => uploadImage<{ asset: AssetSummary }>("/api/vision/workspace", image),
   getAssetDetail: (sha: string) => request<AssetDetail>(`/api/assets/${sha}`),
   removeFromWorkspace: (sha: string) => request<{ ok: boolean }>(`/api/vision/workspace/${sha}`, { method: "DELETE" }),
   analyzeAsset: (

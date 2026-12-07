@@ -1,4 +1,6 @@
 mod sidecar;
+#[cfg(windows)]
+mod window_transitions;
 
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -7,8 +9,8 @@ use std::sync::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
-use tauri::Manager;
+use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, RgbaImage};
+use tauri::{async_runtime, Manager, WebviewWindow};
 
 use sidecar::{BackendConfig, Sidecar};
 
@@ -48,8 +50,7 @@ fn write_clipboard_text(text: String) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-fn capture_screen_png() -> Result<Option<String>, String> {
+fn capture_primary_monitor() -> Result<Option<RgbaImage>, String> {
     let monitors = xcap::Monitor::all().map_err(|error| error.to_string())?;
     let monitor = monitors
         .iter()
@@ -58,7 +59,55 @@ fn capture_screen_png() -> Result<Option<String>, String> {
     let Some(monitor) = monitor else {
         return Ok(None);
     };
-    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+    monitor
+        .capture_image()
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, String> {
+    static CAPTURE: async_runtime::Mutex<()> = async_runtime::Mutex::const_new(());
+    let _capture = CAPTURE.try_lock().map_err(|_| "正在截取屏幕".to_owned())?;
+    let was_visible = window.is_visible().map_err(|error| error.to_string())?;
+    let had_focus = was_visible && window.is_focused().unwrap_or(false);
+    #[cfg(windows)]
+    let transitions = was_visible
+        .then(|| window_transitions::Suspended::new(&window))
+        .transpose()?;
+    if was_visible {
+        window.hide().map_err(|error| error.to_string())?;
+    }
+
+    let frame = async_runtime::spawn_blocking({
+        let window = window.clone();
+        move || {
+            if was_visible {
+                // A hidden window can still be visible in the last composited frame.
+                if window.is_visible().map_err(|error| error.to_string())? {
+                    return Err("截图前未能隐藏工作台窗口".to_owned());
+                }
+                #[cfg(windows)]
+                window_transitions::wait_for_frame()?;
+                #[cfg(not(windows))]
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            capture_primary_monitor()
+        }
+    })
+    .await;
+
+    #[cfg(windows)]
+    drop(transitions);
+    if was_visible {
+        window.show().map_err(|error| error.to_string())?;
+        if had_focus {
+            let _ = window.set_focus();
+        }
+    }
+    let Some(image) = frame.map_err(|error| error.to_string())?? else {
+        return Ok(None);
+    };
     encode_png(image.as_raw(), image.width(), image.height()).map(Some)
 }
 

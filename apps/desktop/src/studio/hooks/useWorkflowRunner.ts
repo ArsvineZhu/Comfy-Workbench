@@ -9,6 +9,7 @@ import { isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOut
 import { studioApi } from "@/studio/api";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
+import type { BatchItem } from "@/studio/contracts/batch";
 import { studioQueries } from "@/studio/queries";
 import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { findWorkflowControl } from "@/studio/lib/workflowControls";
@@ -53,7 +54,9 @@ export function useWorkflowRunner(options: {
 
   const [submitting, setSubmitting] = useState(false);
   const [activeRun, setActiveRun] = useState<{ submissionId: string; promptId: string } | null>(null);
-  const [receiving, setReceiving] = useState(false);
+  const [task, setTask] = useState<BatchItem | null>(null);
+  const restoringCompleted = useRef(false);
+  const submittedScene = useRef<{ scene: PromptScene; controls: WorkflowControlField[] } | null>(null);
   const activeRunRef = useRef(activeRun);
   const submittingRef = useRef(false);
   const [sseConnected, setSseConnected] = useState(false);
@@ -104,7 +107,7 @@ export function useWorkflowRunner(options: {
       return [];
     }
     const query = studioQueries.workflowSchema(workflowName, activeInstanceUrl);
-    const res = queryClient.getQueryData(query.queryKey) ?? await queryClient.fetchQuery(query);
+    const res = await queryClient.fetchQuery(query);
     return res.controls;
   }, [activeInstanceUrl, queryClient]);
 
@@ -133,7 +136,6 @@ export function useWorkflowRunner(options: {
             setProgress({ value, max });
           }
         } else if (event.type === "executing") {
-          setReceiving(event.data.node === null);
           setProgress(null);
         }
       },
@@ -141,52 +143,102 @@ export function useWorkflowRunner(options: {
   }, [queryClient]);
 
   useEffect(() => {
-    if (!activeRun) {
-      return;
-    }
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    void studioApi.activeRun(controller.signal).then(({ batch }) => {
+      if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !batch) return;
+      const run = { submissionId: batch.id, promptId: batch.id };
+      restoringCompleted.current = ["completed", "failed", "cancelled"].includes(batch.items[0]?.status ?? "");
+      activeRunRef.current = run;
+      setTask(batch.items[0] ?? null);
+      setActiveRun(run);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!activeRun) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastArchived = -1;
     const finish = () => {
       activeRunRef.current = null;
       setActiveRun(null);
-      setReceiving(false);
+      setTask(null);
       setProgress(null);
       setLivePreviewUrl(null);
     };
     const poll = async () => {
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-        const run = await historyApi.getRun(activeRun.submissionId, signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (run.state !== "running") {
-          finish();
-          void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
-          if (run.params) {
-            setLastRunTrace({ ...run, promptId: activeRun.promptId, params: run.params });
+        const batch = await studioApi.getBatch(activeRun.submissionId, signal);
+        if (controller.signal.aborted) return;
+        const item = batch.items[0];
+        if (!item) throw new Error("Missing generation task");
+        setTask(item);
+        const done = item.status === "completed" || item.status === "failed" || item.status === "cancelled";
+        const prepared = !["queued", "preparing", "submitting"].includes(item.status);
+        const changed = item.archivedOutputs !== lastArchived;
+        if (done || (prepared && changed)) {
+          const run = await historyApi.getRun(batch.id, signal).catch((err: unknown) => {
+            if (err instanceof ApiError && err.status === 404) return null;
+            throw err;
+          });
+          if (controller.signal.aborted) return;
+          if (run) {
+            lastArchived = item.archivedOutputs;
+            if (run.params) {
+              setLastRunTrace({ ...run, promptId: batch.id, params: run.params });
+              const source = submittedScene.current;
+              if (source) {
+                submittedScene.current = null;
+                const params = run.params;
+                const original = source.scene.workflow;
+                const key = findWorkflowControl(source.controls, "seed")?.key;
+                onUpdateSceneByIdRef.current(source.scene.id, (scene) => {
+                  const overrides = { ...scene.workflow?.overrides };
+                  const inputAssets = { ...scene.workflow?.inputAssets };
+                  for (const [binding, sha] of Object.entries(params.inputAssets ?? {})) {
+                    if (overrides[binding] === original?.overrides[binding] && inputAssets[binding] === original?.inputAssets?.[binding]) {
+                      inputAssets[binding] = sha;
+                      const staged = params.overrides?.[binding];
+                      if (typeof staged === "string" && staged) overrides[binding] = staged;
+                    }
+                  }
+                  if (key && typeof params.seedUsed === "number" && overrides[key] === original?.overrides[key]) {
+                    overrides[key] = params.seedUsed;
+                  }
+                  return { ...scene, workflow: { randomSeed: true, batchSize: 1, ...scene.workflow, overrides, inputAssets } };
+                });
+              }
+            }
+            const images = orderedRunOutputs(run.outputs).filter(outputImageUrl);
+            if (images.length) {
+              setCompletedImages(images);
+              void invalidateStudioMedia(queryClient, "output");
+            }
           }
-          const images = orderedRunOutputs(run.outputs).filter(outputImageUrl);
-          if (images.length > 0) {
-            setCompletedImages(images);
-            void invalidateStudioMedia(queryClient, "output");
+          if (done) {
+            submittedScene.current = null;
+            finish();
+            void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
+            if (restoringCompleted.current) {
+              restoringCompleted.current = false;
+              return;
+            }
+            if (item.status === "completed") {
+              const images = run?.outputs.filter(outputImageUrl) ?? [];
+              const products = images.filter(image => image.stage === "final").length || images.filter(isProductOutput).length;
+              onNotifyRef.current(products ? tRef.current("studio.generationCompleted", { count: products }) : tRef.current("studio.generationCompletedNoCount"));
+            } else if (item.status === "cancelled") {
+              onNotifyRef.current(tRef.current("studio.generationInterrupted"));
+            } else {
+              onNotifyRef.current(item.error || tRef.current("studio.generationFailed"), "error");
+            }
+            return;
           }
-          if (run.state === "succeeded") {
-            const productCount = images.some((image) => image.stage === "final")
-              ? images.filter((image) => image.stage === "final").length
-              : images.filter(isProductOutput).length;
-            onNotifyRef.current(productCount ? tRef.current("studio.generationCompleted", { count: productCount }) : tRef.current("studio.generationCompletedNoCount"));
-          } else if (run.state === "interrupted") {
-            onNotifyRef.current(tRef.current("studio.generationInterrupted"));
-          } else {
-            onNotifyRef.current(run.params?.errorMessage || tRef.current("studio.generationFailed"), "error");
-          }
-          return;
         }
       } catch (err) {
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
         if (err instanceof ApiError && err.status === 404) {
           finish();
           onNotifyRef.current(err.message, "error");
@@ -284,7 +336,6 @@ export function useWorkflowRunner(options: {
         onNotifyRef.current(tRef.current("studio.workflowNotSelected"), "error");
         return null;
       }
-      const targetSceneId = args.sceneId ?? activeSceneRef.current?.id ?? null;
       const collection = activeCollectionRef.current;
       const scene = activeSceneRef.current;
 
@@ -293,62 +344,16 @@ export function useWorkflowRunner(options: {
       setLivePreviewUrl(null);
       try {
         const runControls = await getControlsForWorkflow(wfName);
-        const res = await studioApi.runWorkflow(wfName, buildWorkflowRunRequest(args, runControls, collection, scene));
-        const nextRun = { submissionId: res.submissionId, promptId: res.promptId };
+        const res = await studioApi.runWorkflow(wfName, {
+          ...buildWorkflowRunRequest(args, runControls, collection, scene),
+          requestId: crypto.randomUUID(),
+          instanceUrl: activeInstanceUrl || undefined,
+        });
+        const nextRun = { submissionId: res.id, promptId: res.id };
+        submittedScene.current = scene ? { scene, controls: runControls } : null;
         activeRunRef.current = nextRun;
+        setTask(res.items[0] ?? null);
         setActiveRun(nextRun);
-        if (res.params) {
-          setLastRunTrace({
-            submissionId: res.submissionId,
-            promptId: res.promptId,
-            state: "running",
-            createdAt: new Date().toISOString(),
-            title: args.title,
-            positive: args.positive,
-            negative: args.negative,
-            params: res.params,
-          });
-        }
-
-        if (targetSceneId) {
-          const seedControl = findWorkflowControl(runControls, "seed");
-          const newInputAssets: Record<string, string> = {};
-          const stagedImageOverrides: Record<string, ControlValue> = {};
-          for (const [k, sha] of Object.entries(res.inputAssets ?? {})) {
-            if (typeof sha === "string" && sha.trim()) {
-              newInputAssets[k] = sha.trim();
-              const stagedVal = res.params?.overrides?.[k];
-              if (typeof stagedVal === "string" && stagedVal.trim()) {
-                stagedImageOverrides[k] = stagedVal;
-              }
-            }
-          }
-          const hasSeedWrite = res.seedUsed !== undefined && Boolean(seedControl);
-          const hasAssetWrite = Object.keys(newInputAssets).length > 0;
-          if (hasSeedWrite || hasAssetWrite) {
-            onUpdateSceneByIdRef.current(targetSceneId, (scene) => {
-              const baseWf = scene.workflow ?? { overrides: {}, inputAssets: {}, randomSeed: true, batchSize: 1 };
-              const nextOverrides: Record<string, ControlValue> = {
-                ...baseWf.overrides,
-                ...stagedImageOverrides,
-              };
-              if (res.seedUsed !== undefined && seedControl) {
-                nextOverrides[seedControl.key] = res.seedUsed;
-              }
-              return {
-                ...scene,
-                workflow: {
-                  ...baseWf,
-                  overrides: nextOverrides,
-                  inputAssets: {
-                    ...(baseWf.inputAssets ?? {}),
-                    ...newInputAssets,
-                  },
-                },
-              };
-            });
-          }
-        }
         return res;
       } catch (err) {
         const notice = formatErrorNotice(err);
@@ -359,16 +364,17 @@ export function useWorkflowRunner(options: {
         setSubmitting(false);
       }
     },
-    [getControlsForWorkflow],
+    [activeInstanceUrl, getControlsForWorkflow],
   );
 
-  const interrupt = useCallback(async () => {
+  const updateTask = useCallback(async (action: "cancel" | "resume") => {
     const run = activeRunRef.current;
     if (!run) {
       return;
     }
     try {
-      await studioApi.interruptWorkflow(run.submissionId);
+      const batch = await studioApi.updateBatch(run.submissionId, action);
+      if (activeRunRef.current?.submissionId === batch.id) setTask(batch.items[0] ?? null);
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotifyRef.current(notice.message, "error", notice.detail);
@@ -398,13 +404,15 @@ export function useWorkflowRunner(options: {
     setBatchSize,
     submitting,
     running: activeRun !== null,
-    receiving,
+    receiving: task?.status === "downloading",
+    task,
     sseConnected,
     progress,
     livePreviewUrl,
     completedImages,
     lastRunTrace,
     runPrompt,
-    interrupt,
+    interrupt: () => updateTask("cancel"),
+    resume: () => updateTask("resume"),
   };
 }

@@ -12,7 +12,7 @@ import type { LintRulesDocument } from "@/studio/contracts/intelligence";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedTokenEntry } from "@/studio/document/inheritance";
-import { createSection, createToken, moveTokenInSections, moveTokenToWardrobe, tokensFromRaw } from "@/studio/document/model";
+import { createSection, createToken, moveSceneToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 import { CompiledPreviewDrawer } from "./CompiledPreviewDrawer";
@@ -22,6 +22,7 @@ import { LintRulesModal } from "./LintRulesModal";
 import { QuickAddInput } from "./QuickAddInput";
 import { TagSectionCard } from "./TagSectionCard";
 import { TokenPopover } from "./TokenPopover";
+import { SceneTokenDrag, SceneTokenDropZone, type MoveSceneToken, type SceneTokenDestination } from "./SceneTokenDrag";
 import { WardrobeOverrideBar } from "./WardrobeOverrideBar";
 import { useI18n } from "@/i18n";
 
@@ -64,7 +65,6 @@ export function SceneWorkspace({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [inheritedOpen, setInheritedOpen] = useState(false);
   const [highlightedTokenId, setHighlightedTokenId] = useState<string | null>(null);
-  const [draggingToken, setDraggingToken] = useState<{ tokenId: string; fromSectionId: string } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -127,6 +127,7 @@ export function SceneWorkspace({
         ...cur.override,
         wardrobeTokens: cur.override.wardrobeTokens.map((t) => (t.id === tokenId ? { ...t, raw: nextRaw } : t)),
       },
+      negative: cur.negative.map((t) => t.id === tokenId ? { ...t, raw: nextRaw } : t),
     }));
   };
 
@@ -145,22 +146,14 @@ export function SceneWorkspace({
     });
   };
 
-  const moveTokenBetweenSections = (
-    tokenId: string,
-    fromSectionId: string,
-    toSectionId: string,
-    beforeTokenId?: string,
-  ) => {
-    onUpdateScene((cur) => ({
-      ...cur,
-      sections: moveTokenInSections(cur.sections, tokenId, fromSectionId, toSectionId, beforeTokenId),
-    }));
+  const moveToken: MoveSceneToken = (tokenId, from, to, beforeTokenId) => {
+    onUpdateScene((cur) => moveSceneToken(cur, tokenId, from, to, beforeTokenId));
   };
-
-  const moveSectionTokenToWardrobe = (sectionId: string, tokenId: string) => {
-    onUpdateScene((cur) => moveTokenToWardrobe(cur, sectionId, tokenId));
-    setDraggingToken(null);
-  };
+  const destinations: SceneTokenDestination[] = [
+    { list: "wardrobe", label: t("studio.wardrobeLayer") },
+    ...scene.sections.map((section): SceneTokenDestination => ({ list: `section:${section.id}`, label: section.title })),
+    { list: "negative", label: t("studio.sceneNegative") },
+  ];
 
   const addSceneNegative = (raw: string, fromSearch?: TagCandidate) => {
     const items = fromSearch
@@ -266,7 +259,7 @@ export function SceneWorkspace({
         </div>
       </div>
 
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-3">
+      <SceneTokenDrag key={scene.id} scroller={scrollContainerRef} onMoveToken={moveToken}>
         <InheritedContextStrip
           resolved={compiled.resolved}
           translations={translations}
@@ -283,9 +276,8 @@ export function SceneWorkspace({
           diagnosticsByTokenId={diagnosticsByTokenId}
           highlightedTokenId={highlightedTokenId}
           onChange={(nextOverride) => onUpdateScene((cur) => ({ ...cur, override: nextOverride }))}
-          onDropToken={draggingToken
-            ? () => moveSectionTokenToWardrobe(draggingToken.fromSectionId, draggingToken.tokenId)
-            : undefined}
+          destinations={destinations}
+          onMoveToken={moveToken}
         />
 
         <div className="space-y-2.5">
@@ -293,20 +285,13 @@ export function SceneWorkspace({
             <TagSectionCard
               key={section.id}
               section={section}
-              allSections={scene.sections}
+              destinations={destinations}
               canMoveUp={idx > 0}
               canMoveDown={idx < scene.sections.length - 1}
               canDelete={scene.sections.length > 1}
               translations={translations}
               diagnosticsByTokenId={diagnosticsByTokenId}
               highlightedTokenId={highlightedTokenId}
-              draggingToken={draggingToken}
-              onDragStartToken={(tokenId) => setDraggingToken({ tokenId, fromSectionId: section.id })}
-              onDragEndToken={() => setDraggingToken(null)}
-              onDropToken={(fromSectionId, tokenId, beforeTokenId) => {
-                moveTokenBetweenSections(tokenId, fromSectionId, section.id, beforeTokenId);
-                setDraggingToken(null);
-              }}
               onChange={(nextSec) =>
                 onUpdateScene((cur) => ({
                   ...cur,
@@ -314,8 +299,7 @@ export function SceneWorkspace({
                 }))
               }
               onMoveSection={(dir) => moveSection(idx, dir)}
-              onMoveTokenToSection={(tokenId, targetId) => moveTokenBetweenSections(tokenId, section.id, targetId)}
-              onMoveTokenToWardrobe={(tokenId) => moveSectionTokenToWardrobe(section.id, tokenId)}
+              onMoveToken={moveToken}
               onDeleteSection={() =>
                 onUpdateScene((cur) => ({
                   ...cur,
@@ -327,7 +311,7 @@ export function SceneWorkspace({
           ))}
         </div>
 
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] space-y-2.5">
+        <SceneTokenDropZone list="negative" className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] space-y-2.5">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--fg-primary)]">
             <span>{t("studio.sceneNegative")}</span>
             <span className="text-[10px] tabular-mono text-[var(--fg-muted)]">{scene.negative.length}</span>
@@ -339,6 +323,9 @@ export function SceneWorkspace({
                   key={token.id}
                   token={token}
                   negative
+                  list="negative"
+                  destinations={destinations}
+                  onMoveToken={moveToken}
                   translation={translations.get(stripWeightFromRaw(token.raw))}
                   issues={diagnosticsByTokenId.get(token.id)}
                   highlighted={highlightedTokenId === token.id}
@@ -357,9 +344,9 @@ export function SceneWorkspace({
           <ExpandableField label={t("studio.addSceneNegative")}>
             <QuickAddInput placeholder={t("studio.addSceneNegativePrompt")} onAddRaw={addSceneNegative} />
           </ExpandableField>
-        </div>
+        </SceneTokenDropZone>
 
-      </div>
+      </SceneTokenDrag>
 
       <footer className="studio-compiled-footer shrink-0">
         <CompiledPreviewDrawer compiled={compiled} onNotify={onNotify} />

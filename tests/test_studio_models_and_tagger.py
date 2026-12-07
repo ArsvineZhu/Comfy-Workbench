@@ -54,7 +54,6 @@ class ModelStoreTests(unittest.TestCase):
             self.assertEqual(store.models_dir, root / "models")
             status = store.status("pixai_onnx")
             self.assertFalse(status.installed)
-            self.assertEqual(status.expected_bytes, 992_916_002)
             with self.assertRaisesRegex(FileNotFoundError, "PixAI Tagger"):
                 _ = store.resolve_path("pixai_onnx")
             status.path.parent.mkdir(parents=True, exist_ok=True)

@@ -18,7 +18,7 @@
     "monoFontSize": {"default": "12", "choices": {"11": true, "12": true, "13": true, "14": true}},
     "tagFont": {"default": "ui", "choices": {"ui": true, "mono": true, "inter": true, "jetbrains": true, "cascadia": true, "fira": true, "sarasa": true, "custom": true}},
     "tagFontCustom": {"default": ""},
-    "tagFontSize": {"default": "11", "choices": {"10": true, "11": true, "12": true, "13": true, "14": true}},
+    "tagFontSize": {"default": "11", "choices": {"10": true, "11": true, "12": true, "13": true, "14": true, "15": true}},
     "showTagTranslations": {"default": "on", "choices": {"on": true, "off": true}}
   }
 }

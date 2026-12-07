@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -204,8 +204,22 @@ class StudioTestCase(unittest.TestCase):
         size: tuple[int, int] = (32, 24),
         color: tuple[int, int, int] = (220, 40, 70),
     ) -> dict[str, Any]:
-        payload = {"imageBase64": base64.b64encode(sample_png_bytes(size, color)).decode(), "filename": filename}
-        return cast(dict[str, Any], self.call("/api/assets/import", payload)["asset"])
+        return cast(dict[str, Any], self.call("/api/assets/import", sample_png_bytes(size, color))["asset"])
+
+    def wait_for_batch_state(self, batch_id: str, *states: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 12.0
+        while True:
+            batch = self.call(f"/api/studio/batches/{batch_id}")
+            item = cast(dict[str, Any], batch["items"][0])
+            if item["status"] in states or time.monotonic() >= deadline:
+                self.assertIn(item["status"], states, str(item))
+                return item
+            time.sleep(0.05)
+
+    def complete_workflow(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        batch_id = str(self.call(path, body)["id"])
+        _ = self.wait_for_batch_state(batch_id, "completed")
+        return self.call(f"/api/history/runs/{batch_id}")
 
     def setup_mock_comfy_root(self, dirname: str = "mock_comfy") -> Path:
         """Create a mock ComfyUI root, bind `COMFY_KIT_LOCAL`, and stub out instance discovery."""

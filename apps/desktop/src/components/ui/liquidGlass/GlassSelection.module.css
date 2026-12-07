@@ -1,0 +1,36 @@
+.lens.lens {
+  --lens-expansion: 1.16;
+  --lg-backdrop: brightness(1.06);
+  --lg-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg-primary) 19%, transparent);
+  --lg-inner-shadow: none;
+  position: absolute;
+  inset: calc((1 - var(--lens-expansion)) * 50%);
+  background: color-mix(in srgb, var(--fg-primary) 3%, transparent);
+  transform: scale(calc(1 / var(--lens-expansion)));
+  transition: transform var(--motion-standard) var(--motion-ease), background-color var(--motion-standard);
+}
+
+.lens > :global(.lg__specular) {
+  opacity: 0;
+  transition: opacity var(--motion-standard);
+}
+
+:global([data-segment-held]) .lens.lens {
+  --lg-backdrop: var(--lg-optical-backdrop);
+  background: transparent;
+  transform: scale(1);
+}
+
+:global([data-segment-held]) .lens > :global(.lg__specular) {
+  opacity: var(--lg-specular-opacity);
+}
+
+:global([data-segment-dragging]) .lens.lens {
+  transform: scale(1, 0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global([data-segment-held]) .lens.lens {
+    transform: scale(calc(1 / var(--lens-expansion)));
+  }
+}

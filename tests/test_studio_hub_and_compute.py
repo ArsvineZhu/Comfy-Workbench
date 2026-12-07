@@ -9,14 +9,16 @@ import threading
 import time
 import unittest
 import urllib.request
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock, call, patch
 
 from _studio_test_helpers import FakeComfyServer, StudioTestCase, sample_png_bytes
 from comfy_kit.cloud import ssh_tunnel
-from comfy_kit.cloud.colab_runner import SessionInfo, UsageInfo
+from comfy_kit.cloud.colab_runner import GpuUnavailableError, SessionInfo, UsageInfo
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
+from comfy_kit.cloud.deploy import reserve_gpu_session
 from comfy_studio.api import runtime_bridge
 from helpers import load_default_cfg
 
@@ -206,7 +208,14 @@ class ComputeAndPromptHubTests(StudioTestCase):
             patch("comfy_studio.services.compute_manager.colab_runner.list_sessions", return_value=[cpu_sess]),
             patch("comfy_studio.services.compute_manager.colab_runner.stop_session_info") as stop_mock,
             patch("comfy_studio.services.compute_manager.stop_local_tunnels"),
-            patch("comfy_studio.services.compute_manager.colab_runner.create_session") as create_mock,
+            patch(
+                "comfy_studio.services.compute_manager.colab_runner.create_session",
+                side_effect=[*(GpuUnavailableError("No GPU capacity") for _ in range(4)), None],
+            ) as create_mock,
+            patch(
+                "comfy_studio.services.compute_manager.reserve_gpu_session",
+                side_effect=partial(reserve_gpu_session, interval=0),
+            ),
             patch("comfy_studio.services.compute_manager.deploy_and_tunnel", return_value=0) as deploy_mock,
             patch.object(self.server.context.compute, "start_tunnel_background"),
             patch("comfy_studio.services.compute_manager.probe_endpoint", return_value=(True, 200)),
@@ -221,13 +230,10 @@ class ComputeAndPromptHubTests(StudioTestCase):
                 time.sleep(0.05)
         self.assertEqual(snap.get("status"), "succeeded")
         stop_mock.assert_called_once_with(cpu_sess)
-        create_mock.assert_called_once()
+        self.assertEqual(create_mock.call_count, 5)
         self.assertEqual(create_mock.call_args.args, ("comfy-l4",))
         self.assertEqual(create_mock.call_args.kwargs["gpu"], "L4")
-        self.assertEqual(create_mock.call_args.kwargs["retries"], 0)
-        self.assertTrue(callable(create_mock.call_args.kwargs["on_output"]))
-        self.assertTrue(any("查询已有 Colab 会话" in line for line in snap["lines"]))
-        deploy_mock.assert_called_once()
+        self.assertEqual(deploy_mock.call_args.args[1], "comfy-l4")
 
     def test_native_colab_proxy_command_and_tunnel_failure_surfacing(self) -> None:
         key_path = Path("keys/colab_ed25519")

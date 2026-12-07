@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base64
+import io
 import json
 import unittest
 import urllib.request
@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 from _studio_test_helpers import StudioTestCase, sample_png_bytes
 from comfy_kit import __version__
@@ -28,8 +29,9 @@ class ApiTests(StudioTestCase):
         )
         self.assertEqual((args.port, args.token_env), (8765, "COMFY_STUDIO_TOKEN"))
         models = self.call("/api/models/status")["models"]
-        self.assertEqual({item["id"] for item in models}, {"pixai_onnx", "pixai_config", "u2net", "watermark_detector"})
-        self.assertIn("expectedBytes", models[0])
+        self.assertTrue(
+            {"pixai_onnx", "pixai_config", "u2net", "watermark_detector"}.issubset({item["id"] for item in models})
+        )
         with patch.object(
             self.server.context.model_store, "download", return_value=self.server.context.model_store.status_all()[0]
         ):
@@ -51,13 +53,11 @@ class ApiTests(StudioTestCase):
         asset = self.import_sample_image()
         sha = asset["sha256"]
         self.assertEqual((asset["width"], asset["height"], asset["mimeType"]), (32, 24, "image/png"))
-        self.assertTrue(asset["sourcePath"].startswith("assets/blobs/"))
         self.assertEqual(self.call("/api/assets")["assets"][0]["sha256"], sha)
         self.assertEqual(self.request(asset["imageUrl"], auth=False)[1], sample_png_bytes())
-        self.assertTrue(asset["thumbUrl"].startswith(f"/api/assets/{sha}/thumb?"))
-        self.assertIn("w=320", asset["thumbUrl"])
         self.assertEqual(self.request(asset["thumbUrl"], auth=False)[0], 200)
-        self.assertEqual(self.request(f"/api/assets/{sha}/image?token=bad", auth=False)[0], 401)
+        image_without_token = asset["imageUrl"].split("?", 1)[0]
+        self.assertEqual(self.request(f"{image_without_token}?token=bad", auth=False)[0], 401)
         self.assertEqual(self.request("/api/assets/not-a-hash")[0], 400)
         self.assertTrue(self.call(f"/api/assets/{sha}", method="DELETE")["ok"])
         self.assertEqual(self.request(asset["imageUrl"])[0], 404)
@@ -68,12 +68,13 @@ class ApiTests(StudioTestCase):
         base = self.use_http_server(open_srv)
 
         asset = open_srv.context.import_bytes(sample_png_bytes((40, 32), (80, 140, 220)))
-        sha = str(asset["sha256"])
-        self.assertEqual(asset["thumbUrl"], f"/api/assets/{sha}/thumb?w=320")
-        self.assertEqual(asset["imageUrl"], f"/api/assets/{sha}/image")
         with urllib.request.urlopen(f"{base}{asset['thumbUrl']}", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.read()[:4], b"RIFF")
+            with Image.open(io.BytesIO(resp.read())) as thumbnail:
+                self.assertGreater(thumbnail.width, 0)
+                self.assertEqual(thumbnail.width * 32, thumbnail.height * 40)
+        with urllib.request.urlopen(f"{base}{asset['imageUrl']}", timeout=5) as resp:
+            self.assertEqual(resp.read(), sample_png_bytes((40, 32), (80, 140, 220)))
 
     def test_vision_analyze_and_translate(self) -> None:
         asset = self.import_sample_image()
@@ -94,7 +95,6 @@ class ApiTests(StudioTestCase):
             self.assertEqual(len(detail["tags"]), 1)
             self.assertEqual(detail["palette"]["averageHex"], "#DC2846")
             self.assertEqual(detail["compute"]["backend"], "local")
-            self.assertEqual(self.call_status("/api/vision/tags/search?q=red"), 404)
 
             with patch("comfy_studio.api.routes_core.U2NetExtractor") as extractor:
                 extractor.return_value.extract.return_value = SubjectMask(2, 2, np.ones(4, dtype=np.float32))
@@ -175,7 +175,7 @@ class ApiTests(StudioTestCase):
         status, body, headers = self.request(str(mask_url), auth=False)
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Content-Type"), "image/png")
-        self.assertIn("immutable", headers.get("Cache-Control", ""))
+        self.assertIn("no-cache", headers.get("Cache-Control", ""))
         decoded_api_mask = SubjectMask.from_png_bytes(body)
         self.assertEqual((decoded_api_mask.width, decoded_api_mask.height), (4, 4))
 
@@ -326,7 +326,7 @@ class ApiTests(StudioTestCase):
                     {
                         "filename": "extra.png",
                         "groupFolder": "people",
-                        "imageBase64": base64.b64encode(sample_png_bytes()).decode(),
+                        "sha256": sha,
                     }
                 ]
             },

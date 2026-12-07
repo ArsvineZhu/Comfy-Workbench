@@ -21,10 +21,7 @@ def media_urls(scope: str, rel: str, *, version: int | str | None = None, instan
 
 
 def gallery_remote_origin(bridge: ComfyEventBridge, instance: str) -> str:
-    active = bridge.active_url()
-    if active != instance:
-        raise StudioApiError("INSTANCE_CHANGED", "推理实例已切换。请刷新图库。", status=409)
-    return active
+    return str(bridge.instance(instance)["url"])
 
 
 def remote_nsfw_key(scope: str, rel: str, instance: str, version: str) -> str:
@@ -64,10 +61,8 @@ def iter_remote_output_images(hist: Mapping[str, object]) -> list[tuple[int, str
 
 def collect_remote_history_items(
     bridge: ComfyEventBridge,
-    existing_rels: set[str],
     q: str,
     *,
-    max_runs: int,
     lightweight: bool,
     base_url: str | None,
     refresh: bool,
@@ -75,7 +70,7 @@ def collect_remote_history_items(
     try:
         instance = base_url or bridge.active_url()
         hist = bridge.fetch_history(
-            max_items=max_runs, timeout=3.0 if lightweight else 10.0, base_url=instance, refresh=refresh
+            max_items=60, timeout=3.0 if lightweight else 10.0, base_url=instance, refresh=refresh
         )
     except StudioApiError:
         if lightweight:
@@ -83,7 +78,7 @@ def collect_remote_history_items(
         return []
     found: list[tuple[int, str, JsonObject]] = []
     for modified_ms, fname, sub, rel, revision in iter_remote_output_images(hist):
-        if rel in existing_rels or (q and q not in rel.lower()):
+        if q and q not in rel.lower():
             continue
         thumb_url, image_url = media_urls("output", rel, version=revision, instance=instance)
         item: JsonObject = {
@@ -98,6 +93,7 @@ def collect_remote_history_items(
             "imageUrl": image_url,
             "hasMetadata": True,
             "source": "remote",
+            "submissionId": revision.split(":", 1)[0],
             "remote": {
                 "instance": instance,
                 "version": revision,

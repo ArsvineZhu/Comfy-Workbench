@@ -11,5 +11,6 @@ export async function invalidateStudioMedia(queryClient: QueryClient, scope: Gal
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: studioKeys.media(scope) }),
     queryClient.invalidateQueries({ queryKey: hubKeys.assets }),
+    queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets }),
   ]);
 }

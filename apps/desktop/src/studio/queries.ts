@@ -26,22 +26,22 @@ export const studioQueries = {
   }),
   workflowSchema: (name: string, instanceUrl = "") => queryOptions({
     queryKey: ["studio", "workflow-schema", instanceUrl, name],
-    queryFn: () => studioApi.getWorkflowSchema(name),
+    queryFn: () => studioApi.getWorkflowSchema(name, instanceUrl),
     staleTime: 60_000,
   }),
   models: (kind: "lora" | "checkpoint", instanceUrl = "") => queryOptions({
     queryKey: [...models, instanceUrl, kind],
-    queryFn: () => studioApi.listModels(kind),
+    queryFn: () => studioApi.listModels(kind, "", false, instanceUrl),
   }),
   recentReferences: (scope: GalleryItem["scope"], source: "stored" | "remote", limit: number, instanceUrl = "") => queryOptions({
     queryKey: [...studioKeys.media(scope), "recent", source, limit, instanceUrl],
-    queryFn: () => studioApi.listRecentReferenceImages(scope, source, limit),
+    queryFn: () => studioApi.listRecentReferenceImages(scope, source, limit, instanceUrl),
     staleTime: 5_000,
   }),
   gallery: (scope: GalleryItem["scope"], search: string, instanceUrl: string, source: "all" | "stored" | "remote" = "all") => infiniteQueryOptions({
     queryKey: [...studioKeys.media(scope), "gallery", instanceUrl, search, source],
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => studioApi.listGalleryImages(scope, search, pageParam, GALLERY_PAGE_SIZE, { signal, source }),
+    queryFn: ({ pageParam, signal }) => studioApi.listGalleryImages(scope, search, pageParam, GALLERY_PAGE_SIZE, { signal, source, instance: instanceUrl }),
     getNextPageParam: (lastPage) => lastPage.nextOffset,
   }),
   metadata: (item: GalleryItem | null, instanceUrl: string) => queryOptions({

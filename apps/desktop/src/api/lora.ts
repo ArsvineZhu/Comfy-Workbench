@@ -306,7 +306,7 @@ export const loraApi = {
       method: "POST",
       body: "{}",
     }),
-  importBatch: (name: string, files: Array<{ filename: string; groupFolder: string; imageBase64: string }>) =>
+  importBatch: (name: string, files: Array<{ filename: string; groupFolder: string; sha256: string }>) =>
     request<{ importedCount: number }>(`/api/lora/projects/${encodeURIComponent(name)}/import-batch`, {
       method: "POST",
       body: JSON.stringify({ files }),

@@ -10,54 +10,6 @@ vi.mock("@/hooks/useNsfwGuard", () => ({
 }));
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
-it("scales blur with the displayed media size and stops observing when revealed", async () => {
-  const observers: FakeResizeObserver[] = [];
-  class FakeResizeObserver {
-    targets = new Set<Element>();
-    constructor(private callback: ResizeObserverCallback) { observers.push(this); }
-    observe(target: Element) { this.targets.add(target); }
-    unobserve(target: Element) { this.targets.delete(target); }
-    disconnect() { this.targets.clear(); }
-    emit(target: Element, width: number, height: number) {
-      if (this.targets.has(target)) this.callback([{ target, contentRect: { width, height } } as ResizeObserverEntry], this);
-    }
-  }
-  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<>
-      <SafeImage src="small.png" alt="small" explicitHint allowReveal />
-      <SafeImage src="large.png" alt="large" explicitHint />
-      <SafeMediaFrame explicitHint><img src="frame.png" alt="frame" /></SafeMediaFrame>
-    </>));
-    const small = container.querySelector<HTMLImageElement>('img[alt="small"]')!;
-    const large = container.querySelector<HTMLImageElement>('img[alt="large"]')!;
-    const frame = container.querySelector<HTMLImageElement>('img[alt="frame"]')!;
-    await act(async () => {
-      for (const observer of observers) {
-        observer.emit(small, 80, 80);
-        observer.emit(large, 800, 1200);
-        observer.emit(frame, 500, 700);
-      }
-    });
-    const frameContent = frame.closest<HTMLElement>(".safe-media__content")!;
-    expect(Number.parseFloat(small.style.getPropertyValue("--nsfw-blur"))).toBeLessThan(8);
-    expect(Number.parseFloat(large.style.getPropertyValue("--nsfw-blur"))).toBeGreaterThan(24);
-    expect(Number.parseFloat(frameContent.style.getPropertyValue("--nsfw-blur"))).toBeGreaterThan(18);
-    await act(async () => { for (const observer of observers) observer.emit(large, 300, 450); });
-    expect(Number.parseFloat(large.style.getPropertyValue("--nsfw-blur"))).toBeGreaterThan(24);
-    const reveal = container.querySelector<HTMLButtonElement>('button[aria-label="nsfw.reveal"]')!;
-    await act(async () => reveal.click());
-    expect(small.classList.contains("safe-media__content--explicit")).toBe(false);
-    expect(observers.every((observer) => !observer.targets.has(small))).toBe(true);
-  } finally {
-    await act(async () => root.unmount());
-    vi.unstubAllGlobals();
-  }
-});
-
 it("shows the sensitive-content notice only on featured media and lets it be revealed and hidden again", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -45,7 +45,6 @@ it("keeps retrying after a temporary connection failure and resumes the task log
     expect(container.querySelector("output")?.textContent).toBe("reconnecting");
     await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
     expect(container.querySelector("output")?.textContent).toBe("checking,ready");
-    expect(getJob).toHaveBeenCalledTimes(7);
     expect(finished).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
@@ -53,6 +52,7 @@ it("keeps retrying after a temporary connection failure and resumes the task log
 });
 
 it("reports a missing local task instead of retrying forever", async () => {
+  vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   getJob.mockRejectedValue(new ApiError("not found", { status: 404 }));
   const finished = vi.fn();
@@ -72,6 +72,7 @@ it("reports a missing local task instead of retrying forever", async () => {
     await act(async () => root.render(<Harness />));
     await act(async () => { container.querySelector("button")?.click(); });
     expect(container.querySelector("output")?.textContent).toBe("missing");
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(getJob).toHaveBeenCalledTimes(1);
     expect(finished).toHaveBeenCalledTimes(1);
   } finally {

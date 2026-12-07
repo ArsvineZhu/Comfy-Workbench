@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from comfy_kit.cloud import colab_runner, remote_scripts
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError, find_tracked_session_name
-from comfy_kit.cloud.deploy import deploy_and_tunnel
+from comfy_kit.cloud.deploy import deploy_and_tunnel, reserve_gpu_session
 from comfy_kit.cloud.remote_io import find_session, pick_session
 from comfy_kit.cloud.share import start_share_tunnel
 from comfy_kit.cloud.ssh_tunnel import discover_active_tunnels, ensure_ssh_key, run_tunnel, stop_local_tunnels
@@ -173,7 +173,14 @@ class ComputeManager:
 
         chosen = requested_session or f"comfy-{gpu.lower()}"
         log_fn(f"正在申请 {gpu} 会话 {chosen}…")
-        colab_runner.create_session(chosen, gpu=gpu, retries=0, cancel_event=cancel_event, on_output=log_fn)
+        if gpu != "CPU":
+            result = reserve_gpu_session(chosen, gpu=gpu, cancel_event=cancel_event, on_output=log_fn)
+            if result == 130:
+                raise ColabCliError("任务已取消。")
+            if result != 0:
+                raise ColabCliError(f"{gpu} 在等待期间始终未分配。")
+        else:
+            colab_runner.create_session(chosen, gpu=gpu, retries=0, cancel_event=cancel_event, on_output=log_fn)
         log_fn(f"{gpu} 会话已分配。正在确认云端状态…")
         refreshed = colab_runner.list_sessions(cancel_event=cancel_event)
         created = find_session(refreshed, chosen) or next((s for s in refreshed if not s.is_tracked), None)

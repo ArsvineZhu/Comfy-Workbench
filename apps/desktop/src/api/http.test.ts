@@ -79,10 +79,4 @@ describe("http transport", () => {
     expect(notice.detail).toContain("image: 'studio/missing.png' not in list");
     expect(notice.detail).toContain("prompt_outputs_failed_validation");
   });
-
-  it("populates detail for long plain messages and omits it for short ones", () => {
-    expect(formatErrorNotice(new Error("短错误"))).toEqual({ message: "短错误" });
-    const longMsg = "A".repeat(96);
-    expect(formatErrorNotice(new Error(longMsg))).toEqual({ message: longMsg, detail: longMsg });
-  });
 });

@@ -32,27 +32,39 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
   rectsRef.current = rects;
   confidenceRef.current = minConfidence;
   const [override, setOverride] = useState<{ sha: string; candidates: WatermarkCandidate[] } | null>(null);
-  const [detectingSha, setDetectingSha] = useState<string | null>(null);
+  const [detectingShas, setDetectingShas] = useState<Set<string>>(() => new Set());
+  const pending = useRef(new Map<string, Promise<WatermarkCandidate[]>>());
   const [status, setStatus] = useState<{ sha: string; text: string } | null>(null);
   const allCandidates = override?.sha === sha256 ? override.candidates : cached.data?.candidates ?? [];
   const candidates = uncoveredCandidates(allCandidates, rects, minConfidence);
 
   const detect = async () => {
     if (!sha256) return [];
-    setDetectingSha(sha256);
+    const existing = pending.current.get(sha256);
+    if (existing) return existing;
+    setDetectingShas((current) => new Set(current).add(sha256));
     setStatus(null);
-    try {
+    const operation = (async () => {
       const result = await visionApi.detectWatermarks(sha256);
       setOverride({ sha: sha256, candidates: result.candidates });
       queryClient.setQueryData(queryKey, (current: typeof cached.data) => current ? { ...current, candidates: result.candidates } : current);
       void queryClient.invalidateQueries({ queryKey: ["lora", "project"] });
       if (!result.candidates.length) setStatus({ sha: sha256, text: t("vision.watermark.none") });
       return result.candidates;
+    })();
+    pending.current.set(sha256, operation);
+    try {
+      return await operation;
     } catch (error) {
       setStatus({ sha: sha256, text: errorMessage(error) });
       throw error;
     } finally {
-      setDetectingSha((current) => current === sha256 ? null : current);
+      pending.current.delete(sha256);
+      setDetectingShas((current) => {
+        const next = new Set(current);
+        next.delete(sha256);
+        return next;
+      });
     }
   };
 
@@ -73,7 +85,7 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
     }
   };
 
-  return { cached, rects, candidates, detecting: detectingSha === sha256, status: status?.sha === sha256 ? status.text : "",
+  return { cached, rects, candidates, detecting: detectingShas.has(sha256), status: status?.sha === sha256 ? status.text : "",
     detect, accept, dismiss, onChange,
     uncovered: (items: WatermarkCandidate[]) => uncoveredCandidates(items, rectsRef.current, confidenceRef.current) };
 }

@@ -39,7 +39,6 @@ def same_color_family(first: np.ndarray, second: np.ndarray) -> bool:
 
 def hue_candidates(
     image: Image.Image,
-    foreground: np.ndarray,
     core_weights: np.ndarray,
     outside_skin: np.ndarray | None,
 ) -> list[dict]:
@@ -103,17 +102,12 @@ def hue_candidates(
                 "score": score,
                 "source_core": core_share,
                 "largest_component": largest,
-                "background_penalty": background_penalty,
             }
         )
     return sorted(results, key=lambda item: -item["score"])
 
 
-def augment_palette(
-    base_candidates: list[dict], base: list[dict], accents: list[dict], max_colors: int, include_evidence: bool = False
-) -> list[dict]:
-    if include_evidence:
-        base = [{**item, "origin": "foreground"} for item in base]
+def augment_palette(base_candidates: list[dict], base: list[dict], accents: list[dict], max_colors: int) -> list[dict]:
     base_labs = [palette.rgb_to_lab(np.array([list(bytes.fromhex(item["hex"][1:]))]))[0] for item in base]
     scores = {item["hex"]: item["score"] for item in base_candidates}
     base_scores = [scores[item["hex"]] for item in base]
@@ -152,14 +146,6 @@ def augment_palette(
     if max_colors == 1:
         _, adjusted, chosen, _ = possible[0]
         extra = {"hex": chosen["hex"]}
-        if include_evidence:
-            extra.update(
-                {
-                    "origin": "accent",
-                    "foreground_support": round(chosen["source_core"], 4),
-                    "background_penalty": chosen["background_penalty"],
-                }
-            )
         return [extra] if adjusted > base_candidates[0]["score"] else base
     selected = list(zip(base, base_labs, base_scores, strict=True))
     added = False
@@ -172,14 +158,6 @@ def augment_palette(
                 continue
             selected.pop(weakest)
         extra = {"hex": chosen["hex"]}
-        if include_evidence:
-            extra.update(
-                {
-                    "origin": "accent",
-                    "foreground_support": round(chosen["source_core"], 4),
-                    "background_penalty": chosen["background_penalty"],
-                }
-            )
         selected.append((extra, lab, priority))
         added = True
     return [item for item, _, _ in selected]

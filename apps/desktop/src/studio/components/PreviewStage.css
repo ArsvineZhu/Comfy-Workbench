@@ -1,0 +1,126 @@
+@property --preview-flow-a {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --preview-flow-b {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --preview-flow-c {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --preview-flow-d {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@layer components {
+  .preview-stage__viewport {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 260px;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0.75rem;
+    background: var(--bg-app);
+  }
+
+  .preview-stage__image-slot {
+    position: absolute;
+    inset: 0.75rem;
+    display: grid;
+    place-items: center;
+    container-type: size;
+  }
+
+  .preview-stage__viewport[data-running="true"] .preview-stage__image-slot { inset-block-end: 4.25rem; }
+
+  .preview-stage__image { position: relative; }
+
+  .preview-stage__flow {
+    --flow-width: 5px;
+    --flow-outset: calc(var(--flow-width) + 1px);
+    --flow-highlight-a: color-mix(in oklab, var(--preview-flow-a) 66%, white);
+    --flow-highlight-b: color-mix(in oklab, var(--preview-flow-b) 66%, white);
+    --flow-highlight-c: color-mix(in oklab, var(--preview-flow-c) 66%, white);
+    --flow-highlight-d: color-mix(in oklab, var(--preview-flow-d) 66%, white);
+    position: absolute;
+    inset: calc(-1 * var(--flow-outset));
+    border-radius: calc(0.5rem + var(--flow-outset));
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 38%);
+    pointer-events: none;
+  }
+
+  .preview-stage__flow-halo,
+  .preview-stage__flow-edge {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  .preview-stage__flow-halo {
+    opacity: 0.72;
+    filter: blur(5px);
+  }
+
+  .preview-stage__flow-edge {
+    container-type: size;
+    overflow: hidden;
+    padding: var(--flow-width);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  .preview-stage__flow-edge::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 150cqmax;
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    background: conic-gradient(in oklab,
+      var(--flow-highlight-a) 0%,
+      color-mix(in oklab, var(--preview-flow-a) 67%, transparent) 14%,
+      var(--flow-highlight-b) 26%,
+      color-mix(in oklab, var(--preview-flow-b) 70%, transparent) 40%,
+      var(--flow-highlight-c) 52%,
+      color-mix(in oklab, var(--preview-flow-c) 68%, transparent) 65%,
+      var(--flow-highlight-d) 77%,
+      color-mix(in oklab, var(--preview-flow-d) 66%, transparent) 90%,
+      var(--flow-highlight-a) 100%
+    );
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .preview-stage__flow {
+      transition:
+        --preview-flow-a 520ms ease-out,
+        --preview-flow-b 520ms ease-out,
+        --preview-flow-c 520ms ease-out,
+        --preview-flow-d 520ms ease-out;
+    }
+
+    .preview-stage__flow-edge::before { animation: preview-stage-flow 5.2s linear infinite; }
+  }
+
+  .preview-stage__progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--motion-quick) var(--motion-ease);
+  }
+}
+
+@keyframes preview-stage-flow {
+  to { transform: rotate(1turn); }
+}

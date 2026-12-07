@@ -1,206 +1,141 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, X } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { useEffect, useId, useMemo, useState } from "react";
+import { Check, ChevronDown, Plus } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SearchInput } from "@/components/ui/search-input";
 import { useI18n } from "@/i18n";
-import { cn } from "@/lib/utils";
+import "./FontCombobox.css";
 
-interface FontComboboxProps {
-  value: string;
-  fonts: string[];
-  placeholder: string;
-  onCommit: (nextValue: string) => void;
-  className?: string;
-  inputClassName?: string;
-}
+type FontPreset<T extends string> = { value: T; label: string };
+type FontChoice<T extends string> =
+  | { kind: "preset"; option: FontPreset<T>; label: string }
+  | { kind: "system" | "typed"; family: string; label: string };
 
 const MAX_SUGGESTIONS = 60;
 
-function matchFonts(fonts: string[], rawQuery: string): string[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) {
-    return fonts.slice(0, MAX_SUGGESTIONS);
-  }
-  const tokens = q.split(/\s+/).filter(Boolean);
-  const ranked: Array<{ score: number; name: string }> = [];
-  for (const name of fonts) {
-    const lower = name.toLowerCase();
-    if (!tokens.every((tok) => lower.includes(tok))) {
-      continue;
-    }
-    const score = lower.startsWith(q) ? 0 : lower.includes(q) ? 1 : 2;
-    ranked.push({ score, name });
-  }
-  ranked.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
-  return ranked.slice(0, MAX_SUGGESTIONS).map((item) => item.name);
+function matchFonts(fonts: readonly string[], query: string): string[] {
+  if (!query) return fonts.slice(0, MAX_SUGGESTIONS);
+  const tokens = query.split(/\s+/);
+  const matches = fonts.filter((name) => tokens.every((token) => name.toLowerCase().includes(token)));
+  const rank = (name: string) => name.toLowerCase() === query ? 0 : name.toLowerCase().startsWith(query) ? 1 : 2;
+  return matches.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, MAX_SUGGESTIONS);
 }
 
-export function FontCombobox({
-  value,
-  fonts,
-  placeholder,
-  onCommit,
-  className,
-  inputClassName,
-}: FontComboboxProps) {
+export function FontCombobox<T extends string>({ label, presets, preset, custom, fonts, onPreset, onFont }: {
+  label: string;
+  presets: readonly FontPreset<T>[];
+  preset: T;
+  custom: string;
+  fonts: readonly string[];
+  onPreset: (preset: T) => void;
+  onFont: (family: string) => void;
+}) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState(value);
+  const listId = useId();
   const [open, setOpen] = useState(false);
-  const [highlightIdx, setHighlightIdx] = useState(0);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const customName = custom.trim();
+  const selected = preset === "custom" && customName ? customName
+    : (presets.find((item) => item.value === preset) ?? presets[0])?.label ?? label;
+  const normalized = query.trim().toLowerCase();
 
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
-
-  const matches = useMemo(() => matchFonts(fonts, draft), [fonts, draft]);
-
-  useEffect(() => {
-    setHighlightIdx((idx) => (matches.length === 0 ? -1 : Math.min(Math.max(0, idx), matches.length - 1)));
-  }, [matches.length]);
-
-  useEffect(() => {
-    if (!open || highlightIdx < 0 || !listRef.current) {
-      return;
+  const choices = useMemo<FontChoice<T>[]>(() => {
+    if (!open) return [];
+    const available = customName && !fonts.some((name) => name.toLowerCase() === customName.toLowerCase())
+      ? [customName, ...fonts] : fonts;
+    const matches: FontChoice<T>[] = presets
+      .filter((option) => option.label.toLowerCase().includes(normalized))
+      .map((option) => ({ kind: "preset", option, label: option.label }));
+    for (const family of matchFonts(available, normalized)) {
+      matches.push({ kind: "system", family, label: family });
     }
-    const el = listRef.current.querySelector<HTMLElement>(`[data-font-idx="${highlightIdx}"]`);
-    el?.scrollIntoView({ block: "nearest" });
-  }, [open, highlightIdx]);
+    if (normalized && !matches.some((option) => option.label.toLowerCase() === normalized)) {
+      const family = query.trim();
+      matches.push({ kind: "typed", family, label: t("prefs.fontPicker.useFamily", { family }) });
+    }
+    return matches;
+  }, [open, normalized, query, presets, fonts, customName, t]);
 
-  const pickFont = (name: string) => {
-    setDraft(name);
+  const isSelected = (choice: FontChoice<T>) => choice.kind === "preset"
+    ? choice.option.value === preset
+    : preset === "custom" && choice.family.toLowerCase() === customName.toLowerCase();
+  const initialIndex = normalized ? 0 : Math.max(0, choices.findIndex(isSelected));
+  const index = Math.min(activeIndex ?? initialIndex, choices.length - 1);
+  const activeId = index >= 0 ? listId + "-" + index : undefined;
+
+  useEffect(() => {
+    if (open && activeId) {
+      document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeId, open]);
+
+  const pick = (choice: FontChoice<T>) => {
+    if (choice.kind === "preset") onPreset(choice.option.value);
+    else onFont(choice.family);
     setOpen(false);
-    if (name !== value) {
-      onCommit(name);
-    }
-  };
-
-  const commitDraft = () => {
-    const trimmed = draft.trim();
-    setDraft(trimmed);
-    setOpen(false);
-    if (trimmed !== value) {
-      onCommit(trimmed);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      if (!open) {
-        setOpen(true);
-        setHighlightIdx(0);
-      } else if (matches.length > 0) {
-        setHighlightIdx((idx) => (idx + 1) % matches.length);
-      }
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (open && matches.length > 0) {
-        setHighlightIdx((idx) => (idx <= 0 ? matches.length - 1 : idx - 1));
-      }
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      if (open && highlightIdx >= 0 && matches[highlightIdx] && draft.trim() !== matches[highlightIdx]) {
-        pickFont(matches[highlightIdx]);
-      } else {
-        commitDraft();
-      }
-    } else if (e.key === "Escape") {
-      setOpen(false);
-    }
   };
 
   return (
-    <div className={cn("relative", className)}>
-      <div className="relative flex items-center">
-        <Input
-          value={draft}
-          onFocus={() => setOpen(true)}
-          onClick={() => setOpen(true)}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setOpen(true);
-            setHighlightIdx(0);
-          }}
-          onBlur={commitDraft}
-          onKeyDown={handleKeyDown}
-          placeholder={placeholder}
-          aria-expanded={open}
-          aria-autocomplete="list"
-          className={cn("pr-12", inputClassName)}
-        />
-        <div className="absolute right-1.5 flex items-center gap-0.5">
-          {draft ? (
-            <button
-              type="button"
-              aria-label={t("prefs.fontPicker.clear")}
-              title={t("prefs.fontPicker.clear")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setDraft("");
-                setHighlightIdx(0);
-                onCommit("");
-              }}
-              className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={placeholder}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setOpen((v) => !v)}
-            className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-          >
-            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
-          </button>
+    <Popover open={open} onOpenChange={(next) => {
+      setOpen(next);
+      if (next) {
+        setQuery("");
+        setActiveIndex(null);
+      }
+    }}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label={label + " " + selected} title={selected} className="font-picker__trigger">
+          <span>{selected}</span>
+          <ChevronDown aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="font-picker__popover" aria-label={label} collisionPadding={12}>
+        <SearchInput value={query} onValueChange={(next) => {
+          setQuery(next);
+          setActiveIndex(null);
+        }} placeholder={t("prefs.fontPicker.search")} aria-label={t("prefs.fontPicker.search")}
+          role="combobox" aria-expanded={true} aria-autocomplete="list" aria-controls={listId} aria-activedescendant={activeId}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || !choices.length) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const direction = event.key === "ArrowDown" ? 1 : -1;
+              setActiveIndex((index + direction + choices.length) % choices.length);
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              const choice = choices[index];
+              if (choice) pick(choice);
+            }
+          }} />
+        <div role="listbox" id={listId} aria-label={label} className="font-picker__list">
+          {(["preset", "system", "typed"] as const).map((kind) => {
+            const rows = choices.filter((option) => option.kind === kind);
+            if (!rows.length) return null;
+            const group = kind === "preset" ? t("prefs.fontPicker.presets") : t("prefs.fontPicker.systemFonts");
+            return (
+              <div key={kind} role={kind === "typed" ? undefined : "group"} aria-label={kind === "typed" ? undefined : group}>
+                {kind !== "typed" ? <div aria-hidden="true" className="font-picker__group-title">{group}</div> : null}
+                {rows.map((choice) => {
+                  const optionIndex = choices.indexOf(choice);
+                  const chosen = isSelected(choice);
+                  return (
+                    <button key={choice.label} type="button" role="option" tabIndex={-1}
+                      id={listId + "-" + optionIndex} aria-selected={chosen} data-active={optionIndex === index || undefined}
+                      className="font-picker__option" onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setActiveIndex(optionIndex)} onClick={() => pick(choice)}>
+                      {choice.kind === "typed" ? <Plus aria-hidden="true" /> : null}
+                      <span style={choice.kind === "system" ? { fontFamily: JSON.stringify(choice.family) + ", var(--font-ui)" } : undefined}>
+                        {choice.label}
+                      </span>
+                      {chosen ? <Check className="font-picker__check" aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </div>
-      </div>
-
-      {open ? (
-        <div
-          ref={listRef}
-          className="absolute right-0 z-50 mt-1 max-h-56 w-64 overflow-y-auto rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 shadow-xl"
-        >
-          {fonts.length > 0 ? (
-            <div className="px-2 py-1 text-[10px] text-[var(--fg-muted)] border-b border-[var(--border-hairline)] mb-1">
-              {t("prefs.fontPicker.countHint", { shown: matches.length, total: fonts.length })}
-            </div>
-          ) : null}
-          {matches.length === 0 ? (
-            <div className="px-2 py-3 text-center text-[11px] text-[var(--fg-muted)]">
-              {t("prefs.fontPicker.noMatch")}
-            </div>
-          ) : (
-            matches.map((name, idx) => {
-              const selected = name.toLowerCase() === value.trim().toLowerCase();
-              const active = idx === highlightIdx;
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  data-font-idx={idx}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setHighlightIdx(idx)}
-                  onClick={() => pickFont(name)}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors cursor-pointer",
-                    active
-                      ? "bg-[var(--geist-blue-soft)] text-[var(--fg-primary)]"
-                      : "text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)]",
-                  )}
-                >
-                  <span className="truncate" style={{ fontFamily: `"${name}", var(--font-ui)` }}>
-                    {name}
-                  </span>
-                  {selected ? <Check className="h-3 w-3 shrink-0 text-[var(--geist-blue)]" /> : null}
-                </button>
-              );
-            })
-          )}
-        </div>
-      ) : null}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }

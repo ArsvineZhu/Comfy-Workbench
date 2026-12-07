@@ -1,4 +1,4 @@
-import type { ArchivedRun } from "@/api/history";
+import type { ArchivedRun, RunOutputStage } from "@/api/history";
 import type { NsfwVerdict, RemoteStudioMedia } from "@/lib/nsfw";
 
 type GallerySourceKind = "local" | "remote" | "archived";
@@ -21,6 +21,7 @@ export interface GalleryItem {
   localSha256?: string;
   remote?: RemoteStudioMedia;
   nsfw?: NsfwVerdict | null;
+  stage?: RunOutputStage;
 }
 
 interface GallerySourceInfo {

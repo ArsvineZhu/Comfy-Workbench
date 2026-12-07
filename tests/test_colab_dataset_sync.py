@@ -15,7 +15,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from comfy_kit.cloud.colab_runner import is_transient_transport_error
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_io import has_remote_traceback
 from comfy_studio.api.jobs import JobManager, JobState, strip_ansi
@@ -59,10 +58,6 @@ def _make_project(root: Path) -> tuple[Path, dict[str, list[object]]]:
 
 
 class ColabDatasetSyncTests(unittest.TestCase):
-    def test_transient_markers_cover_connection_reset_and_broken_pipe(self) -> None:
-        self.assertTrue(is_transient_transport_error("('Connection aborted.', ConnectionResetError(10054, 'reset'))"))
-        self.assertTrue(is_transient_transport_error("BrokenPipeError: [Errno 32]"))
-
     def test_chunked_multipart_upload_and_reassembly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, _ = _make_project(Path(tmp) / "proj")

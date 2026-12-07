@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles, Tags } from "lucide-react";
+import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles } from "lucide-react";
 import { hubQueries } from "@/api/hubQueries";
 import type { LoraItem } from "@/api/lora";
 import type { GpuPreset, JobSnapshot, VisionComputeMode } from "@/api/system";
@@ -11,12 +11,12 @@ import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
 import { LoraColorCalibrationPanel } from "@/components/LoraColorCalibrationPanel";
 import { LoraProjectToolbar } from "@/components/LoraProjectToolbar";
-import { LoraQuickTagEditor, resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
+import { LoraQuickTagEditor } from "@/components/LoraQuickTagEditor";
 import { type GalleryFilter, LoraRawGallery } from "@/components/LoraRawGallery";
 import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useLoraProject } from "@/hooks/useLoraProject";
@@ -53,7 +53,7 @@ export function LoraView({
   onOpenConsole,
   onNotify,
 }: LoraViewProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const refreshedScan = useRef<string | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
@@ -106,14 +106,6 @@ export function LoraView({
   const editingIndex = editingSha ? activeOrder.indexOf(editingSha) : -1;
 
   const quickTagGroups = detail?.project.quickTagGroups ?? null;
-  const effectiveQuickGroups = useMemo(
-    () => resolveProjectQuickTagGroups(quickTagGroups, locale),
-    [quickTagGroups, locale],
-  );
-  const totalQuickTags = useMemo(
-    () => effectiveQuickGroups.reduce((acc, group) => acc + group.tags.length, 0),
-    [effectiveQuickGroups],
-  );
 
   const navigateInspector = (delta: -1 | 1) => {
     if (editingIndex < 0) {
@@ -300,6 +292,7 @@ export function LoraView({
 
               <div className="grid gap-4 lg:grid-cols-2 items-start">
                 <LoraTagFilterBar
+                  key={detail.project.name}
                   generalThreshold={detail.project.generalThreshold ?? 0.26}
                   extraBlacklist={detail.project.extraBlacklist ?? []}
                   keepTags={detail.project.keepTags ?? []}
@@ -307,28 +300,12 @@ export function LoraView({
                   onUpdateConfig={lora.patchConfig}
                 />
 
-                <Card>
-                  <CardHeader className="py-2.5 border-b border-[var(--border-hairline)] flex-wrap gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Tags className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
-                      <CardTitle>{t("lora.quickTags.title")}</CardTitle>
-                    </div>
-                    <span className="tabular-mono text-[11px] text-[var(--fg-muted)]">
-                      {t("lora.quickTags.summaryBadge", {
-                        groups: effectiveQuickGroups.length,
-                        tags: totalQuickTags,
-                      })}
-                    </span>
-                  </CardHeader>
-                  <CardContent className="pt-3">
-                    <LoraQuickTagEditor
-                      groups={quickTagGroups}
-                      busy={anyBusy}
-                      compact
-                      onSave={(next) => lora.patchConfig({ quickTagGroups: next })}
-                    />
-                  </CardContent>
-                </Card>
+                <LoraQuickTagEditor
+                  key={detail.project.name}
+                  groups={quickTagGroups}
+                  busy={anyBusy}
+                  onSave={(next) => lora.patchConfig({ quickTagGroups: next })}
+                />
               </div>
 
               <LoraRawGallery
@@ -423,7 +400,7 @@ export function LoraView({
                   project={detail.project}
                   activePreset={preset}
                   busy={anyBusy}
-                  onUpdateConfig={lora.patchConfig}
+                  onUpdateConfig={(patch) => void lora.patchConfig(patch)}
                 />
               </div>
             </div>

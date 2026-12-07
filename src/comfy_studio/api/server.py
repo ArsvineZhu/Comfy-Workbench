@@ -252,16 +252,24 @@ class StudioHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if length < 0:
                 raise ValueError("Invalid Content-Length")
-            raw_bytes = self.rfile.read(length) if length else b""
-            if path == "/api/studio/media/upload" and method == "POST":
-                content_type = self.headers.get_content_type()
-                if content_type != "application/octet-stream" and not content_type.startswith("image/"):
+            content_type = self.headers.get_content_type()
+            binary = content_type == "application/octet-stream" or content_type.startswith("image/")
+            if method == "POST" and (
+                path in {"/api/assets/import", "/api/studio/media/upload"}
+                or (path == "/api/vision/workspace" and binary)
+            ):
+                if not binary:
                     self._json(415, {"error": "Expected a binary image upload"})
                     return
-                if len(raw_bytes) != length:
-                    raise ValueError("Incomplete image upload")
-                payload = {"rawBytes": raw_bytes}
+                asset = self.studio_server.context.import_stream(self.rfile, length)
+                if path != "/api/studio/media/upload":
+                    if path == "/api/vision/workspace":
+                        asset = self.studio_server.context.add_vision_asset(str(asset["sha256"]))
+                    self._json(200, {"asset": asset})
+                    return
+                payload = {"sha256": asset["sha256"]}
             else:
+                raw_bytes = self.rfile.read(length) if length else b""
                 raw_body: object = json.loads(raw_bytes) if raw_bytes else {}
                 if not isinstance(raw_body, dict):
                     raise ValueError("Request body must be a JSON object")
@@ -282,10 +290,12 @@ class StudioHandler(BaseHTTPRequestHandler):
 
             if isinstance(result, tuple):
                 content, mime = result
-                immutable = path.startswith("/api/assets/") or (
+                immutable = (path.startswith("/api/assets/") and path.endswith(("/image", "/thumb"))) or (
                     path == "/api/studio/media/thumb" and bool(query.get("v", [""])[0]) and not query.get("instance")
                 )
                 cache_hdr = "public, max-age=31536000, immutable" if immutable else "private, max-age=300"
+                if path.startswith("/api/assets/") and path.endswith("/mask"):
+                    cache_hdr = "private, no-cache"
                 self._headers(200, mime, len(content), cache_control=cache_hdr)
                 self.wfile.write(content)
             else:

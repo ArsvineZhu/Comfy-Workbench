@@ -8,19 +8,15 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
-from functools import partial
+from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
-from uuid import uuid4
+from typing import cast
 
 import websocket
 
-from comfy_studio.db import utc_now_iso
-
 from .comfy_http import ComfyHttp
-from .comfy_protocol import decode_preview, extract_image_outputs, multipart_image
+from .comfy_protocol import decode_preview, multipart_image
 from .types import JsonObject, StudioApiError, is_json_dict
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -37,6 +33,12 @@ def validate_instance_url(raw_url: str) -> str:
     return cleaned
 
 
+@dataclass(slots=True)
+class _PreviewConnection:
+    app: websocket.WebSocketApp | None = None
+    thread: threading.Thread | None = None
+
+
 class ComfyEventBridge:
     """Manages active ComfyUI instance selection, API calls, and WebSocket->SSE relay."""
 
@@ -47,42 +49,37 @@ class ComfyEventBridge:
         instance_provider: Callable[[], list[dict[str, object]]],
         get_saved_url: Callable[[], str | None],
         set_saved_url: Callable[[str | None], None],
-        download_output: Callable[[str, JsonObject, threading.Event], str],
-        record_run: Callable[[dict[str, Any]], None],
+        client_id: str,
     ) -> None:
         self._http = http
         self._instance_provider = instance_provider
         self._get_saved_url = get_saved_url
         self._set_saved_url = set_saved_url
-        self._download_output = download_output
-        self._record_run = record_run
 
-        self.client_id = str(uuid4())
+        self.client_id = client_id
         self._lock = threading.RLock()
         self._instance_probe_lock = threading.RLock()
         self._subscribers: set[queue.Queue[str]] = set()
         self._snapshots: dict[tuple[str, str], tuple[float, JsonObject]] = {}
         self._pending_reads: dict[tuple[str, str], Future[JsonObject]] = {}
         self._instances_cache: tuple[float, JsonObject] | None = None
-        self._run_interrupts: dict[str, threading.Event] = {}
-        self._ws_url: str | None = None
         self._active_meta: JsonObject = {"url": "", "kind": "local", "name": "", "online": False}
         self._offline_miss_streak = 0
-        self._ws_app: websocket.WebSocketApp | None = None
-        self._ws_thread: threading.Thread | None = None
+        self._preview_connections: dict[str, _PreviewConnection] = {}
+        self._run_urls: dict[str, str] = {}
         self._stop_event = threading.Event()
 
     def close(self) -> None:
         self._stop_event.set()
         with self._lock:
-            app = self._ws_app
-            self._ws_app = None
-            thread = self._ws_thread
-            self._ws_thread = None
-        if app is not None:
-            app.close()
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=1.5)
+            connections = list(self._preview_connections.values())
+            self._preview_connections.clear()
+        for connection in connections:
+            if connection.app is not None:
+                connection.app.close()
+        for connection in connections:
+            if connection.thread is not None:
+                connection.thread.join(timeout=1.5)
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=256)
@@ -94,6 +91,7 @@ class ComfyEventBridge:
     def unsubscribe(self, q: queue.Queue[str]) -> None:
         with self._lock:
             self._subscribers.discard(q)
+        self._ensure_ws_current()
 
     def _broadcast(self, event_payload: Mapping[str, object]) -> None:
         encoded = json.dumps(event_payload, ensure_ascii=False)
@@ -177,9 +175,22 @@ class ComfyEventBridge:
             all_instances = self._instance_provider()
             return self.seed_instances(all_instances, force=force)
 
-    def try_get_object_info(self, *, allow_probe: bool = False) -> tuple[JsonObject | None, JsonObject]:
-        resolved = self.resolve_instances(force=allow_probe)
+    def instance(self, url: str = "", *, refresh: bool = False) -> JsonObject:
+        resolved = self.resolve_instances(force=refresh)
         active = cast(JsonObject, resolved["active"])
+        if not url or active.get("url") == url:
+            return active
+        addr = validate_instance_url(url)
+        known = cast(list[JsonObject], resolved["instances"])
+        for item in known:
+            if item.get("url") == addr:
+                return item
+        raise StudioApiError("INSTANCE_CHANGED", "找不到请求的推理实例。", status=409)
+
+    def try_get_object_info(
+        self, *, allow_probe: bool = False, instance_url: str = ""
+    ) -> tuple[JsonObject | None, JsonObject]:
+        active = self.instance(instance_url, refresh=allow_probe)
         url = str(active.get("url") or "").strip().rstrip("/")
         if not url or not bool(active.get("online")):
             return None, active
@@ -266,7 +277,7 @@ class ComfyEventBridge:
     def submit_prompt(
         self, url: str, prompt_id: str, prompt_graph: Mapping[str, object], extra_data: JsonObject
     ) -> JsonObject:
-        self._ensure_ws_current()
+        self.watch_run(prompt_id, url)
         body: JsonObject = {
             "prompt": prompt_graph,
             "prompt_id": prompt_id,
@@ -292,23 +303,9 @@ class ComfyEventBridge:
                 return None
             raise
 
-    def track_run(self, url: str, prompt_id: str, record: dict[str, Any]) -> None:
-        interrupted = threading.Event()
-        with self._lock:
-            self._run_interrupts[prompt_id] = interrupted
-        threading.Thread(
-            target=self._monitor_run, args=(url, prompt_id, record, interrupted), daemon=True, name="comfy-run-monitor"
-        ).start()
-
     def interrupt(self, url: str, prompt_id: str) -> JsonObject:
         job_id = urllib.parse.quote(prompt_id, safe="")
-        result = self._http.json(f"{url}/api/jobs/{job_id}/cancel", {}, method="POST", timeout=8.0)
-        if result.get("cancelled"):
-            with self._lock:
-                interrupted = self._run_interrupts.get(prompt_id)
-            if interrupted is not None:
-                interrupted.set()
-        return result
+        return self._http.json(f"{url}/api/jobs/{job_id}/cancel", {}, method="POST", timeout=8.0)
 
     def fetch_view(
         self,
@@ -395,47 +392,62 @@ class ComfyEventBridge:
                     raise
                 retries -= 1
 
-    def _ensure_ws_current(self) -> None:
+    def watch_run(self, prompt_id: str, url: str) -> None:
         with self._lock:
-            http_url = str(self._active_meta.get("url") or "")
-            has_need = bool(self._subscribers)
-            if not http_url or not has_need or self._stop_event.is_set():
+            if self._run_urls.get(prompt_id) == url:
                 return
-            parsed = urllib.parse.urlsplit(http_url)
-            ws_scheme = "wss" if parsed.scheme == "https" else "ws"
-            target_ws = f"{ws_scheme}://{parsed.netloc}/ws?clientId={urllib.parse.quote(self.client_id)}"
-            if self._ws_url == target_ws and self._ws_thread is not None and self._ws_thread.is_alive():
-                return
-            old_app = self._ws_app
-            self._ws_url = target_ws
-            self._ws_app = None
-            self._ws_thread = threading.Thread(
-                target=self._ws_loop, args=(target_ws,), daemon=True, name="comfy-ws-bridge"
-            )
-            self._ws_thread.start()
-        if old_app is not None:
-            old_app.close()
+            self._run_urls[prompt_id] = url
+        self._ensure_ws_current()
 
-    def _ws_loop(self, target_ws: str) -> None:
+    def unwatch_run(self, prompt_id: str) -> None:
+        with self._lock:
+            changed = self._run_urls.pop(prompt_id, None) is not None
+        if changed:
+            self._ensure_ws_current()
+
+    def _ensure_ws_current(self) -> None:
+        if self._stop_event.is_set():
+            return
+        with self._lock:
+            urls = set(self._run_urls.values())
+            if active := self._active_meta.get("url"):
+                urls.add(str(active))
+            if not self._subscribers:
+                urls.clear()
+            stale = [self._preview_connections.pop(url) for url in self._preview_connections.keys() - urls]
+            for url in urls - self._preview_connections.keys():
+                connection = _PreviewConnection()
+                self._preview_connections[url] = connection
+                connection.thread = threading.Thread(
+                    target=self._ws_loop, args=(url, connection), daemon=True, name="comfy-ws-bridge"
+                )
+                connection.thread.start()
+        for connection in stale:
+            if connection.app is not None:
+                connection.app.close()
+
+    def _ws_loop(self, url: str, connection: _PreviewConnection) -> None:
+        parsed = urllib.parse.urlsplit(url)
+        scheme = "wss" if parsed.scheme == "https" else "ws"
+        address = f"{scheme}://{parsed.netloc}/ws?clientId={urllib.parse.quote(self.client_id)}"
+
+        def on_message(_ws: websocket.WebSocketApp, message: object) -> None:
+            self.handle_ws_message(message)
+
+        def on_open(ws: websocket.WebSocketApp) -> None:
+            with self._lock:
+                current = self._preview_connections.get(url) is connection
+            if not current:
+                ws.close()
+                return
+            ws.send(json.dumps({"type": "feature_flags", "data": {"supports_preview_metadata": True}}))
+
         while not self._stop_event.is_set():
+            app = websocket.WebSocketApp(address, on_open=on_open, on_message=on_message)
             with self._lock:
-                if self._ws_url != target_ws:
+                if self._preview_connections.get(url) is not connection:
                     return
-                if not self._subscribers:
-                    self._ws_url = None
-                    return
-
-            def on_message(_ws: websocket.WebSocketApp, message: object) -> None:
-                self.handle_ws_message(message)
-
-            def on_open(ws: websocket.WebSocketApp) -> None:
-                ws.send(json.dumps({"type": "feature_flags", "data": {"supports_preview_metadata": True}}))
-
-            app = websocket.WebSocketApp(target_ws, on_open=on_open, on_message=on_message)
-            with self._lock:
-                if self._ws_url != target_ws or self._stop_event.is_set():
-                    return
-                self._ws_app = app
+                connection.app = app
             run_forever = cast(Callable[..., bool], app.run_forever)
             run_forever(ping_interval=20, ping_timeout=10)
             if self._stop_event.wait(1.5):
@@ -459,72 +471,3 @@ class ComfyEventBridge:
         data = parsed.get("data")
         if msg_type in ("progress", "executing") and is_json_dict(data):
             self._broadcast({"type": msg_type, "data": data})
-
-    def _monitor_run(self, url: str, prompt_id: str, record: dict[str, Any], interrupted: threading.Event) -> None:
-        state = "failed"
-        error = ""
-        outputs: list[JsonObject] = []
-        last_seen = time.monotonic()
-        while not self._stop_event.is_set():
-            try:
-                job = self.job_status(url, prompt_id)
-            except StudioApiError:
-                if time.monotonic() - last_seen >= 120:
-                    error = "与 ComfyUI 的连接中断。无法确认任务状态。"
-                    break
-            else:
-                if job is None:
-                    if interrupted.is_set():
-                        state = "interrupted"
-                        break
-                    if time.monotonic() - last_seen >= 20:
-                        error = "ComfyUI 的任务队列和历史中已找不到这次生成。"
-                        break
-                else:
-                    last_seen = time.monotonic()
-                    status = job.get("status")
-                    if status == "completed":
-                        expected = extract_image_outputs(job)
-                        if expected:
-                            with ThreadPoolExecutor(max_workers=min(len(expected), 4)) as downloads:
-                                shas = downloads.map(partial(self._archive_output, url), expected)
-                                outputs = [
-                                    {**output, "localSha256": sha}
-                                    for output, sha in zip(expected, shas, strict=True)
-                                    if sha is not None
-                                ]
-                        state = "succeeded" if len(expected) == len(outputs) else "failed"
-                        if state == "failed":
-                            error = f"ComfyUI 已完成生成。成功回传 {len(outputs)}/{len(expected)} 张图。"
-                        break
-                    if status == "cancelled":
-                        state = "interrupted"
-                        break
-                    if status == "failed":
-                        failure = job.get("execution_error")
-                        message = failure.get("exception_message") if is_json_dict(failure) else None
-                        error = str(message or "工作流执行出错。")
-                        break
-            self._stop_event.wait(2.0)
-
-        with self._lock:
-            self._run_interrupts.pop(prompt_id, None)
-        if self._stop_event.is_set():
-            return
-        updated_at = utc_now_iso()
-        elapsed = datetime.fromisoformat(updated_at) - datetime.fromisoformat(record["createdAt"])
-        params = {**record["params"], "durationMs": max(0, round(elapsed.total_seconds() * 1000))}
-        if error:
-            params["errorMessage"] = error
-        self._record_run({**record, "state": state, "updatedAt": updated_at, "outputs": outputs, "params": params})
-
-    def _archive_output(self, url: str, output: JsonObject) -> str | None:
-        for attempt in range(3):
-            if self._stop_event.is_set():
-                break
-            try:
-                return self._download_output(url, output, self._stop_event)
-            except (StudioApiError, OSError, ValueError):
-                if attempt < 2:
-                    self._stop_event.wait(2.0 * (attempt + 1))
-        return None

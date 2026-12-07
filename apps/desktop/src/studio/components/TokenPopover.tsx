@@ -1,13 +1,16 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Check, Eye, EyeOff, Lock, Trash2, Unlock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import type { TagSection, TagToken } from "@/studio/contracts/document";
+import type { TagToken } from "@/studio/contracts/document";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import { applyWeightToRaw, parseWeightFromRaw } from "@/studio/document/raw";
 import { useI18n } from "@/i18n";
+import type { SceneTokenList } from "@/studio/document/model";
+import type { MoveSceneToken, SceneTokenDestination, SceneTokenSource, SceneTokenTarget } from "./SceneTokenDrag";
 
 interface TokenPopoverProps {
   token: TagToken;
@@ -15,12 +18,10 @@ interface TokenPopoverProps {
   issues?: readonly PromptDiagnosticItem[];
   highlighted?: boolean;
   negative?: boolean;
-  draggable?: boolean;
-  sections?: TagSection[];
-  currentSectionId?: string;
+  list: SceneTokenList;
+  destinations: SceneTokenDestination[];
   onUpdate: (patch: Partial<TagToken>) => void;
-  onMoveToSection?: (targetSectionId: string) => void;
-  onMoveToWardrobe?: () => void;
+  onMoveToken: MoveSceneToken;
   onDelete: () => void;
 }
 
@@ -32,12 +33,10 @@ export function TokenPopover({
   issues = [],
   highlighted,
   negative,
-  draggable,
-  sections,
-  currentSectionId,
+  list,
+  destinations,
   onUpdate,
-  onMoveToSection,
-  onMoveToWardrobe,
+  onMoveToken,
   onDelete,
 }: TokenPopoverProps) {
   const { t } = useI18n();
@@ -47,6 +46,18 @@ export function TokenPopover({
   const parsed = parseWeightFromRaw(draftRaw);
   const [weightInput, setWeightInput] = useState(String(parsed.weight ?? 1.0));
   const { text, weight } = parseWeightFromRaw(token.raw);
+  const { listeners, setNodeRef: setSourceRef, isDragging } = useDraggable({
+    id: token.id,
+    data: { id: token.id, list, label: token.redacted ? "•••" : text } satisfies SceneTokenSource,
+  });
+  const { setNodeRef: setTargetRef, isOver } = useDroppable({
+    id: `before:${token.id}`,
+    data: { list, before: token.id } satisfies SceneTokenTarget,
+  });
+  const setTokenRef = useCallback((node: HTMLButtonElement | null) => {
+    setSourceRef(node);
+    setTargetRef(node);
+  }, [setSourceRef, setTargetRef]);
   const hasError = issues.some((item) => item.severity === "error");
   const hasWarn = issues.some((item) => item.severity === "warning");
 
@@ -87,11 +98,15 @@ export function TokenPopover({
       <PopoverTrigger asChild>
         <button
           type="button"
+          {...listeners}
+          ref={setTokenRef}
           data-token-id={token.id}
+          data-token-dragging={isDragging || undefined}
+          data-token-drop-over={isOver && !isDragging || undefined}
           title={issues.length ? issues.map((item) => item.message).join("；") : undefined}
           className={cn(
             "font-tag inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]",
-            draggable ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+            "scene-token-handle",
             !token.enabled
               ? "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--fg-muted)] line-through opacity-60"
               : hasError
@@ -186,37 +201,23 @@ export function TokenPopover({
           </div>
         </div>
 
-        {(sections && sections.length > 1 && onMoveToSection) || onMoveToWardrobe ? (
+        {destinations.length > 1 ? (
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("studio.moveTo")}</div>
             <div className="flex flex-wrap gap-1">
-              {onMoveToSection && sections
-                ?.filter((s) => s.id !== currentSectionId)
-                .map((s) => (
+              {destinations.filter((target) => target.list !== list).map((target) => (
                   <button
-                    key={s.id}
+                    key={target.list}
                     type="button"
                     onClick={() => {
-                      onMoveToSection(s.id);
+                      onMoveToken(token.id, list, target.list);
                       setOpen(false);
                     }}
                     className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
                   >
-                    {s.title}
+                    {target.label}
                   </button>
                 ))}
-              {onMoveToWardrobe ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onMoveToWardrobe();
-                    setOpen(false);
-                  }}
-                  className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)] cursor-pointer"
-                >
-                  {t("studio.wardrobeLayer")}
-                </button>
-              ) : null}
             </div>
           </div>
         ) : null}

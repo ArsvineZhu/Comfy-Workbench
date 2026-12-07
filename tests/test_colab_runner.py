@@ -12,7 +12,9 @@ import time
 import types
 import unittest
 import urllib.error
+from collections.abc import Callable
 from email.message import Message
+from typing import cast
 from unittest import mock
 
 from comfy_kit import host_tools
@@ -135,8 +137,11 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch(
-                "comfy_kit.cloud.colab_runner._stream_process",
-                side_effect=[(1, "RuntimeError: Connection was lost.\n"), (0, "COMFYUI_READY\n")],
+                "comfy_kit.cloud.colab_runner.run_captured_process",
+                side_effect=[
+                    subprocess.CompletedProcess([], 1, "RuntimeError: Connection was lost.\n", ""),
+                    subprocess.CompletedProcess([], 0, "COMFYUI_READY\n", ""),
+                ],
             ) as mock_stream,
             mock.patch("comfy_kit.cloud.colab_runner.get_session_status", return_value="Status: IDLE"),
             mock.patch("comfy_kit.cloud.colab_runner.restart_kernel") as mock_rk,
@@ -149,8 +154,11 @@ class TestColabRunnerAndSsh(unittest.TestCase):
         with (
             mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
             mock.patch(
-                "comfy_kit.cloud.colab_runner._stream_process",
-                side_effect=[(1, "ReadTimeout: Read timed out."), (0, "ConnectionError handled cleanly\n")],
+                "comfy_kit.cloud.colab_runner.run_captured_process",
+                side_effect=[
+                    subprocess.CompletedProcess([], 1, "", "ReadTimeout: Read timed out."),
+                    subprocess.CompletedProcess([], 0, "ConnectionError handled cleanly\n", ""),
+                ],
             ) as mock_sub,
             mock.patch("comfy_kit.cloud.colab_runner.time.sleep"),
         ):
@@ -158,19 +166,37 @@ class TestColabRunnerAndSsh(unittest.TestCase):
             self.assertEqual((rc, mock_sub.call_count), (0, 2))
             self.assertIn("ConnectionError handled cleanly", out)
 
-    def test_stream_process_kills_hung_tree_on_ws_loss(self) -> None:
-        fake_proc = mock.MagicMock()
-        fake_proc.stdout = iter(["line1\n", "RuntimeError: Connection was lost.\n"])
-        fake_proc.wait.side_effect = [subprocess.TimeoutExpired(["colab.exe"], 2.0), 1]
-        with (
-            mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
-            mock.patch("comfy_kit.cloud.colab_runner.subprocess.Popen", return_value=fake_proc),
-            mock.patch("comfy_kit.cloud.colab_runner.stop_child") as mock_kill,
-        ):
-            rc, out = colab_runner.exec_script("comfy-l4", "print('ok')", max_retries=0, stream=False)
-        self.assertEqual(rc, 1)
-        self.assertIn("RuntimeError: Connection was lost.", out)
-        self.assertEqual(mock_kill.call_count, 1)
+    def test_exec_stops_when_a_local_process_hangs_or_reports_a_lost_connection(self) -> None:
+        for message, timeout, expected in (("working", 0.5, 124), ("RuntimeError: Connection was lost.", 10, 1)):
+            with self.subTest(message=message):
+                script = f"import time; print({message!r}, flush=True); time.sleep(10)"
+
+                def fake_colab(
+                    _cmd: list[str], script: str = script, **options: object
+                ) -> subprocess.CompletedProcess[str]:
+                    return host_tools.run_captured_process(
+                        [sys.executable, "-u", "-c", script],
+                        env=os.environ.copy(),
+                        timeout=cast(float | None, options["timeout"]),
+                        cancel_event=cast(threading.Event, options["cancel_event"]),
+                        on_output=cast(Callable[[str], None], options["on_output"]),
+                    )
+
+                with (
+                    mock.patch("comfy_kit.cloud.colab_runner.find_colab_exe", return_value="colab.exe"),
+                    mock.patch("comfy_kit.cloud.colab_runner.run_captured_process", side_effect=fake_colab),
+                ):
+                    start = time.monotonic()
+                    rc, out = colab_runner.exec_script(
+                        "comfy-l4",
+                        "print('ok')",
+                        timeout=timeout,
+                        max_retries=2 if expected == 124 else 0,
+                        stream=False,
+                    )
+                    self.assertEqual(rc, expected)
+                    self.assertIn(message, out)
+                    self.assertLess(time.monotonic() - start, 5)
 
     def test_transient_capture_and_upload_retries(self) -> None:
         self.assertTrue(colab_runner.is_transient_transport_error("SSLEOFError(8, UNEXPECTED_EOF_WHILE_READING)"))

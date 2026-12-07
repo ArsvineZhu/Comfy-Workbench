@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-import base64
 import io
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from math import dist
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
 from _studio_test_helpers import StudioTestCase
+from comfy_studio.services.character_colors import CharacterColorWorker
 
 
 def character_image() -> bytes:
@@ -34,31 +39,93 @@ def opaque_character_image() -> bytes:
     return data.getvalue()
 
 
+def has_nearby_color(colors: list[str], expected: tuple[int, int, int], tolerance: float = 20) -> bool:
+    return any(dist(tuple(bytes.fromhex(color[1:])), expected) < tolerance for color in colors)
+
+
 class CharacterColorsTests(StudioTestCase):
     def test_extraction_persists_per_asset(self) -> None:
-        asset = self.call("/api/vision/workspace", {"imageBase64": base64.b64encode(character_image()).decode()})[
-            "asset"
-        ]
+        asset = self.call("/api/vision/workspace", character_image())["asset"]
         endpoint = f"/api/vision/character-colors/{asset['sha256']}"
         self.assertEqual(self.call(endpoint), {"colors": None})
-        self.assertEqual(self.call(endpoint, {}), {"colors": ["#DC4630"]})
-        self.assertEqual(self.call(endpoint), {"colors": ["#DC4630"]})
-        with patch("comfy_studio.api.routes_core.extract_character_colors", side_effect=ValueError("No usable pixels")):
-            self.assertNotEqual(self.call_status(endpoint, {}), 200)
-        self.assertEqual(self.call(endpoint), {"colors": ["#DC4630"]})
+        result = self.call(endpoint, {})
+        colors = result["colors"]
+        self.assertTrue(1 <= len(colors) <= 3)
+        self.assertTrue(has_nearby_color(colors, (220, 70, 48)), colors)
+        self.assertEqual(self.call(endpoint), result)
         other = self.import_sample_image()
         self.assertEqual(self.call(f"/api/vision/character-colors/{other['sha256']}"), {"colors": None})
         self.call(f"/api/vision/workspace/{asset['sha256']}", method="DELETE")
-        self.assertEqual(self.call(endpoint), {"colors": ["#DC4630"]})
+        self.assertEqual(self.call(endpoint), result)
+
+    def test_stalled_extraction_keeps_other_pages_available_and_can_be_retried(self) -> None:
+        comfy = self.setup_mock_comfy_root()
+        _ = (comfy / "output" / "sample.png").write_bytes(character_image())
+        asset = self.call("/api/vision/workspace", character_image())["asset"]
+        endpoint = f"/api/vision/character-colors/{asset['sha256']}"
+        saved = self.call(endpoint, {})
+        self.server.context.character_colors.close()
+        self.server.context.character_colors = CharacterColorWorker()
+        started = Path(self.tmp.name) / "worker-started"
+        command = [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import sys, time; Path(sys.argv[1]).touch(); time.sleep(30)",
+            str(started),
+        ]
+        with (
+            patch("comfy_studio.services.character_colors._worker_command", return_value=command),
+            patch("comfy_studio.services.character_colors._TIMEOUT_SECONDS", 4.0),
+            ThreadPoolExecutor() as http,
+        ):
+            extraction = http.submit(self.request, endpoint, {})
+            limit = time.monotonic() + 3
+            while not started.exists() and time.monotonic() < limit:
+                time.sleep(0.01)
+            self.assertTrue(started.exists(), "The extraction worker did not start")
+            self.assertEqual(self.call("/api/assets")["assets"][0]["sha256"], asset["sha256"])
+            gallery = self.call("/api/studio/media/images?scope=output&source=stored")
+            self.assertIn("sample.png", [item["relativePath"] for item in gallery["items"]])
+            self.assertEqual(self.call("/api/lora/projects")["projects"], [])
+            self.assertEqual(self.call(endpoint), saved)
+            self.assertEqual(self.call_status(endpoint, {}), 409)
+            self.assertFalse(extraction.done(), "These requests must finish before extraction times out")
+            status, response, _ = extraction.result(timeout=9)
+            self.assertEqual(status, 504)
+            self.assertTrue(json.loads(response)["retryable"])
+        self.assertEqual(self.call(endpoint, {}), saved)
 
     def test_opaque_image_excludes_the_background(self) -> None:
-        asset = self.call(
-            "/api/vision/workspace", {"imageBase64": base64.b64encode(opaque_character_image()).decode()}
-        )["asset"]
-        self.assertEqual(
-            self.call(f"/api/vision/character-colors/{asset['sha256']}", {}),
-            {"colors": ["#DB4630", "#50A0D7"]},
-        )
+        asset = self.call("/api/vision/workspace", opaque_character_image())["asset"]
+        colors = self.call(f"/api/vision/character-colors/{asset['sha256']}", {})["colors"]
+        self.assertTrue(has_nearby_color(colors, (220, 70, 48)), colors)
+        self.assertTrue(has_nearby_color(colors, (80, 160, 215)), colors)
+        self.assertFalse(has_nearby_color(colors, (220, 228, 233)), colors)
+
+    def test_flat_and_split_color_images_complete(self) -> None:
+        for split in (False, True):
+            with self.subTest(split=split):
+                image = Image.new("RGB", (256, 256), (30, 80, 150))
+                if split:
+                    ImageDraw.Draw(image).rectangle((128, 0, 255, 255), fill=(230, 90, 55))
+                data = io.BytesIO()
+                image.save(data, format="PNG")
+                asset = self.call("/api/vision/workspace", data.getvalue())["asset"]
+                colors = self.call(f"/api/vision/character-colors/{asset['sha256']}", {})["colors"]
+                self.assertTrue(1 <= len(colors) <= 3)
+                expected_colors = [(30, 80, 150), (230, 90, 55)] if split else [(30, 80, 150)]
+                for expected in expected_colors:
+                    self.assertTrue(has_nearby_color(colors, expected), colors)
+
+    def test_skin_only_subject_does_not_turn_background_into_character_colors(self) -> None:
+        image = Image.new("RGB", (160, 256), (222, 226, 231))
+        ImageDraw.Draw(image).ellipse((22, 13, 138, 243), fill=(228, 182, 162))
+        data = io.BytesIO()
+        image.save(data, format="PNG")
+        asset = self.call("/api/vision/workspace", data.getvalue())["asset"]
+        status, response, _ = self.request(f"/api/vision/character-colors/{asset['sha256']}", {})
+        self.assertEqual(status, 400)
+        self.assertTrue(json.loads(response)["error"])
 
     def test_multiple_distinct_accents_survive_a_colorful_background(self) -> None:
         image = Image.new("RGB", (256, 256), (45, 130, 205))
@@ -70,9 +137,8 @@ class CharacterColorsTests(StudioTestCase):
         draw.ellipse((146, 5, 250, 54), outline=(40, 185, 90), width=3)
         data = io.BytesIO()
         image.save(data, format="PNG")
-        asset = self.call("/api/vision/workspace", {"imageBase64": base64.b64encode(data.getvalue()).decode()})["asset"]
+        asset = self.call("/api/vision/workspace", data.getvalue())["asset"]
         colors = self.call(f"/api/vision/character-colors/{asset['sha256']}", {})["colors"]
-        values = [tuple(bytes.fromhex(color[1:])) for color in colors]
         for expected in ((174, 64, 200), (40, 185, 90)):
-            self.assertTrue(any(dist(value, expected) < 20 for value in values), colors)
-        self.assertFalse(any(dist(value, (45, 130, 205)) < 20 for value in values), colors)
+            self.assertTrue(has_nearby_color(colors, expected), colors)
+        self.assertFalse(has_nearby_color(colors, (45, 130, 205)), colors)

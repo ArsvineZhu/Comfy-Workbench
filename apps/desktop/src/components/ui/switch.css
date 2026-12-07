@@ -1,32 +1,52 @@
 @layer components {
   .ui-switch {
+    position: relative;
     display: inline-flex;
-    align-items: center;
-    width: 2.25rem;
-    height: 1.25rem;
-    flex-shrink: 0;
-    border: 1px solid var(--border-hairline);
-    border-radius: 9999px;
-    background: var(--bg-subtle);
-    cursor: pointer;
-    transition: color 150ms, background-color 150ms, border-color 150ms;
+    width: 36px;
+    height: 24px;
+    flex: none;
+    cursor: default;
   }
 
-  .ui-switch:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
-  .ui-switch:disabled { cursor: not-allowed; opacity: 0.5; }
-  .ui-switch[data-state="checked"] { border-color: var(--geist-blue); background: var(--geist-blue); }
+  .ui-switch__input {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: inherit;
+    touch-action: pan-y;
+  }
+
+  .ui-switch__track {
+    width: 100%;
+    height: 16px;
+    margin-block: auto;
+    padding: 1.5px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--fg-muted) 39%, var(--bg-elevated));
+    transition: background-color 180ms ease;
+  }
 
   .ui-switch__thumb {
+    position: relative;
     display: block;
-    width: 0.875rem;
-    height: 0.875rem;
-    border-radius: 9999px;
-    background: white;
-    box-shadow: var(--shadow-sm);
-    pointer-events: none;
-    transform: translateX(0.125rem);
-    transition: transform 150ms;
+    width: 21px;
+    height: 13px;
+    border-radius: 6.5px;
+    transform: translateX(var(--switch-position, var(--switch-rest-position, 0px)));
+    transition: transform 180ms var(--motion-ease);
   }
 
-  .ui-switch__thumb[data-state="checked"] { transform: translateX(1rem); }
+  .ui-switch__input:checked + .ui-switch__track { background: var(--accent); --switch-rest-position: 12px; }
+  .ui-switch:dir(rtl) .ui-switch__input:checked + .ui-switch__track { --switch-rest-position: -12px; }
+  .ui-switch[data-switch-dragging] .ui-switch__thumb { transition: none; }
+  .ui-switch__input:focus-visible + .ui-switch__track { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+  .ui-switch[data-disabled] { cursor: not-allowed; opacity: 0.45; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ui-switch__track, .ui-switch__thumb { transition: none; }
+  }
 }

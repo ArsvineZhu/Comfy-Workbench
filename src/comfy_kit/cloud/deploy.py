@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 import webbrowser
+from collections.abc import Callable
+from functools import partial
 
-from comfy_kit.cloud.colab_runner import GpuUnavailableError, create_session, exec_script, mount_drive
+from comfy_kit.cloud import colab_runner
+from comfy_kit.cloud.colab_runner import (
+    AssignmentUncertainError,
+    ColabTransportError,
+    GpuUnavailableError,
+    exec_script,
+    mount_drive,
+)
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.remote_scripts import (
     build_link_start_payload,
@@ -20,22 +30,68 @@ from comfy_kit.types import KitConfig
 from comfy_kit.verifier import format_verify_summary, verify_endpoint
 
 
-def reserve_gpu_session(session: str, *, gpu: str, max_probes: int, interval: int) -> int:
+def reserve_gpu_session(
+    session: str,
+    *,
+    gpu: str,
+    max_probes: int = 30,
+    interval: int = 120,
+    cancel_event: threading.Event | None = None,
+    on_output: Callable[[str], None] | None = None,
+) -> int:
     """Poll until `gpu` can be reserved as `session`; returns 0 on success, 3 on timeout, 130 on Ctrl+C."""
-    for attempt in range(1, max_probes + 1):
-        try:
+    stop = cancel_event if cancel_event is not None else threading.Event()
+    log = on_output if on_output is not None else partial(print, flush=True)
+    uncertain = False
+    try:
+        for attempt in range(1, max_probes + 1):
+            if stop.is_set():
+                return 130
             ts = time.strftime("%H:%M:%S")
-            print(f"[{ts}] Probe {attempt}/{max_probes}: requesting {gpu} as '{session}'...", flush=True)
-            create_session(session, gpu=gpu, retries=0)
-            print(f"\a[comfy-cloud] SUCCESS: Reserved {gpu} session '{session}'!", flush=True)
-            return 0
-        except GpuUnavailableError:
-            if attempt < max_probes:
-                time.sleep(interval)
-        except KeyboardInterrupt:
-            print("\n[comfy-cloud] Watch cancelled by user.")
-            return 130
-    print(f"[comfy-cloud] Timed out after {max_probes} probes without {gpu} availability.", file=sys.stderr)
+            if uncertain:
+                log(f"[{ts}] Probe {attempt}/{max_probes}: checking assignment '{session}'...")
+                try:
+                    sessions = colab_runner.list_sessions(cancel_event=cancel_event)
+                except ColabTransportError:
+                    if stop.is_set():
+                        return 130
+                    log(f"[comfy-cloud] Assignment check unavailable. Next probe in {interval}s.")
+                    if attempt < max_probes and stop.wait(interval):
+                        return 130
+                    continue
+                if any(session in {item.name, item.endpoint} for item in sessions):
+                    log(f"[comfy-cloud] Reserved {gpu} session '{session}'.")
+                    return 0
+                uncertain = False
+            log(f"[{ts}] Probe {attempt}/{max_probes}: requesting {gpu} as '{session}'...")
+            try:
+                colab_runner.create_session(session, gpu=gpu, retries=0, cancel_event=cancel_event, on_output=on_output)
+            except GpuUnavailableError:
+                if attempt == max_probes:
+                    break
+                log(f"[comfy-cloud] {gpu} is temporarily unavailable. Next probe in {interval}s.")
+                if stop.wait(interval):
+                    return 130
+            except AssignmentUncertainError:
+                uncertain = True
+                log(f"[comfy-cloud] Assignment result unknown. Checking existing sessions in {interval}s.")
+                if attempt < max_probes and stop.wait(interval):
+                    return 130
+            except ColabCliError:
+                if stop.is_set():
+                    return 130
+                raise
+            else:
+                log(f"[comfy-cloud] Reserved {gpu} session '{session}'.")
+                return 0
+    except KeyboardInterrupt:
+        log("[comfy-cloud] Watch cancelled by user.")
+        return 130
+    message = f"[comfy-cloud] Timed out after {max_probes} probes without {gpu} availability."
+    if on_output is None:
+        print(message, file=sys.stderr)
+    else:
+        log(message)
     return 3
 
 

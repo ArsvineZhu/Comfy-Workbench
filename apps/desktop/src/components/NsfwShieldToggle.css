@@ -62,7 +62,7 @@
 .nsfw-shield__text {
   line-height: 1;
   text-box: trim-both cap alphabetic;
-  transform: translateX(-2px);
+  transform: translateX(-4px);
 }
 
 @media (min-width: 64rem) {

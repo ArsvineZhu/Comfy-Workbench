@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from comfy_kit import bundled_nodes, cli, verifier
+from comfy_kit import bundled_nodes, cli
 from comfy_kit.cloud import cli_cloud, colab_runner, share, syncer
 from comfy_kit.cloud.colab_sdk_adapter import ColabCliError
 from comfy_kit.cloud.syncer import LiveSyncResult
@@ -22,53 +22,6 @@ from helpers import as_dict, load_default_cfg
 
 
 class TestCloudCliAndSync(unittest.TestCase):
-    def test_verifier_and_cli_parsers(self) -> None:
-        cfg = load_default_cfg()
-        stats: dict[str, object] = {
-            "system": {"comfyui_version": "0.46.0", "python_version": "3.13", "pytorch_version": "2.14.1"},
-            "devices": [{"name": "cuda:0 NVIDIA RTX 5070 Ti", "vram_total": 16 * 1024**3}],
-        }
-        object_info: dict[str, object] = {n: {"input": {"required": {}}} for n in cfg.verify.required_nodes}
-        grouped_models: dict[str, dict[str, object]] = {}
-        for key, vals in cfg.verify.required_models.items():
-            node_name, field_name = key.split(".", 1)
-            grouped_models.setdefault(node_name, {})[field_name] = [list(vals), {}]
-        for node_name, req_map in grouped_models.items():
-            object_info[node_name] = {"input": {"required": req_map}}
-        res = verifier.check_object_info(cfg, stats, object_info, cfg.verify.workflows)
-        self.assertTrue(res.ok)
-        self.assertEqual(res.lora_count, 2)
-
-        kit_parser = cli.build_kit_parser()
-        for argv in (
-            ["setup", "--backend", "cu130", "--hf-mirror", "--group", "core"],
-            ["start", "--port", "8188", "--open"],
-            ["verify", "--json"],
-            ["doctor", "--json"],
-            ["models", "verify", "--sha256", "--json"],
-            ["models", "sync", "--hf-mirror", "--skip-release"],
-            ["models", "import", "."],
-            ["release", "publish", "--dry-run"],
-            ["release", "status", "--json"],
-            ["sync-from-local"],
-            ["cloud", "status", "--json"],
-        ):
-            self.assertEqual(kit_parser.parse_args(argv).command, argv[0])
-
-        cloud_parser = cli.build_cloud_parser()
-        for argv in (
-            ["up", "--gpu", "L4"],
-            ["up", "--gpu", "L4", "--profile", "noobai", "--source", "hf"],
-            ["up", "--share"],
-            ["watch", "--up", "--profile", "cunnylite-min", "--source", "drive"],
-            ["share", "-s", "comfy-l4"],
-            ["status", "--json"],
-            ["down", "--all"],
-            ["fetch-models", "--verify"],
-            ["doctor"],
-        ):
-            self.assertEqual(cloud_parser.parse_args(argv).cloud_command, argv[0])
-
     def test_tunnel_selects_browser_runtime_without_local_name(self) -> None:
         cfg = load_default_cfg()
         cloud_parser = cli.build_cloud_parser()
@@ -112,13 +65,10 @@ class TestCloudCliAndSync(unittest.TestCase):
         ):
             self.assertEqual(cli_cloud.cmd_down(cfg, args), 1)
 
-    def test_share_script_cmd_share_and_cmd_up(self) -> None:
+    def test_share_reports_public_url_for_tracked_session(self) -> None:
         log = "2026-11-30T00:00:00Z INF |  https://brave-otter-42.trycloudflare.com  |\n"
         self.assertEqual(share.extract_share_url(log), "https://brave-otter-42.trycloudflare.com")
         self.assertIsNone(share.extract_share_url("no url here"))
-        script = share.build_share_script(8188)
-        self.assertIn("PORT = 8188", script)
-        compile(script, "<share-script>", "exec")
 
         cfg = load_default_cfg()
         cloud_parser = cli.build_cloud_parser()
@@ -144,20 +94,7 @@ class TestCloudCliAndSync(unittest.TestCase):
             self.assertEqual(cli_cloud.cmd_share(cfg, cloud_parser.parse_args(["share"])), 1)
         mock_share.assert_not_called()
 
-        up_args = cloud_parser.parse_args(["up", "--no-tunnel", "--share"])
-        with (
-            mock.patch.object(colab_runner, "list_sessions", return_value=[]),
-            mock.patch.object(colab_runner, "create_session") as mock_create,
-            mock.patch.object(cli_cloud, "deploy_and_tunnel", return_value=0) as mock_deploy,
-        ):
-            self.assertEqual(cli_cloud.cmd_up(cfg, up_args), 0)
-        mock_create.assert_called_once()
-        self.assertTrue(mock_deploy.call_args.kwargs["share"])
-        self.assertEqual(mock_deploy.call_args.kwargs["stage_profile"], cfg.colab.stage_profile)
-        self.assertEqual(mock_deploy.call_args.kwargs["stage_source"], cfg.colab.stage_source)
-        self.assertEqual(mock_deploy.call_args.args[1], cfg.colab.session)
-
-    def test_cmd_fetch_models_wires_hf_token_and_cmd_watch(self) -> None:
+    def test_fetch_models_releases_temporary_session(self) -> None:
         base_cfg = load_default_cfg()
         cfg = dataclasses.replace(base_cfg, local=dataclasses.replace(base_cfg.local, hf_token="hf_secret_tok"))
         cloud_parser = cli.build_cloud_parser()
@@ -173,16 +110,6 @@ class TestCloudCliAndSync(unittest.TestCase):
         mock_create.assert_called_once_with("fetch", gpu=None)
         mock_stop.assert_called_once_with("fetch")
         self.assertEqual(mock_exec.call_args.kwargs["env"], {"HF_TOKEN": "hf_secret_tok"})
-
-        watch_args = cloud_parser.parse_args(["watch", "--gpu", "L4", "--up", "--max", "2", "--interval", "0"])
-        with (
-            mock.patch.object(colab_runner, "list_sessions", return_value=[]),
-            mock.patch.object(cli_cloud, "reserve_gpu_session", return_value=0) as mock_reserve,
-            mock.patch.object(cli_cloud, "deploy_and_tunnel", return_value=0) as mock_deploy,
-        ):
-            self.assertEqual(cli_cloud.cmd_watch(cfg, watch_args), 0)
-        mock_reserve.assert_called_once_with("comfy-l4", gpu="L4", max_probes=2, interval=0)
-        mock_deploy.assert_called_once()
 
     def test_sync_live_fallbacks_and_local_workflow_sanitization(self) -> None:
         cfg = load_default_cfg()

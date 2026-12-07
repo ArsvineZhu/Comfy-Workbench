@@ -7,6 +7,7 @@ import { visionApi } from "./vision";
 export const hubKeys = {
   runs: ["history", "runs"] as const,
   assets: ["vision", "assets"] as const,
+  storedAssets: ["vision", "stored-assets"] as const,
   loraProject: (name: string) => ["lora", "project", name] as const,
 };
 
@@ -16,6 +17,7 @@ export const hubQueries = {
     queryFn: () => historyApi.listRuns(limit),
   }),
   assets: () => queryOptions({ queryKey: hubKeys.assets, queryFn: visionApi.listAssets }),
+  storedAssets: () => queryOptions({ queryKey: hubKeys.storedAssets, queryFn: visionApi.listStoredAssets, staleTime: 15_000 }),
   asset: (sha: string) => queryOptions({
     queryKey: ["vision", "asset", sha],
     queryFn: () => visionApi.getAssetDetail(sha),

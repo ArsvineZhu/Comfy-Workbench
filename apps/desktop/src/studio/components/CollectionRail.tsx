@@ -12,8 +12,6 @@ interface CollectionRailProps {
   collections: CollectionSummary[];
   activeCollection: PromptCollection | null;
   collectionSettings: ReactNode;
-  saving: boolean;
-  dirty: boolean;
   onSelectCollection: (id: string) => void;
   onCreateCollection: () => void;
   onDuplicateCollection: () => void;
@@ -32,8 +30,6 @@ export function CollectionRail({
   collections,
   activeCollection,
   collectionSettings,
-  saving,
-  dirty,
   onSelectCollection,
   onCreateCollection,
   onDuplicateCollection,
@@ -60,30 +56,21 @@ export function CollectionRail({
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-sidebar)] backdrop-blur-md">
-      <div>
-        <div className="studio-navigation-row studio-collection-heading flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2.5 py-1">
-          <span className="studio-collection-heading__label mr-auto text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-            {t("studio.collectionsScenes")}
-          </span>
-          <span className="studio-collection-heading__label text-[10px] tabular-mono text-[var(--fg-quaternary)]">
-            {saving ? t("studio.saving") : dirty ? t("studio.waitingToSync") : t("studio.saved")}
-          </span>
-          <search className="contents" aria-label={t("studio.filterCollections")}>
-            <CompactSearchInput value={query} onValueChange={setQuery} label={t("studio.filterCollections")} />
-          </search>
+      <div className="studio-collection-actions" role="group" aria-label={t("studio.collectionsScenes")}>
+        <Button size="sm" variant="secondary" className="studio-collection-actions__create"
+          aria-label={t("studio.newCollection")} title={t("studio.newCollection")} onClick={onCreateCollection}>
+          <FolderPlus aria-hidden="true" />
+          <span className="studio-collection-actions__create-label">{t("studio.newCollection")}</span>
+        </Button>
+        <div className="studio-collection-actions__search" role="search" aria-label={t("studio.filterCollections")}>
+          <CompactSearchInput value={query} onValueChange={setQuery} label={t("studio.filterCollections")} />
         </div>
-        <div className="studio-heading-row flex items-center gap-1 border-b border-[var(--border-hairline)] px-2.5 py-1">
-          <Button size="sm" variant="secondary" className="flex-1" onClick={onCreateCollection}>
-            <FolderPlus className="h-3.5 w-3.5" />
-            {t("studio.newCollection")}
-          </Button>
-          <Button size="icon-sm" variant="ghost" title={t("studio.basePreset")} onClick={onOpenPresets}>
-            <BookOpen className="h-3.5 w-3.5" />
-          </Button>
-          <Button size="icon-sm" variant="ghost" title={t("studio.importExport")} onClick={onOpenBundle}>
-            <Archive className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+        <Button size="icon-sm" variant="ghost" title={t("studio.basePreset")} aria-label={t("studio.basePreset")} onClick={onOpenPresets}>
+          <BookOpen aria-hidden="true" />
+        </Button>
+        <Button size="icon-sm" variant="ghost" title={t("studio.importExport")} aria-label={t("studio.importExport")} onClick={onOpenBundle}>
+          <Archive aria-hidden="true" />
+        </Button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-4">

@@ -1,4 +1,4 @@
-import type { ControlValue, RunParamsSnapshot } from "@/api/history";
+import type { ControlValue } from "@/api/history";
 
 export interface WorkflowSummary {
   name: string;
@@ -44,13 +44,4 @@ export interface WorkflowRunRequest {
   sceneId?: string | null;
   sceneTitle?: string | null;
   title?: string;
-}
-
-export interface WorkflowRunResponse {
-  submissionId: string;
-  promptId: string;
-  number: number;
-  seedUsed?: number;
-  inputAssets?: Record<string, string>;
-  params?: RunParamsSnapshot;
 }

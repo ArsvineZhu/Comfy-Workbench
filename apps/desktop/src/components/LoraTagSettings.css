@@ -1,0 +1,64 @@
+@layer components {
+  .lora-tag-settings__header {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-block: 0.5rem;
+    min-height: 2.5rem;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .lora-tag-settings__heading,
+  .lora-tag-settings__header-actions,
+  .lora-tag-settings__tags,
+  .lora-tag-settings__input-row,
+  .lora-tag-settings__actions {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .lora-tag-settings__heading > svg { flex: none; width: 0.875rem; height: 0.875rem; color: var(--fg-secondary); }
+  .lora-tag-settings__header-actions { margin-inline-start: auto; }
+  .lora-tag-settings__content { display: grid; gap: 0.75rem; padding-top: 0.75rem; font-size: 0.75rem; }
+  .lora-tag-settings__label { font-size: 11px; font-weight: 500; color: var(--fg-secondary); }
+  .lora-tag-settings__hint { font-size: 11px; color: var(--fg-muted); }
+
+  .lora-tag-settings__section {
+    display: grid;
+    justify-items: start;
+    gap: 0.5rem;
+    padding: 0.625rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.375rem;
+    background: var(--bg-app);
+  }
+
+  .lora-tag-settings__tags { flex-wrap: wrap; gap: 0.25rem; }
+  .lora-tag-settings__input-row { min-width: 0; }
+  .lora-tag-settings__input-row input { min-width: 0; height: 1.75rem; font-size: 11px; }
+
+  .lora-tag-settings__tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.25rem;
+    padding: 0.125rem 0.375rem;
+  }
+
+  .lora-tag-settings__tag--keep {
+    border-color: color-mix(in srgb, var(--geist-green) 35%, transparent);
+    background: var(--geist-green-soft);
+    color: var(--geist-green);
+  }
+
+  .lora-tag-settings__translation { opacity: 0.8; }
+  .lora-tag-settings__suggestion, .lora-tag-settings__remove { cursor: pointer; }
+  .lora-tag-settings__remove { color: var(--fg-muted); }
+  .lora-tag-settings__remove:hover { color: var(--fg-primary); }
+  .lora-tag-settings__remove > svg { display: block; width: 0.625rem; height: 0.625rem; }
+  .lora-tag-settings__suggestion:disabled, .lora-tag-settings__remove:disabled { opacity: 0.45; cursor: default; }
+  .lora-tag-settings__threshold { display: flex; align-items: center; flex-wrap: wrap; }
+  .lora-tag-settings__threshold-input { width: 5rem; height: 1.75rem; font-size: 11px; }
+  .lora-tag-settings__actions { justify-content: flex-end; }
+}

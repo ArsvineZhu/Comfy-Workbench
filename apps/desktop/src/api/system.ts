@@ -12,13 +12,10 @@ export type GpuPreset = StudioSettings["defaultGpu"];
 export type Locale = StudioSettings["locale"];
 export type AppearanceMode = StudioSettings["appearance"];
 export type PalettePreset = StudioSettings["palette"];
-export type AccentPreset = StudioSettings["accent"];
 export type UiFontPreset = StudioSettings["uiFont"];
 export type MonoFontPreset = StudioSettings["monoFont"];
 export type TagFontPreset = StudioSettings["tagFont"];
 export type UiFontSize = StudioSettings["uiFontSize"];
-export type MonoFontSize = StudioSettings["monoFontSize"];
-export type TagFontSize = StudioSettings["tagFontSize"];
 
 export interface SystemInfo {
   dataDir: string;

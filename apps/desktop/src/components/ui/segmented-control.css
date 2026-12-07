@@ -30,7 +30,7 @@
   .segmented-control--sm .segmented-control__tab { height: 1.5rem; padding-inline: 0.625rem; }
   .segmented-control--md .segmented-control__tab { height: 1.75rem; padding-inline: 0.875rem; }
   .segmented-control__tab:hover { color: var(--fg-primary); }
-  .segmented-control__tab[aria-selected="true"] {
+  .segmented-control__tab:is([aria-selected="true"], [aria-pressed="true"]) {
     border-color: var(--border-hairline);
     background: var(--bg-surface);
     color: var(--fg-primary);
@@ -56,5 +56,59 @@
     background: var(--cta-bg);
     color: var(--cta-fg);
     box-shadow: none;
+  }
+
+  .segmented-control--glass {
+    --segment-inset: 0.125rem;
+    --segment-direction: 1;
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    isolation: isolate;
+    padding: var(--segment-inset);
+    background: color-mix(in srgb, var(--fg-primary) 4%, var(--bg-app));
+  }
+
+  .segmented-control--glass:dir(rtl) { --segment-direction: -1; }
+
+  .segmented-control__glass-indicator {
+    position: absolute;
+    inset-inline-start: var(--segment-inset);
+    inset-block: var(--segment-inset);
+    inline-size: calc((100% - 2 * var(--segment-inset)) / var(--segment-count));
+    translate: var(--segment-drag-x, calc(100% * var(--segment-index) * var(--segment-direction)));
+    z-index: 1;
+    pointer-events: none;
+    border-radius: 9999px;
+  }
+
+  .segmented-control--glass .segmented-control__tab:is([aria-selected="true"], [aria-pressed="true"]) {
+    background: none;
+    box-shadow: none;
+    border-color: transparent;
+    cursor: default;
+    touch-action: pan-y;
+  }
+
+  .segmented-control--glass:not([data-segment-held]) .segmented-control__tab:is([aria-selected="true"], [aria-pressed="true"]) {
+    z-index: 2;
+  }
+
+  .segmented-control--glass[data-segment-held] .segmented-control__tab {
+    cursor: default;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .segmented-control__glass-indicator {
+      transition: translate var(--motion-standard) var(--motion-ease);
+    }
+
+    [data-segment-dragging] .segmented-control__glass-indicator {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .segmented-control__glass-indicator { outline: 2px solid Highlight; }
   }
 }

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from stat import S_ISREG
 from typing import TYPE_CHECKING, Any, cast
-from uuid import uuid4
 
 from comfy_kit.verifier import extract_combo_options
 from comfy_studio.paths import safe_rel_path
@@ -22,8 +22,9 @@ from comfy_studio.studio.media.metadata import extract_metadata_fields, read_ima
 from comfy_studio.studio.media.models import extract_remote_catalog_snapshot, list_models
 from comfy_studio.studio.types import ControlValue, JsonObject, StudioApiError, is_json_dict
 from comfy_studio.studio.validation import is_valid_sha256
-from comfy_studio.studio.workflows.catalog import extract_controls, load_workflow_json
+from comfy_studio.studio.workflows.catalog import extract_controls
 from comfy_studio.studio.workflows.compiler import compile_workflow
+from comfy_studio.studio.workflows.output_stages import output_stage
 from comfy_studio.studio.workflows.run_trace import build_run_params_snapshot
 from comfy_studio.vision.nsfw_guard import evaluate_prompt_text_nsfw
 
@@ -31,14 +32,20 @@ if TYPE_CHECKING:
     from comfy_studio.api.routes_core import StudioContext
 
 
-def collect_archived_gallery_items(ctx: StudioContext) -> list[tuple[int, str, JsonObject]]:
+@lru_cache(maxsize=8)
+def _archived_gallery_snapshot(
+    ctx: StudioContext, _stamp: tuple[object, ...], _time_slice: int
+) -> list[tuple[int, str, JsonObject]]:
     runs = ctx.prompt_store.gallery_runs()
     assets = ctx.asset_store.get_assets(
-        str(out["localSha256"]) for _, _, outputs in runs for out in outputs if is_valid_sha256(out.get("localSha256"))
+        str(out["localSha256"])
+        for _, _, _, _, outputs in runs
+        for out in outputs
+        if is_valid_sha256(out.get("localSha256"))
     )
     found: list[tuple[int, str, JsonObject]] = []
     seen_shas: set[str] = set()
-    for idx, (updated_at, pos, outputs) in enumerate(runs):
+    for idx, (submission, workflow, updated_at, pos, outputs) in enumerate(runs):
         prompt_nsfw = evaluate_prompt_text_nsfw(pos) if pos else None
         try:
             ts_ns = int(datetime.fromisoformat(updated_at).timestamp() * 1_000_000_000)
@@ -62,6 +69,7 @@ def collect_archived_gallery_items(ctx: StudioContext) -> list[tuple[int, str, J
             fname = str(out.get("filename") or img_path.name)
             sub = str(out.get("subfolder") or "")
             rel = f"{sub}/{fname}".lstrip("/") if sub else fname
+            stage = output_stage(workflow, str(out.get("nodeExecutionId") or ""), str(out.get("type") or ""))
             entry: JsonObject = {
                 "id": f"archived:{sha}",
                 "scope": "output",
@@ -75,8 +83,10 @@ def collect_archived_gallery_items(ctx: StudioContext) -> list[tuple[int, str, J
                 "hasMetadata": bool(pos),
                 "localSha256": sha,
                 "promptText": pos,
+                "submissionId": submission,
+                "stage": stage,
             }
-            if prompt_nsfw is not None and prompt_nsfw.is_nsfw:
+            if stage != "pose" and prompt_nsfw is not None and prompt_nsfw.is_nsfw:
                 entry["nsfw"] = prompt_nsfw.to_json()
             found.append((ts_ns, rel, entry))
     return found
@@ -185,10 +195,9 @@ def _prepare_run_overrides_and_assets(
     resolved_input_assets: dict[str, str] = {}
 
     @cache
-    def stage(sha: str, suffix: str) -> str:
+    def stage(sha: str) -> str:
         staged = stage_asset_to_input(
             sha,
-            filename=f"asset{suffix}",
             image_path_fn=ctx.image_path,
             bridge=ctx.comfy_bridge,
             base_url=active_url,
@@ -236,7 +245,6 @@ def _prepare_run_overrides_and_assets(
         )
         if sha or not present_on_target:
             effective_sha = sha
-            target_filename = Path(clean_rel).name
             if not effective_sha:
                 local_path = _resolve_local_input(comfy_root, clean_rel)
                 if local_path is not None:
@@ -245,12 +253,11 @@ def _prepare_run_overrides_and_assets(
                         raw_sha = asset.get("sha256")
                         if isinstance(raw_sha, str) and raw_sha:
                             effective_sha = raw_sha
-                            target_filename = local_path.name
                     except (ValueError, OSError):
                         effective_sha = None
             if effective_sha:
                 try:
-                    staged_rel = stage(effective_sha, Path(target_filename).suffix.lower())
+                    staged_rel = stage(effective_sha)
                 except FileNotFoundError as exc:
                     raise StudioApiError(
                         "NOT_FOUND",
@@ -282,7 +289,7 @@ def prepare_workflow_run(
     submission_id: str,
     *,
     random_seed_value: int | None = None,
-) -> tuple[dict[str, Any], JsonObject, JsonObject]:
+) -> tuple[dict[str, Any], JsonObject, Mapping[str, object]]:
     comfy_root = ctx.local_runtime.existing_root
     active_url = str(active_inst["url"])
     object_info = ctx.comfy_bridge.get_object_info(base_url=active_url)
@@ -378,41 +385,7 @@ def prepare_workflow_run(
         "params": run_params,
         "raw": {"promptId": prompt_id, "instanceUrl": active_url, "actualPrompt": compiled},
     }
-    out: JsonObject = {
-        "submissionId": submission_id,
-        "promptId": prompt_id,
-        "actualPrompt": compiled,
-        "params": run_params,
-        "inputAssets": resolved_input_assets,
-    }
-    if seed_used is not None:
-        out["seedUsed"] = seed_used
-    return record, extra_data, out
-
-
-def run_workflow(ctx: StudioContext, workflow_name: str, body: dict[str, Any]) -> JsonObject:
-    workflow = load_workflow_json(workflow_name, comfy_root=ctx.local_runtime.existing_root)
-    active_inst = ctx.comfy_bridge.active_instance()
-    active_url = str(active_inst["url"])
-    prompt_id = str(uuid4())
-    record, extra_data, out = prepare_workflow_run(ctx, workflow_name, workflow, body, active_inst, prompt_id)
-    ctx.record_studio_run(record)
-    try:
-        resp = ctx.comfy_bridge.submit_prompt(active_url, prompt_id, cast(JsonObject, out["actualPrompt"]), extra_data)
-    except StudioApiError as exc:
-        ctx.record_studio_run(
-            {
-                **record,
-                "state": "failed",
-                "updatedAt": datetime.now(UTC).isoformat(),
-                "params": {**record["params"], "errorMessage": exc.message},
-            }
-        )
-        raise
-    number_raw = resp.get("number")
-    out["number"] = number_raw if type(number_raw) is int else 0
-    ctx.comfy_bridge.track_run(active_url, prompt_id, record)
-    return out
+    return record, extra_data, compiled
 
 
 def list_studio_gallery(
@@ -425,13 +398,17 @@ def list_studio_gallery(
     comfy_root: Path | None,
     source: str = "all",
     refresh: bool = False,
+    instance_url: str = "",
 ) -> JsonObject:
     if source not in {"all", "stored", "remote"}:
         raise StudioApiError("INVALID_QUERY", "未知的图库来源。")
     include_remote = scope == "output" and source != "stored"
     bridge = ctx.comfy_bridge if include_remote else None
-    active_inst = cast(JsonObject, bridge.resolve_instances()["active"]) if bridge is not None else None
-    archived = collect_archived_gallery_items(ctx) if scope == "output" and source != "remote" else None
+    active_inst = bridge.instance(instance_url, refresh=refresh) if bridge is not None else None
+    archived = None
+    if scope == "output" and source != "remote":
+        snapshot = _archived_gallery_snapshot.__wrapped__ if refresh else _archived_gallery_snapshot
+        archived = snapshot(ctx, ctx.prompt_store.gallery_stamp(), int(time.monotonic() // 3))
     payload = list_gallery_images(
         scope,
         query=query,
@@ -455,6 +432,8 @@ def list_studio_gallery(
     nsfw_assets = ctx.nsfw_service.peek_assets(asset_shas)
     nsfw_studio = ctx.nsfw_service.peek_cache_keys(studio_keys)
     for it, key in zip(items, studio_keys, strict=True):
+        if it.get("stage") == "pose":
+            continue
         sha_val = it.get("localSha256")
         if isinstance(sha_val, str) and sha_val in nsfw_assets:
             it["nsfw"] = nsfw_assets[sha_val]
@@ -533,15 +512,18 @@ def list_studio_models(
     query: str,
     refresh: bool,
     comfy_root: Path | None,
+    instance_url: str = "",
 ) -> JsonObject:
-    obj_info, active_inst = ctx.comfy_bridge.try_get_object_info(allow_probe=refresh)
+    obj_info, active_inst = ctx.comfy_bridge.try_get_object_info(allow_probe=refresh, instance_url=instance_url)
+    kind_id = str(active_inst.get("kind") or "")
+    target_id = str((active_inst.get("name") if kind_id == "colab" else active_inst.get("url")) or "")
     remote_cache: JsonObject | None = None
     if obj_info is not None:
         snapshot = extract_remote_catalog_snapshot(obj_info, active_inst)
-        ctx.studio_store.put_kv("remote_model_catalog_v1", snapshot)
+        ctx.studio_store.save_remote_catalog(kind_id, target_id, snapshot)
         remote_cache = snapshot
     else:
-        raw_cache = ctx.studio_store.get_kv("remote_model_catalog_v1")
+        raw_cache = ctx.studio_store.remote_catalog(kind_id, target_id)
         if is_json_dict(raw_cache):
             remote_cache = raw_cache
     payload = list_models(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowDown, ArrowUp, Copy, Eye, EyeOff, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import {
   ContextMenu,
@@ -26,86 +26,44 @@ import { applyWeightToRaw, parseWeightFromRaw, stripWeightFromRaw } from "@/stud
 import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 import { QuickAddInput } from "./QuickAddInput";
 import { TokenPopover } from "./TokenPopover";
+import { SceneTokenDropZone, type MoveSceneToken, type SceneTokenDestination } from "./SceneTokenDrag";
 import { useI18n } from "@/i18n";
-
-const TOKEN_DRAG_MIME = "application/x-prompt-ide-token";
-
-interface DragTokenPayload {
-  tokenId: string;
-  fromSectionId: string;
-}
 
 interface TagSectionCardProps {
   section: TagSection;
-  allSections: TagSection[];
+  destinations: SceneTokenDestination[];
   canMoveUp: boolean;
   canMoveDown: boolean;
   canDelete: boolean;
   translations: ReadonlyMap<string, string | null>;
   diagnosticsByTokenId: ReadonlyMap<string, PromptDiagnosticItem[]>;
   highlightedTokenId?: string | null;
-  draggingToken?: DragTokenPayload | null;
-  onDragStartToken?: (tokenId: string) => void;
-  onDragEndToken?: () => void;
-  onDropToken?: (fromSectionId: string, tokenId: string, beforeTokenId?: string) => void;
   onChange: (next: TagSection) => void;
   onMoveSection: (direction: -1 | 1) => void;
-  onMoveTokenToSection: (tokenId: string, targetSectionId: string) => void;
-  onMoveTokenToWardrobe: (tokenId: string) => void;
+  onMoveToken: MoveSceneToken;
   onDeleteSection: () => void;
   onNotify: (msg: string) => void;
 }
 
 export function TagSectionCard({
   section,
-  allSections,
+  destinations,
   canMoveUp,
   canMoveDown,
   canDelete,
   translations,
   diagnosticsByTokenId,
   highlightedTokenId,
-  draggingToken,
-  onDragStartToken,
-  onDragEndToken,
-  onDropToken,
   onChange,
   onMoveSection,
-  onMoveTokenToSection,
-  onMoveTokenToWardrobe,
+  onMoveToken,
   onDeleteSection,
   onNotify,
 }: TagSectionCardProps) {
   const { t } = useI18n();
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(section.title);
-  const [sectionDropOver, setSectionDropOver] = useState(false);
-  const [dropBeforeTokenId, setDropBeforeTokenId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!draggingToken) {
-      setSectionDropOver(false);
-      setDropBeforeTokenId(null);
-    }
-  }, [draggingToken]);
-
-  const hasTokenPayload = (e: React.DragEvent) =>
-    Boolean(draggingToken || Array.from(e.dataTransfer.types).includes(TOKEN_DRAG_MIME));
-
-  const readTokenPayload = (e: React.DragEvent): DragTokenPayload | null => {
-    const raw = e.dataTransfer.getData(TOKEN_DRAG_MIME);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as { tokenId?: unknown; fromSectionId?: unknown };
-        if (typeof parsed.tokenId === "string" && typeof parsed.fromSectionId === "string") {
-          return { tokenId: parsed.tokenId, fromSectionId: parsed.fromSectionId };
-        }
-      } catch {
-        // ignore invalid payload
-      }
-    }
-    return draggingToken ?? null;
-  };
+  const list = `section:${section.id}` as const;
 
   const commitTitle = () => {
     const clean = titleDraft.trim();
@@ -158,36 +116,11 @@ export function TagSectionCard({
   };
 
   return (
-    <div
-      onDragOver={(e) => {
-        if (!hasTokenPayload(e)) {
-          return;
-        }
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        setSectionDropOver(true);
-        setDropBeforeTokenId(null);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setSectionDropOver(false);
-          setDropBeforeTokenId(null);
-        }
-      }}
-      onDrop={(e) => {
-        const payload = readTokenPayload(e);
-        if (!payload) {
-          return;
-        }
-        e.preventDefault();
-        setSectionDropOver(false);
-        setDropBeforeTokenId(null);
-        onDropToken?.(payload.fromSectionId, payload.tokenId);
-      }}
+    <SceneTokenDropZone
+      list={list}
       className={cn(
         "rounded-xl border bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-card)] transition-all",
         section.enabled ? "border-[var(--border-hairline)]" : "border-[var(--border-hairline)] opacity-65",
-        sectionDropOver && "ring-1 ring-[var(--geist-blue)]/65 bg-[var(--geist-blue-soft)]/20",
       )}
     >
       <div className="flex items-center justify-between gap-2 pb-2.5">
@@ -289,75 +222,21 @@ export function TagSectionCard({
 
       <div className="flex flex-wrap gap-1.5 pb-2.5 min-h-[28px]">
         {section.tokens.length === 0 ? (
-          <span
-            className={cn(
-              "text-[11px] py-1 transition-colors",
-              sectionDropOver ? "text-[var(--geist-blue)]" : "text-[var(--fg-quaternary)]",
-            )}
-          >
-            {sectionDropOver ? t("studio.dropIntoGroup") : t("studio.noTags")}
-          </span>
+          <span className="text-[11px] py-1 text-[var(--fg-quaternary)]">{t("studio.noTags")}</span>
         ) : (
-          section.tokens.map((token) => {
-            const isBeingDragged = draggingToken?.tokenId === token.id;
-            const isInsertBefore = dropBeforeTokenId === token.id && !isBeingDragged;
-
-            return (
+          section.tokens.map((token) => (
               <ContextMenu key={token.id}>
                 <ContextMenuTrigger asChild>
-                  <div
-                    draggable={Boolean(onDragStartToken)}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData(
-                        TOKEN_DRAG_MIME,
-                        JSON.stringify({ tokenId: token.id, fromSectionId: section.id }),
-                      );
-                      e.dataTransfer.effectAllowed = "move";
-                      onDragStartToken?.(token.id);
-                    }}
-                    onDragEnd={() => {
-                      setSectionDropOver(false);
-                      setDropBeforeTokenId(null);
-                      onDragEndToken?.();
-                    }}
-                    onDragOver={(e) => {
-                      if (!hasTokenPayload(e)) {
-                        return;
-                      }
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = "move";
-                      setSectionDropOver(true);
-                      setDropBeforeTokenId(token.id);
-                    }}
-                    onDrop={(e) => {
-                      const payload = readTokenPayload(e);
-                      if (!payload) {
-                        return;
-                      }
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setSectionDropOver(false);
-                      setDropBeforeTokenId(null);
-                      onDropToken?.(payload.fromSectionId, payload.tokenId, token.id);
-                    }}
-                    className={cn(
-                      "rounded-lg transition-all",
-                      isBeingDragged && "opacity-45",
-                      isInsertBefore && "ring-2 ring-[var(--geist-blue)] ring-offset-1 ring-offset-[var(--bg-surface)]",
-                    )}
-                  >
+                  <div>
                     <TokenPopover
                       token={token}
                       translation={translations.get(stripWeightFromRaw(token.raw))}
                       issues={diagnosticsByTokenId.get(token.id)}
                       highlighted={highlightedTokenId === token.id}
-                      draggable={Boolean(onDragStartToken)}
-                      sections={allSections}
-                      currentSectionId={section.id}
+                      list={list}
+                      destinations={destinations}
                       onUpdate={(patch) => updateToken(token.id, patch)}
-                      onMoveToSection={(targetId) => onMoveTokenToSection(token.id, targetId)}
-                      onMoveToWardrobe={() => onMoveTokenToWardrobe(token.id)}
+                      onMoveToken={onMoveToken}
                       onDelete={() => removeToken(token.id)}
                     />
                   </div>
@@ -385,14 +264,13 @@ export function TagSectionCard({
                   </ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
-            );
-          })
+          ))
         )}
       </div>
 
       <ExpandableField label={t("studio.addTagToGroup", { name: section.title })}>
         <QuickAddInput onAddRaw={addRaw} />
       </ExpandableField>
-    </div>
+    </SceneTokenDropZone>
   );
 }

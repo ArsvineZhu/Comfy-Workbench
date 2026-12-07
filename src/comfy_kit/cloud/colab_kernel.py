@@ -44,9 +44,10 @@ def _kernel_api_request(
         with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers), timeout=15.0) as resp:
             return cast(bytes, resp.read())
     except urllib.error.HTTPError as exc:
-        if allow_404 and exc.code == 404:
-            return b""
-        raise ColabCliError(f"Colab kernel API {method} {path} failed (HTTP {exc.code}): {exc.reason}") from exc
+        with exc:
+            if allow_404 and exc.code == 404:
+                return b""
+            raise ColabCliError(f"Colab kernel API {method} {path} failed (HTTP {exc.code}): {exc.reason}") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise ColabCliError(f"Colab kernel API {method} {path} failed: {exc}") from exc
 

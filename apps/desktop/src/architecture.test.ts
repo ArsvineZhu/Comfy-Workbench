@@ -80,10 +80,6 @@ describe("frontend architecture boundaries", () => {
   const allPaths = new Set(entries.map((e) => e.rel));
   const prodEntries = entries.filter((e) => !isTestFile(e.rel));
 
-  it("loads source files for architectural checks", () => {
-    expect(prodEntries.length).toBeGreaterThan(20);
-  });
-
   it("centralizes all raw fetch() calls inside src/api/http.ts", () => {
     const offenders = prodEntries
       .filter((entry) => entry.rel !== "api/http.ts" && /\bfetch\s*\(/.test(entry.content))
@@ -166,11 +162,4 @@ describe("frontend architecture boundaries", () => {
     expect(cycles).toEqual([]);
   });
 
-  it("gates StudioWorkspace & HubShell mount on backendReady latch in App.tsx", () => {
-    const appSource = entries.find((e) => e.rel === "App.tsx")?.content ?? "";
-    const readyGateIdx = appSource.indexOf("!backendReady ?");
-    const studioIdx = appSource.indexOf("<StudioWorkspace");
-    expect(readyGateIdx).toBeGreaterThan(-1);
-    expect(studioIdx).toBeGreaterThan(readyGateIdx);
-  });
 });

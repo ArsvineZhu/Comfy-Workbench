@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Activity, Eye, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
 import type { ArchivedRunOutput, ControlValue, RunParamsSnapshot } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
@@ -7,15 +7,21 @@ import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParam
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
 import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
 import { outputDimensions, outputImageUrl, outputProtection } from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
+import type { BatchItem } from "@/studio/contracts/batch";
 import type { RunTraceState } from "@/studio/hooks/useWorkflowRunner";
+import { createPreviewColorContext, samplePreviewColors } from "@/studio/lib/previewColors";
 import { BATCH_SIZES } from "@/studio/lib/workflowControls";
 import { WorkflowImageInputDock } from "./WorkflowImageInputCard";
+import "./PreviewStage.css";
+
+const PALETTE_INTERVAL_MS = 160;
 
 interface PreviewStageProps {
   onSendToVision: (source: VisionSource) => Promise<boolean>;
@@ -37,8 +43,10 @@ interface PreviewStageProps {
   progress: { value: number; max: number } | null;
   livePreviewUrl: string | null;
   completedImages: ArchivedRunOutput[];
+  task?: BatchItem | null;
   onRun: () => void;
   onInterrupt: () => void;
+  onResume: () => void;
   compiledPositive?: string;
   lastRunTrace?: RunTraceState | null;
   onPinSeed?: (seed: number) => void;
@@ -66,8 +74,10 @@ export function PreviewStage({
   progress,
   livePreviewUrl,
   completedImages,
+  task,
   onRun,
   onInterrupt,
+  onResume,
   compiledPositive,
   lastRunTrace,
   onPinSeed,
@@ -78,6 +88,50 @@ export function PreviewStage({
   const [selectedOutput, setSelectedOutput] = useState<ArchivedRunOutput | null>(null);
   const [viewer, setViewer] = useState<ViewerImage | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
+  const [previewColors, setPreviewColors] = useState<string[]>([]);
+  const previewContext = useRef<CanvasRenderingContext2D | null>(null);
+  const lastSample = useRef(-Infinity);
+  const pendingSample = useRef<number | null>(null);
+  const liveFlow = Boolean(running && livePreviewUrl);
+
+  useEffect(() => {
+    if (!liveFlow) {
+      lastSample.current = -Infinity;
+      setPreviewColors((previous) => previous.length ? [] : previous);
+    }
+    return () => {
+      if (pendingSample.current !== null) window.clearTimeout(pendingSample.current);
+      pendingSample.current = null;
+    };
+  }, [liveFlow]);
+
+  const updatePreviewColors = (image: HTMLImageElement) => {
+    if (!liveFlow) return;
+    if (pendingSample.current !== null) window.clearTimeout(pendingSample.current);
+    const sample = () => {
+      pendingSample.current = null;
+      if (!image.isConnected || !image.complete || !image.naturalWidth) return;
+      const context = previewContext.current ??= createPreviewColorContext();
+      if (!context) return;
+      lastSample.current = performance.now();
+      try {
+        const colors = samplePreviewColors(context, image);
+        if (colors.length) {
+          setPreviewColors((previous) => previous.length === colors.length && previous.every((color, i) => color === colors[i])
+            ? previous : colors);
+        }
+      } catch (error) {
+        if (!(error instanceof DOMException)) throw error;
+      }
+    };
+    const delay = PALETTE_INTERVAL_MS - (performance.now() - lastSample.current);
+    if (delay > 0) {
+      pendingSample.current = window.setTimeout(sample, delay);
+    } else {
+      sample();
+    }
+  };
+  const [flowA, flowB = flowA, flowC = flowA, flowD = flowB] = previewColors;
 
   const activeCompleted = selectedOutput && completedImages.includes(selectedOutput) ? selectedOutput : completedImages[0];
   const completedItem = livePreviewUrl ? undefined : activeCompleted;
@@ -91,7 +145,10 @@ export function PreviewStage({
   } : null;
   const dimensions = completedItem ? outputDimensions(completedItem) : "";
   const pct = progress && progress.max > 0 ? Math.min(100, Math.round((progress.value / progress.max) * 100)) : 0;
-  const runStatus = receiving ? t("studio.receivingOutput") : progress ? t("studio.samplingProgress", progress) : t("studio.waitingSampling");
+  const runStatus = task?.status === "needs_review" ? t("studio.batchNeedsReview")
+    : task?.status === "reconnecting" ? t("studio.batchReconnecting")
+      : receiving ? t("studio.receivingOutput")
+        : progress ? t("studio.samplingProgress", progress) : t("studio.waitingSampling");
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] border-l border-[var(--border-hairline)] min-h-0">
@@ -137,19 +194,33 @@ export function PreviewStage({
         </div>
       ) : null}
 
-      <div className="relative flex flex-1 min-h-[260px] items-center justify-center overflow-hidden bg-[var(--bg-app)] p-3">
+      <div className="preview-stage__viewport" data-running={running}>
         {displayImage ? (
           <>
-            <div className="absolute inset-3 grid place-items-center [container-type:size]">
-              <SafeImage
-                {...displayImage}
-                fetchPriority="high"
-                allowReveal
-                presentation="featured"
-                wrapperClassName="rounded-lg"
-                onClick={() => setViewer(displayImage)}
-                className="block h-auto w-auto max-w-[100cqw] max-h-[100cqh] cursor-zoom-in"
-              />
+            <div className="preview-stage__image-slot">
+              <div className="preview-stage__image">
+                <SafeImage
+                  {...displayImage}
+                  fetchPriority="high"
+                  allowReveal
+                  presentation="featured"
+                  wrapperClassName="rounded-lg"
+                  onClick={() => setViewer(displayImage)}
+                  onLoad={liveFlow ? (event) => updatePreviewColors(event.currentTarget) : undefined}
+                  className="block h-auto w-auto max-w-[100cqw] max-h-[100cqh] cursor-zoom-in"
+                />
+                {liveFlow && flowA ? (
+                  <div className="preview-stage__flow" aria-hidden="true" style={{
+                    "--preview-flow-a": flowA,
+                    "--preview-flow-b": flowB,
+                    "--preview-flow-c": flowC,
+                    "--preview-flow-d": flowD,
+                  } as CSSProperties}>
+                    <span className="preview-stage__flow-halo"><span className="preview-stage__flow-edge" /></span>
+                    <span className="preview-stage__flow-edge" />
+                  </div>
+                ) : null}
+              </div>
             </div>
             <button
               type="button"
@@ -176,7 +247,7 @@ export function PreviewStage({
             {progress ? (
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                 <div
-                  className="h-full bg-[#2997ff] transition-[width] duration-150"
+                  className="preview-stage__progress-fill"
                   style={{ width: `${pct}%` }}
                 />
               </div>
@@ -253,22 +324,10 @@ export function PreviewStage({
             )}
             title={sseConnected ? t("studio.liveConnected") : t("studio.liveReconnecting")}
           />
-          <span className="tabular-mono">{t("studio.batch")} {batchSize}</span>
-          <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
-            {BATCH_SIZES.map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => onChangeBatchSize(n)}
-                className={cn(
-                  "px-2 py-0.5 text-[10px] tabular-mono cursor-pointer",
-                  batchSize === n ? "bg-[var(--bg-surface)] text-[var(--geist-blue)] font-semibold" : "text-[var(--fg-muted)]",
-                )}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
+          <span className="tabular-mono">{t("studio.batch")}</span>
+          <SegmentedControl kind="selection" size="sm" aria-label={t("studio.batch")} value={String(batchSize)}
+            onValueChange={(value) => onChangeBatchSize(Number(value))}
+            options={BATCH_SIZES.map((n) => ({ value: String(n), label: n }))} />
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -283,10 +342,19 @@ export function PreviewStage({
             <SlidersHorizontal className="h-3.5 w-3.5" />
           </Button>
           {running ? (
-            <Button size="md" variant="destructive" shape="pill" onClick={onInterrupt}>
-              <Square className="h-3.5 w-3.5" />
-              {t("studio.stopGeneration")}
-            </Button>
+            <>
+              {task?.status === "needs_review" && (
+                <Button size="md" variant="primary" shape="pill" onClick={onResume} title={task.error ?? undefined}>
+                  {t("studio.resumeGeneration")}
+                </Button>
+              )}
+              {task?.canCancel && (
+                <Button size="md" variant="destructive" shape="pill" onClick={onInterrupt}>
+                  <Square className="h-3.5 w-3.5" />
+                  {t("studio.stopGeneration")}
+                </Button>
+              )}
+            </>
           ) : (
             <Button size="md" variant="primary" shape="pill" disabled={submitting || !selectedWorkflow} onClick={onRun}>
               <Play className="h-3.5 w-3.5" />

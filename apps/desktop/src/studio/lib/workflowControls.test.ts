@@ -8,7 +8,6 @@ import {
   findStyleStrengthControl,
   findWorkflowControl,
   isControlDisabled,
-  isValidBatchSize,
 } from "./workflowControls";
 
 const SAMPLE_CONTROLS: WorkflowControlField[] = [
@@ -171,13 +170,5 @@ describe("workflowControls helpers", () => {
     expect(isControlDisabled(imgCtrl, SAMPLE_CONTROLS, {})).toBe(true);
     expect(isControlDisabled(imgCtrl, SAMPLE_CONTROLS, { "n3.enabled": true })).toBe(false);
     expect(isControlDisabled(imgCtrl, SAMPLE_CONTROLS, { "n3.enabled": false })).toBe(true);
-  });
-
-  it("validates supported batch sizes", () => {
-    expect(isValidBatchSize(1)).toBe(true);
-    expect(isValidBatchSize(2)).toBe(true);
-    expect(isValidBatchSize(4)).toBe(true);
-    expect(isValidBatchSize(3)).toBe(false);
-    expect(isValidBatchSize("2")).toBe(false);
   });
 });

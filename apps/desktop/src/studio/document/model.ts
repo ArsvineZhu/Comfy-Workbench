@@ -156,61 +156,44 @@ export function updateSceneInCollection(
   };
 }
 
-export function moveTokenInSections(
-  sections: readonly TagSection[],
+export type SceneTokenList = "wardrobe" | "negative" | `section:${string}`;
+
+export function moveSceneToken(
+  scene: PromptScene,
   tokenId: string,
-  fromSectionId: string,
-  toSectionId: string,
+  from: SceneTokenList,
+  to: SceneTokenList,
   beforeTokenId?: string,
-): TagSection[] {
-  if ((fromSectionId === toSectionId && beforeTokenId === tokenId) || !sections.some((s) => s.id === toSectionId)) {
-    return [...sections];
-  }
-  const moved = takeSectionToken(sections, fromSectionId, tokenId);
-  if (!moved) {
-    return [...sections];
-  }
-  return moved.sections.map((section) => {
-    if (section.id !== toSectionId) {
-      return section;
-    }
-    const nextTokens = section.tokens.slice();
-    const insertAt = beforeTokenId ? nextTokens.findIndex((t) => t.id === beforeTokenId) : -1;
-    if (insertAt >= 0) {
-      nextTokens.splice(insertAt, 0, moved.token);
-    } else {
-      nextTokens.push(moved.token);
-    }
-    return { ...section, tokens: nextTokens };
-  });
-}
-
-function takeSectionToken(sections: readonly TagSection[], sectionId: string, tokenId: string) {
-  const source = sections.find((section) => section.id === sectionId);
-  const token = source?.tokens.find((item) => item.id === tokenId);
-  if (!source || !token) {
-    return null;
-  }
-  return {
-    token,
-    sections: sections.map((section) => section === source
-      ? { ...section, tokens: section.tokens.filter((item) => item.id !== tokenId) }
-      : section),
+): PromptScene {
+  if (beforeTokenId === tokenId) return scene;
+  const tokensIn = (list: SceneTokenList) => {
+    if (list === "wardrobe") return scene.override.wardrobeTokens;
+    if (list === "negative") return scene.negative;
+    return scene.sections.find((section) => `section:${section.id}` === list)?.tokens;
   };
-}
+  const source = tokensIn(from);
+  const destination = tokensIn(to);
+  const token = source?.find((item) => item.id === tokenId);
+  if (!source || !destination || !token) return scene;
 
-export function moveTokenToWardrobe(scene: PromptScene, sectionId: string, tokenId: string): PromptScene {
-  const moved = takeSectionToken(scene.sections, sectionId, tokenId);
-  if (!moved) {
-    return scene;
-  }
+  const remaining = source.filter((item) => item.id !== tokenId);
+  const inserted = from === to ? remaining.slice() : destination.slice();
+  const index = beforeTokenId ? inserted.findIndex((item) => item.id === beforeTokenId) : -1;
+  inserted.splice(index === -1 ? inserted.length : index, 0, token);
+  if (from === to && inserted.every((item, i) => item === source[i])) return scene;
+  const lists = new Map<SceneTokenList, TagToken[]>([[from, remaining], [to, inserted]]);
+  const wardrobeTokens = lists.get("wardrobe");
   return {
     ...scene,
-    sections: moved.sections,
-    override: {
+    sections: scene.sections.map((section) => {
+      const tokens = lists.get(`section:${section.id}`);
+      return tokens ? { ...section, tokens } : section;
+    }),
+    negative: lists.get("negative") ?? scene.negative,
+    override: wardrobeTokens ? {
       ...scene.override,
-      wardrobeMode: scene.override.wardrobeMode === "inherit" ? "patch" : scene.override.wardrobeMode,
-      wardrobeTokens: [...scene.override.wardrobeTokens, moved.token],
-    },
+      wardrobeTokens,
+      wardrobeMode: to === "wardrobe" && scene.override.wardrobeMode === "inherit" ? "patch" : scene.override.wardrobeMode,
+    } : scene.override,
   };
 }

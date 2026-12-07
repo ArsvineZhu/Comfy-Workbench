@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/api/http";
 import { useDebouncedKeepaliveSave } from "@/hooks/useDebouncedKeepaliveSave";
-import { readStorage, writeStorage } from "@/lib/storage";
+import { readStorage, readStorageJson, writeStorage, writeStorageJson } from "@/lib/storage";
 import { errorMessage } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type {
@@ -32,6 +32,8 @@ import { studioQueries } from "@/studio/queries";
 import { useI18n } from "@/i18n";
 
 const ACTIVE_COLLECTION_KEY = "comfystudio.activeCollectionId.v1";
+const draftKey = (id: string) => `comfystudio.collectionDraft.${id}`;
+type CollectionDraft = { document: PromptCollection; revision: string };
 
 function toSummary(collection: PromptCollection, revision: string, updatedAt: string): CollectionSummary {
   return {
@@ -63,6 +65,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const collectionRequestRef = useRef(0);
   const collectionSelectionRef = useRef(0);
   const latestRevisionRef = useRef<string>("");
+  const drafts = useRef(new Map<string, CollectionDraft>());
+  const conflicts = useRef(new Set<string>());
+  const recovered = useRef<PromptCollection | null>(null);
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
@@ -81,12 +86,22 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   );
 
   const setLoadedDocument = useCallback((doc: PromptCollection, revision: string) => {
-    const nextHistory = createHistory(doc);
+    const stored = drafts.current.get(doc.id) ?? readStorageJson<CollectionDraft | null>(draftKey(doc.id), null);
+    const draft = stored?.document?.id === doc.id ? stored : null;
+    if (draft) drafts.current.set(doc.id, draft);
+    const current = historyRef.current;
+    recovered.current = draft && draft.revision === revision && current?.present !== draft.document
+      ? draft.document : null;
+    const nextHistory = draft && current?.present === draft.document ? current : createHistory(draft?.document ?? doc);
     historyRef.current = nextHistory;
-    latestRevisionRef.current = revision;
+    latestRevisionRef.current = draft?.revision ?? revision;
     writeStorage(ACTIVE_COLLECTION_KEY, doc.id);
     setHistory(nextHistory);
-    setDirty(false);
+    setDirty(Boolean(draft));
+    if (draft && draft.revision !== revision) {
+      conflicts.current.add(doc.id);
+      onNotifyRef.current(tRef.current("studio.revisionChanged"), "error");
+    }
   }, []);
 
   const refreshPresets = useCallback(async () => {
@@ -133,15 +148,21 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
 
   const persistCollection = useCallback(
     async (target: PromptCollection, keepalive: boolean) => {
-      if (keepalive) {
-        void studioApi
-          .updateCollection(target.id, target, latestRevisionRef.current || undefined, true)
-          .catch(() => undefined);
-        return;
-      }
+      const draft = drafts.current.get(target.id);
+      if (!draft) return;
+      writeStorageJson(draftKey(target.id), draft);
       setSaving(true);
       try {
-        const saved = await studioApi.updateCollection(target.id, target, latestRevisionRef.current || undefined);
+        const saved = await studioApi.updateCollection(target.id, target, draft.revision, keepalive);
+        conflicts.current.delete(target.id);
+        const newer = drafts.current.get(target.id);
+        if (newer && newer.document !== target) {
+          newer.revision = saved.revision;
+          writeStorageJson(draftKey(target.id), newer);
+        } else {
+          drafts.current.delete(target.id);
+          writeStorageJson(draftKey(target.id), null);
+        }
         if (historyRef.current?.present.id === target.id) {
           latestRevisionRef.current = saved.revision;
           setDirty(historyRef.current.present !== target);
@@ -153,10 +174,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         );
       } catch (err) {
         if (err instanceof ApiError && err.code === "REVISION_MISMATCH") {
+          conflicts.current.add(target.id);
           onNotifyRef.current(tRef.current("studio.revisionChanged"), "error");
-          if (historyRef.current?.present.id === target.id) {
-            await loadCollectionById(target.id);
-          }
         } else {
           onNotifyRef.current(errorMessage(err), "error");
         }
@@ -164,10 +183,31 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         setSaving(false);
       }
     },
-    [loadCollectionById],
+    [],
   );
 
   const debouncedSave = useDebouncedKeepaliveSave<PromptCollection>(480, persistCollection);
+  useEffect(() => {
+    if (recovered.current && recovered.current === history?.present) {
+      debouncedSave.schedule(recovered.current);
+      recovered.current = null;
+    }
+  }, [debouncedSave, history]);
+  const scheduleDraft = useCallback((document: PromptCollection) => {
+    const revision = drafts.current.get(document.id)?.revision ?? latestRevisionRef.current;
+    drafts.current.set(document.id, { document, revision });
+    debouncedSave.schedule(document);
+  }, [debouncedSave]);
+  useEffect(() => {
+    const preserve = () => {
+      for (const [id, draft] of drafts.current) writeStorageJson(draftKey(id), draft);
+    };
+    window.addEventListener("pagehide", preserve);
+    return () => {
+      window.removeEventListener("pagehide", preserve);
+      preserve();
+    };
+  }, []);
   const loadingRequestRef = useRef<Promise<void> | null>(null);
 
   const reload = useCallback(() => {
@@ -205,9 +245,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       historyRef.current = nextHistory;
       setHistory(nextHistory);
       setDirty(true);
-      debouncedSave.schedule(nextDoc);
+      scheduleDraft(nextDoc);
     },
-    [debouncedSave],
+    [scheduleDraft],
   );
 
   const undo = useCallback(() => {
@@ -219,9 +259,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     historyRef.current = nextHistory;
     setHistory(nextHistory);
     setDirty(true);
-    debouncedSave.schedule(nextHistory.present);
+    scheduleDraft(nextHistory.present);
     void debouncedSave.flush();
-  }, [debouncedSave]);
+  }, [debouncedSave, scheduleDraft]);
 
   const redo = useCallback(() => {
     const currentHistory = historyRef.current;
@@ -232,9 +272,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     historyRef.current = nextHistory;
     setHistory(nextHistory);
     setDirty(true);
-    debouncedSave.schedule(nextHistory.present);
+    scheduleDraft(nextHistory.present);
     void debouncedSave.flush();
-  }, [debouncedSave]);
+  }, [debouncedSave, scheduleDraft]);
 
   const importInboundScene = useCallback(
     async (draft: StudioInboundDraft) => {
@@ -372,6 +412,11 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     cloned.id = createUuid();
     cloned.title = tRef.current("studio.collectionCopy", { name: current.title });
     const created = await studioApi.createCollection(cloned);
+    if (conflicts.current.has(current.id) && drafts.current.get(current.id)?.document === current) {
+      conflicts.current.delete(current.id);
+      drafts.current.delete(current.id);
+      writeStorageJson(draftKey(current.id), null);
+    }
     await refreshCollectionsAndSelect(created.collection.id);
     onNotifyRef.current(tRef.current("studio.duplicatedCollection"));
   }, [debouncedSave, refreshCollectionsAndSelect]);
@@ -380,6 +425,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (id: string) => {
       debouncedSave.cancel();
       await studioApi.deleteCollection(id);
+      drafts.current.delete(id);
+      writeStorageJson(draftKey(id), null);
       await refreshCollectionsAndSelect();
       onNotifyRef.current(tRef.current("studio.collectionDeleted"));
     },

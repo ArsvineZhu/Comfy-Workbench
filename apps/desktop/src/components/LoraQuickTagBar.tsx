@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { RotateCcw, Settings2 } from "lucide-react";
+import { Pencil } from "lucide-react";
 import type { LoraQuickTagGroup } from "@/api/lora";
 import type { TagTranslationEntry } from "@/api/vision";
 import { LoraQuickTagEditor, resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
@@ -14,7 +14,7 @@ interface LoraQuickTagBarProps {
   disabled: boolean;
   getTagTranslation: (tag: string) => TagTranslationEntry | undefined;
   onToggleTag: (tag: string) => void;
-  onSaveGroups: (next: LoraQuickTagGroup[] | null) => Promise<void> | void;
+  onSaveGroups: (next: LoraQuickTagGroup[] | null) => Promise<boolean>;
 }
 
 export function LoraQuickTagBar({
@@ -66,39 +66,22 @@ export function LoraQuickTagBar({
           </div>
         )}
 
-        <Button
-          size="sm"
-          variant={editing ? "secondary" : "ghost"}
-          disabled={disabled}
-          onClick={() => setEditing((prev) => !prev)}
-          className="h-6 px-2 text-[11px]"
-        >
-          <Settings2 className="h-3 w-3" />
-          {editing ? t("lora.quickTags.closeEdit") : t("lora.quickTags.customize")}
-        </Button>
+        {!editing ? <Button size="icon-sm" variant="ghost" disabled={disabled} onClick={() => setEditing(true)}
+          aria-label={t("lora.quickTags.editGroups")} title={t("lora.quickTags.editGroups")}>
+          <Pencil aria-hidden="true" />
+        </Button> : null}
       </div>
 
       {editing ? (
         <LoraQuickTagEditor
           groups={groups}
           busy={disabled}
-          compact
+          embedded
           onSave={onSaveGroups}
           onDone={() => setEditing(false)}
         />
       ) : resolved.length === 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-[11px] text-[var(--fg-muted)]">
-          <span>{t("lora.quickTags.emptyGroups")}</span>
-          <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEditing(true)}>
-              {t("lora.quickTags.customize")}
-            </Button>
-            <Button size="sm" variant="outline" disabled={disabled} onClick={() => void onSaveGroups(null)}>
-              <RotateCcw className="h-3 w-3" />
-              {t("lora.quickTags.resetDefault")}
-            </Button>
-          </div>
-        </div>
+        <div className="py-1 text-[11px] text-[var(--fg-muted)]">{t("lora.quickTags.emptyGroups")}</div>
       ) : (
         <div className="flex flex-wrap items-center gap-1">
           {current?.tags.length === 0 ? (

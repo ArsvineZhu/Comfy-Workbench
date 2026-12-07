@@ -40,6 +40,7 @@ import { canOpenLocalPath, copyText, openLocalPath, readBrowserBootstrapToken } 
 import type { AppearanceSettings } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
+import "./App.css";
 
 const loadStudioWorkspace = () => import("@/studio/components/StudioWorkspace");
 const loadHubShell = () => import("@/views/HubShell");
@@ -281,12 +282,15 @@ function AppShell({
   ];
 
   const runningJobs = runtime.jobs.filter((j) => j.status === "running").length;
+  const terminalLine = terminalMode === "closed" && !jobPoller.missing
+    ? jobPoller.activeJob?.lines.at(-1)
+    : undefined;
 
   return (
     <NsfwGuardProvider>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--fg-primary)]">
-        <header className="surface-glass sticky top-0 z-30 flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="surface-glass app-toolbar">
+          <div className="app-toolbar__navigation">
             <Button
               size="icon-sm"
               variant="ghost"
@@ -301,14 +305,9 @@ function AppShell({
             >
               <PanelLeft className="h-4 w-4" />
             </Button>
-            <span className="text-xs font-semibold tracking-tight text-[var(--fg-primary)] truncate">
-              {t("app.name")}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
             <SegmentedControl
               value={space}
+              variant="glass"
               onValueChange={(next) => navigateTo(next, hubTab)}
               options={spaceOptions}
               aria-label={t("space.switchLabel")}
@@ -316,7 +315,7 @@ function AppShell({
             <NsfwShieldToggle />
           </div>
 
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="app-toolbar__environment">
             <StudioEnvironmentPopover
               instancesState={runtime.instancesState}
               onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
@@ -341,7 +340,7 @@ function AppShell({
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label={t("status.prefsButton")}
+              aria-label={t("prefs.title")}
               onClick={() => setPrefsOpen(true)}
             >
               <Settings className="h-3.5 w-3.5" />
@@ -457,15 +456,10 @@ function AppShell({
           </div>
         )}
 
-        <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--fg-muted)]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                runtime.backendOnline ? "bg-[var(--geist-green)]" : "bg-[var(--geist-amber)]",
-              )}
-            />
-            <span className="truncate">
+        <footer className="app-status">
+          <div className="app-status__runtime">
+            <span className="app-status__indicator" data-online={runtime.backendOnline} aria-hidden="true" />
+            <span className="app-status__connection">
               {runtime.backendOnline
                 ? t("status.online")
                 : runtime.connecting
@@ -473,26 +467,23 @@ function AppShell({
                   : t("status.offline")}
             </span>
             {runtime.instancesState?.active.online ? (
-              <span className="hidden sm:inline-flex items-center gap-1 text-[var(--fg-secondary)] tabular-mono truncate">
-                <Cpu className="h-3 w-3" />
-                {runtime.instancesState.active.name}
+              <span className="app-status__instance">
+                <Cpu aria-hidden="true" />
+                <span>{runtime.instancesState.active.name}</span>
               </span>
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden lg:inline text-[10px] text-[var(--fg-quaternary)] tabular-mono">
-              Ctrl+1 Studio · Ctrl+2 Hub · Ctrl+K {t("terminal.title")}
-            </span>
-            <button
-              type="button"
-              onClick={() => setTerminalMode((m) => (m === "closed" ? "floating" : "closed"))}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--fg-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--fg-primary)] cursor-pointer tabular-mono"
-            >
-              <Terminal className="h-3 w-3" />
-              <span>{runningJobs > 0 ? t("status.bgJobs", { count: runningJobs }) : t("terminal.title")}</span>
-            </button>
-          </div>
+          {terminalLine ? <span className="app-status__terminal-line">{terminalLine}</span> : null}
+          <button
+            type="button"
+            className="app-status__terminal-button"
+            aria-expanded={terminalMode !== "closed"}
+            onClick={() => setTerminalMode((mode) => (mode === "closed" ? "floating" : "closed"))}
+          >
+            <Terminal aria-hidden="true" />
+            <span>{runningJobs > 0 ? t("status.bgJobs", { count: runningJobs }) : t("terminal.title")}</span>
+          </button>
         </footer>
 
         {TerminalTray && <TerminalTray

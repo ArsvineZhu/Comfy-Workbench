@@ -402,9 +402,9 @@ def record_deployed_remote_models(ctx: StudioContext, session: str, deploy_outpu
     if not deployed_names:
         return
     with ctx.lock:
-        raw_existing = ctx.studio_store.get_kv("remote_model_catalog_v1")
+        raw_existing = ctx.studio_store.remote_catalog("colab", session)
         merged = raw_existing if is_json_dict(raw_existing) else None
         for fname in deployed_names:
             merged = merge_deployed_remote_model(merged, session=session, filename=fname, kind="lora")
         if merged is not None:
-            ctx.studio_store.put_kv("remote_model_catalog_v1", merged)
+            ctx.studio_store.save_remote_catalog("colab", session, merged)

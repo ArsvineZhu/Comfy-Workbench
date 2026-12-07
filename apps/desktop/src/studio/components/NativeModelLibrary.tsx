@@ -73,7 +73,7 @@ export function NativeModelLibrary({
   const refreshModels = async () => {
     await queryClient.fetchQuery({
       ...options,
-      queryFn: () => studioApi.listModels(kind, "", true),
+      queryFn: () => studioApi.listModels(kind, "", true, activeInstanceUrl),
       staleTime: 0,
     }).catch(() => undefined);
   };

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Pencil, Plus, RotateCcw, Save, Tags, Trash2, X } from "lucide-react";
 import type { LoraQuickTagGroup } from "@/api/lora";
 import type { Locale } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ExpandableField } from "@/components/ui/expandable-field";
 import { useTagTranslations } from "@/hooks/useTagTranslations";
@@ -11,6 +12,7 @@ import { useI18n } from "@/i18n";
 import { NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { mergeUniqueTags, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
+import "./LoraTagSettings.css";
 
 const DEFAULT_QUICK_TAG_GROUPS_ZH: readonly LoraQuickTagGroup[] = [
   {
@@ -108,38 +110,39 @@ export function resolveProjectQuickTagGroups(
 interface LoraQuickTagEditorProps {
   groups: LoraQuickTagGroup[] | null | undefined;
   busy: boolean;
-  compact?: boolean;
-  onSave: (next: LoraQuickTagGroup[] | null) => Promise<void> | void;
+  embedded?: boolean;
+  onSave: (next: LoraQuickTagGroup[] | null) => Promise<boolean>;
   onDone?: () => void;
 }
 
 export function LoraQuickTagEditor({
   groups,
   busy,
-  compact = false,
+  embedded = false,
   onSave,
   onDone,
 }: LoraQuickTagEditorProps) {
   const { locale, t } = useI18n();
   const baseGroups = useMemo(() => resolveProjectQuickTagGroups(groups, locale), [groups, locale]);
-  const [draft, setDraft] = useState<LoraQuickTagGroup[]>(baseGroups);
+  const [draft, setDraft] = useState<LoraQuickTagGroup[] | null | undefined>(() => embedded ? groups ?? null : undefined);
   const [activeIdx, setActiveIdx] = useState(0);
   const [newGroupName, setNewGroupName] = useState("");
   const [newTagsInput, setNewTagsInput] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setDraft(resolveProjectQuickTagGroups(groups, locale));
-    setActiveIdx(0);
-  }, [groups, locale]);
+  const editing = draft !== undefined;
+  const visibleGroups = useMemo(
+    () => draft === undefined ? baseGroups : draft ?? getDefaultQuickTagGroups(locale),
+    [baseGroups, draft, locale],
+  );
 
-  const safeIdx = Math.min(activeIdx, Math.max(0, draft.length - 1));
-  const activeGroup = draft[safeIdx] ?? null;
+  const safeIdx = Math.min(activeIdx, Math.max(0, visibleGroups.length - 1));
+  const activeGroup = visibleGroups[safeIdx] ?? null;
   const getTagTranslation = useTagTranslations(activeGroup?.tags ?? [], activeGroup !== null);
 
   const hasInvalidGroup = useMemo(() => {
     const seen = new Set<string>();
-    for (const group of draft) {
+    for (const group of visibleGroups) {
       const cleaned = group.name.trim().toLowerCase();
       if (!cleaned || seen.has(cleaned)) {
         return true;
@@ -147,9 +150,11 @@ export function LoraQuickTagEditor({
       seen.add(cleaned);
     }
     return false;
-  }, [draft]);
+  }, [visibleGroups]);
 
   const dirty = useMemo(() => {
+    if (draft === undefined) return false;
+    if (draft === null) return groups != null;
     if (draft.length !== baseGroups.length) {
       return true;
     }
@@ -162,7 +167,7 @@ export function LoraQuickTagEditor({
         g.tags.some((tag, tIdx) => tag !== base.tags[tIdx])
       );
     });
-  }, [draft, baseGroups]);
+  }, [draft, baseGroups, groups]);
 
   const disabled = busy || saving;
 
@@ -171,22 +176,22 @@ export function LoraQuickTagEditor({
     if (!cleaned) {
       return;
     }
-    const duplicate = draft.some((g) => g.name.trim().toLowerCase() === cleaned.toLowerCase());
+    const duplicate = visibleGroups.some((g) => g.name.trim().toLowerCase() === cleaned.toLowerCase());
     if (duplicate) {
       return;
     }
-    const next = [...draft, { name: cleaned, tags: [] }];
+    const next = [...visibleGroups, { name: cleaned, tags: [] }];
     setDraft(next);
     setActiveIdx(next.length - 1);
     setNewGroupName("");
   };
 
   const handleRenameActive = (name: string) => {
-    setDraft((prev) => prev.map((g, idx) => (idx === safeIdx ? { ...g, name } : g)));
+    setDraft(visibleGroups.map((g, idx) => (idx === safeIdx ? { ...g, name } : g)));
   };
 
   const handleRemoveGroup = (idxToRemove: number) => {
-    setDraft((prev) => prev.filter((_, idx) => idx !== idxToRemove));
+    setDraft(visibleGroups.filter((_, idx) => idx !== idxToRemove));
     setActiveIdx((prev) => Math.max(0, prev > idxToRemove ? prev - 1 : prev === idxToRemove ? 0 : prev));
   };
 
@@ -198,51 +203,54 @@ export function LoraQuickTagEditor({
     if (parsed.length === 0) {
       return;
     }
-    setDraft((prev) =>
-      prev.map((g, idx) => (idx === safeIdx ? { ...g, tags: mergeUniqueTags(g.tags, parsed) } : g)),
-    );
+    setDraft(visibleGroups.map((g, idx) => (idx === safeIdx ? { ...g, tags: mergeUniqueTags(g.tags, parsed) } : g)));
     setNewTagsInput("");
   };
 
   const handleRemoveTag = (tagToRemove: string) => {
-    setDraft((prev) =>
-      prev.map((g, idx) =>
-        idx === safeIdx ? { ...g, tags: g.tags.filter((item) => item !== tagToRemove) } : g,
-      ),
-    );
+    setDraft(visibleGroups.map((g, idx) =>
+      idx === safeIdx ? { ...g, tags: g.tags.filter((item) => item !== tagToRemove) } : g,
+    ));
   };
 
-  const commit = async (payload: LoraQuickTagGroup[] | null) => {
+  const finishEditing = () => {
+    setDraft(undefined);
+    setNewGroupName("");
+    setNewTagsInput("");
+    onDone?.();
+  };
+
+  const commit = async () => {
+    if (!editing || disabled || hasInvalidGroup) return;
+    const pendingTags = splitTags(newTagsInput, true);
+    const finalized = draft === null && !pendingTags.length ? null : visibleGroups.map((g, idx) => ({
+      name: g.name.trim(),
+      tags: idx === safeIdx && pendingTags.length > 0 ? mergeUniqueTags(g.tags, pendingTags) : g.tags,
+    }));
     setSaving(true);
     try {
-      await onSave(payload);
-      onDone?.();
+      if (await onSave(finalized)) finishEditing();
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSave = () => {
-    if (hasInvalidGroup) {
-      return;
-    }
-    const pendingTags = splitTags(newTagsInput, true);
-    const finalized = draft.map((g, idx) => ({
-      name: g.name.trim(),
-      tags: idx === safeIdx && pendingTags.length > 0 ? mergeUniqueTags(g.tags, pendingTags) : g.tags,
-    }));
+  const resetDraft = (next: LoraQuickTagGroup[] | null) => {
+    setDraft(next);
+    setActiveIdx(0);
+    setNewGroupName("");
     setNewTagsInput("");
-    void commit(finalized);
   };
 
-  return (
-    <div className={cn("space-y-2.5 text-xs", compact ? "" : "rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5")}>
+  const body = (
+    <div className="space-y-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-1.5">
-        {draft.map((group, idx) => (
+        {visibleGroups.map((group, idx) => (
           <button
             key={`${group.name}-${idx}`}
             type="button"
-            disabled={disabled}
+            disabled={editing && disabled}
+            aria-pressed={idx === safeIdx}
             onClick={() => setActiveIdx(idx)}
             className={cn(
               "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer",
@@ -258,7 +266,7 @@ export function LoraQuickTagEditor({
           </button>
         ))}
 
-        <ExpandableField label={t("lora.quickTags.addGroup")} disabled={disabled} className="max-w-[18rem]">
+        {editing ? <ExpandableField label={t("lora.quickTags.addGroup")} disabled={disabled} className="max-w-[18rem]">
           <div className="flex items-center gap-1">
             <Input
               value={newGroupName}
@@ -278,15 +286,16 @@ export function LoraQuickTagEditor({
               {t("lora.quickTags.addGroup")}
             </Button>
           </div>
-        </ExpandableField>
+        </ExpandableField> : null}
       </div>
 
       {activeGroup ? (
         <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {editing ? <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] text-[var(--fg-secondary)]">{t("lora.quickTags.groupName")}</span>
               <Input
+                aria-label={t("lora.quickTags.groupName")}
                 value={activeGroup.name}
                 disabled={disabled}
                 onChange={(e) => handleRenameActive(e.target.value)}
@@ -303,7 +312,7 @@ export function LoraQuickTagEditor({
               <Trash2 className="h-3.5 w-3.5" />
               {t("lora.quickTags.deleteGroup")}
             </Button>
-          </div>
+          </div> : null}
 
           <div className="flex flex-wrap gap-1">
             {activeGroup.tags.length === 0 ? (
@@ -325,7 +334,7 @@ export function LoraQuickTagEditor({
                     {tr?.chinese ? (
                       <span className={tr?.isNsfw ? "opacity-80" : "text-[var(--fg-secondary)]"}>{tr.chinese}</span>
                     ) : null}
-                    <button
+                    {editing ? <button
                       type="button"
                       disabled={disabled}
                       aria-label={tag}
@@ -333,14 +342,14 @@ export function LoraQuickTagEditor({
                       className="text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                     >
                       <X className="h-2.5 w-2.5" />
-                    </button>
+                    </button> : null}
                   </span>
                 );
               })
             )}
           </div>
 
-          <ExpandableField label={t("lora.quickTags.addTagsPlaceholder")} disabled={disabled} className="max-w-md">
+          {editing ? <ExpandableField label={t("lora.quickTags.addTagsPlaceholder")} disabled={disabled} className="max-w-md">
             <div className="flex max-w-md gap-1.5">
               <Input
                 value={newTagsInput}
@@ -360,7 +369,7 @@ export function LoraQuickTagEditor({
                 {t("common.add")}
               </Button>
             </div>
-          </ExpandableField>
+          </ExpandableField> : null}
         </div>
       ) : (
         <div className="rounded-md border border-dashed border-[var(--border-hairline)] py-4 text-center text-[11px] text-[var(--fg-muted)]">
@@ -368,13 +377,13 @@ export function LoraQuickTagEditor({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {editing ? <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
             variant="outline"
-            disabled={disabled || (groups === null || groups === undefined)}
-            onClick={() => void commit(null)}
+            disabled={disabled || draft === null}
+            onClick={() => resetDraft(null)}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {t("lora.quickTags.resetDefault")}
@@ -382,11 +391,8 @@ export function LoraQuickTagEditor({
           <Button
             size="sm"
             variant="ghost"
-            disabled={disabled || draft.length === 0}
-            onClick={() => {
-              setDraft([]);
-              setActiveIdx(0);
-            }}
+            disabled={disabled || visibleGroups.length === 0}
+            onClick={() => resetDraft([])}
           >
             {t("lora.quickTags.clearAll")}
           </Button>
@@ -395,16 +401,41 @@ export function LoraQuickTagEditor({
           ) : null}
         </div>
 
-        <Button
-          size="sm"
-          variant={dirty ? "primary" : "secondary"}
-          disabled={disabled || hasInvalidGroup || (!dirty && !newTagsInput.trim())}
-          onClick={handleSave}
-        >
-          <Save className="h-3.5 w-3.5" />
-          {t("lora.quickTags.save")}
-        </Button>
-      </div>
+        <div className="lora-tag-settings__actions">
+          <Button size="sm" variant="ghost" disabled={saving} onClick={finishEditing}>{t("common.cancel")}</Button>
+          <Button size="sm" variant="primary" disabled={disabled || hasInvalidGroup || (!dirty && !newTagsInput.trim())}
+            onClick={() => void commit()}>
+            <Save aria-hidden="true" />
+            {t("lora.quickTags.save")}
+          </Button>
+        </div>
+      </div> : null}
     </div>
+  );
+  if (embedded) return body;
+
+  const editLabel = t("lora.quickTags.editGroups");
+  return (
+    <Card aria-busy={saving}>
+      <CardHeader className="lora-tag-settings__header">
+        <div className="lora-tag-settings__heading">
+          <Tags aria-hidden="true" />
+          <CardTitle>{t("lora.quickTags.title")}</CardTitle>
+        </div>
+        <div className="lora-tag-settings__header-actions">
+          <span className="lora-tag-settings__hint tabular-mono">
+            {t("lora.quickTags.summaryBadge", {
+              groups: visibleGroups.length,
+              tags: visibleGroups.reduce((total, group) => total + group.tags.length, 0),
+            })}
+          </span>
+          {!editing ? <Button size="icon-sm" variant="ghost" disabled={disabled}
+            aria-label={editLabel} title={editLabel} onClick={() => setDraft(groups ?? null)}>
+            <Pencil aria-hidden="true" />
+          </Button> : null}
+        </div>
+      </CardHeader>
+      <CardContent className="lora-tag-settings__content">{body}</CardContent>
+    </Card>
   );
 }

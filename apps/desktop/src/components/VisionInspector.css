@@ -15,6 +15,9 @@
   padding: 0.875rem;
 }
 
+.vision-inspector__error { display: block; color: var(--geist-red); font-size: 11px; text-align: left; cursor: pointer; }
+.vision-inspector__error:hover { text-decoration: underline; }
+
 @media (max-height: 700px) {
   .vision-inspector__scroll,
   .vision-inspector__footer {

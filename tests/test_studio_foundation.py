@@ -1,11 +1,9 @@
 import json
 import sqlite3
 import unittest
-from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -22,7 +20,7 @@ from comfy_studio.assets import (
     PaletteSwatch,
 )
 from comfy_studio.vision.oklab import PaletteEntry, Rgb, analyze_image, rgb_to_oklab
-from comfy_studio.vision.ort_adapter import OrtUnavailableError, TensorMeta, create_session, select_providers
+from comfy_studio.vision.ort_adapter import OrtUnavailableError, TensorMeta, select_providers
 from comfy_studio.vision.pixai_onnx import PixaiOnnxTagger, TagCatalog, preprocess_pixai_image
 from comfy_studio.vision.u2net import SubjectMask, U2NetExtractor, preprocess_u2net_image
 
@@ -52,6 +50,7 @@ class AssetStoreTests(unittest.TestCase):
                 store.replace_asset_tags(asset.sha256, [blue])
                 with self.assertRaises(sqlite3.IntegrityError):
                     store.replace_asset_tags(asset.sha256, [red, red])
+                self.assertEqual(store.get_asset_tags(asset.sha256), [blue])
                 with self.assertRaises(sqlite3.IntegrityError):
                     store.replace_asset_tags("absent", [replace(red, sha256="absent")])
                 store.upsert_asset_palette(palette)
@@ -71,22 +70,11 @@ class AssetStoreTests(unittest.TestCase):
                 self.assertEqual(store.get_asset_tags(asset.sha256), [])
                 self.assertIsNone(store.get_asset_palette(asset.sha256, True))
                 self.assertEqual(store.list_lora_items(project.name), [])
-                store.upsert_asset(asset)
-                store.upsert_lora_item(item)
 
             with AssetStore(Path(directory) / "other.sqlite") as store, self.assertRaises(sqlite3.IntegrityError):
                 store.upsert_lora_item(item)
 
-            with closing(sqlite3.connect(path)) as db, db:
-                journal_mode = db.execute("PRAGMA journal_mode").fetchone()
-                self.assertEqual(journal_mode, ("wal",))
-                db.execute("PRAGMA foreign_keys = ON")
-                db.execute("DELETE FROM lora_projects WHERE name = ?", (project.name,))
-
             with AssetStore(path) as store:
-                self.assertEqual(store.list_lora_items(project.name), [])
-                self.assertEqual(store.get_asset(asset.sha256), asset)
-
                 batch_records = [
                     NsfwCacheRecord("asset:one", 10, 200, False, "safe", 0.05, "pixai", first),
                     NsfwCacheRecord("asset:two", 11, 300, True, "explicit", 0.96, "pixai", last),
@@ -111,7 +99,7 @@ class ColorAnalysisTests(unittest.TestCase):
     def test_analysis_uses_alpha_mask_and_rgb_bin_weights(self) -> None:
         image = Image.new("RGBA", (4, 1))
         image.putdata([(255, 0, 0, 255), (249, 0, 0, 255), (0, 0, 255, 128), (0, 255, 0, 0)])
-        whole = analyze_image(image, color_count=1)
+        whole = analyze_image(image, color_count=2)
         self.assertEqual((whole.width, whole.height, whole.coverage, whole.is_subject), (4, 1, 1.0, False))
         self.assertEqual([entry.color for entry in whole.palette], [Rgb(252, 0, 0), Rgb(0, 0, 255)])
         self.assertAlmostEqual(whole.palette[0].fraction, 2 / (2 + 128 / 255))
@@ -237,36 +225,10 @@ class PixaiTests(unittest.TestCase):
 
 
 class OrtAdapterTests(unittest.TestCase):
-    def test_provider_order_and_session_options(self) -> None:
-        available = ["CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider"]
-        expected = ["DmlExecutionProvider", "CoreMLExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+    def test_windows_runtime_without_another_accelerator_uses_cpu(self) -> None:
         with patch("comfy_studio.vision.ort_adapter.importlib.import_module") as load:
-            ort = load.return_value
-            ort.get_available_providers.return_value = available
-            self.assertEqual(select_providers(), expected)
-            self.assertEqual(select_providers(False), ["CPUExecutionProvider"])
-            raw_session = ort.InferenceSession.return_value
-            raw_session.get_providers.return_value = expected
-            raw_session.get_inputs.return_value = [SimpleNamespace(name="input", shape=[None, 3], type="tensor(float)")]
-            session, providers = create_session(
-                Path("model.onnx"),
-                graph_optimization="disable",
-                sequential=False,
-                intra_op_num_threads=2,
-                inter_op_num_threads=1,
-                enable_mem_pattern=False,
-                session_configs={"session.intra_op.allow_spinning": "0"},
-            )
-            self.assertEqual(session.get_inputs(), [TensorMeta("input", (-1, 3), "float")])
-            self.assertEqual(providers, expected)
-            options = ort.SessionOptions.return_value
-            ort.InferenceSession.assert_called_once_with("model.onnx", options, expected)
-            self.assertEqual(options.graph_optimization_level, ort.GraphOptimizationLevel.ORT_DISABLE_ALL)
-            self.assertEqual(options.execution_mode, ort.ExecutionMode.ORT_PARALLEL)
-            self.assertEqual(options.intra_op_num_threads, 2)
-            self.assertEqual(options.inter_op_num_threads, 1)
-            self.assertFalse(options.enable_mem_pattern)
-            options.add_session_config_entry.assert_called_once_with("session.intra_op.allow_spinning", "0")
+            load.return_value.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
+            self.assertEqual(select_providers(), ["CPUExecutionProvider"])
 
     def test_unavailable_runtime_surfaces_a_studio_error(self) -> None:
         with (

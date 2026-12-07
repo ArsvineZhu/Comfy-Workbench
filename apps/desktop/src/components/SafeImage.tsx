@@ -213,12 +213,10 @@ export function SafeImage({
   };
 
   const needsOverlay = state.explicit || state.checking || state.revealed;
-  if (!needsOverlay && !wrapperClassName) {
-    return <img {...imgProps} ref={imageRef} alt={alt} className={cn("motion-image", className)} data-image-loaded={imageReady} onLoad={handleLoad} onError={handleError} />;
-  }
-
   return (
-    <div className={cn("relative overflow-hidden", wrapperClassName ?? "h-full w-full")}>
+    <div className={needsOverlay || wrapperClassName
+      ? cn("relative overflow-hidden", wrapperClassName ?? "h-full w-full")
+      : "contents"}>
       <img
         {...imgProps}
         ref={imageRef}
@@ -228,7 +226,8 @@ export function SafeImage({
         data-image-loaded={imageReady}
         className={cn(
           className,
-          "motion-image safe-media__content safe-media__content--image",
+          "motion-image",
+          needsOverlay && "safe-media__content safe-media__content--image",
           state.shouldBlur && (state.explicit ? "safe-media__content--explicit" : "safe-media__content--checking"),
         )}
       />

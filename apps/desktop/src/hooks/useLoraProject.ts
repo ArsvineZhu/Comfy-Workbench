@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { hubQueries } from "@/api/hubQueries";
+import { hubKeys, hubQueries } from "@/api/hubQueries";
 import {
+  type LoraConfigPatch,
   type LoraItem,
   type LoraProjectDetail,
-  type LoraQuickTagGroup,
   loraApi,
 } from "@/api/lora";
-import type { ImageRegion } from "@/api/vision";
+import { visionApi, type ImageRegion } from "@/api/vision";
 import type { JobSnapshot, VisionComputeMode } from "@/api/system";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useI18n } from "@/i18n";
-import { isSupportedImageFile, readFileAsDataUrl } from "@/lib/files";
+import { isSupportedImageFile } from "@/lib/files";
 import { toDisplayTag } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
 
@@ -116,29 +116,17 @@ export function useLoraProject({
     queryClient.setQueryData(hubQueries.loraProject(selectedName).queryKey, (previous) => previous && update(previous));
   };
 
-  const patchConfig = async (patch: {
-    preset?: "lora" | "locon";
-    baseModel?: string;
-    predictionType?: "eps" | "v_prediction";
-    targetSteps?: number;
-    generalThreshold?: number;
-    extraBlacklist?: string[];
-    keepTags?: string[];
-    quickTagGroups?: LoraQuickTagGroup[] | null;
-    networkDim?: number | null;
-    networkAlpha?: number | null;
-    convDim?: number | null;
-    convAlpha?: number | null;
-    unetLr?: number | null;
-  }) => {
+  const patchConfig = async (patch: LoraConfigPatch): Promise<boolean> => {
     if (!selectedName) {
-      return;
+      return false;
     }
-    await run("config", async () => {
+    const saved = await run("config", async () => {
       await loraApi.updateConfig(selectedName, patch);
       await reloadDetailOnly(selectedName, true);
       onNotify(t("lora.toast.configUpdated"));
+      return true;
     });
+    return saved === true;
   };
 
   const tagProject = (visionCompute: VisionComputeMode) =>
@@ -308,7 +296,7 @@ export function useLoraProject({
       return;
     }
     await run("import", async () => {
-      const batch: Array<{ filename: string; groupFolder: string; imageBase64: string }> = [];
+      const batch: Array<{ filename: string; groupFolder: string; sha256: string }> = [];
       for (const file of imageFiles) {
         const rel = file.webkitRelativePath;
         const segments = rel ? rel.split("/").filter(Boolean) : [];
@@ -316,10 +304,11 @@ export function useLoraProject({
         batch.push({
           filename: file.name,
           groupFolder: inferredGroup || "default",
-          imageBase64: await readFileAsDataUrl(file),
+          sha256: (await visionApi.importImage(file)).asset.sha256,
         });
       }
       const res = await loraApi.importBatch(selectedName, batch);
+      void queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets });
       await reloadDetailOnly(selectedName, false);
       void loadReadiness(selectedName);
       onNotify(t("lora.toast.batchImported", { count: res.importedCount }));
