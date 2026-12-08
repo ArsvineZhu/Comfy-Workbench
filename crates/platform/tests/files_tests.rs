@@ -106,3 +106,23 @@ fn lru_cache_eviction_respects_byte_and_count_limits() {
     assert_eq!(report.remaining_files, 2);
     assert_eq!(report.remaining_bytes, 200);
 }
+
+#[test]
+fn long_content_addressed_paths_over_max_path_succeed() {
+    let root = tempdir().unwrap();
+    let nested = root
+        .path()
+        .join("nested_workspace_layer_one_segment_0123456789abcdef")
+        .join("nested_workspace_layer_two_segment_0123456789abcdef")
+        .join("nested_workspace_layer_three_segment_0123456789abcdef")
+        .join("nested_workspace_layer_four_segment_0123456789abcdef");
+    let digest = sha256_bytes(b"long-path-payload");
+    let blob = blob_path(&nested, &digest).unwrap();
+    assert!(
+        blob.as_os_str().len() > 260,
+        "test path should exceed legacy Windows MAX_PATH"
+    );
+    atomic_write_bytes(&blob, b"long-path-payload").unwrap();
+    assert_eq!(fs::read(&blob).unwrap(), b"long-path-payload");
+    assert_eq!(sha256_file(&blob).unwrap(), digest);
+}

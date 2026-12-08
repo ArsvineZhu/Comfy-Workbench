@@ -52,7 +52,8 @@ impl AppServices {
             infra.network.clone(),
         );
 
-        let python_exe = resolve_python_exe(&config, &env.local_overrides);
+        let python_exe =
+            resolve_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());
         let (compute, colab_provider, tunnel_manager) =
             build_compute_stack(&env, &infra, &python_exe);
 

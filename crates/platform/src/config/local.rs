@@ -96,8 +96,21 @@ impl LocalOverrides {
 }
 
 pub fn find_repo_root(start: Option<&Path>) -> Option<PathBuf> {
-    if let Ok(env_home) = env::var("COMFY_KIT_HOME") {
-        let trimmed = env_home.trim();
+    let env_home = env::var("COMFY_WORKBENCH_HOME").ok();
+    let cwd = env::current_dir().ok();
+    let exe = env::current_exe().ok();
+    find_repo_root_with(start, env_home.as_deref(), cwd.as_deref(), exe.as_deref())
+}
+
+/// Resolve the workbench repository or portable home containing `manifest.toml`.
+pub fn find_repo_root_with(
+    start: Option<&Path>,
+    env_home: Option<&str>,
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(raw_home) = env_home {
+        let trimmed = raw_home.trim();
         if !trimmed.is_empty() {
             let candidate = expand_tilde(trimmed);
             if candidate.join("manifest.toml").is_file() {
@@ -105,10 +118,18 @@ pub fn find_repo_root(start: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    let anchor = match start {
-        Some(path) => path.to_path_buf(),
-        None => env::current_dir().ok()?,
-    };
+    if let Some(anchor) = start {
+        return find_manifest_ancestor(anchor);
+    }
+    if let Some(dir) = cwd
+        && let Some(found) = find_manifest_ancestor(dir)
+    {
+        return Some(found);
+    }
+    exe.and_then(Path::parent).and_then(find_manifest_ancestor)
+}
+
+fn find_manifest_ancestor(anchor: &Path) -> Option<PathBuf> {
     anchor
         .ancestors()
         .find(|dir| dir.join("manifest.toml").is_file())

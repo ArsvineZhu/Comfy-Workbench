@@ -27,14 +27,14 @@ pub fn evict_lru_cache_dir(
     max_bytes: u64,
     max_files: usize,
 ) -> Result<LruEvictionReport, io::Error> {
-    let root = dir.as_ref();
+    let root = super::fs_path(dir.as_ref());
     if !root.is_dir() {
         return Ok(LruEvictionReport::default());
     }
 
     let mut entries = Vec::new();
     let mut total_bytes = 0_u64;
-    for entry in WalkDir::new(root).min_depth(1).into_iter().flatten() {
+    for entry in WalkDir::new(&root).min_depth(1).into_iter().flatten() {
         if !entry.file_type().is_file() {
             continue;
         }

@@ -51,7 +51,7 @@ pub fn sha256_bytes(data: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: impl AsRef<Path>) -> Result<String, io::Error> {
-    let mut file = File::open(path)?;
+    let mut file = File::open(fs_path(path))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 256 * 1024];
     loop {
@@ -64,15 +64,37 @@ pub fn sha256_file(path: impl AsRef<Path>) -> Result<String, io::Error> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Normalize long Windows filesystem paths (`>= 240` chars) with the verbatim `\\?\` prefix
+/// so content-addressed 64-char SHA-256 paths never fail with `ERROR_PATH_NOT_FOUND` (`MAX_PATH`).
+#[must_use]
+pub fn fs_path(path: impl AsRef<Path>) -> PathBuf {
+    let path_ref = path.as_ref();
+    #[cfg(windows)]
+    {
+        let abs = std::path::absolute(path_ref).unwrap_or_else(|_| path_ref.to_path_buf());
+        let raw = abs.to_string_lossy();
+        if !raw.starts_with(r"\\?\") && raw.len() >= 240 {
+            let normalized = raw.replace('/', "\\");
+            if let Some(unc) = normalized.strip_prefix(r"\\") {
+                return PathBuf::from(format!(r"\\?\UNC\{unc}"));
+            }
+            return PathBuf::from(format!(r"\\?\{normalized}"));
+        }
+    }
+    path_ref.to_path_buf()
+}
+
 /// Content-addressed blob path: `<data_dir>/assets/blobs/<sha[0..2]>/<sha>`.
 pub fn blob_path(data_dir: impl AsRef<Path>, sha256: &str) -> Result<PathBuf, FileError> {
     let valid = validate_sha256(sha256)?;
-    Ok(data_dir
-        .as_ref()
-        .join("assets")
-        .join("blobs")
-        .join(&valid[..2])
-        .join(valid))
+    Ok(fs_path(
+        data_dir
+            .as_ref()
+            .join("assets")
+            .join("blobs")
+            .join(&valid[..2])
+            .join(valid),
+    ))
 }
 
 /// Content-addressed relative blob path stored in SQLite (`assets/blobs/<sha[0..2]>/<sha>`).
@@ -84,11 +106,13 @@ pub fn blob_rel_path(sha256: &str) -> Result<String, FileError> {
 /// Content-addressed subject mask path: `<data_dir>/assets/masks/<sha>.png`.
 pub fn mask_path(data_dir: impl AsRef<Path>, sha256: &str) -> Result<PathBuf, FileError> {
     let valid = validate_sha256(sha256)?;
-    Ok(data_dir
-        .as_ref()
-        .join("assets")
-        .join("masks")
-        .join(format!("{valid}.png")))
+    Ok(fs_path(
+        data_dir
+            .as_ref()
+            .join("assets")
+            .join("masks")
+            .join(format!("{valid}.png")),
+    ))
 }
 
 /// Validate a safe single path segment (project/group/file slug), rejecting
@@ -203,13 +227,13 @@ pub fn safe_rel_path(
 
 /// Atomically write bytes via a sibling temporary file + `persist` (Windows `MoveFileExW` / POSIX `rename`).
 pub fn atomic_write_bytes(path: impl AsRef<Path>, data: &[u8]) -> Result<(), io::Error> {
-    let target = path.as_ref();
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut temp = NamedTempFile::new_in(parent)?;
+    let target = fs_path(path);
+    let parent = fs_path(target.parent().unwrap_or_else(|| Path::new(".")));
+    fs::create_dir_all(&parent)?;
+    let mut temp = NamedTempFile::new_in(&parent)?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
-    temp.persist(target).map_err(|err| err.error)?;
+    temp.persist(&target).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -234,10 +258,10 @@ pub fn atomic_replace_file(
     source: impl AsRef<Path>,
     target: impl AsRef<Path>,
 ) -> Result<(), io::Error> {
-    let src = source.as_ref();
-    let dst = target.as_ref();
+    let src = fs_path(source);
+    let dst = fs_path(target);
     if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(fs_path(parent))?;
     }
     #[cfg(windows)]
     {

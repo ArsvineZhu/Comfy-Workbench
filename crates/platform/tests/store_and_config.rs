@@ -7,8 +7,8 @@ use chrono::Utc;
 use tempfile::tempdir;
 use workbench_contracts::{RuntimeFileInfo, RuntimeMode};
 use workbench_platform::config::{
-    InstanceLock, LocalOverrides, LockError, Manifest, read_runtime_file, remove_runtime_file,
-    resolve_data_dir,
+    InstanceLock, LocalOverrides, LockError, Manifest, find_repo_root_with, read_runtime_file,
+    remove_runtime_file, resolve_data_dir,
 };
 use workbench_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
 use workbench_platform::store::{StoreError, StudioStore, params};
@@ -265,4 +265,51 @@ fn memory_secret_store_lifecycle() {
     );
     secrets.delete("llm.api_key").unwrap();
     assert_eq!(secrets.get("llm.api_key").unwrap(), None);
+}
+
+#[test]
+fn repo_root_discovers_env_home_and_exe_ancestors() {
+    let env_home = tempdir().unwrap();
+    std::fs::write(env_home.path().join("manifest.toml"), "[versions]\n").unwrap();
+
+    let cwd_home = tempdir().unwrap();
+    std::fs::write(cwd_home.path().join("manifest.toml"), "[versions]\n").unwrap();
+
+    let exe_home = tempdir().unwrap();
+    std::fs::write(exe_home.path().join("manifest.toml"), "[versions]\n").unwrap();
+    let exe_bin = exe_home
+        .path()
+        .join("bin")
+        .join("comfy-workbench-server.exe");
+    std::fs::create_dir_all(exe_bin.parent().unwrap()).unwrap();
+
+    let unrelated = tempdir().unwrap();
+
+    // 1. COMFY_WORKBENCH_HOME takes priority when manifest.toml exists there
+    assert_eq!(
+        find_repo_root_with(
+            None,
+            Some(env_home.path().to_str().unwrap()),
+            Some(cwd_home.path()),
+            Some(&exe_bin),
+        ),
+        Some(env_home.path().to_path_buf())
+    );
+
+    // 2. Falls back to cwd ancestors when env var does not point to a manifest
+    assert_eq!(
+        find_repo_root_with(
+            None,
+            Some(unrelated.path().to_str().unwrap()),
+            Some(cwd_home.path()),
+            Some(&exe_bin),
+        ),
+        Some(cwd_home.path().to_path_buf())
+    );
+
+    // 3. Falls back to executable parent ancestors when cwd is outside the repo
+    assert_eq!(
+        find_repo_root_with(None, None, Some(unrelated.path()), Some(&exe_bin)),
+        Some(exe_home.path().to_path_buf())
+    );
 }

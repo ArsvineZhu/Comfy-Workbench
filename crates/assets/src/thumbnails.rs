@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use image::{ImageFormat, ImageReader};
 use workbench_platform::files::{
-    LruEvictionReport, atomic_write_bytes, evict_lru_cache_dir, validate_sha256,
+    LruEvictionReport, atomic_write_bytes, evict_lru_cache_dir, fs_path, validate_sha256,
 };
 
 use crate::error::AssetError;
@@ -85,11 +85,11 @@ pub(crate) fn get_or_build_thumbnail(
 ) -> Result<(Vec<u8>, String, Option<LruEvictionReport>), AssetError> {
     let valid_sha = validate_sha256(sha256)?;
     let clamped_dim = max_dim.clamp(32, 2048);
-    let dir = thumbs_dir(data_dir);
-    let cache_path = dir.join(format!(
+    let dir = fs_path(thumbs_dir(data_dir));
+    let cache_path = fs_path(dir.join(format!(
         "{valid_sha}_{clamped_dim}.{}",
         config.format.extension()
-    ));
+    )));
     if cache_path.is_file() {
         let cached = fs::read(&cache_path)?;
         return Ok((cached, config.format.mime_type().to_owned(), None));

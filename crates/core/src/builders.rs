@@ -158,19 +158,73 @@ pub(crate) fn build_compute_stack(
 pub(crate) fn resolve_python_exe(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
+    repo_root: Option<&Path>,
+) -> PathBuf {
+    let env_python = std::env::var("COMFY_WORKBENCH_PYTHON").ok();
+    resolve_python_exe_with(config, overrides, repo_root, env_python.as_deref())
+}
+
+pub(crate) fn resolve_python_exe_with(
+    config: &CoreBootstrapConfig,
+    overrides: &LocalOverrides,
+    repo_root: Option<&Path>,
+    env_python: Option<&str>,
 ) -> PathBuf {
     if let Some(exe) = &config.python_executable {
         return exe.clone();
+    }
+    if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(raw);
     }
     if let Some(raw) = overrides
         .local
         .python_exe
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
         return PathBuf::from(raw);
     }
+    if let Some(root) = repo_root {
+        let candidates = if cfg!(windows) {
+            [
+                root.join("runtime").join("python").join("python.exe"),
+                root.join(".venv").join("Scripts").join("python.exe"),
+                root.join("python")
+                    .join(".venv")
+                    .join("Scripts")
+                    .join("python.exe"),
+            ]
+        } else {
+            [
+                root.join("runtime")
+                    .join("python")
+                    .join("bin")
+                    .join("python"),
+                root.join(".venv").join("bin").join("python"),
+                root.join("python").join(".venv").join("bin").join("python"),
+            ]
+        };
+        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+            return shorten_windows_junction(found);
+        }
+    }
     PathBuf::from("python")
+}
+
+fn shorten_windows_junction(candidate: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name())
+        && let Ok(canon_parent) = fs::canonicalize(parent)
+    {
+        let raw = canon_parent.to_string_lossy();
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let cleaned = PathBuf::from(stripped).join(name);
+        if cleaned.as_os_str().len() <= candidate.as_os_str().len() {
+            return cleaned;
+        }
+    }
+    candidate
 }
 
 pub(crate) fn build_vision_pool(python_exe: &Path, repo_root: Option<&Path>) -> VisionWorkerPool {
@@ -178,7 +232,7 @@ pub(crate) fn build_vision_pool(python_exe: &Path, repo_root: Option<&Path>) -> 
     if let Some(root) = repo_root {
         let py_dir = root.join("python");
         if py_dir.is_dir() {
-            cfg.python_path = Some(py_dir);
+            cfg.python_path = Some(shorten_windows_junction(py_dir));
         }
         cfg.cwd = Some(root.to_path_buf());
     }
@@ -335,7 +389,9 @@ fn build_colab_provider(
         if py_dir.is_dir() {
             worker_cfg.env.insert(
                 "PYTHONPATH".to_owned(),
-                py_dir.to_string_lossy().into_owned(),
+                shorten_windows_junction(py_dir)
+                    .to_string_lossy()
+                    .into_owned(),
             );
         }
         worker_cfg.cwd = Some(root.to_path_buf());
@@ -357,3 +413,7 @@ fn load_dictionary_snapshot(repo_root: Option<&Path>) -> Result<DictionarySnapsh
         entries: Vec::new(),
     })
 }
+
+#[cfg(test)]
+#[path = "builders_tests.rs"]
+mod tests;
