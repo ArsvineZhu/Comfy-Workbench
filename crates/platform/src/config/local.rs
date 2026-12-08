@@ -210,7 +210,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub fn expand_tilde(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
         && let Some(home) = home_dir()
     {

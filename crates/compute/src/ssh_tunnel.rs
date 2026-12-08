@@ -261,6 +261,7 @@ impl SshTunnelManager {
             if let Ok(None) = active.child.inner_mut().try_wait() {
                 return TunnelStatus {
                     active: true,
+                    online: false,
                     session: Some(active.session.clone()),
                     local_port: Some(active.local_port),
                     remote_port: Some(active.remote_port),
@@ -274,6 +275,7 @@ impl SshTunnelManager {
         let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
         TunnelStatus {
             active: false,
+            online: false,
             session: None,
             local_port: None,
             remote_port: None,

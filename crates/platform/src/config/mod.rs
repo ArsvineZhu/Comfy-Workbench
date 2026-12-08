@@ -4,7 +4,7 @@ pub mod manifest;
 
 pub use local::{
     ColabHostOverrides, LocalHostConfig, LocalOverrides, ModelsMirrorConfig, StudioHostConfig,
-    find_repo_root, find_repo_root_with, resolve_data_dir,
+    expand_tilde, find_repo_root, find_repo_root_with, resolve_data_dir,
 };
 pub use lock::{
     InstanceLock, LockError, read_runtime_file, remove_runtime_file, write_runtime_file,

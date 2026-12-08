@@ -7,6 +7,7 @@ export interface ComfyInstance {
   id: string;
   kind: "colab" | "local";
   name: string;
+  sessionName: string | null;
   url: string;
   online: boolean;
   checkpoints: string[];
@@ -68,6 +69,7 @@ function adaptInstance(desc: InstanceDescriptor): ComfyInstance {
     id: desc.id,
     kind: desc.kind === "colab" ? "colab" : "local",
     name: desc.name,
+    sessionName: desc.sessionName ?? null,
     url: desc.url,
     online: desc.online,
     checkpoints: [],
@@ -87,6 +89,7 @@ function adaptInstancesResponse(
         id: "local",
         kind: "local" as const,
         name: "Local ComfyUI",
+        sessionName: null,
         url: "",
         online: false,
         checkpoints: [],
@@ -115,11 +118,18 @@ function adaptComputeStatus(
     defaultGpu: settings.defaultGpu,
     defaultStageProfile: settings.defaultStageProfile,
     colabAvailable: summary.colabAuth.authenticated,
-    usage: null,
-    usageError: "",
+    usage: summary.colabUsage
+      ? {
+          balance: summary.colabUsage.balance,
+          rateHourly: summary.colabUsage.rateHourly,
+          activeAssignments: summary.colabUsage.activeAssignments,
+          estimatedHours: summary.colabUsage.estimatedHours ?? null,
+        }
+      : null,
+    usageError: summary.colabUsageError ?? "",
     instances: summary.instances.map(adaptInstance),
     activeComfyUrl: summary.active?.url ?? "",
-    localConfig: null,
+    localConfig: summary.localConfig ?? null,
   };
 }
 
@@ -208,7 +218,7 @@ export const computeApi = {
 
   colabTunnel: async (payload: { session?: string; port?: number } = {}) => {
     const status = await workbenchApi.compute.colabTunnel(payload);
-    return { ok: status.active, url: status.url ?? "", online: status.active };
+    return { ok: status.active, url: status.url ?? "", online: status.online };
   },
 
   colabSync: async (payload: { session?: string; workflowsOnly?: boolean; pluginsOnly?: boolean; restart?: boolean } = {}): Promise<{ job: JobSnapshot }> => ({

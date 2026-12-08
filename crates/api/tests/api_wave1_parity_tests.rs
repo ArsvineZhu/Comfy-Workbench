@@ -8,10 +8,11 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use workbench_api::{ApiConfig, build_router};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, CreateGrantPayload, JobStatus, MediaPolicy, MintTokenRequest,
-    MintTokenResponse, ResourceKind,
+    AccessLevel, AgentCapability, ComputeStatusSummary, CreateGrantPayload, JobStatus, MediaPolicy,
+    MintTokenRequest, MintTokenResponse, ResourceKind,
 };
 use workbench_core::{AppServices, CoreBootstrapConfig};
+use workbench_platform::store::{StoreError, params};
 use workbench_workflows::{CollectionShared, ModelBinding, PromptCollection};
 
 const TEST_OWNER_TOKEN: &str = "owner-secret-token-for-wave1-parity-999999";
@@ -30,7 +31,7 @@ struct TestServer {
     client: Client,
 }
 
-async fn spawn_test_server() -> TestServer {
+async fn spawn_test_server_with_services() -> (TestServer, Arc<AppServices>) {
     let dir = tempdir().unwrap();
     let cfg = CoreBootstrapConfig {
         data_dir: dir.path().to_path_buf(),
@@ -45,11 +46,18 @@ async fn spawn_test_server() -> TestServer {
         let _ = axum::serve(listener, app).await;
     });
     let client = Client::builder().no_proxy().build().unwrap();
-    TestServer {
-        _dir: dir,
-        base_url: format!("http://{addr}"),
-        client,
-    }
+    (
+        TestServer {
+            _dir: dir,
+            base_url: format!("http://{addr}"),
+            client,
+        },
+        services,
+    )
+}
+
+async fn spawn_test_server() -> TestServer {
+    spawn_test_server_with_services().await.0
 }
 
 async fn mint_agent(srv: &TestServer, name: &str, caps: Vec<AgentCapability>) -> MintTokenResponse {
@@ -370,4 +378,46 @@ async fn studio_media_models_and_batches_runs_detail() {
         .await
         .unwrap();
     assert_eq!(del_agent.status(), 403);
+}
+
+#[tokio::test]
+async fn compute_status_tolerates_null_runtime_state_and_active_put_returns_summary() {
+    let (srv, services) = spawn_test_server_with_services().await;
+    services
+        .store
+        .with_write(|tx| {
+            for key in ["active_instance_url", "last_colab_tunnel"] {
+                tx.execute(
+                    "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, 'null', '2026-12-08T00:00:00Z')",
+                    params![key],
+                )
+                .map_err(StoreError::from)?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+
+    let owner_auth = format!("Bearer {TEST_OWNER_TOKEN}");
+    let status_resp = srv
+        .client
+        .get(format!("{}/api/compute/status", srv.base_url))
+        .header("authorization", &owner_auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status_resp.status(), 200);
+    let summary: ComputeStatusSummary = status_resp.json().await.unwrap();
+    assert!(!summary.instances.is_empty());
+
+    let put_resp = srv
+        .client
+        .put(format!("{}/api/compute/active", srv.base_url))
+        .header("authorization", &owner_auth)
+        .json(&serde_json::json!({ "url": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), 200);
+    let put_summary: ComputeStatusSummary = put_resp.json().await.unwrap();
+    assert!(!put_summary.instances.is_empty());
 }

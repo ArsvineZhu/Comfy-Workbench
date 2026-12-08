@@ -37,10 +37,19 @@ pub fn load_last_colab_tunnel(
         .optional()
         .map_err(StoreError::from)
     })?;
-    raw.map(|json| {
-        serde_json::from_str(&json).map_err(|err| ComputeError::Internal(err.to_string()))
-    })
-    .transpose()
+    let Some(json) = raw else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<Option<SavedColabTunnel>>(&json) {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            tracing::warn!(
+                key = RUNTIME_KEY_LAST_COLAB_TUNNEL,
+                "ignoring non-canonical saved colab tunnel state: {err}"
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub fn clear_last_colab_tunnel(store: &StudioStore) -> Result<(), ComputeError> {
@@ -69,6 +78,17 @@ pub(crate) fn save_active_url(store: &StudioStore, url: &str) -> Result<(), Comp
     })
 }
 
+pub(crate) fn clear_active_url(store: &StudioStore) -> Result<(), ComputeError> {
+    store.with_write(|tx| {
+        tx.execute(
+            "DELETE FROM runtime_state WHERE key = ?1",
+            params![RUNTIME_KEY_ACTIVE_URL],
+        )
+        .map_err(StoreError::from)?;
+        Ok::<_, ComputeError>(())
+    })
+}
+
 pub(crate) fn load_active_url(store: &StudioStore) -> Result<Option<String>, ComputeError> {
     let raw: Option<String> = store.with_read(|conn| {
         conn.query_row(
@@ -79,8 +99,21 @@ pub(crate) fn load_active_url(store: &StudioStore) -> Result<Option<String>, Com
         .optional()
         .map_err(StoreError::from)
     })?;
-    raw.map(|json| {
-        serde_json::from_str(&json).map_err(|err| ComputeError::Internal(err.to_string()))
-    })
-    .transpose()
+    let Some(json) = raw else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<Option<String>>(&json) {
+        Ok(Some(url)) => {
+            let trimmed = url.trim().trim_end_matches('/').to_owned();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            tracing::warn!(
+                key = RUNTIME_KEY_ACTIVE_URL,
+                "ignoring malformed active instance url state: {err}"
+            );
+            Ok(None)
+        }
+    }
 }

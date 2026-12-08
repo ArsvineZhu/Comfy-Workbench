@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::{ColabUpRequest, SshTunnelSpec};
+use workbench_compute::{ColabUpRequest, SshTunnelSpec, resolve_colab_exe};
 use workbench_contracts::{
     ActiveInstanceRequest, AgentCapability, ColabAuthCompleteParams, ColabAuthStartResult,
     ColabOkResult, ColabSessionStopResult, ComputeStatusSummary, InstanceDescriptor, JobSnapshot,
@@ -38,12 +38,18 @@ struct ModelDownloadPayload {
 struct ColabUpPayload {
     session: Option<String>,
     gpu: Option<String>,
+    profile: Option<String>,
+    stage_profile: Option<String>,
+    stage_source: Option<String>,
+    ephemeral: Option<bool>,
+    port: Option<u16>,
     drive_root: Option<String>,
     local_port: Option<u16>,
     remote_port: Option<u16>,
     key_path: Option<String>,
     colab_exe: Option<String>,
     mount_drive: Option<bool>,
+    deploy_comfyui: Option<bool>,
     open_tunnel: Option<bool>,
     #[serde(default)]
     pre_approved: bool,
@@ -166,7 +172,7 @@ async fn set_active_instance(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Json(req): Json<ActiveInstanceRequest>,
-) -> ApiResult<Json<InstanceDescriptor>> {
+) -> ApiResult<Json<ComputeStatusSummary>> {
     Ok(Json(
         state
             .services
@@ -280,19 +286,51 @@ async fn colab_up(
         .drive_root
         .or_else(|| overrides.drive_root.clone())
         .unwrap_or_else(|| defaults.drive_root.clone());
+    req.remote_comfy_root = overrides
+        .remote_comfy_root
+        .clone()
+        .unwrap_or_else(|| defaults.remote_comfy_root.clone());
+    req.remote_nvme_models = overrides
+        .remote_nvme_models
+        .clone()
+        .unwrap_or_else(|| defaults.remote_nvme_models.clone());
     req.local_port = body
-        .local_port
+        .port
+        .or(body.local_port)
         .or(overrides.local_port)
         .unwrap_or(defaults.local_port);
     req.remote_port = body
         .remote_port
         .or(overrides.remote_port)
         .unwrap_or(defaults.remote_port);
-    if let Some(exe) = body.colab_exe {
-        req.colab_exe = exe;
-    }
+    req.colab_exe = body
+        .colab_exe
+        .unwrap_or_else(|| resolve_colab_exe(state.services.repo_root.as_deref(), "colab"));
+    req.stage_profile = body
+        .stage_profile
+        .or(body.profile)
+        .or_else(|| overrides.stage_profile.clone())
+        .or_else(|| Some(defaults.stage_profile.clone()));
+    req.stage_source = body
+        .stage_source
+        .or_else(|| overrides.stage_source.clone())
+        .or_else(|| Some(defaults.stage_source.clone()));
+    req.ephemeral = body
+        .ephemeral
+        .or(overrides.ephemeral_output)
+        .unwrap_or(defaults.ephemeral_output);
+    req.pin_commits = overrides.pin_commits.unwrap_or(defaults.pin_commits);
+    req.ssh_connect_timeout = overrides
+        .ssh_connect_timeout
+        .unwrap_or(defaults.ssh_connect_timeout);
+    req.ssh_startup_timeout = overrides
+        .ssh_startup_timeout
+        .unwrap_or(defaults.ssh_startup_timeout);
     if let Some(mount) = body.mount_drive {
         req.mount_drive = mount;
+    }
+    if let Some(deploy) = body.deploy_comfyui {
+        req.deploy_comfyui = deploy;
     }
     if let Some(open) = body.open_tunnel {
         req.open_tunnel = open;
@@ -340,9 +378,17 @@ async fn colab_tunnel(
         .remote_port
         .or(overrides.remote_port)
         .unwrap_or(defaults.remote_port);
-    if let Some(exe) = body.colab_exe {
-        spec.colab_exe = exe;
-    }
+    spec.colab_exe = body
+        .colab_exe
+        .unwrap_or_else(|| resolve_colab_exe(state.services.repo_root.as_deref(), "colab"));
+    spec.connect_timeout_secs = overrides
+        .ssh_connect_timeout
+        .unwrap_or(defaults.ssh_connect_timeout);
+    spec.startup_timeout = Duration::from_secs(
+        overrides
+            .ssh_startup_timeout
+            .unwrap_or(defaults.ssh_startup_timeout),
+    );
     let status = state
         .services
         .compute

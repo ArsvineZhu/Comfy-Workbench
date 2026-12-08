@@ -2,10 +2,14 @@
 
 pub mod bundled_sync;
 pub mod colab;
+mod colab_jobs;
+pub mod colab_ops;
 pub mod external;
 pub mod local;
 pub mod provider;
+pub mod remote_scripts;
 pub mod service;
+mod service_jobs;
 pub mod ssh_tunnel;
 pub mod state;
 
@@ -13,13 +17,14 @@ pub use bundled_sync::{
     BundledSyncReport, glob_matches, install_bundled_nodes, select_bundled_node_files,
 };
 pub use colab::{ColabProvider, ColabWorkerConfig, job_prompt_callback};
+pub use colab_ops::{ColabRuntimeContext, resolve_colab_exe};
 pub use external::{ExternalComfyEndpoint, ExternalComfyProvider};
 pub use local::{LocalComfyConfig, LocalProvider};
 pub use provider::{
     BoxFuture, ColabCallOptions, ColabRemoteOps, ComputeError, ComputeProvider, LogCallback,
     PromptCallback, parse_hardware_from_stats, probe_loopback_system_stats,
 };
-pub use service::{ColabUpRequest, ComputeService};
+pub use service::{ColabFetchModelsRequest, ColabSyncRequest, ColabUpRequest, ComputeService};
 pub use ssh_tunnel::{
     SshTunnelManager, SshTunnelSpec, build_proxy_command, build_ssh_args, escape_openssh_percent,
     is_local_port_open, is_ssh_slot_occupied, quote_windows_cmdline, ssh_null_device,

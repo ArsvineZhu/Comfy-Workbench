@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use workbench_auth::{AuthService, MediaUrlSigner};
 use workbench_compute::{
-    ColabProvider, ColabWorkerConfig, ComputeService, ExternalComfyProvider, LocalComfyConfig,
-    LocalProvider, SshTunnelManager,
+    ColabProvider, ColabRuntimeContext, ColabWorkerConfig, ComputeService, ExternalComfyProvider,
+    LocalComfyConfig, LocalProvider, SshTunnelManager,
 };
 use workbench_dictionary::{
     DictionaryIndex, DictionarySnapshot, SNAPSHOT_FORMAT_VERSION, load_custom_tags,
@@ -152,7 +152,13 @@ pub(crate) fn build_compute_stack(
         colab_provider.clone(),
         external_provider,
         tunnel_manager.clone(),
-    );
+    )
+    .with_runtime_context(ColabRuntimeContext {
+        manifest: env.manifest.clone(),
+        local_overrides: env.local_overrides.clone(),
+        repo_root: env.repo_root.clone(),
+        secrets: Arc::clone(&infra.secrets),
+    });
     (compute, colab_provider, tunnel_manager)
 }
 

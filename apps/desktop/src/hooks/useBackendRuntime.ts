@@ -298,6 +298,10 @@ export function useBackendRuntime({
         if (ev.status === "succeeded") {
           void queryClient.invalidateQueries({ queryKey: MODELS_QUERY });
         }
+        if (ev.status === "succeeded" || ev.status === "failed" || ev.status === "cancelled") {
+          void queryClient.invalidateQueries({ queryKey: INSTANCE_QUERY });
+          void queryClient.invalidateQueries({ queryKey: hubQueries.computeStatus().queryKey });
+        }
       },
       onBatchStatus: ({ outputChanged }) => {
         void queryClient.invalidateQueries({ queryKey: studioKeys.batches }, { cancelRefetch: false });

@@ -31,8 +31,8 @@ pub use auth::{
     AgentProposalStatus, AgentTokenSummary, MediaPolicy, Principal, ResourceKind,
 };
 pub use compute::{
-    ColabAuthState, ComputeStatusSummary, InstanceDescriptor, InstanceHardware, InstanceKind,
-    SavedColabTunnel, TunnelStatus,
+    ColabAuthState, ColabUsageSummary, ComputeStatusSummary, InstanceDescriptor, InstanceHardware,
+    InstanceKind, LocalConfigSummary, SavedColabTunnel, TunnelStatus,
 };
 pub use dictionary::{
     DictionaryEntryDto, DictionarySearchResult, LintDiagnostic, LintSeverity, TagLookupItem,

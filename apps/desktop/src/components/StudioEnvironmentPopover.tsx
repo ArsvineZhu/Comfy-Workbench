@@ -45,7 +45,7 @@ function formatHardwareHint(hardware: unknown): string {
   }
   const record = first as Record<string, unknown>;
   const name = typeof record.name === "string" ? record.name : "";
-  const vramTotal = typeof record.vram_total === "number" ? record.vram_total : 0;
+  const vramTotal = typeof record.vramTotalBytes === "number" ? record.vramTotalBytes : 0;
   const gb = vramTotal > 0 ? `${Math.round(vramTotal / (1024 * 1024 * 1024))} GB` : "";
   return [name, gb].filter(Boolean).join(" · ");
 }
@@ -69,7 +69,7 @@ export function StudioEnvironmentPopover({
   const [open, setOpen] = useState(false);
   const activeInstance = instancesState?.active;
   const instances = instancesState?.instances ?? [];
-  const instanceLabel = activeInstance?.name || t("instance.offline");
+  const instanceLabel = activeInstance?.online ? activeInstance.name : t("instance.offline");
   const currentMode = systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute;
 
   return (

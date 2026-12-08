@@ -44,6 +44,8 @@ pub struct InstanceDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct TunnelStatus {
     pub active: bool,
+    #[serde(default)]
+    pub online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session: Option<String>,
@@ -83,7 +85,28 @@ pub struct SavedColabTunnel {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabUsageSummary {
+    pub balance: f64,
+    pub rate_hourly: f64,
+    pub active_assignments: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimated_hours: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalConfigSummary {
+    pub mode: String,
+    pub comfy_root: String,
+    pub port: u16,
+    pub listen: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputeStatusSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,5 +115,14 @@ pub struct ComputeStatusSummary {
     pub instances: Vec<InstanceDescriptor>,
     pub tunnel: TunnelStatus,
     pub colab_auth: ColabAuthState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colab_usage: Option<ColabUsageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colab_usage_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_config: Option<LocalConfigSummary>,
     pub local_managed_running: bool,
 }

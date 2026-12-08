@@ -257,6 +257,9 @@ fn compute_vision_and_training_dtos_round_trip() {
         instances: vec![],
         tunnel: TunnelStatus::default(),
         colab_auth: ColabAuthState::default(),
+        colab_usage: None,
+        colab_usage_error: None,
+        local_config: None,
         local_managed_running: false,
     };
     let s_json = serde_json::to_value(&summary).unwrap();

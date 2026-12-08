@@ -5,9 +5,10 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use workbench_assets::AssetService;
-use workbench_compute::load_last_colab_tunnel;
+use workbench_compute::{load_last_colab_tunnel, resolve_colab_exe};
 use workbench_contracts::Principal;
 use workbench_generation::GenerationService;
+use workbench_platform::config::expand_tilde;
 use workbench_training::TrainingService;
 use workbench_vision::{NsfwScanQueue, VisionService, VisionWorkerOps};
 use workbench_workflows::WorkflowDocumentStore;
@@ -130,23 +131,29 @@ impl AppServices {
             Err(err) => warn!("failed to reconcile pending ComfyUI runs on boot: {err}"),
         }
 
-        if let Ok(Some(_saved)) = load_last_colab_tunnel(&self.store)
-            && let Some(key_str) = self
+        if let Ok(Some(_saved)) = load_last_colab_tunnel(&self.store) {
+            let key_raw = self
                 .local_overrides
                 .colab
                 .ssh_key_path
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
-        {
-            let key_path = PathBuf::from(key_str);
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(self.manifest.colab_defaults.ssh_key_path.trim());
+            let key_path = if key_raw.is_empty() {
+                self.data_dir.join("colab_ssh_key")
+            } else {
+                expand_tilde(key_raw)
+            };
             if key_path.is_file() {
+                let colab_exe = resolve_colab_exe(self.repo_root.as_deref(), "colab");
                 let cancel = CancellationToken::new();
                 let res = tokio::time::timeout(
                     STARTUP_TUNNEL_TIMEOUT,
                     self.compute.recover_last_tunnel(
                         &Principal::Owner,
                         key_path,
-                        "colab".to_owned(),
+                        colab_exe,
                         cancel.clone(),
                     ),
                 )

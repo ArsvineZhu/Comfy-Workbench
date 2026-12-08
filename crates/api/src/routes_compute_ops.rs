@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::install_bundled_nodes;
+use workbench_compute::{ColabFetchModelsRequest, ColabSyncRequest, install_bundled_nodes};
 use workbench_contracts::{AgentCapability, JobKind, JobSnapshot, JobStatus, Principal};
 use workbench_platform::jobs::EnqueueJobRequest;
 
@@ -274,22 +274,23 @@ async fn colab_fetch_models(
     AuthPrincipal(principal): AuthPrincipal,
     payload: Option<Json<ColabFetchModelsPayload>>,
 ) -> ApiResult<Json<JobSnapshot>> {
-    require_compute_control(&principal)?;
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let session = resolve_colab_session(&state, body.session);
-    let requires_approval = !principal.is_owner() && !body.pre_approved;
-
-    let snap = state.services.jobs.enqueue(EnqueueJobRequest {
-        kind: JobKind::ColabFetchModels,
-        label: format!("Fetch Colab models ({session})"),
-        origin_principal_id: principal.id().to_owned(),
-        resource_ref: None,
-        payload: serde_json::json!({
-            "session": session,
-            "verify": body.verify,
-        }),
-        requires_approval,
-    })?;
+    let req = ColabFetchModelsRequest {
+        session: body.session.filter(|s| !s.trim().is_empty()),
+        verify: body.verify,
+        pre_approved: body.pre_approved,
+    };
+    let snap = state
+        .services
+        .compute
+        .enqueue_colab_fetch_models(&principal, &req)?;
+    if snap.status == JobStatus::Queued {
+        let compute = state.services.compute.clone();
+        let jid = snap.id.clone();
+        tokio::spawn(async move {
+            let _ = compute.execute_colab_fetch_models_job(&jid, &req).await;
+        });
+    }
     Ok(Json(snap))
 }
 
@@ -298,24 +299,28 @@ async fn colab_sync(
     AuthPrincipal(principal): AuthPrincipal,
     payload: Option<Json<ColabSyncPayload>>,
 ) -> ApiResult<Json<JobSnapshot>> {
-    require_compute_control(&principal)?;
     let body = payload.map(|Json(p)| p).unwrap_or_default();
     let session = resolve_colab_session(&state, body.session);
-    let requires_approval = !principal.is_owner() && !body.pre_approved;
-
-    let snap = state.services.jobs.enqueue(EnqueueJobRequest {
-        kind: JobKind::ColabSync,
-        label: format!("Sync Colab workspace ({session})"),
-        origin_principal_id: principal.id().to_owned(),
-        resource_ref: None,
-        payload: serde_json::json!({
-            "session": session,
-            "workflowsOnly": body.workflows_only,
-            "pluginsOnly": body.plugins_only,
-            "restart": body.restart,
-        }),
-        requires_approval,
-    })?;
+    let key_path = resolve_ssh_key_path(&state);
+    let req = ColabSyncRequest {
+        session,
+        ssh_key_path: key_path.is_file().then_some(key_path),
+        workflows_only: body.workflows_only,
+        plugins_only: body.plugins_only,
+        restart: body.restart,
+        pre_approved: body.pre_approved,
+    };
+    let snap = state
+        .services
+        .compute
+        .enqueue_colab_sync(&principal, &req)?;
+    if snap.status == JobStatus::Queued {
+        let compute = state.services.compute.clone();
+        let jid = snap.id.clone();
+        tokio::spawn(async move {
+            let _ = compute.execute_colab_sync_job(&jid, &req).await;
+        });
+    }
     Ok(Json(snap))
 }
 
@@ -352,11 +357,15 @@ async fn colab_share(
         })));
     }
 
-    let status = state.services.compute.status(&principal).await?;
+    let url = state
+        .services
+        .compute
+        .colab_share(&principal, &session, remote_port, CancellationToken::new())
+        .await?;
     Ok(Json(serde_json::json!({
-        "url": status.tunnel.url.unwrap_or_default(),
-        "active": status.tunnel.active,
-        "session": status.tunnel.session.unwrap_or(session),
+        "url": url,
+        "active": true,
+        "session": session,
         "remotePort": remote_port,
     })))
 }

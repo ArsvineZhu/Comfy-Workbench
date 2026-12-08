@@ -266,6 +266,21 @@ for line in sys.stdin:
         reply = json.loads(reply_line)
         ok = reply.get("method") == "$/prompt_reply" and reply["params"]["reply"] == "AUTH-CODE-42"
         send({"jsonrpc": "2.0", "id": rid, "result": {"mounted": ok}})
+    elif method == "colab.sessions.usage":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "balance": 42.5,
+            "rateHourly": 2.0,
+            "activeAssignments": 1
+        }})
+    elif method == "colab.exec":
+        script = msg["params"]["script"]
+        assert '_CFG_B64 = "' in script, "missing _CFG_B64 in remote script"
+        if "SETUP_COMPLETE" in script:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"exitCode": 0, "output": "SETUP_COMPLETE\n"}})
+        elif "COMFYUI_READY" in script:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"exitCode": 0, "output": "COMFYUI_READY on 127.0.0.1:8188\n"}})
+        else:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"exitCode": 0, "output": "OK\n"}})
     else:
         send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
 "#;

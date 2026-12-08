@@ -17,30 +17,30 @@ use workbench_contracts::{
     ColabKernelStartBgParams, ColabKernelStartBgResult, ColabOkResult, ColabRpcSchemaBundle,
     ColabSessionCreateParams, ColabSessionCreateResult, ColabSessionInfo, ColabSessionStopParams,
     ColabSessionStopResult, ColabSessionsListResult, ColabUploadChunkedParams,
-    ColabUploadChunkedResult, ColabUsageResult, ColabVisionBatchItem, ColabVisionBatchParams,
-    ColabVisionBatchResult, ColabVisionBatchResultItem, CollectionSceneSummary, CollectionSummary,
-    ColorCalibrationProfile, ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload,
-    CvExtractCharacterColorsParams, CvExtractCharacterColorsResult, CvRpcSchemaBundle,
-    DatasetAuditIssue, DatasetAuditSummary, DictionaryEntryDto, DictionaryLintRequest,
-    DictionaryLookupRequest, DictionarySearchResult, DomainEvent, EffectiveAssetTagItem,
-    EffectiveAssetTags, ErrorCode, GrantRequiredDetails, HealthResponse, InstanceDescriptor,
-    InstanceHardware, InstanceKind, JobApprovePayload, JobId, JobInputPayload, JobInputPrompt,
-    JobKind, JobLogEntry, JobSnapshot, JobStatus, LintDiagnostic, LintSeverity, LogParams,
-    LoraPreset, LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, MediaPolicy,
-    MediaSignedUrls, MintTokenRequest, MintTokenResponse, ModelEntry, ModelInventorySummary,
-    ModelVerifyStatus, NsfwScanSummary, OutputStageInfo, PaletteSwatchDto, PredictionType,
-    Principal, ProgressParams, PromptReplyParams, PromptRequestParams, ResourceKind, ResourceRef,
-    RpcEnvelopeSchemaBundle, RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest,
-    RpcResponse, RunDetail, RunOutputDto, RunSummary, RuntimeFileInfo, RuntimeMode,
-    SavedColabTunnel, Sensitivity, SettingsChoiceSpec, SettingsMap, SettingsSchema,
-    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest, SystemInfoResponse,
-    TagLookupItem, TagLookupResult, TaggedEvent, TrainingPlanConfig, TrainingProgressSnapshot,
-    TunnelStatus, VisionAnalysisResult, VisionAnalyzeRequest, VisionDetectWatermarksParams,
-    VisionDetectWatermarksResult, VisionOklabParams, VisionOklabResult, VisionRpcSchemaBundle,
-    VisionSubjectMaskParams, VisionSubjectMaskResult, VisionTagParams, VisionTagResult,
-    VisionUnloadParams, VisionUnloadResult, WatermarkBox, WatermarkCandidateDto,
-    WatermarkRegionRect, WorkerErrorCode, WorkflowCompileRequest, WorkflowControlField,
-    WorkflowSummary,
+    ColabUploadChunkedResult, ColabUsageResult, ColabUsageSummary, ColabVisionBatchItem,
+    ColabVisionBatchParams, ColabVisionBatchResult, ColabVisionBatchResultItem,
+    CollectionSceneSummary, CollectionSummary, ColorCalibrationProfile, ComputeStatusSummary,
+    CreateGrantPayload, CreateProposalPayload, CvExtractCharacterColorsParams,
+    CvExtractCharacterColorsResult, CvRpcSchemaBundle, DatasetAuditIssue, DatasetAuditSummary,
+    DictionaryEntryDto, DictionaryLintRequest, DictionaryLookupRequest, DictionarySearchResult,
+    DomainEvent, EffectiveAssetTagItem, EffectiveAssetTags, ErrorCode, GrantRequiredDetails,
+    HealthResponse, InstanceDescriptor, InstanceHardware, InstanceKind, JobApprovePayload, JobId,
+    JobInputPayload, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus, LintDiagnostic,
+    LintSeverity, LocalConfigSummary, LogParams, LoraPreset, LoraProjectDetail, LoraProjectItemDto,
+    LoraProjectSummary, MediaPolicy, MediaSignedUrls, MintTokenRequest, MintTokenResponse,
+    ModelEntry, ModelInventorySummary, ModelVerifyStatus, NsfwScanSummary, OutputStageInfo,
+    PaletteSwatchDto, PredictionType, Principal, ProgressParams, PromptReplyParams,
+    PromptRequestParams, ResourceKind, ResourceRef, RpcEnvelopeSchemaBundle, RpcError,
+    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RunDetail, RunOutputDto,
+    RunSummary, RuntimeFileInfo, RuntimeMode, SavedColabTunnel, Sensitivity, SettingsChoiceSpec,
+    SettingsMap, SettingsSchema, SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest,
+    SystemInfoResponse, TagLookupItem, TagLookupResult, TaggedEvent, TrainingPlanConfig,
+    TrainingProgressSnapshot, TunnelStatus, VisionAnalysisResult, VisionAnalyzeRequest,
+    VisionDetectWatermarksParams, VisionDetectWatermarksResult, VisionOklabParams,
+    VisionOklabResult, VisionRpcSchemaBundle, VisionSubjectMaskParams, VisionSubjectMaskResult,
+    VisionTagParams, VisionTagResult, VisionUnloadParams, VisionUnloadResult, WatermarkBox,
+    WatermarkCandidateDto, WatermarkRegionRect, WorkerErrorCode, WorkflowCompileRequest,
+    WorkflowControlField, WorkflowSummary,
 };
 
 fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
@@ -249,6 +249,8 @@ fn export_domain_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<TunnelStatus>(cfg)?;
     export_ts_type::<ColabAuthState>(cfg)?;
     export_ts_type::<SavedColabTunnel>(cfg)?;
+    export_ts_type::<ColabUsageSummary>(cfg)?;
+    export_ts_type::<LocalConfigSummary>(cfg)?;
     export_ts_type::<ComputeStatusSummary>(cfg)?;
     export_ts_type::<VisionAnalyzeRequest>(cfg)?;
     export_ts_type::<WatermarkRegionRect>(cfg)?;

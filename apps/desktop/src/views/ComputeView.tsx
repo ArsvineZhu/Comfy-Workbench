@@ -72,7 +72,7 @@ export function ComputeView({
     if (!sessionTouchedRef.current) {
       const firstColab = status.instances.find((i) => i.kind === "colab");
       if (firstColab) {
-        setSessionName(firstColab.name);
+        setSessionName(firstColab.sessionName || firstColab.name);
       }
     }
   }, [status]);
@@ -126,7 +126,7 @@ export function ComputeView({
           <ComputeOverviewCard
             preflight={preflight}
             status={status}
-            colabCount={colabInstances.length}
+            colabCount={colabInstances.filter((i) => i.online).length}
             busy={isBusy}
             jobRunning={isJobRunning}
             onAuthAction={(authOk) => (authOk ? setConfirmAction("logout") : setAuthOpen(true))}

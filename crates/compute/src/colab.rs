@@ -87,25 +87,18 @@ pub fn job_prompt_callback(jobs: JobScheduler, job_id: JobId) -> PromptCallback 
                 prompt: req.prompt,
                 url: req.url,
             };
-            let Ok(waiter) = jobs.request_input(&job_id, prompt) else {
-                return PromptReplyParams {
-                    prompt_id: req.prompt_id,
-                    reply: String::new(),
-                    cancelled: true,
-                };
-            };
-            match waiter.await {
-                Ok(mut reply) => {
-                    if reply.prompt_id.is_empty() {
-                        reply.prompt_id = req.prompt_id;
-                    }
-                    reply
+            if let Ok(waiter) = jobs.request_input(&job_id, prompt)
+                && let Ok(mut reply) = waiter.await
+            {
+                if reply.prompt_id.is_empty() {
+                    reply.prompt_id = req.prompt_id;
                 }
-                Err(_) => PromptReplyParams {
-                    prompt_id: req.prompt_id,
-                    reply: String::new(),
-                    cancelled: true,
-                },
+                return reply;
+            }
+            PromptReplyParams {
+                prompt_id: req.prompt_id,
+                reply: String::new(),
+                cancelled: true,
             }
         })
     })
@@ -131,6 +124,10 @@ impl ColabProvider {
             prompt_slot: Arc::new(Mutex::new(None)),
             log_slot: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn network(&self) -> &NetworkHub {
+        &self.network
     }
 
     pub async fn auth_status(

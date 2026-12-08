@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
+use workbench_contracts::SavedColabTunnel;
 use workbench_platform::files::blob_rel_path;
 use workbench_platform::store::{StoreError, StudioStore};
 
@@ -421,6 +422,23 @@ fn import_studio_kv_row(
             )?;
         }
         report.remote_model_catalogs += 1;
+        return Ok(());
+    }
+    if key == "active_instance_url" {
+        let valid_url = serde_json::from_str::<Option<String>>(value_json)
+            .ok()
+            .flatten()
+            .is_some_and(|u| !u.trim().is_empty());
+        if !valid_url {
+            return Ok(());
+        }
+    }
+    if key == "last_colab_tunnel"
+        && serde_json::from_str::<Option<SavedColabTunnel>>(value_json)
+            .ok()
+            .flatten()
+            .is_none()
+    {
         return Ok(());
     }
     let (target_key, clean_json) = if matches!(key, "llm_settings" | "studio_llm_settings") {

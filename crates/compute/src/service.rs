@@ -2,39 +2,54 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use workbench_auth::AuthError;
 use workbench_contracts::{
-    AgentCapability, ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthState,
-    ColabDriveParams, ColabOkResult, ColabSessionCreateParams, ColabSessionStopParams,
-    ColabSessionStopResult, ComputeStatusSummary, DomainEvent, InstanceDescriptor, InstanceKind,
-    JobId, JobKind, JobSnapshot, Principal, SavedColabTunnel, Sensitivity, TunnelStatus,
+    AgentCapability, ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthState, ColabOkResult,
+    ColabSessionStopParams, ColabSessionStopResult, ComputeStatusSummary, DomainEvent,
+    InstanceDescriptor, InstanceKind, Principal, Sensitivity, TunnelStatus,
 };
 use workbench_platform::events::EventBus;
-use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
+use workbench_platform::jobs::JobScheduler;
 use workbench_platform::store::StudioStore;
 
-use crate::colab::{ColabProvider, job_prompt_callback};
+use crate::colab::ColabProvider;
+use crate::colab_ops::{
+    ColabRuntimeContext, build_local_config_summary, merge_untracked_colab_sessions,
+    persist_tunnel, resolve_colab_exe, run_colab_share_cmd, to_colab_usage_summary,
+    wait_tunnel_comfy_ready,
+};
 use crate::external::ExternalComfyProvider;
 use crate::local::LocalProvider;
-use crate::provider::{ColabCallOptions, ColabRemoteOps, ComputeError, ComputeProvider};
+use crate::provider::{ColabRemoteOps, ComputeError, ComputeProvider};
 use crate::ssh_tunnel::{SshTunnelManager, SshTunnelSpec};
 use crate::state::{
-    clear_last_colab_tunnel, load_active_url, load_last_colab_tunnel, save_active_url,
-    save_last_colab_tunnel,
+    clear_active_url, clear_last_colab_tunnel, load_active_url, load_last_colab_tunnel,
+    save_active_url,
 };
 
+const STATUS_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ColabUpRequest {
     pub session: String,
     pub gpu: Option<String>,
     pub drive_root: String,
+    pub remote_comfy_root: String,
+    pub remote_nvme_models: String,
     pub local_port: u16,
     pub remote_port: u16,
     pub key_path: PathBuf,
     pub colab_exe: String,
+    pub stage_profile: Option<String>,
+    pub stage_source: Option<String>,
+    pub ephemeral: bool,
+    pub pin_commits: bool,
+    pub ssh_connect_timeout: u64,
+    pub ssh_startup_timeout: u64,
     pub mount_drive: bool,
+    pub deploy_comfyui: bool,
     pub open_tunnel: bool,
     pub pre_approved: bool,
 }
@@ -44,27 +59,55 @@ impl ColabUpRequest {
         Self {
             session: session.into(),
             gpu: Some("L4".to_owned()),
-            drive_root: "/content/drive/MyDrive/ComfyKit".to_owned(),
-            local_port: 8189,
+            drive_root: "/content/drive/MyDrive/ComfyUI_Cloud".to_owned(),
+            remote_comfy_root: "/content/ComfyUI".to_owned(),
+            remote_nvme_models: "/content/models_nvme".to_owned(),
+            local_port: 8188,
             remote_port: 8188,
             key_path: key_path.into(),
             colab_exe: "colab".to_owned(),
+            stage_profile: None,
+            stage_source: None,
+            ephemeral: false,
+            pin_commits: true,
+            ssh_connect_timeout: 90,
+            ssh_startup_timeout: 120,
             mount_drive: true,
+            deploy_comfyui: true,
             open_tunnel: true,
             pre_approved: false,
         }
     }
 }
 
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ColabSyncRequest {
+    pub session: String,
+    pub ssh_key_path: Option<PathBuf>,
+    pub workflows_only: bool,
+    pub plugins_only: bool,
+    pub restart: bool,
+    pub pre_approved: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColabFetchModelsRequest {
+    pub session: Option<String>,
+    pub verify: bool,
+    pub pre_approved: bool,
+}
+
 #[derive(Clone)]
 pub struct ComputeService {
-    store: StudioStore,
+    pub(crate) store: StudioStore,
     events: EventBus,
-    jobs: JobScheduler,
+    pub(crate) jobs: JobScheduler,
     local: LocalProvider,
-    colab: ColabProvider,
+    pub(crate) colab: ColabProvider,
     external: ExternalComfyProvider,
-    tunnel: SshTunnelManager,
+    pub(crate) tunnel: SshTunnelManager,
+    pub(crate) context: Option<ColabRuntimeContext>,
 }
 
 impl ComputeService {
@@ -86,7 +129,14 @@ impl ComputeService {
             colab,
             external,
             tunnel,
+            context: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_runtime_context(mut self, context: ColabRuntimeContext) -> Self {
+        self.context = Some(context);
+        self
     }
 
     pub fn colab_ops(&self) -> Arc<dyn ColabRemoteOps> {
@@ -98,18 +148,32 @@ impl ComputeService {
         principal: &Principal,
     ) -> Result<Vec<InstanceDescriptor>, ComputeError> {
         require_read(principal)?;
+        let tunnel_status = self.tunnel.status().await;
+        let local_url = self.local.url();
+        let skip_local = tunnel_status.url.as_deref() == Some(local_url.trim_end_matches('/'));
+
+        let (local_res, colab_res, ext_res) = tokio::join!(
+            async {
+                if skip_local {
+                    Ok(Vec::new())
+                } else {
+                    self.local.discover_instances().await
+                }
+            },
+            self.colab.discover_instances(),
+            self.external.discover_instances(),
+        );
         let mut all = Vec::new();
-        all.extend(self.local.discover_instances().await?);
-        all.extend(self.colab.discover_instances().await?);
-        all.extend(self.external.discover_instances().await?);
+        all.extend(local_res?);
+        all.extend(colab_res?);
+        all.extend(ext_res?);
         Ok(all)
     }
 
-    pub async fn active_instance(
+    fn select_active_instance(
         &self,
-        principal: &Principal,
+        instances: &[InstanceDescriptor],
     ) -> Result<Option<InstanceDescriptor>, ComputeError> {
-        let instances = self.list_instances(principal).await?;
         let saved_url = load_active_url(&self.store)?;
         if let Some(url) = saved_url
             && let Some(found) = instances.iter().find(|inst| inst.url == url)
@@ -125,20 +189,33 @@ impl ComputeService {
         if let Some(online) = instances.iter().find(|inst| inst.online) {
             return Ok(Some(online.clone()));
         }
-        Ok(instances.into_iter().next())
+        Ok(instances.first().cloned())
+    }
+
+    pub async fn active_instance(
+        &self,
+        principal: &Principal,
+    ) -> Result<Option<InstanceDescriptor>, ComputeError> {
+        let instances = self.list_instances(principal).await?;
+        self.select_active_instance(&instances)
     }
 
     pub async fn set_active_instance(
         &self,
         principal: &Principal,
         url: &str,
-    ) -> Result<InstanceDescriptor, ComputeError> {
+    ) -> Result<ComputeStatusSummary, ComputeError> {
         require_control(principal)?;
         let cleaned = url.trim().trim_end_matches('/').to_owned();
         if cleaned.is_empty() {
-            return Err(ComputeError::InvalidInput(
-                "instance url must not be empty".to_owned(),
-            ));
+            clear_active_url(&self.store)?;
+            let summary = self.status(principal).await?;
+            let active_online = summary.active.as_ref().is_some_and(|a| a.online);
+            self.emit_instance_status(
+                summary.active.as_ref().map(|a| a.url.clone()),
+                active_online,
+            );
+            return Ok(summary);
         }
         let instances = self.list_instances(principal).await?;
         let found = instances
@@ -148,7 +225,7 @@ impl ComputeService {
 
         save_active_url(&self.store, &found.url)?;
         self.emit_instance_status(Some(found.url.clone()), found.online);
-        Ok(found)
+        self.status(principal).await
     }
 
     pub async fn status(
@@ -156,21 +233,68 @@ impl ComputeService {
         principal: &Principal,
     ) -> Result<ComputeStatusSummary, ComputeError> {
         require_read(principal)?;
-        let instances = self.list_instances(principal).await?;
-        let active = self.active_instance(principal).await?;
-        let tunnel = self.tunnel.status().await;
-        let local_managed_running = self.local.is_managed_running().await;
-        let colab_auth = self
-            .colab
-            .auth_status(CancellationToken::new())
-            .await
-            .unwrap_or_default();
+        let ((instances_res, tunnel, local_managed_running), auth_res) = tokio::join!(
+            async {
+                tokio::join!(
+                    self.list_instances(principal),
+                    self.tunnel.status(),
+                    self.local.is_managed_running(),
+                )
+            },
+            tokio::time::timeout(
+                STATUS_RPC_TIMEOUT,
+                self.colab.auth_status(CancellationToken::new()),
+            ),
+        );
+        let mut instances = instances_res?;
+        let mut tunnel = tunnel;
+        let colab_auth = auth_res.ok().and_then(Result::ok).unwrap_or_default();
+
+        let (colab_usage, colab_usage_error) = if colab_auth.authenticated {
+            let (usage_res, sessions_res) = tokio::join!(
+                tokio::time::timeout(
+                    STATUS_RPC_TIMEOUT,
+                    self.colab.usage(CancellationToken::new()),
+                ),
+                tokio::time::timeout(
+                    STATUS_RPC_TIMEOUT,
+                    self.colab.list_sessions(CancellationToken::new()),
+                ),
+            );
+            if let Ok(Ok(listed)) = sessions_res {
+                merge_untracked_colab_sessions(&mut instances, listed.sessions);
+            }
+            match usage_res {
+                Ok(Ok(u)) => (Some(to_colab_usage_summary(&u)), None),
+                Ok(Err(err)) => (None, Some(err.to_string())),
+                Err(_) => (None, Some("Timed out querying Colab usage".to_owned())),
+            }
+        } else {
+            (None, None)
+        };
+
+        if tunnel.active
+            && let Some(tunnel_url) = tunnel.url.as_deref()
+        {
+            tunnel.online = instances
+                .iter()
+                .any(|inst| inst.url == tunnel_url && inst.online);
+        }
+
+        let active = self.select_active_instance(&instances)?;
+        let local_config = self
+            .context
+            .as_ref()
+            .map(|ctx| build_local_config_summary(ctx, principal));
 
         Ok(ComputeStatusSummary {
             active,
             instances,
             tunnel,
             colab_auth,
+            colab_usage,
+            colab_usage_error,
+            local_config,
             local_managed_running,
         })
     }
@@ -236,74 +360,6 @@ impl ComputeService {
         self.colab.auth_logout(cancel).await
     }
 
-    /// Enqueues a billable Colab boot (`JobKind::ColabUp`).
-    /// Forces `JobStatus::AwaitingApproval` when initiated by `Principal::Agent` without
-    /// explicit prior approval.
-    pub fn colab_up(
-        &self,
-        principal: &Principal,
-        req: &ColabUpRequest,
-    ) -> Result<JobSnapshot, ComputeError> {
-        require_control(principal)?;
-        if req.session.trim().is_empty() {
-            return Err(ComputeError::InvalidInput(
-                "Colab session name must not be empty".to_owned(),
-            ));
-        }
-        let requires_approval = !principal.is_owner() && !req.pre_approved;
-        let snap = self.jobs.enqueue(EnqueueJobRequest {
-            kind: JobKind::ColabUp,
-            label: format!("Start Colab session '{}'", req.session),
-            origin_principal_id: principal.id().to_owned(),
-            resource_ref: None,
-            payload: serde_json::json!({
-                "session": req.session,
-                "gpu": req.gpu,
-                "localPort": req.local_port,
-                "remotePort": req.remote_port,
-                "mountDrive": req.mount_drive,
-                "openTunnel": req.open_tunnel,
-            }),
-            requires_approval,
-        })?;
-        Ok(snap)
-    }
-
-    /// Executes a queued `ColabUp` job: creates/reuses session, mounts Google Drive (bridging
-    /// `$/prompt_request` <-> `JobStatus::WaitingInput` <-> `$/prompt_reply`), and optionally opens
-    /// the SSH tunnel while persisting `last_colab_tunnel`.
-    pub async fn execute_colab_up_job(
-        &self,
-        job_id: &JobId,
-        req: &ColabUpRequest,
-    ) -> Result<TunnelStatus, ComputeError> {
-        let (_, cancel) = self.jobs.mark_running(job_id)?;
-        let res = self.run_colab_up_steps(job_id, req, cancel).await;
-        match res {
-            Ok(tunnel_status) => {
-                let _ = self.jobs.complete(
-                    job_id,
-                    Some(&serde_json::json!({
-                        "session": req.session,
-                        "tunnelActive": tunnel_status.active,
-                        "url": tunnel_status.url,
-                    })),
-                );
-                Ok(tunnel_status)
-            }
-            Err(ComputeError::Cancelled) => {
-                let _ = self
-                    .jobs
-                    .mark_cancelled(job_id, Some("Colab startup cancelled".to_owned()));
-                Err(ComputeError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
-    }
-
     pub async fn colab_tunnel(
         &self,
         principal: &Principal,
@@ -311,20 +367,28 @@ impl ComputeService {
         cancel: CancellationToken,
     ) -> Result<TunnelStatus, ComputeError> {
         require_control(principal)?;
-        let status = self
+        let mut resolved = spec.clone();
+        resolved.colab_exe = resolve_colab_exe(
+            self.context.as_ref().and_then(|c| c.repo_root.as_deref()),
+            &spec.colab_exe,
+        );
+        let mut status = self
             .tunnel
-            .start_tunnel(spec, Some(&self.colab), cancel)
+            .start_tunnel(&resolved, Some(&self.colab), cancel.clone())
             .await?;
-        save_last_colab_tunnel(
+        persist_tunnel(
             &self.store,
-            &SavedColabTunnel {
-                session: spec.session.clone(),
-                local_port: spec.local_port,
-                remote_port: spec.remote_port,
-                updated_at: Utc::now(),
-            },
+            &resolved.session,
+            resolved.local_port,
+            resolved.remote_port,
         )?;
-        self.emit_instance_status(status.url.clone(), status.active);
+        if let Some(url) = status.url.as_deref() {
+            status.online =
+                wait_tunnel_comfy_ready(self.colab.network(), url, Duration::from_secs(6), &cancel)
+                    .await
+                    .unwrap_or(false);
+        }
+        self.emit_instance_status(status.url.clone(), status.online);
         Ok(status)
     }
 
@@ -346,8 +410,6 @@ impl ComputeService {
         Ok(stopped)
     }
 
-    /// Startup recovery: reloads `last_colab_tunnel` from SQLite `runtime_state`, verifies the
-    /// Colab session is still active, and re-opens the local tunnel (or clears stale state).
     pub async fn recover_last_tunnel(
         &self,
         principal: &Principal,
@@ -360,102 +422,44 @@ impl ComputeService {
             return Ok(None);
         };
         let sessions = self.colab.list_sessions(cancel.clone()).await?;
-        let still_alive = sessions.sessions.iter().any(|s| s.name == saved.session);
-        if !still_alive {
+        if !sessions.sessions.iter().any(|s| s.name == saved.session) {
             clear_last_colab_tunnel(&self.store)?;
             return Ok(None);
         }
         let mut spec = SshTunnelSpec::new(saved.session, key_path, saved.local_port);
         spec.remote_port = saved.remote_port;
-        spec.colab_exe = colab_exe;
-        let status = self.colab_tunnel(principal, &spec, cancel).await?;
-        Ok(Some(status))
-    }
-
-    async fn run_colab_up_steps(
-        &self,
-        job_id: &JobId,
-        req: &ColabUpRequest,
-        cancel: CancellationToken,
-    ) -> Result<TunnelStatus, ComputeError> {
-        let jobs_log = self.jobs.clone();
-        let jid_log = job_id.clone();
-        let call_opts = ColabCallOptions {
-            cancel: cancel.clone(),
-            on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
-            on_log: Some(Arc::new(move |msg| {
-                let _ = jobs_log.append_log(&jid_log, "info", &msg);
-            })),
-        };
-
-        let listed = self.colab.list_sessions(cancel.clone()).await?;
-        let exists = listed.sessions.iter().any(|s| s.name == req.session);
-        if !exists {
-            let _ = self.jobs.append_log(
-                job_id,
-                "info",
-                &format!("Creating Colab session '{}'", req.session),
+        spec.colab_exe = resolve_colab_exe(
+            self.context.as_ref().and_then(|c| c.repo_root.as_deref()),
+            &colab_exe,
+        );
+        if let Some(ctx) = &self.context {
+            spec.connect_timeout_secs = ctx
+                .local_overrides
+                .colab
+                .ssh_connect_timeout
+                .unwrap_or(ctx.manifest.colab_defaults.ssh_connect_timeout);
+            spec.startup_timeout = Duration::from_secs(
+                ctx.local_overrides
+                    .colab
+                    .ssh_startup_timeout
+                    .unwrap_or(ctx.manifest.colab_defaults.ssh_startup_timeout),
             );
-            let _ = self
-                .colab
-                .create_session(
-                    ColabSessionCreateParams {
-                        session: req.session.clone(),
-                        gpu: req.gpu.clone(),
-                        retries: Some(3),
-                    },
-                    call_opts.clone(),
-                )
-                .await?;
         }
-
-        if req.mount_drive {
-            let drive_params = ColabDriveParams {
-                session: req.session.clone(),
-                drive_root: req.drive_root.clone(),
-            };
-            let checked = self
-                .colab
-                .check_drive(drive_params.clone(), cancel.clone())
-                .await?;
-            if !checked.mounted {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Mounting Google Drive");
-                let mounted = self.colab.mount_drive(drive_params, call_opts).await?;
-                if !mounted.mounted {
-                    return Err(ComputeError::Internal(
-                        "Google Drive did not mount cleanly".to_owned(),
-                    ));
-                }
-            }
-        }
-
-        if !req.open_tunnel {
-            return Ok(self.tunnel.status().await);
-        }
-
-        let mut spec = SshTunnelSpec::new(&req.session, &req.key_path, req.local_port);
-        spec.remote_port = req.remote_port;
-        spec.colab_exe.clone_from(&req.colab_exe);
-        let status = self
-            .tunnel
-            .start_tunnel(&spec, Some(&self.colab), cancel)
-            .await?;
-        save_last_colab_tunnel(
-            &self.store,
-            &SavedColabTunnel {
-                session: req.session.clone(),
-                local_port: req.local_port,
-                remote_port: req.remote_port,
-                updated_at: Utc::now(),
-            },
-        )?;
-        self.emit_instance_status(status.url.clone(), status.active);
-        Ok(status)
+        Ok(Some(self.colab_tunnel(principal, &spec, cancel).await?))
     }
 
-    fn emit_instance_status(&self, active_url: Option<String>, online: bool) {
+    pub async fn colab_share(
+        &self,
+        principal: &Principal,
+        session: &str,
+        remote_port: u16,
+        cancel: CancellationToken,
+    ) -> Result<String, ComputeError> {
+        require_control(principal)?;
+        run_colab_share_cmd(&self.colab, session, remote_port, cancel).await
+    }
+
+    pub(crate) fn emit_instance_status(&self, active_url: Option<String>, online: bool) {
         self.events.publish(
             None,
             Sensitivity::Public,
@@ -464,7 +468,7 @@ impl ComputeService {
     }
 }
 
-fn require_read(principal: &Principal) -> Result<(), ComputeError> {
+pub(crate) fn require_read(principal: &Principal) -> Result<(), ComputeError> {
     if principal.is_owner()
         || principal.has_capability(AgentCapability::ComputeRead)
         || principal.has_capability(AgentCapability::ComputeControl)
@@ -476,7 +480,7 @@ fn require_read(principal: &Principal) -> Result<(), ComputeError> {
     )))
 }
 
-fn require_control(principal: &Principal) -> Result<(), ComputeError> {
+pub(crate) fn require_control(principal: &Principal) -> Result<(), ComputeError> {
     if principal.is_owner() || principal.has_capability(AgentCapability::ComputeControl) {
         return Ok(());
     }
