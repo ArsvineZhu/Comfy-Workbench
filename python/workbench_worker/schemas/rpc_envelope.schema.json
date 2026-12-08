@@ -1,0 +1,332 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RpcEnvelopeSchemaBundle",
+  "type": "object",
+  "properties": {
+    "notification": {
+      "$ref": "#/$defs/RpcNotification"
+    },
+    "request": {
+      "$ref": "#/$defs/RpcRequest"
+    },
+    "response": {
+      "$ref": "#/$defs/RpcResponse"
+    }
+  },
+  "required": [
+    "request",
+    "response",
+    "notification"
+  ],
+  "$defs": {
+    "CancelParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RpcId"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "LogParams": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ]
+    },
+    "ProgressParams": {
+      "type": "object",
+      "properties": {
+        "current": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string",
+          "default": ""
+        },
+        "requestId": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "requestId",
+        "stage",
+        "current",
+        "total"
+      ]
+    },
+    "PromptReplyParams": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "reply": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "reply"
+      ]
+    },
+    "PromptRequestParams": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "promptId",
+        "kind",
+        "prompt"
+      ]
+    },
+    "RpcError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcErrorData"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "RpcErrorData": {
+      "type": "object",
+      "properties": {
+        "details": true,
+        "errorCode": {
+          "$ref": "#/$defs/WorkerErrorCode"
+        }
+      },
+      "required": [
+        "errorCode"
+      ]
+    },
+    "RpcId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        }
+      ]
+    },
+    "RpcNotification": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/progress"
+            },
+            "params": {
+              "$ref": "#/$defs/ProgressParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/log"
+            },
+            "params": {
+              "$ref": "#/$defs/LogParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/prompt_request"
+            },
+            "params": {
+              "$ref": "#/$defs/PromptRequestParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/prompt_reply"
+            },
+            "params": {
+              "$ref": "#/$defs/PromptReplyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/cancel"
+            },
+            "params": {
+              "$ref": "#/$defs/CancelParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        }
+      ]
+    },
+    "RpcRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "default": null
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ]
+    },
+    "RpcResponse": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "result": true
+      },
+      "required": [
+        "jsonrpc",
+        "id"
+      ]
+    },
+    "WorkerErrorCode": {
+      "type": "string",
+      "enum": [
+        "CANCELLED",
+        "TIMEOUT",
+        "GPU_UNAVAILABLE",
+        "TOO_MANY_SESSIONS",
+        "ASSIGNMENT_UNCERTAIN",
+        "TRANSIENT_NETWORK",
+        "INVALID_INPUT",
+        "INTERNAL"
+      ]
+    }
+  }
+}

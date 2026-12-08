@@ -1,0 +1,208 @@
+"""Remote output parsing, ANSI traceback detection, 4 MiB chunked upload, and remote sshd cleanup."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Protocol, cast
+
+from . import runner
+from .runner import SessionInfo
+from .sdk_adapter import ColabCliError
+
+DEFAULT_PART_BYTES = 4 * 1024 * 1024
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_IPYTHON_TRACEBACK_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
+
+_CLEAR_REMOTE_SSH_SCRIPT = """import os, signal, subprocess, time
+out = subprocess.check_output(["ps", "-eo", "pid=,ppid=,comm=,args="], text=True)
+rows = []
+listener_pids = set()
+for raw in out.splitlines():
+    parts = raw.strip().split(None, 3)
+    if len(parts) < 4:
+        continue
+    pid_s, ppid_s, comm, args = parts
+    if not (pid_s.isdigit() and ppid_s.isdigit()):
+        continue
+    pid, ppid = int(pid_s), int(ppid_s)
+    argv0 = args.split(None, 1)[0]
+    if not (comm == "sshd" or argv0.endswith("/sshd") or args.startswith("sshd:")):
+        continue
+    is_listener = "[listener]" in args or "-D" in args.split()
+    if is_listener:
+        listener_pids.add(pid)
+    rows.append((pid, ppid, args, is_listener))
+
+workers = [
+    pid
+    for pid, ppid, args, is_listener in rows
+    if not is_listener
+    and pid not in listener_pids
+    and (ppid in listener_pids or args.startswith("sshd:"))
+]
+for pid in workers:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+if workers:
+    time.sleep(0.5)
+    for pid in workers:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+print(f"CLEARED_SSHD_WORKERS {len(workers)}")
+"""
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences and stray ESC bytes from log text."""
+    return _ANSI_ESCAPE_RE.sub("", text).replace("\x1b", "")
+
+
+def has_remote_traceback(output: str) -> bool:
+    """Return True when remote Colab output contains an uncaught Python traceback."""
+    return bool(_IPYTHON_TRACEBACK_RE.search(strip_ansi(output)))
+
+
+def parse_marker_json(output: str, begin_marker: str, end_marker: str, *, label: str = "Colab") -> dict[str, object]:
+    """Extract and validate a delimited JSON object payload from Colab exec output."""
+    start = output.find(begin_marker)
+    end = output.find(end_marker)
+    if start < 0 or end <= start:
+        raise ColabCliError(f"Unexpected {label} payload:\n{output}")
+    raw = output[start + len(begin_marker) : end].strip()
+    parsed: object = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ColabCliError(f"{label} returned invalid JSON object payload.")
+    return {str(k): v for k, v in cast(dict[object, object], parsed).items()}
+
+
+def find_session(sessions: Sequence[SessionInfo], selector: str) -> SessionInfo | None:
+    tracked = next((s for s in sessions if s.is_tracked and s.name == selector), None)
+    return tracked if tracked is not None else next((s for s in sessions if s.endpoint == selector), None)
+
+
+def pick_session(
+    sessions: Sequence[SessionInfo],
+    *,
+    preferred: str | None = None,
+    prefer_gpu: bool = True,
+    tracked_only: bool = True,
+) -> SessionInfo | None:
+    pool = [s for s in sessions if s.is_tracked] if tracked_only else list(sessions)
+    if not pool:
+        return None
+    if preferred and (hit := find_session(pool, preferred)) is not None:
+        return hit
+    if prefer_gpu:
+        gpu_hit = next((s for s in pool if s.variant.upper() == "GPU" or s.hardware.upper() != "CPU"), None)
+        if gpu_hit is not None:
+            return gpu_hit
+    return pool[0]
+
+
+def clear_remote_ssh_sessions(session: str, *, cancel_event: threading.Event | None = None) -> int:
+    """Terminate orphaned remote sshd worker children without stopping the sshd listener daemon."""
+    rc, out = runner.exec_script(
+        session, _CLEAR_REMOTE_SSH_SCRIPT, timeout=25.0, max_retries=4, stream=False, cancel_event=cancel_event
+    )
+    if rc != 0 or has_remote_traceback(out):
+        raise ColabCliError(f"Failed clearing remote SSH sessions on '{session}' (exit {rc}):\n{out}")
+    for line in reversed(out.splitlines()):
+        if line.startswith("CLEARED_SSHD_WORKERS "):
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                return int(parts[1])
+    return 0
+
+
+class UploadFn(Protocol):
+    def __call__(self, name: str, local_path: Path, remote_path: str, /) -> None: ...
+
+
+class SshRunFn(Protocol):
+    def __call__(
+        self, name: str, identity: Path, remote_cmd: str, /, *, stdin_bytes: bytes | None = None
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+
+def upload_chunked_or_ssh(
+    session: str,
+    payload: bytes,
+    *,
+    part_prefix: str,
+    part_bytes: int = DEFAULT_PART_BYTES,
+    remote_tmp_path: str,
+    existing_parts: dict[str, int] | set[str] | None = None,
+    cancel_event: threading.Event | None = None,
+    ssh_key_path: Path | None = None,
+    upload_fn: UploadFn | None = None,
+    ssh_run_fn: SshRunFn | None = None,
+    progress_cb: Callable[[int, int, int], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
+) -> tuple[list[str], bool]:
+    """Upload binary payload in resumable 4 MiB `.partNNNN` chunks, falling back to SSH stdin."""
+    if part_bytes <= 0:
+        raise ValueError("partBytes must be positive.")
+    do_upload: UploadFn = (
+        (lambda s, lp, rp: runner.upload_file(s, lp, rp, cancel_event=cancel_event)) if upload_fn is None else upload_fn
+    )
+    do_ssh = runner.ssh_run if ssh_run_fn is None else ssh_run_fn
+    slices = [payload[i : i + part_bytes] for i in range(0, len(payload), part_bytes)] or [b""]
+    total_parts = len(slices)
+    part_fs_paths: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="colab_parts_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            for idx, chunk in enumerate(slices):
+                if cancel_event is not None and cancel_event.is_set():
+                    err = ColabCliError("Upload cancelled.")
+                    err.error_code = "CANCELLED"
+                    raise err
+                part_name = f"{part_prefix}.part{idx:04d}"
+                part_fs_paths.append(f"/content/{part_name}")
+                already_present = (
+                    (part_name in existing_parts or f"/content/{part_name}" in existing_parts)
+                    if isinstance(existing_parts, set)
+                    else (existing_parts is not None and existing_parts.get(part_name) == len(chunk))
+                )
+                if already_present:
+                    if progress_cb is not None:
+                        progress_cb(idx + 1, total_parts, len(chunk))
+                    if log_cb is not None:
+                        log_cb(f"Part {idx + 1}/{total_parts} already on Colab, skipping.")
+                    continue
+                local_part = tmp_root / part_name
+                local_part.write_bytes(chunk)
+                if progress_cb is not None:
+                    progress_cb(idx + 1, total_parts, len(chunk))
+                do_upload(session, local_part, f"content/{part_name}")
+        return part_fs_paths, False
+    except ColabCliError as upload_exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise
+        if ssh_key_path is None:
+            raise
+        if log_cb is not None:
+            log_cb(f"Chunked colab upload failed ({upload_exc}); trying SSH stream fallback...")
+        try:
+            ssh_res = do_ssh(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=payload)
+        except (OSError, subprocess.SubprocessError) as ssh_exc:
+            raise ColabCliError(
+                f"Upload failed via colab upload ({upload_exc}) and SSH fallback ({ssh_exc})."
+            ) from upload_exc
+        if ssh_res.returncode != 0:
+            ssh_err = (ssh_res.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise ColabCliError(
+                f"Upload failed via colab upload ({upload_exc}) and "
+                f"SSH fallback (exit {ssh_res.returncode}: {ssh_err})."
+            ) from upload_exc
+        return [], True

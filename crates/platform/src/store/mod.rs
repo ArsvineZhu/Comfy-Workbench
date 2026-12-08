@@ -1,0 +1,87 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use thiserror::Error;
+
+pub const SCHEMA_SQL: &str = include_str!("schema.sql");
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("failed to create database directory: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("store mutex poisoned")]
+    Poisoned,
+    #[error("invalid data in store: {0}")]
+    InvalidData(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct StudioStore {
+    path: Option<PathBuf>,
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl StudioStore {
+    pub fn open(db_path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = db_path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(&path)?;
+        configure_connection(&conn, true)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(Self {
+            path: Some(path),
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory()?;
+        configure_connection(&conn, false)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(Self {
+            path: None,
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn with_read<T, E>(&self, f: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        let guard = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
+        f(&guard)
+    }
+
+    pub fn with_write<T, E>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        let mut guard = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
+        let output = f(&tx)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(output)
+    }
+}
+
+fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), StoreError> {
+    if enable_wal {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "busy_timeout", 5000_i64)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}

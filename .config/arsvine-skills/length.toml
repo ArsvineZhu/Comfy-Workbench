@@ -23,6 +23,8 @@ exclude = [
   "**/.pnpm-store/**",
   "**/.tmp/**",
   "**/src-tauri/gen/**",
+  "**/packages/protocol/src/generated/**",
+  "**/python/workbench_worker/schemas/**",
   "**/.codegraph/**",
   "uv.lock",
   "**/workflows/**",

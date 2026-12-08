@@ -55,9 +55,8 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
-          cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Desktop checks
         run: python3 scripts/verify_repo.py desktop

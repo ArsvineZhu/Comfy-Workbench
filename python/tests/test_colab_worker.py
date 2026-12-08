@@ -1,0 +1,253 @@
+"""Offline tests for colab_worker error taxonomy, drivemount prompt bridge, chunked uploads, and purity guards."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import cast
+from unittest import mock
+
+from workbench_worker.colab import kernel, remote_io, runner, sdk_adapter
+from workbench_worker.colab_worker import build_colab_server
+
+_WORKER_PKG = Path(__file__).resolve().parent.parent / "workbench_worker"
+_FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette", "comfy_studio", "comfy_kit"})
+
+
+class ColabWorkerTests(unittest.TestCase):
+    def test_worker_package_has_zero_forbidden_imports(self) -> None:
+        for py_file in _WORKER_PKG.rglob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        self.assertNotIn(alias.name, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+                        self.assertNotIn(top, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".", 1)[0]
+                    self.assertNotIn(node.module, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+                    self.assertNotIn(top, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+
+    def test_colab_error_taxonomy_and_ansi_traceback(self) -> None:
+        with self.assertRaises(runner.GpuUnavailableError) as gpu_exc:
+            runner.classify_create_session_result(1, "HTTP status 503 Service Unavailable", args=["new"], gpu="T4")
+        self.assertEqual(gpu_exc.exception.error_code, "GPU_UNAVAILABLE")
+
+        with self.assertRaises(runner.TooManySessionsError) as limit_exc:
+            runner.classify_create_session_result(1, "HTTP 412 TooManyAssignments", args=["new"], gpu="L4")
+        self.assertEqual(limit_exc.exception.error_code, "TOO_MANY_SESSIONS")
+
+        with self.assertRaises(runner.AssignmentUncertainError) as timeout_exc:
+            runner.classify_create_session_result(124, "ReadTimeout", args=["new"], gpu="A100")
+        self.assertEqual(timeout_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
+
+        with self.assertRaises(runner.AssignmentUncertainError) as ssl_exc:
+            runner.classify_create_session_result(
+                1, "SSLEOFError: UNEXPECTED_EOF_WHILE_READING", args=["new"], gpu="L4"
+            )
+        self.assertEqual(ssl_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
+
+        self.assertTrue(remote_io.has_remote_traceback("\x1b[31mTraceback (most recent call last)\x1b[0m\nValueError"))
+        self.assertFalse(remote_io.has_remote_traceback("normal log output"))
+
+    def test_upload_chunked_resumes_and_falls_back_to_ssh(self) -> None:
+        uploaded: list[str] = []
+
+        def fake_upload(_s: str, _lp: Path, rp: str) -> None:
+            uploaded.append(rp)
+
+        parts, used_ssh = remote_io.upload_chunked_or_ssh(
+            "sess",
+            b"abcdefghij",
+            part_prefix="_ds_test",
+            part_bytes=4,
+            remote_tmp_path="/content/out.tar.gz",
+            existing_parts={"_ds_test.part0000"},
+            upload_fn=fake_upload,
+        )
+        self.assertFalse(used_ssh)
+        self.assertEqual(
+            parts, ["/content/_ds_test.part0000", "/content/_ds_test.part0001", "/content/_ds_test.part0002"]
+        )
+        self.assertEqual(uploaded, ["content/_ds_test.part0001", "content/_ds_test.part0002"])
+
+        def fail_upload(_s: str, _lp: Path, _rp: str) -> None:
+            raise sdk_adapter.ColabCliError("upload blocked")
+
+        def ok_ssh(
+            _s: str, _k: Path, _cmd: str, *, stdin_bytes: bytes | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
+            self.assertEqual(stdin_bytes, b"payload")
+            return subprocess.CompletedProcess(["ssh"], 0, b"", b"")
+
+        ssh_parts, used_ssh2 = remote_io.upload_chunked_or_ssh(
+            "sess",
+            b"payload",
+            part_prefix="_ds_fb",
+            part_bytes=4,
+            remote_tmp_path="/content/out.tar.gz",
+            ssh_key_path=Path("/tmp/key"),
+            upload_fn=fail_upload,
+            ssh_run_fn=ok_ssh,
+        )
+        self.assertTrue(used_ssh2)
+        self.assertEqual(ssh_parts, [])
+
+    def test_colab_worker_drivemount_prompt_bridge_and_rpc_methods(self) -> None:
+        in_r, in_w = os.pipe()
+        out_r, out_w = os.pipe()
+        s_in, c_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
+        c_out, s_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
+        server = build_colab_server(stdin=s_in, stdout=s_out)
+        thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
+        thread.start()
+
+        def send(obj: dict[str, object]) -> None:
+            c_in.write((json.dumps(obj) + "\n").encode("utf-8"))
+            c_in.flush()
+
+        def recv() -> dict[str, object]:
+            return cast(dict[str, object], json.loads(c_out.readline().decode("utf-8")))
+
+        try:
+            # 1. Interactive drivemount prompt bridge + 120s retry-once heal
+            mount_checks = iter([False, True])
+            replies_seen: list[str] = []
+
+            def fake_drivemount(
+                _exe: str,
+                _session: str,
+                handler: sdk_adapter.InteractivePromptHandler,
+                **_kwargs: object,
+            ) -> int:
+                reply = handler("Confirm Google Drive mount", "https://accounts.google.com/o/oauth2/auth")
+                replies_seen.append(reply)
+                return 0
+
+            def fake_check_drive(*_args: object, **_kwargs: object) -> bool:
+                return next(mount_checks)
+
+            with (
+                mock.patch.object(runner, "find_colab_exe", return_value="colab"),
+                mock.patch.object(sdk_adapter, "run_drivemount_interactive", side_effect=fake_drivemount),
+                mock.patch.object(runner, "check_drive_mounted", side_effect=fake_check_drive),
+                mock.patch("time.sleep"),
+            ):
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "colab.drive.mount",
+                        "params": {"session": "gpu-1", "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud"},
+                    }
+                )
+                # Attempt 1 prompt
+                msg1 = recv()
+                self.assertEqual(msg1["method"], "$/prompt_request")
+                p1 = cast(dict[str, object], msg1["params"])
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "$/prompt_reply",
+                        "params": {"promptId": p1["promptId"], "reply": "", "cancelled": False},
+                    }
+                )
+                # Retry log + Attempt 2 prompt
+                msg2 = recv()
+                if msg2.get("method") == "$/log":
+                    msg2 = recv()
+                self.assertEqual(msg2["method"], "$/prompt_request")
+                p2 = cast(dict[str, object], msg2["params"])
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "$/prompt_reply",
+                        "params": {"promptId": p2["promptId"], "reply": "", "cancelled": False},
+                    }
+                )
+                done = recv()
+                self.assertEqual(done, {"jsonrpc": "2.0", "id": 1, "result": {"mounted": True}})
+                self.assertEqual(len(replies_seen), 2)
+
+            # 2. Error mapping for 503 GPU_UNAVAILABLE
+            with mock.patch.object(runner, "create_session", side_effect=runner.GpuUnavailableError("503 busy")):
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "colab.sessions.create",
+                        "params": {"session": "s1", "gpu": "L4"},
+                    }
+                )
+                err_resp = recv()
+                err_data = cast(dict[str, object], cast(dict[str, object], err_resp["error"])["data"])
+                self.assertEqual(err_data["errorCode"], "GPU_UNAVAILABLE")
+
+            # 3. Kernel list camelCase normalization + delete + clear_ssh_sessions
+            with (
+                mock.patch.object(
+                    kernel, "list_kernels", return_value=[{"id": "k1", "name": "python3", "execution_state": "busy"}]
+                ),
+                mock.patch.object(kernel, "delete_kernel") as del_mock,
+                mock.patch.object(remote_io, "clear_remote_ssh_sessions", return_value=2),
+            ):
+                send({"jsonrpc": "2.0", "id": 3, "method": "colab.kernel.list", "params": {"session": "s1"}})
+                k_resp = recv()
+                self.assertEqual(
+                    k_resp["result"],
+                    {"kernels": [{"id": "k1", "name": "python3", "executionState": "busy"}]},
+                )
+
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "colab.kernel.delete",
+                        "params": {"session": "s1", "kernelId": "k1"},
+                    }
+                )
+                self.assertEqual(recv()["result"], {"deleted": True})
+                del_mock.assert_called_once_with("s1", "k1")
+
+                send({"jsonrpc": "2.0", "id": 5, "method": "colab.clear_ssh_sessions", "params": {"session": "s1"}})
+                self.assertEqual(recv()["result"], {"cleared": 2})
+
+            # 4. Chunked upload RPC over file path
+            with tempfile.TemporaryDirectory() as tmp:
+                local_file = Path(tmp) / "bundle.tar.gz"
+                local_file.write_bytes(b"0123456789")
+                with mock.patch.object(
+                    remote_io, "upload_chunked_or_ssh", return_value=(["/content/p.part0000"], False)
+                ):
+                    send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 6,
+                            "method": "colab.upload_chunked",
+                            "params": {
+                                "session": "s1",
+                                "localPath": str(local_file),
+                                "remoteTmpPath": "/content/_ds.tar.gz",
+                                "partPrefix": "p",
+                                "existingParts": [],
+                            },
+                        }
+                    )
+                    self.assertEqual(recv()["result"], {"partPaths": ["/content/p.part0000"], "usedSshFallback": False})
+        finally:
+            c_in.close()
+            thread.join(timeout=5.0)
+            c_out.close()
+            s_in.close()
+            s_out.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

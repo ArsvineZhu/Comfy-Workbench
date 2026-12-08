@@ -1,0 +1,838 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ColabRpcSchemaBundle",
+  "type": "object",
+  "properties": {
+    "authCompleteParams": {
+      "$ref": "#/$defs/ColabAuthCompleteParams"
+    },
+    "authStartResult": {
+      "$ref": "#/$defs/ColabAuthStartResult"
+    },
+    "authStatusResult": {
+      "$ref": "#/$defs/ColabAuthStatusResult"
+    },
+    "clearSshParams": {
+      "$ref": "#/$defs/ColabClearSshParams"
+    },
+    "clearSshResult": {
+      "$ref": "#/$defs/ColabClearSshResult"
+    },
+    "driveParams": {
+      "$ref": "#/$defs/ColabDriveParams"
+    },
+    "driveResult": {
+      "$ref": "#/$defs/ColabDriveResult"
+    },
+    "execParams": {
+      "$ref": "#/$defs/ColabExecParams"
+    },
+    "execResult": {
+      "$ref": "#/$defs/ColabExecResult"
+    },
+    "kernelDeleteParams": {
+      "$ref": "#/$defs/ColabKernelDeleteParams"
+    },
+    "kernelDeleteResult": {
+      "$ref": "#/$defs/ColabKernelDeleteResult"
+    },
+    "kernelListParams": {
+      "$ref": "#/$defs/ColabKernelListParams"
+    },
+    "kernelListResult": {
+      "$ref": "#/$defs/ColabKernelListResult"
+    },
+    "kernelStartBgParams": {
+      "$ref": "#/$defs/ColabKernelStartBgParams"
+    },
+    "kernelStartBgResult": {
+      "$ref": "#/$defs/ColabKernelStartBgResult"
+    },
+    "okResult": {
+      "$ref": "#/$defs/ColabOkResult"
+    },
+    "sessionCreateParams": {
+      "$ref": "#/$defs/ColabSessionCreateParams"
+    },
+    "sessionCreateResult": {
+      "$ref": "#/$defs/ColabSessionCreateResult"
+    },
+    "sessionStopParams": {
+      "$ref": "#/$defs/ColabSessionStopParams"
+    },
+    "sessionStopResult": {
+      "$ref": "#/$defs/ColabSessionStopResult"
+    },
+    "sessionsListResult": {
+      "$ref": "#/$defs/ColabSessionsListResult"
+    },
+    "uploadChunkedParams": {
+      "$ref": "#/$defs/ColabUploadChunkedParams"
+    },
+    "uploadChunkedResult": {
+      "$ref": "#/$defs/ColabUploadChunkedResult"
+    },
+    "usageResult": {
+      "$ref": "#/$defs/ColabUsageResult"
+    },
+    "visionBatchParams": {
+      "$ref": "#/$defs/ColabVisionBatchParams"
+    },
+    "visionBatchResult": {
+      "$ref": "#/$defs/ColabVisionBatchResult"
+    }
+  },
+  "required": [
+    "authStatusResult",
+    "authStartResult",
+    "authCompleteParams",
+    "okResult",
+    "sessionsListResult",
+    "sessionCreateParams",
+    "sessionCreateResult",
+    "sessionStopParams",
+    "sessionStopResult",
+    "usageResult",
+    "driveParams",
+    "driveResult",
+    "execParams",
+    "execResult",
+    "uploadChunkedParams",
+    "uploadChunkedResult",
+    "kernelListParams",
+    "kernelListResult",
+    "kernelDeleteParams",
+    "kernelDeleteResult",
+    "kernelStartBgParams",
+    "kernelStartBgResult",
+    "visionBatchParams",
+    "visionBatchResult",
+    "clearSshParams",
+    "clearSshResult"
+  ],
+  "$defs": {
+    "ColabAuthCompleteParams": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "flowId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "flowId",
+        "code"
+      ]
+    },
+    "ColabAuthStartResult": {
+      "type": "object",
+      "properties": {
+        "authUrl": {
+          "type": "string"
+        },
+        "flowId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "flowId",
+        "authUrl"
+      ]
+    },
+    "ColabAuthStatusResult": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authenticated": {
+          "type": "boolean"
+        },
+        "credentialsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "authenticated"
+      ]
+    },
+    "ColabClearSshParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ColabClearSshResult": {
+      "type": "object",
+      "properties": {
+        "cleared": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "cleared"
+      ]
+    },
+    "ColabDriveParams": {
+      "type": "object",
+      "properties": {
+        "driveRoot": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "driveRoot"
+      ]
+    },
+    "ColabDriveResult": {
+      "type": "object",
+      "properties": {
+        "mounted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mounted"
+      ]
+    },
+    "ColabExecParams": {
+      "type": "object",
+      "properties": {
+        "env": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "maxRetries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "script": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "session",
+        "script"
+      ]
+    },
+    "ColabExecResult": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "exitCode",
+        "output"
+      ]
+    },
+    "ColabKernelDeleteParams": {
+      "type": "object",
+      "properties": {
+        "kernelId": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "kernelId"
+      ]
+    },
+    "ColabKernelDeleteResult": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ]
+    },
+    "ColabKernelInfo": {
+      "type": "object",
+      "properties": {
+        "executionState": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "executionState"
+      ]
+    },
+    "ColabKernelListParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ColabKernelListResult": {
+      "type": "object",
+      "properties": {
+        "kernels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ColabKernelInfo"
+          }
+        }
+      },
+      "required": [
+        "kernels"
+      ]
+    },
+    "ColabKernelStartBgParams": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "env": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "readyMarker": {
+          "type": "string"
+        },
+        "readyTimeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "code",
+        "readyMarker"
+      ]
+    },
+    "ColabKernelStartBgResult": {
+      "type": "object",
+      "properties": {
+        "kernelId": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kernelId",
+        "output"
+      ]
+    },
+    "ColabOkResult": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "ColabSessionCreateParams": {
+      "type": "object",
+      "properties": {
+        "gpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ColabSessionCreateResult": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/ColabSessionInfo"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ColabSessionInfo": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        },
+        "hardware": {
+          "type": "string"
+        },
+        "isTracked": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "shape": {
+          "type": "string"
+        },
+        "variant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "endpoint",
+        "hardware",
+        "shape",
+        "variant",
+        "isTracked"
+      ]
+    },
+    "ColabSessionStopParams": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ColabSessionStopResult": {
+      "type": "object",
+      "properties": {
+        "stopped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stopped"
+      ]
+    },
+    "ColabSessionsListResult": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ColabSessionInfo"
+          }
+        }
+      },
+      "required": [
+        "sessions"
+      ]
+    },
+    "ColabUploadChunkedParams": {
+      "type": "object",
+      "properties": {
+        "existingParts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "localPath": {
+          "type": "string"
+        },
+        "partBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partPrefix": {
+          "type": "string"
+        },
+        "remoteTmpPath": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "sshKeyPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "localPath",
+        "remoteTmpPath",
+        "partPrefix"
+      ]
+    },
+    "ColabUploadChunkedResult": {
+      "type": "object",
+      "properties": {
+        "partPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usedSshFallback": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "partPaths",
+        "usedSshFallback"
+      ]
+    },
+    "ColabUsageResult": {
+      "type": "object",
+      "properties": {
+        "activeAssignments": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "balance": {
+          "type": "number",
+          "format": "double"
+        },
+        "rateHourly": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "balance",
+        "rateHourly",
+        "activeAssignments"
+      ]
+    },
+    "ColabVisionBatchItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "imagePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "imagePath"
+      ]
+    },
+    "ColabVisionBatchParams": {
+      "type": "object",
+      "properties": {
+        "colorCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ColabVisionBatchItem"
+          }
+        },
+        "modelSpecs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "outputMaskDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rawThreshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "useSubjectMask": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "withPalette": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "modelSpecs"
+      ]
+    },
+    "ColabVisionBatchResult": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ColabVisionBatchResultItem"
+          }
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "results"
+      ]
+    },
+    "ColabVisionBatchResultItem": {
+      "type": "object",
+      "properties": {
+        "categories": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            }
+          }
+        },
+        "maskPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maskPngBase64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VisionOklabResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "categories"
+      ]
+    },
+    "PaletteSwatchDto": {
+      "type": "object",
+      "properties": {
+        "b": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "fraction": {
+          "type": "number",
+          "format": "double"
+        },
+        "g": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "hex": {
+          "type": "string"
+        },
+        "r": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "hex",
+        "r",
+        "g",
+        "b",
+        "fraction"
+      ]
+    },
+    "VisionOklabResult": {
+      "type": "object",
+      "properties": {
+        "averageHex": {
+          "type": "string"
+        },
+        "coverage": {
+          "type": "number",
+          "format": "double"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "isSubject": {
+          "type": "boolean"
+        },
+        "selectedAverageHex": {
+          "type": "string"
+        },
+        "swatches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaletteSwatchDto"
+          }
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "isSubject",
+        "coverage",
+        "width",
+        "height",
+        "averageHex",
+        "selectedAverageHex",
+        "swatches"
+      ]
+    }
+  }
+}

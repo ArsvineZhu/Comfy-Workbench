@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CvRpcSchemaBundle",
+  "type": "object",
+  "properties": {
+    "extractCharacterColorsParams": {
+      "$ref": "#/$defs/CvExtractCharacterColorsParams"
+    },
+    "extractCharacterColorsResult": {
+      "$ref": "#/$defs/CvExtractCharacterColorsResult"
+    }
+  },
+  "required": [
+    "extractCharacterColorsParams",
+    "extractCharacterColorsResult"
+  ],
+  "$defs": {
+    "CvExtractCharacterColorsParams": {
+      "type": "object",
+      "properties": {
+        "imagePath": {
+          "type": "string"
+        },
+        "maxColors": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "imagePath"
+      ]
+    },
+    "CvExtractCharacterColorsResult": {
+      "type": "object",
+      "properties": {
+        "colors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "colors"
+      ]
+    }
+  }
+}

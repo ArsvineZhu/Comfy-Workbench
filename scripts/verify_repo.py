@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import os
@@ -21,12 +22,26 @@ from typing import Literal, cast, get_args
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "apps" / "desktop"
+PROTOCOL_PKG = ROOT / "packages" / "protocol"
+CLIENT_PKG = ROOT / "packages" / "client"
+PY_WORKER = ROOT / "python"
 PROMPT_IDE = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE"
 PROMPT_IDE_ENV = ROOT / ".venv-prompt-ide"
 LENGTH_CONFIG = ROOT / ".config" / "arsvine-skills" / "length.toml"
 TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 LENGTH_WAIVER = re.compile(r'repo-kit:\s*allow length reason="[^"]+"')
 NODE_ENV_UNAVAILABLE = 78
+PRIVACY_EXCLUDES = (
+    ":(exclude)local.toml",
+    ":(exclude)studio_data",
+    ":(exclude)legacy-readable-export",
+    ":(exclude)user/prompt-ide",
+    ":(exclude)custom_nodes/ComfyUI-Prompt-IDE/user",
+)
+CONTRACT_OUTPUT_DIRS = (
+    ROOT / "packages" / "protocol" / "src" / "generated",
+    ROOT / "python" / "workbench_worker" / "schemas",
+)
 NODE_TEST_RUNNER = f"""\
 import runpy, sys
 try:
@@ -38,7 +53,7 @@ sys.path.insert(0, '.')
 runpy.run_module('unittest', run_name='__main__')
 """
 
-type Scope = Literal["core", "desktop", "prompt-ide", "length"]
+type Scope = Literal["core", "desktop", "prompt-ide", "length", "rust", "contracts", "py-worker"]
 SCOPES = cast("tuple[Scope, ...]", get_args(Scope.__value__))
 
 
@@ -47,6 +62,8 @@ class Options(argparse.Namespace):
     jobs: int
     json: bool
     verbose: bool
+    changed: bool
+    update_contracts: bool
     prompt_ide_python: Path | None
     install_torch: bool
 
@@ -89,8 +106,8 @@ def check(name: str, args: list[str], cwd: Path = ROOT, *, env: dict[str, str] |
     return Check(name, result.returncode, perf_counter() - started, result.stdout.strip())
 
 
-def python_check(name: str, module: str, *args: str, cwd: Path = ROOT) -> Check:
-    return check(name, [sys.executable, "-m", module, *args], cwd)
+def python_check(name: str, module: str, *args: str, cwd: Path = ROOT, env: dict[str, str] | None = None) -> Check:
+    return check(name, [sys.executable, "-m", module, *args], cwd, env=env)
 
 
 def python_style(scope: str, *paths: str, cwd: Path = ROOT) -> list[Check]:
@@ -128,8 +145,90 @@ def check_desktop() -> list[Check]:
     pnpm = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm") or shutil.which("pnpm")
     if pnpm is None:
         return [Check("desktop/pnpm", 1, 0, "Install pnpm to run the desktop checks.")]
+    tasks: list[tuple[str, list[str], Path]] = [
+        (f"desktop/{task}", [pnpm, "run", task], DESKTOP) for task in ("typecheck", "test", "deadcode", "build")
+    ]
+    if (PROTOCOL_PKG / "src" / "generated" / "index.ts").is_file():
+        tasks.append(("protocol/typecheck", [pnpm, "run", "typecheck"], PROTOCOL_PKG))
+        if (CLIENT_PKG / "package.json").is_file():
+            tasks.append(("client/typecheck", [pnpm, "run", "typecheck"], CLIENT_PKG))
+            tasks.append(("client/test", [pnpm, "run", "test"], CLIENT_PKG))
+    return [check(name, args, cwd) for name, args, cwd in tasks]
+
+
+def check_rust() -> list[Check]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return [Check("rust/cargo", 1, 0, "Install Rust (cargo) to run the rust scope.")]
+    if not (ROOT / "Cargo.toml").is_file():
+        return [Check("rust/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
+    nextest = shutil.which("cargo-nextest")
+    test_args = [cargo, "nextest", "run", "--workspace"] if nextest else [cargo, "test", "--workspace"]
     return [
-        check(f"desktop/{task}", [pnpm, "run", task], DESKTOP) for task in ("typecheck", "test", "deadcode", "build")
+        check("rust/fmt", [cargo, "fmt", "--all", "--", "--check"]),
+        check("rust/clippy", [cargo, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
+        check("rust/test", test_args),
+    ]
+
+
+def _snapshot_tree(directories: tuple[Path, ...]) -> dict[str, str]:
+    snapshot: dict[str, str] = {}
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for file in sorted(directory.rglob("*")):
+            if file.is_file():
+                rel = file.relative_to(ROOT).as_posix()
+                snapshot[rel] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return snapshot
+
+
+def check_contracts(options: Options) -> list[Check]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return [Check("contracts/cargo", 1, 0, "Install Rust (cargo) to export and verify contracts.")]
+    if not (ROOT / "Cargo.toml").is_file():
+        return [Check("contracts/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
+
+    before = _snapshot_tree(CONTRACT_OUTPUT_DIRS)
+    export = check("contracts/export", [cargo, "run", "-q", "-p", "workbench-contracts", "--bin", "export-contracts"])
+    if export.exit_code != 0:
+        return [export]
+
+    started = perf_counter()
+    after = _snapshot_tree(CONTRACT_OUTPUT_DIRS)
+    index_ts = PROTOCOL_PKG / "src" / "generated" / "index.ts"
+    if not index_ts.is_file():
+        return [export, Check("contracts/drift", 1, perf_counter() - started, f"Missing {index_ts.relative_to(ROOT)}")]
+
+    if options.update_contracts:
+        return [export]
+
+    drifted = [
+        *(f"ADDED {path}" for path in sorted(after.keys() - before.keys())),
+        *(f"REMOVED {path}" for path in sorted(before.keys() - after.keys())),
+        *(f"MODIFIED {path}" for path in sorted(before.keys() & after.keys()) if before[path] != after[path]),
+    ]
+    if drifted:
+        detail = "Generated contract files differ from crates/contracts. Run export-contracts:\n" + "\n".join(drifted)
+        return [export, Check("contracts/drift", 1, perf_counter() - started, detail)]
+    return [export, Check("contracts/drift", 0, perf_counter() - started)]
+
+
+def check_py_worker() -> list[Check]:
+    pyproject = PY_WORKER / "pyproject.toml"
+    if not pyproject.is_file():
+        return [Check("py-worker/package", 1, 0, "python/pyproject.toml not found.")]
+    env = {"PYTHONPATH": str(PY_WORKER)}
+    return [
+        *python_style("py-worker", "python"),
+        python_check("py-worker/types", "basedpyright", "--project", str(pyproject)),
+        check(
+            "py-worker/tests",
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+            cwd=PY_WORKER,
+            env=env,
+        ),
     ]
 
 
@@ -222,41 +321,33 @@ def run_node_tests(python: Path, *, isolate: bool = False) -> Check:
     return check("prompt-ide/tests", [*args, "-c", NODE_TEST_RUNNER, "discover", "-s", "tests"], PROMPT_IDE)
 
 
+def _as_opt_list(value: object) -> list[object] | None:
+    return cast("list[object]", value) if isinstance(value, list) else None
+
+
+def _as_opt_table(value: object) -> dict[str, object] | None:
+    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+
+
 def length_limit(value: object, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
 def check_file_lengths() -> tuple[int, str]:
-    from comfy_kit.types import as_opt_list, as_opt_table
-
     cfg = tomllib.loads(LENGTH_CONFIG.read_text(encoding="utf-8"))
-    excludes = [str(item).removeprefix("**/") for item in (as_opt_list(cfg.get("exclude")) or [])]
+    excludes = [str(item).removeprefix("**/") for item in (_as_opt_list(cfg.get("exclude")) or [])]
     waived = {
         waiver["path"]
-        for item in as_opt_list(cfg.get("waivers")) or []
-        if (waiver := as_opt_table(item)) and isinstance(waiver.get("path"), str)
+        for item in _as_opt_list(cfg.get("waivers")) or []
+        if (waiver := _as_opt_table(item)) and isinstance(waiver.get("path"), str)
     }
-    limits = as_opt_table(cfg.get("limits")) or {}
-    defaults = as_opt_table(limits.get("default")) or {}
-    extensions = as_opt_table(limits.get("extensions")) or {}
+    limits = _as_opt_table(cfg.get("limits")) or {}
+    defaults = _as_opt_table(limits.get("default")) or {}
+    extensions = _as_opt_table(limits.get("extensions")) or {}
     default_warn = length_limit(defaults.get("warn"), 600)
     default_block = length_limit(defaults.get("block"), 800)
     tracked = subprocess.run(
-        [
-            "git",
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ".",
-            ":(exclude)local.toml",
-            ":(exclude)studio_data",
-            ":(exclude)legacy-readable-export",
-            ":(exclude)user/prompt-ide",
-            ":(exclude)custom_nodes/ComfyUI-Prompt-IDE/user",
-        ],
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
         cwd=ROOT,
         capture_output=True,
         encoding="utf-8",
@@ -283,7 +374,7 @@ def check_file_lengths() -> tuple[int, str]:
             lines = (sample + stream.read()).decode("utf-8", errors="replace").splitlines()
         if any(LENGTH_WAIVER.search(line) for line in lines[:5]):
             continue
-        ext = as_opt_table(extensions.get(file.suffix.lstrip(".").lower())) or {}
+        ext = _as_opt_table(extensions.get(file.suffix.lstrip(".").lower())) or {}
         warn = length_limit(ext.get("warn"), default_warn)
         block = length_limit(ext.get("block"), default_block)
         if len(lines) > block:
@@ -294,6 +385,69 @@ def check_file_lengths() -> tuple[int, str]:
     return int(blocked), "\n".join(violations)
 
 
+def _changed_files() -> list[str]:
+    paths: list[str] = []
+    for git_args in (
+        ["git", "diff", "--name-only", "HEAD", "--", ".", *PRIVACY_EXCLUDES],
+        ["git", "ls-files", "--others", "--exclude-standard", "--", ".", *PRIVACY_EXCLUDES],
+    ):
+        result = subprocess.run(git_args, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
+        paths.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
+    return list(dict.fromkeys(paths))
+
+
+def detect_changed_scopes() -> list[Scope]:
+    selected: list[Scope] = []
+    has_rust = (ROOT / "Cargo.toml").is_file()
+    has_py_worker = (PY_WORKER / "pyproject.toml").is_file()
+
+    def add(scope: Scope) -> None:
+        if scope not in selected:
+            selected.append(scope)
+
+    for rel in _changed_files():
+        if rel.startswith(("crates/", "apps/server/", "apps/cli/", ".cargo/")) or rel in {
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+        }:
+            if has_rust:
+                add("rust")
+                add("contracts")
+        elif rel.startswith("python/"):
+            if has_py_worker:
+                add("py-worker")
+            if rel.startswith("python/workbench_worker/schemas/") and has_rust:
+                add("contracts")
+        elif rel.startswith(("packages/", "apps/desktop/")) or rel in {
+            "pnpm-workspace.yaml",
+            "pnpm-lock.yaml",
+            "config/settings.json",
+        }:
+            add("desktop")
+            if rel.startswith("packages/protocol/src/generated/") and has_rust:
+                add("contracts")
+        elif rel.startswith(("src/", "tests/", "scripts/", "data/tags/")) or rel in {
+            "manifest.toml",
+            "pyproject.toml",
+        }:
+            add("core")
+        elif rel.startswith("custom_nodes/"):
+            add("prompt-ide")
+
+    add("length")
+    return selected
+
+
+def default_scopes() -> list[Scope]:
+    scopes: list[Scope] = ["core", "desktop", "prompt-ide", "length"]
+    if (ROOT / "Cargo.toml").is_file():
+        scopes.extend(("rust", "contracts"))
+    if (PY_WORKER / "pyproject.toml").is_file():
+        scopes.append("py-worker")
+    return scopes
+
+
 def run_scope(scope: Scope, options: Options) -> list[Check]:
     match scope:
         case "core":
@@ -302,6 +456,12 @@ def run_scope(scope: Scope, options: Options) -> list[Check]:
             return check_desktop()
         case "prompt-ide":
             return check_prompt_ide(options)
+        case "rust":
+            return check_rust()
+        case "contracts":
+            return check_contracts(options)
+        case "py-worker":
+            return check_py_worker()
         case "length":
             started = perf_counter()
             try:
@@ -320,10 +480,12 @@ def show_result(result: Check, *, verbose: bool) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scopes", nargs="*", metavar="SCOPE", help=f"{', '.join(SCOPES)} (default: all)")
+    parser.add_argument("scopes", nargs="*", metavar="SCOPE", help=f"{', '.join(SCOPES)} (default: all active)")
     parser.add_argument("--jobs", type=int, default=3, help="Maximum number of independent scopes to run together")
     parser.add_argument("--json", action="store_true", help="Emit one JSON object with status and timings")
     parser.add_argument("--verbose", action="store_true", help="Include full output from passing checks")
+    parser.add_argument("--changed", action="store_true", help="Run only scopes impacted by uncommitted changes")
+    parser.add_argument("--update-contracts", action="store_true", help="Allow contracts scope to refresh files")
     torch_options = parser.add_mutually_exclusive_group()
     torch_options.add_argument("--prompt-ide-python", type=Path, help="Existing Python with PyTorch and NumPy")
     torch_options.add_argument(
@@ -337,7 +499,13 @@ def main() -> int:
     if options.jobs < 1:
         parser.error("--jobs must be at least 1")
 
-    scopes: list[Scope] = list(dict.fromkeys(options.scopes)) or list(SCOPES)
+    if options.scopes:
+        scopes: list[Scope] = list(dict.fromkeys(options.scopes))
+    elif options.changed:
+        scopes = detect_changed_scopes()
+    else:
+        scopes = default_scopes()
+
     started = perf_counter()
     if not options.json:
         print(f"Checking {', '.join(scopes)} ...", flush=True)

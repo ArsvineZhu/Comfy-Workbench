@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VisionRpcSchemaBundle",
+  "type": "object",
+  "properties": {
+    "detectWatermarksParams": {
+      "$ref": "#/$defs/VisionDetectWatermarksParams"
+    },
+    "detectWatermarksResult": {
+      "$ref": "#/$defs/VisionDetectWatermarksResult"
+    },
+    "oklabParams": {
+      "$ref": "#/$defs/VisionOklabParams"
+    },
+    "oklabResult": {
+      "$ref": "#/$defs/VisionOklabResult"
+    },
+    "subjectMaskParams": {
+      "$ref": "#/$defs/VisionSubjectMaskParams"
+    },
+    "subjectMaskResult": {
+      "$ref": "#/$defs/VisionSubjectMaskResult"
+    },
+    "tagParams": {
+      "$ref": "#/$defs/VisionTagParams"
+    },
+    "tagResult": {
+      "$ref": "#/$defs/VisionTagResult"
+    },
+    "unloadParams": {
+      "$ref": "#/$defs/VisionUnloadParams"
+    },
+    "unloadResult": {
+      "$ref": "#/$defs/VisionUnloadResult"
+    }
+  },
+  "required": [
+    "tagParams",
+    "tagResult",
+    "subjectMaskParams",
+    "subjectMaskResult",
+    "detectWatermarksParams",
+    "detectWatermarksResult",
+    "oklabParams",
+    "oklabResult",
+    "unloadParams",
+    "unloadResult"
+  ],
+  "$defs": {
+    "PaletteSwatchDto": {
+      "type": "object",
+      "properties": {
+        "b": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "fraction": {
+          "type": "number",
+          "format": "double"
+        },
+        "g": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "hex": {
+          "type": "string"
+        },
+        "r": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "hex",
+        "r",
+        "g",
+        "b",
+        "fraction"
+      ]
+    },
+    "VisionDetectWatermarksParams": {
+      "type": "object",
+      "properties": {
+        "allowDirectml": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "imagePath": {
+          "type": "string"
+        },
+        "modelPath": {
+          "type": "string"
+        },
+        "preferGpu": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "imagePath",
+        "modelPath"
+      ]
+    },
+    "VisionDetectWatermarksResult": {
+      "type": "object",
+      "properties": {
+        "boxes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WatermarkBox"
+          }
+        },
+        "providersUsed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "boxes",
+        "providersUsed"
+      ]
+    },
+    "VisionOklabParams": {
+      "type": "object",
+      "properties": {
+        "colorCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "imagePath": {
+          "type": "string"
+        },
+        "maskPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "imagePath"
+      ]
+    },
+    "VisionOklabResult": {
+      "type": "object",
+      "properties": {
+        "averageHex": {
+          "type": "string"
+        },
+        "coverage": {
+          "type": "number",
+          "format": "double"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "isSubject": {
+          "type": "boolean"
+        },
+        "selectedAverageHex": {
+          "type": "string"
+        },
+        "swatches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaletteSwatchDto"
+          }
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "isSubject",
+        "coverage",
+        "width",
+        "height",
+        "averageHex",
+        "selectedAverageHex",
+        "swatches"
+      ]
+    },
+    "VisionSubjectMaskParams": {
+      "type": "object",
+      "properties": {
+        "imagePath": {
+          "type": "string"
+        },
+        "modelPath": {
+          "type": "string"
+        },
+        "outputMaskPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "imagePath",
+        "modelPath",
+        "outputMaskPath"
+      ]
+    },
+    "VisionSubjectMaskResult": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "outputMaskPath": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "outputMaskPath",
+        "width",
+        "height"
+      ]
+    },
+    "VisionTagParams": {
+      "type": "object",
+      "properties": {
+        "allowDirectml": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "configPath": {
+          "type": "string"
+        },
+        "imagePath": {
+          "type": "string"
+        },
+        "modelPath": {
+          "type": "string"
+        },
+        "preferGpu": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rawThreshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "imagePath",
+        "modelPath",
+        "configPath"
+      ]
+    },
+    "VisionTagResult": {
+      "type": "object",
+      "properties": {
+        "categories": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            }
+          }
+        },
+        "providersUsed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "categories",
+        "providersUsed"
+      ]
+    },
+    "VisionUnloadParams": {
+      "type": "object",
+      "properties": {
+        "modelKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "VisionUnloadResult": {
+      "type": "object",
+      "properties": {
+        "unloaded": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "unloaded"
+      ]
+    },
+    "WatermarkBox": {
+      "type": "object",
+      "properties": {
+        "confidence": {
+          "type": "number",
+          "format": "double"
+        },
+        "h": {
+          "type": "number",
+          "format": "double"
+        },
+        "w": {
+          "type": "number",
+          "format": "double"
+        },
+        "x": {
+          "type": "number",
+          "format": "double"
+        },
+        "y": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h",
+        "confidence"
+      ]
+    }
+  }
+}
