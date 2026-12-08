@@ -11,7 +11,7 @@ use workbench_platform::config::{
     remove_runtime_file, resolve_data_dir,
 };
 use workbench_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
-use workbench_platform::store::{StoreError, StudioStore, params};
+use workbench_platform::store::{Connection, SCHEMA_USER_VERSION, StoreError, StudioStore, params};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -312,4 +312,48 @@ fn repo_root_discovers_env_home_and_exe_ancestors() {
         find_repo_root_with(None, None, Some(unrelated.path()), Some(&exe_bin)),
         Some(exe_home.path().to_path_buf())
     );
+}
+
+#[test]
+fn open_rejects_legacy_v1_schema_without_mutating_it() {
+    let dir = tempdir().unwrap();
+    let v2_path = dir.path().join("v2.sqlite3");
+    let v2_store = StudioStore::open(&v2_path).unwrap();
+    let version: i64 = v2_store
+        .with_read(|conn| {
+            conn.pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(StoreError::from)
+        })
+        .unwrap();
+    assert_eq!(version, SCHEMA_USER_VERSION);
+    drop(v2_store);
+    assert!(StudioStore::open(&v2_path).is_ok());
+
+    let legacy_path = dir.path().join("legacy_v1.sqlite3");
+    let conn = Connection::open(&legacy_path).unwrap();
+    conn.execute_batch("CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL);")
+        .unwrap();
+    drop(conn);
+
+    let err = StudioStore::open(&legacy_path).unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::IncompatibleSchema {
+            found: 0,
+            expected: 2,
+            ..
+        }
+    ));
+    assert!(err.to_string().contains("workbench import-v1"));
+
+    // Verify legacy DB remained completely untouched
+    let inspect = Connection::open(&legacy_path).unwrap();
+    let agent_tables: i64 = inspect
+        .query_row(
+            "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'agent_tokens'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(agent_tables, 0);
 }

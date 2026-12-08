@@ -6,6 +6,7 @@ pub use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavi
 use thiserror::Error;
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
+pub const SCHEMA_USER_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -17,6 +18,15 @@ pub enum StoreError {
     Poisoned,
     #[error("invalid data in store: {0}")]
     InvalidData(String),
+    #[error(
+        "database schema at '{}' is incompatible (user_version={found}, expected={expected}); run `workbench import-v1 <legacy_dir> <new_v2_dir>` for v1 data or point data_dir to an empty directory",
+        path.display()
+    )]
+    IncompatibleSchema {
+        path: PathBuf,
+        found: i64,
+        expected: i64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -33,7 +43,7 @@ impl StudioStore {
         }
         let conn = Connection::open(&path)?;
         configure_connection(&conn, true)?;
-        conn.execute_batch(SCHEMA_SQL)?;
+        initialize_schema(&conn, Some(&path))?;
         Ok(Self {
             path: Some(path),
             conn: Arc::new(Mutex::new(conn)),
@@ -43,7 +53,7 @@ impl StudioStore {
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
         configure_connection(&conn, false)?;
-        conn.execute_batch(SCHEMA_SQL)?;
+        initialize_schema(&conn, None)?;
         Ok(Self {
             path: None,
             conn: Arc::new(Mutex::new(conn)),
@@ -83,5 +93,26 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), Store
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000_i64)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
+fn initialize_schema(conn: &Connection, path: Option<&Path>) -> Result<(), StoreError> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let existing_tables: i64 = conn.query_row(
+        "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    if existing_tables > 0 && version != SCHEMA_USER_VERSION {
+        return Err(StoreError::IncompatibleSchema {
+            path: path.unwrap_or_else(|| Path::new(":memory:")).to_path_buf(),
+            found: version,
+            expected: SCHEMA_USER_VERSION,
+        });
+    }
+    conn.execute_batch(SCHEMA_SQL)?;
+    if version != SCHEMA_USER_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_USER_VERSION)?;
+    }
     Ok(())
 }

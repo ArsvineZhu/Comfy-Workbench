@@ -118,8 +118,13 @@ impl Sidecar {
                 state.child = Some(child);
                 stdout
             };
-            read_ready(stdout)
-                .map_err(|error| format!("{error}\n启动日志：{}", startup_log.display()))
+            read_ready(stdout).map_err(|error| {
+                if let Some(summary) = read_startup_error_summary(&startup_log) {
+                    format!("{error}：{summary}\n启动日志：{}", startup_log.display())
+                } else {
+                    format!("{error}\n启动日志：{}", startup_log.display())
+                }
+            })
         })();
 
         let Ok(mut state) = self.state.lock() else {
@@ -328,4 +333,31 @@ fn resolve_server_binary(
     Err(format!(
         "未找到后端可执行文件 {SERVER_BINARY_NAME}，请先构建 comfy-workbench-server 或从完整便携包启动"
     ))
+}
+
+fn read_startup_error_summary(log_path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(log_path).ok()?;
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let chosen = lines
+        .iter()
+        .copied()
+        .find(|line| line.to_ascii_lowercase().starts_with("error:"))
+        .or_else(|| lines.first().copied())?;
+    let cleaned = chosen
+        .strip_prefix("error:")
+        .or_else(|| chosen.strip_prefix("Error:"))
+        .unwrap_or(chosen)
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut summary: String = cleaned.chars().take(280).collect();
+    if cleaned.chars().count() > 280 {
+        summary.push_str("...");
+    }
+    Some(summary)
 }
