@@ -2,12 +2,14 @@ mod assets_transfer;
 mod db_runs_lora;
 mod db_transfer;
 mod files_transfer;
+mod normalize;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use workbench_platform::config::find_repo_root;
 use workbench_platform::store::StudioStore;
 
 use crate::error::CliError;
@@ -57,6 +59,16 @@ pub fn run_import_v1(
     target_dir: &Path,
     dry_run: bool,
 ) -> Result<ImportV1Report, CliError> {
+    let workflows_dir = find_repo_root(None).map(|root| root.join("workflows"));
+    run_import_v1_with_workflows(legacy_dir, target_dir, workflows_dir.as_deref(), dry_run)
+}
+
+pub fn run_import_v1_with_workflows(
+    legacy_dir: &Path,
+    target_dir: &Path,
+    workflows_dir: Option<&Path>,
+    dry_run: bool,
+) -> Result<ImportV1Report, CliError> {
     if !legacy_dir.is_dir() {
         return Err(CliError::Usage(format!(
             "legacy directory does not exist: {}",
@@ -99,12 +111,17 @@ pub fn run_import_v1(
         Some(StudioStore::open(target_dir.join("studio.sqlite3"))?)
     };
 
+    let workflows = workflows_dir
+        .filter(|dir| dir.is_dir())
+        .map_or_else(HashMap::new, normalize::load_workflows_map);
+
     let mut imported_assets = HashSet::new();
     let mut asset_sources = Vec::new();
     if let Some(ref conn) = legacy_conn {
         db_transfer::transfer_database(
             conn,
             target_store.as_ref(),
+            &workflows,
             &mut imported_assets,
             &mut asset_sources,
             &mut report,
@@ -124,6 +141,7 @@ pub fn run_import_v1(
         legacy_dir,
         target_store.as_ref(),
         &imported_assets,
+        &asset_sources,
         &mut report,
     )?;
 

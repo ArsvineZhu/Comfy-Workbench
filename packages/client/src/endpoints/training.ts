@@ -92,8 +92,8 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       name: string,
       sha256s: string[],
       signal?: AbortSignal,
-    ): Promise<{ ok: boolean; deletedCount: number }> {
-      return client.post<{ ok: boolean; deletedCount: number }>(
+    ): Promise<{ ok: boolean; deletedCount: number; remainingCount: number }> {
+      return client.post<{ ok: boolean; deletedCount: number; remainingCount: number }>(
         `/api/lora/projects/${encodeURIComponent(name)}/delete-items`,
         { sha256s },
         { signal },

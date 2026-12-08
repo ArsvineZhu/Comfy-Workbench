@@ -1,4 +1,5 @@
 import type { ComputeStatusSummary, InstanceDescriptor } from "@comfy-workbench/protocol";
+import { selectCompute } from "@/lib/settings";
 import { workbenchApi } from "./http";
 import { adaptProtocolJob, type ComputeTarget, type GpuPreset, type JobSnapshot } from "./system";
 
@@ -104,11 +105,15 @@ function adaptInstancesResponse(
   };
 }
 
-function adaptComputeStatus(summary: ComputeStatusSummary): ComputeStatus {
+function adaptComputeStatus(
+  summary: ComputeStatusSummary,
+  rawSettings: Record<string, string> = {},
+): ComputeStatus {
+  const settings = selectCompute(rawSettings);
   return {
-    defaultTarget: "local",
-    defaultGpu: "T4",
-    defaultStageProfile: "balanced",
+    defaultTarget: settings.computeTarget,
+    defaultGpu: settings.defaultGpu,
+    defaultStageProfile: settings.defaultStageProfile,
     colabAvailable: summary.colabAuth.authenticated,
     usage: null,
     usageError: "",
@@ -149,8 +154,13 @@ function adaptPreflight(raw: unknown): ComputePreflight {
 }
 
 export const computeApi = {
-  getStatus: async (): Promise<ComputeStatus> =>
-    adaptComputeStatus(await workbenchApi.compute.status()),
+  getStatus: async (): Promise<ComputeStatus> => {
+    const [summary, settings] = await Promise.all([
+      workbenchApi.compute.status(),
+      workbenchApi.system.getSettings().catch(() => ({}) as Record<string, string>),
+    ]);
+    return adaptComputeStatus(summary, settings);
+  },
 
   getPreflight: async (): Promise<ComputePreflight> =>
     adaptPreflight(await workbenchApi.compute.preflight()),

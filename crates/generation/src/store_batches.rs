@@ -348,7 +348,7 @@ pub(crate) fn reset_batch_items_for_resume(
         let updated = tx
             .execute(
                 "UPDATE batch_items SET status = 'queued', error = '', armed = 0 \
-                 WHERE batch_id = ?1 AND status != 'succeeded'",
+                 WHERE batch_id = ?1 AND status != 'completed'",
                 params![batch_id],
             )
             .map_err(StoreError::from)?;
@@ -361,8 +361,29 @@ pub(crate) fn reset_batch_items_for_resume(
     })
 }
 
+pub(crate) fn load_batch_workflow_for_item(
+    store: &StudioStore,
+    item_id: &str,
+) -> Result<Option<Value>, GenerationError> {
+    let raw: Option<String> = store.with_read(|conn| {
+        conn.query_row(
+            "SELECT bw.workflow_json \
+             FROM batch_items bi \
+             JOIN batch_workflows bw ON bw.batch_id = bi.batch_id AND bw.name = bi.workflow_name \
+             WHERE bi.id = ?1 LIMIT 1",
+            params![item_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)
+    })?;
+    raw.map(|s| serde_json::from_str::<Value>(&s))
+        .transpose()
+        .map_err(GenerationError::from)
+}
+
 /// Marks orphaned non-terminal `batch_items` with no active `studioBatch` job as `cancelled`
-/// so restarts after an interrupted session never revive stale `"waiting sampling..."` UI banners.
+/// so restarts after an interrupted session never revive stale waiting banners.
 pub(crate) fn reconcile_stale_batch_items(store: &StudioStore) -> Result<usize, GenerationError> {
     store.with_write(|tx| {
         let updated = tx
@@ -370,7 +391,7 @@ pub(crate) fn reconcile_stale_batch_items(store: &StudioStore) -> Result<usize, 
                 "UPDATE batch_items \
                  SET status = 'cancelled', \
                      error = CASE WHEN error = '' THEN 'Interrupted by restart' ELSE error END \
-                 WHERE status IN ('queued', 'preparing', 'submitting', 'running', 'downloading', 'reconnecting', 'needs_review') \
+                 WHERE status IN ('queued', 'submitting', 'running') \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM jobs j \
                        WHERE j.kind = 'studioBatch' \

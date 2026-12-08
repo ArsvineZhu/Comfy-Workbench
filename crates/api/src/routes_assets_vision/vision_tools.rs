@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -71,18 +71,9 @@ pub(super) struct NsfwScanPayload {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct NsfwCheckItem {
-    id: Option<String>,
-    sha256: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct NsfwCheckPayload {
     #[serde(default)]
     shas: Vec<String>,
-    #[serde(default)]
-    items: Vec<NsfwCheckItem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,35 +289,14 @@ pub(super) async fn nsfw_check(
     AuthPrincipal(principal): AuthPrincipal,
     Json(payload): Json<NsfwCheckPayload>,
 ) -> ApiResult<Json<NsfwCheckResponse>> {
-    let mut ordered_shas: Vec<String> = Vec::new();
-    let mut requested_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
+    let mut seen = HashSet::with_capacity(payload.shas.len());
+    let mut ordered_shas = Vec::with_capacity(payload.shas.len());
     for raw in payload.shas {
         let Ok(valid) = validate_sha256(raw.trim()) else {
             continue;
         };
-        let sha = valid.to_owned();
-        requested_ids.entry(sha.clone()).or_insert_with(|| {
-            ordered_shas.push(sha);
-            Vec::new()
-        });
-    }
-    for item in payload.items {
-        let Some(raw_sha) = item.sha256.as_deref() else {
-            continue;
-        };
-        let Ok(valid) = validate_sha256(raw_sha.trim()) else {
-            continue;
-        };
-        let sha = valid.to_owned();
-        let ids = requested_ids.entry(sha.clone()).or_insert_with(|| {
-            ordered_shas.push(sha);
-            Vec::new()
-        });
-        if let Some(req_id) = item.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            && !ids.iter().any(|existing| existing == req_id)
-        {
-            ids.push(req_id.to_owned());
+        if seen.insert(valid.to_owned()) {
+            ordered_shas.push(valid.to_owned());
         }
     }
 
@@ -351,11 +321,6 @@ pub(super) async fn nsfw_check(
                 .is_ok()
         {
             missing_known.push(valid.clone());
-        }
-        if let Some(ids) = requested_ids.remove(&valid) {
-            for req_id in ids {
-                results.insert(req_id, verdict.clone());
-            }
         }
         results.insert(valid, verdict);
     }

@@ -4,7 +4,7 @@ import type {
   JobStatus as ProtocolJobStatus,
   ModelEntry,
 } from "@comfy-workbench/protocol";
-import { DEFAULT_COMPUTE, selectAppearance, type StudioSettings } from "@/lib/settings";
+import { selectAppearance, selectCompute, type StudioSettings } from "@/lib/settings";
 import { workbenchApi } from "./http";
 
 export type { StudioSettings } from "@/lib/settings";
@@ -89,16 +89,9 @@ export interface ModelStatus {
 }
 
 function normalizeSettings(raw: Record<string, string>): StudioSettings {
-  const appearance = selectAppearance(raw);
   return {
-    ...DEFAULT_COMPUTE,
-    ...appearance,
-    computeTarget: (raw.computeTarget as ComputeTarget | undefined) ?? DEFAULT_COMPUTE.computeTarget,
-    visionCompute: (raw.visionCompute as VisionComputeMode | undefined) ?? DEFAULT_COMPUTE.visionCompute,
-    defaultGpu: (raw.defaultGpu as GpuPreset | undefined) ?? DEFAULT_COMPUTE.defaultGpu,
-    defaultStageProfile:
-      (raw.defaultStageProfile as StudioSettings["defaultStageProfile"] | undefined) ??
-      DEFAULT_COMPUTE.defaultStageProfile,
+    ...selectCompute(raw),
+    ...selectAppearance(raw),
   };
 }
 

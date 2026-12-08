@@ -299,24 +299,16 @@ async fn vision_watermarks_character_colors_and_nsfw_check() {
         .await;
     assert_eq!(dismiss["ok"], true);
 
-    let asset_key = format!("asset:{sha}");
-    let visual_key = format!("asset-visual:{sha}");
     let check = srv
         .post_ok(
             "/api/vision/nsfw/check",
             OWNER_TOKEN,
             json!({
-                "shas": [sha],
-                "items": [
-                    { "id": asset_key, "sha256": sha },
-                    { "id": visual_key, "sha256": sha }
-                ]
+                "shas": [sha]
             }),
         )
         .await;
     assert_eq!(check["results"][&sha]["isNsfw"], false);
-    assert_eq!(check["results"][&asset_key]["isNsfw"], false);
-    assert_eq!(check["results"][&visual_key]["isNsfw"], false);
 }
 
 async fn seed_alice_lora_project(srv: &ParityServer) -> String {
@@ -424,6 +416,7 @@ async fn lora_base_models_patch_plan_calibration_and_delete() {
         .await;
     assert_eq!(deleted["ok"], true);
     assert_eq!(deleted["deletedCount"], 1);
+    assert_eq!(deleted["remainingCount"], 0);
 }
 
 #[tokio::test]

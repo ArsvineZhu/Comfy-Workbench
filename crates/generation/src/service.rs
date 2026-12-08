@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -39,7 +38,6 @@ pub struct GenerationService {
     comfy: ComfyClient,
     ws: ComfyWsBridge,
     run_wait_timeout: Duration,
-    workflows_dir: Option<PathBuf>,
 }
 
 impl GenerationService {
@@ -65,17 +63,7 @@ impl GenerationService {
             comfy,
             ws,
             run_wait_timeout: DEFAULT_RUN_WAIT_TIMEOUT,
-            workflows_dir: None,
         }
-    }
-
-    pub fn with_workflows_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.workflows_dir = dir;
-        self
-    }
-
-    pub(crate) fn workflows_dir(&self) -> Option<&Path> {
-        self.workflows_dir.as_deref()
     }
 
     pub fn with_run_wait_timeout(mut self, timeout: Duration) -> Self {
@@ -327,7 +315,7 @@ impl GenerationService {
         let mut completed_runs = Vec::with_capacity(items.len());
 
         for item in &items {
-            if item.status == "succeeded" {
+            if item.status == "completed" {
                 continue;
             }
             if cancel_token.is_cancelled() {
@@ -336,7 +324,7 @@ impl GenerationService {
                     &item.id,
                     Some(batch_id),
                     Some(&item.id),
-                    "cancelled",
+                    ("interrupted", "cancelled"),
                     "Cancelled",
                     false,
                 );

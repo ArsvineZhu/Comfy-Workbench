@@ -110,7 +110,7 @@ export const loraApi = {
 
   deleteItems: async (name: string, payload: { relPaths?: string[]; sha256s?: string[] }) => {
     const res = await workbenchApi.training.deleteItems(name, payload.sha256s ?? []);
-    return { ok: res.ok, deletedCount: res.deletedCount, remainingCount: 0 };
+    return { ok: res.ok, deletedCount: res.deletedCount, remainingCount: res.remainingCount };
   },
 
   getProject: async (name: string): Promise<LoraProjectDetail> => {

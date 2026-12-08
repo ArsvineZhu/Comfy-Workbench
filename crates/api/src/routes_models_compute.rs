@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
@@ -264,10 +263,12 @@ async fn colab_up(
         .unwrap_or_else(|| defaults.session.clone());
     let key_path = body
         .key_path
-        .or_else(|| overrides.ssh_key_path.clone())
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map_or_else(
-            || state.services.data_dir.join("colab_ssh_key"),
-            PathBuf::from,
+            || crate::routes_compute_ops::resolve_ssh_key_path(&state),
+            crate::routes_compute_ops::expand_home_path,
         );
 
     let mut req = ColabUpRequest::new(session, key_path);
@@ -323,10 +324,12 @@ async fn colab_tunnel(
         .unwrap_or_else(|| defaults.session.clone());
     let key_path = body
         .key_path
-        .or_else(|| overrides.ssh_key_path.clone())
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map_or_else(
-            || state.services.data_dir.join("colab_ssh_key"),
-            PathBuf::from,
+            || crate::routes_compute_ops::resolve_ssh_key_path(&state),
+            crate::routes_compute_ops::expand_home_path,
         );
     let local_port = body
         .local_port

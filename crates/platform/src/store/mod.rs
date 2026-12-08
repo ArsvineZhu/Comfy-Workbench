@@ -6,7 +6,6 @@ pub use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavi
 use thiserror::Error;
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
-pub const SCHEMA_USER_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -19,14 +18,10 @@ pub enum StoreError {
     #[error("invalid data in store: {0}")]
     InvalidData(String),
     #[error(
-        "database schema at '{}' is incompatible (user_version={found}, expected={expected}); run `workbench import-v1 <legacy_dir> <new_v2_dir>` for v1 data or point data_dir to an empty directory",
+        "legacy v1 database detected at '{}'; run `workbench import-v1 <legacy_dir> <new_v2_dir>` or point data_dir to an empty directory",
         path.display()
     )]
-    IncompatibleSchema {
-        path: PathBuf,
-        found: i64,
-        expected: i64,
-    },
+    LegacySchemaDetected { path: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -97,22 +92,18 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), Store
 }
 
 fn initialize_schema(conn: &Connection, path: Option<&Path>) -> Result<(), StoreError> {
-    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let existing_tables: i64 = conn.query_row(
-        "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-        [],
-        |row| row.get(0),
-    )?;
-    if existing_tables > 0 && version != SCHEMA_USER_VERSION {
-        return Err(StoreError::IncompatibleSchema {
+    let legacy_found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('archived_runs', 'studio_batches', 'studio_kv') LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if legacy_found.is_some() {
+        return Err(StoreError::LegacySchemaDetected {
             path: path.unwrap_or_else(|| Path::new(":memory:")).to_path_buf(),
-            found: version,
-            expected: SCHEMA_USER_VERSION,
         });
     }
     conn.execute_batch(SCHEMA_SQL)?;
-    if version != SCHEMA_USER_VERSION {
-        conn.pragma_update(None, "user_version", SCHEMA_USER_VERSION)?;
-    }
     Ok(())
 }

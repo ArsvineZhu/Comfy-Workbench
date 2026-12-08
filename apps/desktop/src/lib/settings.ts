@@ -24,6 +24,7 @@ function resolveSettings<T extends Definitions>(definitions: T, input: unknown):
 }
 
 export const selectAppearance = (input: unknown) => resolveSettings(schema.appearance, input);
+export const selectCompute = (input: unknown) => resolveSettings(schema.compute, input);
 export const DEFAULT_COMPUTE = resolveSettings(schema.compute, {});
 export const ACCENT_OPTIONS = Object.keys(schema.appearance.accent.choices) as AppearanceSettings["accent"][];
 export const FONT_OPTIONS = {

@@ -11,6 +11,7 @@ import {
 import { subscribeStudioEvents } from "@/api/studioEvents";
 import { visionApi } from "@/api/vision";
 import {
+  assetNsfwKey,
   type NsfwCheckItem,
   type NsfwVerdict,
   shouldSupersedeNsfwVerdict,
@@ -204,7 +205,13 @@ export function NsfwGuardProvider({
     store.activate();
     const unsubscribe = subscribeStudioEvents({
       onNsfwVerdict: ({ key, verdict }) => {
-        store.seedVerdict(key, verdict);
+        if (/^[0-9a-f]{64}$/i.test(key)) {
+          const lower = key.toLowerCase();
+          store.seedVerdict(assetNsfwKey(lower), verdict);
+          store.seedVerdict(`asset-visual:${lower}`, verdict);
+        } else {
+          store.seedVerdict(key, verdict);
+        }
       },
     });
     return () => {

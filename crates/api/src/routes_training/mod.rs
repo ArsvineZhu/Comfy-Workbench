@@ -1,25 +1,22 @@
 mod colab;
 mod ops;
 
-use std::time::Duration;
-
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, DatasetAuditSummary, LoraPreset, LoraProjectDetail,
-    LoraProjectSummary, PredictionType, Principal, ResourceKind, WatermarkRegionRect,
+    AgentCapability, DatasetAuditSummary, LoraPreset, LoraProjectDetail, LoraProjectSummary,
+    PredictionType, WatermarkRegionRect,
 };
 use workbench_training::{
-    CreateProjectRequest, LoraProjectConfig, PatchProjectRequest, PrepareSummary, UpsertItemRequest,
+    CreateProjectRequest, FieldPatch, LoraProjectConfig, PatchItemRequest, PatchProjectRequest,
+    PrepareSummary,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
-
-const SIGNED_MEDIA_TTL: Duration = Duration::from_mins(15);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,15 +42,23 @@ struct CreateProjectPayload {
     config: LoraProjectConfig,
 }
 
-#[derive(Debug, Deserialize)]
+fn deserialize_field_patch<'de, T, D>(deserializer: D) -> Result<FieldPatch<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(|opt| opt.map_or(FieldPatch::Clear, FieldPatch::Set))
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpsertProjectItemPayload {
-    #[serde(default = "default_group")]
-    group_folder: String,
-    caption_override: Option<String>,
-    #[serde(default)]
-    excluded: bool,
-    mask_rects: Option<Vec<WatermarkRegionRect>>,
+    group_folder: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_field_patch")]
+    caption_override: FieldPatch<String>,
+    excluded: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_field_patch")]
+    mask_rects: FieldPatch<Vec<WatermarkRegionRect>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -61,10 +66,6 @@ struct UpsertProjectItemPayload {
 struct PreparePayload {
     #[serde(default)]
     allow_untagged: bool,
-}
-
-fn default_group() -> String {
-    "default".to_owned()
 }
 
 pub fn router() -> Router<ApiState> {
@@ -218,53 +219,17 @@ async fn create_project(
     Ok(Json(summary))
 }
 
-fn sign_project_detail_urls(
-    state: &ApiState,
-    principal: &Principal,
-    name: &str,
-    mut detail: LoraProjectDetail,
-) -> ApiResult<LoraProjectDetail> {
-    let scope = state.services.auth.check_access(
-        principal,
-        ResourceKind::LoraProject,
-        name.trim(),
-        AccessLevel::Read,
-    )?;
-    for item in &mut detail.items {
-        if item.redacted {
-            item.media_url = None;
-            item.thumb_url = None;
-            continue;
-        }
-        let clean = item.sha256.to_ascii_lowercase();
-        item.media_url = Some(state.services.signer.sign_media_path(
-            &format!("/api/media/blob/{clean}"),
-            &clean,
-            scope.media_policy,
-            SIGNED_MEDIA_TTL,
-        )?);
-        item.thumb_url = Some(state.services.signer.sign_media_path(
-            &format!("/api/media/thumb/{clean}"),
-            &clean,
-            scope.media_policy,
-            SIGNED_MEDIA_TTL,
-        )?);
-    }
-    Ok(detail)
-}
-
 async fn get_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
 ) -> ApiResult<Json<LoraProjectDetail>> {
-    let detail = state
-        .services
-        .training
-        .get_project_detail(&principal, &name, false)?;
-    Ok(Json(sign_project_detail_urls(
-        &state, &principal, &name, detail,
-    )?))
+    Ok(Json(
+        state
+            .services
+            .training
+            .get_project_detail(&principal, &name, false)?,
+    ))
 }
 
 async fn patch_project(
@@ -274,13 +239,12 @@ async fn patch_project(
     Json(payload): Json<PatchProjectRequest>,
 ) -> ApiResult<Json<LoraProjectDetail>> {
     require_owner(&principal)?;
-    let detail = state
-        .services
-        .training
-        .patch_project_config(&principal, &name, &payload)?;
-    Ok(Json(sign_project_detail_urls(
-        &state, &principal, &name, detail,
-    )?))
+    Ok(Json(
+        state
+            .services
+            .training
+            .patch_project_config(&principal, &name, &payload)?,
+    ))
 }
 
 async fn upsert_project_item(
@@ -289,15 +253,20 @@ async fn upsert_project_item(
     Path((name, sha)): Path<(String, String)>,
     Json(payload): Json<UpsertProjectItemPayload>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    state.services.training.upsert_item(
+    let mask_rects = match payload.mask_rects {
+        FieldPatch::Keep => None,
+        FieldPatch::Clear => Some(Vec::new()),
+        FieldPatch::Set(rects) => Some(rects),
+    };
+    state.services.training.patch_item(
         &principal,
         &name,
-        &UpsertItemRequest {
-            sha256: sha.clone(),
+        &sha,
+        &PatchItemRequest {
             group_folder: payload.group_folder,
             caption_override: payload.caption_override,
             excluded: payload.excluded,
-            mask_rects: payload.mask_rects.unwrap_or_default(),
+            mask_rects,
         },
     )?;
     Ok(Json(serde_json::json!({

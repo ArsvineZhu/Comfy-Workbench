@@ -33,16 +33,44 @@ fn make_png_bytes(r: u8, g: u8, b: u8) -> Result<Vec<u8>, Box<dyn std::error::Er
     Ok(buf.into_inner())
 }
 
-#[test]
-fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
--> Result<(), Box<dyn std::error::Error>> {
-    let tmp = TempDir::new()?;
+struct TestHarness {
+    store: StudioStore,
+    events: EventBus,
+    auth: AuthService,
+    assets: AssetService,
+    training: TrainingService,
+}
+
+fn setup_training(dir: &std::path::Path) -> Result<TestHarness, Box<dyn std::error::Error>> {
     let store = StudioStore::open_in_memory()?;
     let events = EventBus::new(64);
     let auth = AuthService::new(store.clone(), events.clone());
     let signer = MediaUrlSigner::from_secret_bytes(b"test-signing-key-32-bytes-long!!");
-    let assets = AssetService::new(tmp.path(), store.clone(), auth.clone(), events, signer);
-    let training = TrainingService::new(store, auth.clone(), assets.clone());
+    let assets = AssetService::new(
+        dir,
+        store.clone(),
+        auth.clone(),
+        events.clone(),
+        signer.clone(),
+    );
+    let training = TrainingService::new(store.clone(), auth.clone(), assets.clone(), signer);
+    Ok(TestHarness {
+        store,
+        events,
+        auth,
+        assets,
+        training,
+    })
+}
+
+#[test]
+fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let h = setup_training(tmp.path())?;
+    let auth = &h.auth;
+    let assets = &h.assets;
+    let training = &h.training;
 
     // Windows reserved device name rejected
     let bad_req = CreateProjectRequest {
@@ -100,7 +128,7 @@ fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
 
     // Grant MetadataOnly + Propose on alice_v1
     let _ = auth.grant_resource(CreateGrantRequest {
-        token_id: minted.summary.id.clone(),
+        token_id: minted.summary.id,
         resource_kind: ResourceKind::LoraProject,
         resource_id: "alice_v1".to_owned(),
         access_level: AccessLevel::Propose,
@@ -333,7 +361,7 @@ impl ColabRemoteOps for MockColab {
 fn seed_alice_project(
     training: &TrainingService,
     assets: &AssetService,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let _ = training.create_project(
         &Principal::Owner,
         &CreateProjectRequest {
@@ -346,6 +374,7 @@ fn seed_alice_project(
         },
     )?;
     let asset = assets.import_bytes(&make_png_bytes(230, 190, 170)?)?;
+    let sha = asset.sha256.clone();
     training.upsert_item(
         &Principal::Owner,
         "alice",
@@ -357,27 +386,22 @@ fn seed_alice_project(
             mask_rects: Vec::new(),
         },
     )?;
-    Ok(())
+    Ok(sha)
 }
 
 #[tokio::test]
 async fn colab_training_state_machine_and_agent_approval_gate()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
-    let store = StudioStore::open_in_memory()?;
-    let events = EventBus::new(64);
-    let auth = AuthService::new(store.clone(), events.clone());
+    let data_dir = tmp.path().join("data");
+    let h = setup_training(&data_dir)?;
+    let store = h.store;
+    let events = h.events;
+    let auth = h.auth;
+    let assets = h.assets;
+    let training = h.training;
     let jobs = JobScheduler::new(store.clone(), events.clone());
-    let signer = MediaUrlSigner::from_secret_bytes(b"test-signing-key-32-bytes-long!!");
-    let assets = AssetService::new(
-        tmp.path().join("data"),
-        store.clone(),
-        auth.clone(),
-        events,
-        signer,
-    );
-    let training = TrainingService::new(store, auth.clone(), assets.clone());
-    seed_alice_project(&training, &assets)?;
+    let _ = seed_alice_project(&training, &assets)?;
 
     let minted = auth.mint_token("trainer-bot", vec![AgentCapability::LoraWrite], None)?;
     let agent = Principal::Agent {

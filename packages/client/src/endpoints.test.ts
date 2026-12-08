@@ -214,7 +214,7 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
     await api.vision.extractCharacterColors(sha, true);
     await api.vision.detectWatermarks(sha);
     await api.vision.dismissWatermarkSuggestions(sha);
-    await api.vision.checkNsfw({ shas: [sha] });
+    await api.vision.checkNsfw([sha]);
     await api.compute.preflight();
     await api.compute.createSshKey();
     await api.compute.syncLocal();

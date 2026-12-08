@@ -11,7 +11,9 @@ use workbench_workflows::{CompileOptions, compile_workflow, output_stage};
 use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
 use crate::error::GenerationError;
 use crate::service::GenerationService;
-use crate::store_batches::{StoredBatchItem, reconcile_stale_batch_items};
+use crate::store_batches::{
+    StoredBatchItem, load_batch_workflow_for_item, reconcile_stale_batch_items,
+};
 use crate::store_runs::{
     NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, list_unreconciled_runs,
     replace_run_outputs, update_run_and_item_state,
@@ -69,11 +71,11 @@ impl GenerationService {
                     &prompt_id,
                     Some(batch_id),
                     Some(&item.id),
-                    "cancelled",
+                    ("interrupted", "cancelled"),
                     "Cancelled by user",
                     false,
                 )?;
-                self.emit_run_updated(&prompt_id, "cancelled", ts);
+                self.emit_run_updated(&prompt_id, "interrupted", ts);
                 return Err(GenerationError::Cancelled);
             }
             Err(err) => {
@@ -82,7 +84,7 @@ impl GenerationService {
                     &prompt_id,
                     Some(batch_id),
                     Some(&item.id),
-                    "failed",
+                    ("failed", "failed"),
                     &err.to_string(),
                     false,
                 )?;
@@ -105,7 +107,7 @@ impl GenerationService {
             &prompt_id,
             Some(batch_id),
             Some(&item.id),
-            "succeeded",
+            ("succeeded", "completed"),
             "",
             !archived.is_empty(),
         )?;
@@ -188,7 +190,7 @@ impl GenerationService {
             &prompt_id,
             Some(batch_id),
             Some(&item.id),
-            "running",
+            ("running", "running"),
             "",
             false,
         )?;
@@ -299,16 +301,19 @@ impl GenerationService {
                 .history(&instance_url, &submission_id)
                 .await
             {
+                let wf_json = load_batch_workflow_for_item(self.store(), &submission_id)
+                    .ok()
+                    .flatten();
                 let outputs = extract_history_outputs(&history_entry);
                 let archived = self
-                    .archive_outputs(&instance_url, &submission_id, None, &outputs)
+                    .archive_outputs(&instance_url, &submission_id, wf_json.as_ref(), &outputs)
                     .await?;
                 let updated_at = update_run_and_item_state(
                     self.store(),
                     &submission_id,
                     batch_id.as_deref(),
                     batch_id.as_ref().map(|_| submission_id.as_str()),
-                    "succeeded",
+                    ("succeeded", "completed"),
                     "",
                     !archived.is_empty(),
                 )?;
@@ -326,7 +331,7 @@ impl GenerationService {
                 &submission_id,
                 batch_id.as_deref(),
                 batch_id.as_ref().map(|_| submission_id.as_str()),
-                "failed",
+                ("failed", "failed"),
                 "Interrupted before ComfyUI completion",
                 false,
             )?;

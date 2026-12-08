@@ -52,8 +52,7 @@ impl AppServices {
             infra.events.clone(),
             infra.signer.clone(),
             infra.network.clone(),
-        )
-        .with_workflows_dir(env.repo_root.as_ref().map(|r| r.join("workflows")));
+        );
 
         let comfy_python =
             resolve_comfy_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());
@@ -75,8 +74,12 @@ impl AppServices {
         .with_colab(compute.colab_ops());
         let nsfw_queue = NsfwScanQueue::new(vision.clone(), infra.jobs.clone());
 
-        let training =
-            TrainingService::new(infra.store.clone(), infra.auth.clone(), assets.clone());
+        let training = TrainingService::new(
+            infra.store.clone(),
+            infra.auth.clone(),
+            assets.clone(),
+            infra.signer.clone(),
+        );
         let settings = SettingsService::new(infra.store.clone(), infra.events.clone())?;
 
         Ok(Arc::new(Self {

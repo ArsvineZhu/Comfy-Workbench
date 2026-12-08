@@ -401,3 +401,44 @@ async fn signed_media_hmac_verification_and_nsfw_gating() {
         .unwrap();
     assert_eq!(blocked.status(), 403);
 }
+
+#[tokio::test]
+async fn spa_deep_links_return_200_and_unknown_api_returns_404() {
+    let dir = tempdir().unwrap();
+    let spa_dir = dir.path().join("dist");
+    std::fs::create_dir_all(&spa_dir).unwrap();
+    std::fs::write(spa_dir.join("index.html"), "<!doctype html><div>spa</div>").unwrap();
+
+    let cfg = CoreBootstrapConfig {
+        data_dir: dir.path().to_path_buf(),
+        in_memory_db: true,
+        ..Default::default()
+    };
+    let services = AppServices::boot(cfg).unwrap();
+    let app = build_router(
+        Arc::clone(&services),
+        ApiConfig::new(TEST_OWNER_TOKEN).with_spa_dist_dir(Some(spa_dir)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    let spa_resp = client
+        .get(format!("http://{addr}/hub/compute"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spa_resp.status(), 200);
+    assert!(spa_resp.text().await.unwrap().contains("<div>spa</div>"));
+
+    let missing_api = client
+        .get(format!("http://{addr}/api/nonexistent"))
+        .header("authorization", format!("Bearer {TEST_OWNER_TOKEN}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_api.status(), 404);
+}

@@ -27,14 +27,7 @@ describe("visionApi.checkMediaNsfw", () => {
         { id: `asset:${pendingSha}`, sha256: pendingSha },
       ]);
 
-      expect(spy).toHaveBeenCalledWith({
-        shas: [cachedSha, pendingSha],
-        items: [
-          { id: `asset:${cachedSha}`, sha256: cachedSha },
-          { id: `asset-visual:${cachedSha}`, sha256: cachedSha, imageOnly: true },
-          { id: `asset:${pendingSha}`, sha256: pendingSha },
-        ],
-      });
+      expect(spy).toHaveBeenCalledWith([cachedSha, pendingSha]);
       expect(res.results[`asset:${cachedSha}`]).toEqual({
         isNsfw: true,
         level: "explicit",

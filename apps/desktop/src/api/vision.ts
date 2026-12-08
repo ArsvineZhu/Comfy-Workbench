@@ -3,7 +3,6 @@ import type {
   AssetDetail as ProtocolAssetDetail,
   AssetNsfwVerdict,
   AssetPalette as ProtocolAssetPalette,
-  JsonValue,
   VisionAnalysisResult,
 } from "@comfy-workbench/protocol";
 import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
@@ -247,22 +246,18 @@ export const visionApi = {
   },
 
   checkMediaNsfw: async (items: NsfwCheckItem[]): Promise<{ results: Record<string, NsfwVerdict> }> => {
-    const shas = Array.from(new Set(items.map((item) => item.sha256).filter((s): s is string => Boolean(s))));
-    const res = await workbenchApi.vision.checkNsfw({
-      shas,
-      items: items as unknown as JsonValue[],
-    });
+    const shas = Array.from(
+      new Set(items.map((item) => item.sha256?.toLowerCase()).filter((s): s is string => Boolean(s))),
+    );
+    const res = shas.length > 0 ? await workbenchApi.vision.checkNsfw(shas) : { results: {}, enqueuedJobId: null };
     const normalized: Record<string, NsfwVerdict> = {};
-    for (const [key, val] of Object.entries(res.results)) {
-      const verdict = adaptNsfw(val);
-      if (verdict) normalized[key] = verdict;
-    }
     for (const item of items) {
-      if (normalized[item.id]) continue;
-      const bySha = item.sha256 ? adaptNsfw(res.results[item.sha256]) : null;
-      if (bySha) {
-        normalized[item.id] = bySha;
-      } else if (item.sha256 && res.enqueuedJobId) {
+      const sha = item.sha256?.toLowerCase();
+      if (!sha) continue;
+      const verdict = adaptNsfw(res.results[sha]);
+      if (verdict) {
+        normalized[item.id] = verdict;
+      } else if (res.enqueuedJobId) {
         normalized[item.id] = { isNsfw: false, level: "safe", score: 0, source: "unavailable" };
       }
     }

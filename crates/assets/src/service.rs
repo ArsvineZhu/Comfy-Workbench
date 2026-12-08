@@ -191,13 +191,13 @@ impl AssetService {
         let can_view_pixels = scope.can_read_image_bytes(is_nsfw);
         let (media_url, thumb_url) = if can_view_pixels {
             let media = self.signer.sign_media_path(
-                &format!("/api/v2/assets/{valid_sha}/bytes"),
+                &format!("/api/media/blob/{valid_sha}"),
                 valid_sha,
                 scope.media_policy,
                 DEFAULT_MEDIA_URL_TTL,
             )?;
             let thumb = self.signer.sign_media_path(
-                &format!("/api/v2/assets/{valid_sha}/thumb"),
+                &format!("/api/media/thumb/{valid_sha}"),
                 valid_sha,
                 scope.media_policy,
                 DEFAULT_MEDIA_URL_TTL,

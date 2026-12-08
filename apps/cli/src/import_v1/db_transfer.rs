@@ -1,13 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
-use workbench_platform::files::{blob_rel_path, validate_sha256};
+use workbench_platform::files::blob_rel_path;
 use workbench_platform::store::{StoreError, StudioStore};
 
 use crate::error::CliError;
 use crate::import_v1::ImportV1Report;
 use crate::import_v1::db_runs_lora::{transfer_lora_tables, transfer_runs_and_batches};
+use crate::import_v1::normalize::{
+    extract_collection_indexes, normalize_palette_swatches_json, normalize_sha, strip_llm_secrets,
+};
 
 pub(crate) fn table_exists(conn: &Connection, table: &str) -> Result<bool, CliError> {
     let found: i64 = conn.query_row(
@@ -21,17 +24,25 @@ pub(crate) fn table_exists(conn: &Connection, table: &str) -> Result<bool, CliEr
 pub(crate) fn transfer_database(
     src: &Connection,
     dst: Option<&StudioStore>,
+    workflows: &HashMap<String, Value>,
     imported_assets: &mut HashSet<String>,
     asset_sources: &mut Vec<(String, String)>,
     report: &mut ImportV1Report,
 ) -> Result<(), CliError> {
     if let Some(store) = dst {
         store.with_write(|tx| {
-            transfer_all_tables(src, Some(tx), imported_assets, asset_sources, report)
-                .map_err(|err| StoreError::InvalidData(err.to_string()))
+            transfer_all_tables(
+                src,
+                Some(tx),
+                workflows,
+                imported_assets,
+                asset_sources,
+                report,
+            )
+            .map_err(|err| StoreError::InvalidData(err.to_string()))
         })?;
     } else {
-        transfer_all_tables(src, None, imported_assets, asset_sources, report)?;
+        transfer_all_tables(src, None, workflows, imported_assets, asset_sources, report)?;
     }
     Ok(())
 }
@@ -39,6 +50,7 @@ pub(crate) fn transfer_database(
 fn transfer_all_tables(
     src: &Connection,
     tx: Option<&Transaction<'_>>,
+    workflows: &HashMap<String, Value>,
     imported_assets: &mut HashSet<String>,
     asset_sources: &mut Vec<(String, String)>,
     report: &mut ImportV1Report,
@@ -46,7 +58,7 @@ fn transfer_all_tables(
     transfer_assets(src, tx, imported_assets, asset_sources, report)?;
     transfer_vision_tables(src, tx, imported_assets, report)?;
     transfer_studio_tables(src, tx, report)?;
-    transfer_runs_and_batches(src, tx, imported_assets, report)?;
+    transfer_runs_and_batches(src, tx, imported_assets, workflows, report)?;
     transfer_lora_tables(src, tx, imported_assets, report)?;
     Ok(())
 }
@@ -78,15 +90,15 @@ fn transfer_assets(
     })?;
     for row in rows {
         let (sha, source_path, w, h, mime, size, created, updated) = row?;
-        let Ok(valid_sha) = validate_sha256(&sha) else {
+        let Some(valid_sha) = normalize_sha(&sha) else {
             report
                 .warnings
                 .push(format!("skipped invalid asset sha '{sha}'"));
             continue;
         };
-        let rel = blob_rel_path(valid_sha)?;
-        imported_assets.insert(valid_sha.to_owned());
-        asset_sources.push((valid_sha.to_owned(), source_path));
+        let rel = blob_rel_path(&valid_sha)?;
+        imported_assets.insert(valid_sha.clone());
+        asset_sources.push((valid_sha.clone(), source_path));
         if let Some(t) = tx {
             t.execute(
                 "INSERT OR REPLACE INTO assets (sha256, rel_path, width, height, mime_type, size_bytes, created_at, updated_at) \
@@ -161,7 +173,10 @@ fn transfer_tags_palettes_nsfw(
             ))
         })?;
         for row in rows {
-            let (sha, cat, tag, score) = row?;
+            let (raw_sha, cat, tag, score) = row?;
+            let Some(sha) = normalize_sha(&raw_sha) else {
+                continue;
+            };
             if !imported_assets.contains(&sha) {
                 continue;
             }
@@ -191,16 +206,20 @@ fn transfer_tags_palettes_nsfw(
             ))
         })?;
         for row in rows {
-            let (sha, is_subj, cov, avg, sel_avg, swatches, updated) = row?;
+            let (raw_sha, is_subj, cov, avg, sel_avg, swatches, updated) = row?;
+            let Some(sha) = normalize_sha(&raw_sha) else {
+                continue;
+            };
             if !imported_assets.contains(&sha) {
                 continue;
             }
+            let norm_swatches = normalize_palette_swatches_json(&swatches);
             if let Some(t) = tx {
                 t.execute(
                     "INSERT OR REPLACE INTO asset_palettes \
                      (sha256, is_subject, coverage, average_hex, selected_average_hex, swatches_json, updated_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![sha, is_subj, cov, avg, sel_avg, swatches, updated],
+                    params![sha, is_subj, cov, avg, sel_avg, norm_swatches, updated],
                 )?;
             }
             report.asset_palettes += 1;
@@ -243,13 +262,8 @@ fn transfer_tags_palettes_nsfw(
 
 fn normalize_nsfw_cache_key(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("asset:") {
-        let lower = rest.trim().to_ascii_lowercase();
-        if validate_sha256(&lower).is_ok() {
-            return lower;
-        }
-    }
-    trimmed.to_owned()
+    let stripped = trimmed.strip_prefix("asset:").unwrap_or(trimmed);
+    normalize_sha(stripped).unwrap_or_else(|| trimmed.to_owned())
 }
 
 fn transfer_simple_asset_table(
@@ -278,7 +292,10 @@ fn transfer_simple_asset_table(
         }
     })?;
     for row in rows {
-        let (sha, col1, col2) = row?;
+        let (raw_sha, col1, col2) = row?;
+        let Some(sha) = normalize_sha(&raw_sha) else {
+            continue;
+        };
         if !imported_assets.contains(&sha) {
             continue;
         }
@@ -406,81 +423,17 @@ fn import_studio_kv_row(
         report.remote_model_catalogs += 1;
         return Ok(());
     }
-    let clean_json = if key == "llm_settings" {
-        strip_llm_secrets(value_json, report)
+    let (target_key, clean_json) = if matches!(key, "llm_settings" | "studio_llm_settings") {
+        ("studio_llm_settings", strip_llm_secrets(value_json, report))
     } else {
-        value_json.to_owned()
+        (key, value_json.to_owned())
     };
     if let Some(t) = tx {
         t.execute(
             "INSERT OR REPLACE INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
-            params![key, clean_json, updated],
+            params![target_key, clean_json, updated],
         )?;
     }
     report.runtime_state_entries += 1;
     Ok(())
-}
-
-fn strip_llm_secrets(raw_json: &str, report: &mut ImportV1Report) -> String {
-    let Ok(mut val) = serde_json::from_str::<Value>(raw_json) else {
-        return raw_json.to_owned();
-    };
-    if let Some(obj) = val.as_object_mut() {
-        for secret_key in ["apiKey", "api_key", "token", "secret"] {
-            if let Some(existing) = obj.remove(secret_key) {
-                let non_empty = existing.as_str().is_some_and(|s| !s.trim().is_empty())
-                    || (!existing.is_null() && !existing.is_string());
-                if non_empty {
-                    report
-                        .redacted_secret_fields
-                        .push(format!("llm_settings.{secret_key}"));
-                }
-            }
-        }
-    }
-    serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned())
-}
-
-fn extract_collection_indexes(payload_json: &str) -> (Option<String>, i64, Option<String>) {
-    let Ok(val) = serde_json::from_str::<Value>(payload_json) else {
-        return (None, 0, None);
-    };
-    let workflow_name = val
-        .get("workflowName")
-        .or_else(|| val.get("workflow_name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let scene_count = val
-        .get("scenes")
-        .and_then(Value::as_array)
-        .map_or(0_i64, |arr| i64::try_from(arr.len()).unwrap_or(0));
-
-    let char_lora = val
-        .get("workflowParams")
-        .and_then(Value::as_object)
-        .and_then(|map| {
-            map.get("112:character_lora")
-                .or_else(|| {
-                    map.iter()
-                        .find(|(k, _)| {
-                            let low = k.to_ascii_lowercase();
-                            low.contains("character_lora") || low.contains("characterlora")
-                        })
-                        .map(|(_, v)| v)
-                })
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            val.get("modelBinding")
-                .and_then(|mb| mb.get("characterLora"))
-                .and_then(|cl| cl.get("name"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-        .map(ToOwned::to_owned);
-
-    (workflow_name, scene_count, char_lora)
 }

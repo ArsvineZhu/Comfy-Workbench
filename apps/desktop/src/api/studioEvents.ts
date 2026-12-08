@@ -7,7 +7,7 @@ import type {
   JobStatus,
   TaggedEvent,
 } from "@comfy-workbench/protocol";
-import { assetNsfwKey, type NsfwVerdict } from "@/lib/nsfw";
+import type { NsfwVerdict } from "@/lib/nsfw";
 import type { StudioInstancesResponse } from "./compute";
 import { workbenchClient } from "./http";
 
@@ -115,13 +115,8 @@ function dispatchDomainEvent(tagged: TaggedEvent): void {
         score: ev.score,
         source: ev.source || "server",
       };
-      const keys = /^[0-9a-f]{64}$/i.test(ev.cacheKey)
-        ? [ev.cacheKey, assetNsfwKey(ev.cacheKey), `asset-visual:${ev.cacheKey}`]
-        : [ev.cacheKey];
-      for (const key of keys) {
-        const payload: NsfwVerdictSsePayload = { key, verdict };
-        for (const sub of subscribers) sub.onNsfwVerdict?.(payload);
-      }
+      const payload: NsfwVerdictSsePayload = { key: ev.cacheKey, verdict };
+      for (const sub of subscribers) sub.onNsfwVerdict?.(payload);
       break;
     }
     case "instance_status_changed": {

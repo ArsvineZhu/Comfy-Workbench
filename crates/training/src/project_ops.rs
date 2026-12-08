@@ -16,8 +16,9 @@ use crate::error::TrainingError;
 use crate::prepare::{
     PrepareItemInput, PrepareSummary, export_project_toml_artifact, prepare_dataset_artifacts,
 };
-use crate::project::{TrainingService, UpdateProjectRequest, to_audit_config};
+use crate::project::{TrainingService, UpdateProjectRequest};
 use crate::quick_tags::QuickTagGroup;
+use crate::store_mutations::to_audit_config;
 use crate::store_ops::{
     StoredProjectRow, fetch_asset_tags_by_category, fetch_asset_user_tag_revisions,
     fetch_project_items, fetch_project_row, prediction_to_str, preset_to_str,
@@ -291,7 +292,7 @@ impl TrainingService {
         principal: &Principal,
         project_name: &str,
         sha256s: &[String],
-    ) -> Result<usize, TrainingError> {
+    ) -> Result<(usize, usize), TrainingError> {
         if !principal.is_owner() {
             return Err(TrainingError::Auth(AuthError::Forbidden(
                 "Only Owner may remove LoRA project items".to_owned(),
@@ -315,7 +316,14 @@ impl TrainingService {
                     )
                     .map_err(StoreError::from)?;
             }
-            Ok(deleted)
+            let remaining: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM lora_project_items WHERE project_name = ?1",
+                    params![clean_proj],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::from)?;
+            Ok((deleted, usize::try_from(remaining.max(0)).unwrap_or(0)))
         })
     }
 

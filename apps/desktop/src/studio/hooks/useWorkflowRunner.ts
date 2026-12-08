@@ -140,14 +140,16 @@ export function useWorkflowRunner(options: {
       const firstItem = batch.items[0];
       const isTerminal = !firstItem || ["completed", "failed", "cancelled"].includes(firstItem.status);
       if (isTerminal) {
-        const latest = await historyApi.getRun(batch.id, controller.signal).catch(() => null);
-        if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !latest) return;
-        if (latest.params) {
-          setLastRunTrace({ ...latest, promptId: batch.id, params: latest.params });
-        }
-        const images = orderedRunOutputs(latest.outputs).filter(outputImageUrl);
-        if (images.length) {
-          setCompletedImages(images);
+        if ((firstItem?.archivedOutputs ?? 0) > 0) {
+          const latest = await historyApi.getRun(batch.id, controller.signal).catch(() => null);
+          if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !latest) return;
+          if (latest.params) {
+            setLastRunTrace({ ...latest, promptId: batch.id, params: latest.params });
+          }
+          const images = orderedRunOutputs(latest.outputs).filter(outputImageUrl);
+          if (images.length) {
+            setCompletedImages(images);
+          }
         }
         return;
       }

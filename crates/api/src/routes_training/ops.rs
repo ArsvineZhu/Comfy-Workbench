@@ -82,12 +82,16 @@ pub(super) async fn delete_items(
     Json(payload): Json<DeleteItemsPayload>,
 ) -> ApiResult<Json<Value>> {
     require_owner(&principal)?;
-    let deleted_count =
+    let (deleted_count, remaining_count) =
         state
             .services
             .training
             .delete_items(&principal, &name, &payload.sha256s)?;
-    Ok(Json(json!({ "ok": true, "deletedCount": deleted_count })))
+    Ok(Json(json!({
+        "ok": true,
+        "deletedCount": deleted_count,
+        "remainingCount": remaining_count,
+    })))
 }
 
 pub(super) async fn batch_tags(

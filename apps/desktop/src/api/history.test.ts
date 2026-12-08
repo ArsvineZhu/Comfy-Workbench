@@ -3,7 +3,7 @@ import { workbenchApi } from "./http";
 import { historyApi } from "./history";
 import { studioApi } from "@/studio/api";
 
-describe("run output hydration and batch status normalization", () => {
+describe("run output hydration and canonical batch statuses", () => {
   it("preserves output dimensions, file size, and NSFW verdict in historyApi.getRun", async () => {
     const sha = "a".repeat(64);
     const spy = vi.spyOn(workbenchApi.generation, "getRun").mockResolvedValueOnce({
@@ -42,8 +42,8 @@ describe("run output hydration and batch status normalization", () => {
             updatedAt: "2026-12-08T00:00:00Z",
           },
           redacted: false,
-          mediaUrl: `/api/v2/assets/${sha}/bytes`,
-          thumbUrl: `/api/v2/assets/${sha}/thumb`,
+          mediaUrl: `/api/media/blob/${sha}`,
+          thumbUrl: `/api/media/thumb/${sha}`,
         },
       ],
     });
@@ -55,6 +55,8 @@ describe("run output hydration and batch status normalization", () => {
         width: 768,
         height: 1368,
         sizeBytes: 42000,
+        localImageUrl: `/api/media/blob/${sha}`,
+        localThumbUrl: `/api/media/thumb/${sha}`,
         nsfw: { isNsfw: true, level: "explicit", score: 0.95, source: "pixai" },
       });
     } finally {
@@ -62,7 +64,7 @@ describe("run output hydration and batch status normalization", () => {
     }
   });
 
-  it("normalizes legacy batch statuses (succeeded/interrupted) in studioApi.activeRun", async () => {
+  it("maps canonical batch item statuses in studioApi.activeRun", async () => {
     const spy = vi.spyOn(workbenchApi.generation, "getCurrentBatch").mockResolvedValueOnce({
       id: "batch-1",
       kind: "single",
@@ -80,7 +82,7 @@ describe("run output hydration and batch status normalization", () => {
           sceneId: "",
           title: "Item 1",
           workflowName: "Demo",
-          status: "succeeded",
+          status: "completed",
           error: "",
           archived: true,
           attempts: 1,
@@ -92,7 +94,7 @@ describe("run output hydration and batch status normalization", () => {
           sceneId: "",
           title: "Item 2",
           workflowName: "Demo",
-          status: "interrupted",
+          status: "cancelled",
           error: "",
           archived: false,
           attempts: 1,

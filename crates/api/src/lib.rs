@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware as axum_mw;
+use axum::routing::any;
 use tower_http::services::{ServeDir, ServeFile};
 use workbench_core::AppServices;
 
@@ -56,7 +57,7 @@ impl ApiConfig {
 
 /// Builds the complete Axum router with:
 /// - Public `/health` and `POST/DELETE /api/auth/session` (HttpOnly SameSite=Strict cookie)
-/// - HMAC-signed `/api/media/{blob,thumb}/{sha}` (and `/api/v2/assets/{sha}/{bytes,thumb}`)
+/// - HMAC-signed `/api/media/{blob,thumb,mask}/{sha}`
 /// - Authenticated REST `/api/**` AND nested `/mcp` Streamable HTTP service behind one
 ///   `Principal` auth middleware (injecting `Principal` into `Request::extensions()` BEFORE routing)
 /// - Optional SPA static file serving with `index.html` fallback
@@ -94,13 +95,17 @@ pub fn build_router(services: Arc<AppServices>, config: ApiConfig) -> Router {
         .merge(routes_system::public_router())
         .merge(routes_assets_vision::media_router())
         .merge(protected)
+        .route(
+            "/api/{*rest}",
+            any(|| async { ApiResponseError::not_found("unknown API route") }),
+        )
         .with_state(state);
 
     if let Some(spa_dir) = config.spa_dist_dir
         && spa_dir.is_dir()
     {
         let index_file = spa_dir.join("index.html");
-        let serve = ServeDir::new(&spa_dir).not_found_service(ServeFile::new(index_file));
+        let serve = ServeDir::new(&spa_dir).fallback(ServeFile::new(index_file));
         app = app.fallback_service(serve);
     }
 

@@ -13,6 +13,7 @@ pub mod remote_scripts;
 pub mod runner;
 pub mod runner_poll;
 pub mod runner_stages;
+mod store_mutations;
 pub mod store_ops;
 pub mod train_builder;
 pub mod train_plan;
@@ -35,7 +36,10 @@ pub use prepare::{
     prepare_dataset_artifacts, to_rgb_clean, validate_mask_rect,
 };
 pub use progress::{ParsedTrainProgress, parse_train_progress};
-pub use project::{CreateProjectRequest, TrainingService, UpdateProjectRequest, UpsertItemRequest};
+pub use project::{
+    CreateProjectRequest, FieldPatch, PatchItemRequest, TrainingService, UpdateProjectRequest,
+    UpsertItemRequest,
+};
 pub use project_ops::PatchProjectRequest;
 pub use quick_tags::{
     QuickTagGroup, build_effective_blacklist, default_lighting_vocab, default_tag_blacklist,

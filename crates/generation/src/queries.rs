@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -8,7 +6,6 @@ use workbench_contracts::{
     AccessLevel, AgentCapability, BatchSummary, JobSnapshot, Principal, ResourceKind, ResourceRef,
     RunDetail, RunOutputDto, RunSummary,
 };
-use workbench_workflows::output_stage;
 
 use crate::error::GenerationError;
 use crate::service::GenerationService;
@@ -18,33 +15,6 @@ use crate::store_batches::{
 use crate::store_runs::{delete_run_row, fetch_run_row, list_run_summaries};
 
 const MEDIA_URL_TTL: Duration = Duration::from_mins(15);
-
-fn load_workflow_by_id(workflows_dir: Option<&Path>, workflow_id: &str) -> Option<Value> {
-    let dir = workflows_dir?;
-    let raw = workflow_id.trim();
-    if raw.is_empty()
-        || raw == "."
-        || raw == ".."
-        || raw.contains("..")
-        || raw.contains(['/', '\\', '\0'])
-    {
-        return None;
-    }
-    let has_json = Path::new(raw)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-    let file_name = if has_json {
-        raw.to_owned()
-    } else {
-        format!("{raw}.json")
-    };
-    let path = dir.join(file_name);
-    if !path.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Value>(&text).ok()
-}
 
 impl GenerationService {
     pub fn get_batch(
@@ -142,20 +112,6 @@ impl GenerationService {
         submission_id: &str,
         scope: &EffectiveScope,
     ) -> Result<RunDetail, GenerationError> {
-        let workflow_id = fetch_run_row(self.store(), submission_id)?
-            .ok_or_else(|| GenerationError::NotFound(format!("run '{submission_id}'")))?
-            .0
-            .workflow_id;
-        let workflow_json = load_workflow_by_id(self.workflows_dir(), &workflow_id);
-        self.build_run_detail_with_workflow(submission_id, scope, workflow_json.as_ref())
-    }
-
-    pub(crate) fn build_run_detail_with_workflow(
-        &self,
-        submission_id: &str,
-        scope: &EffectiveScope,
-        workflow_json: Option<&Value>,
-    ) -> Result<RunDetail, GenerationError> {
         let (row, outputs) = fetch_run_row(self.store(), submission_id)?
             .ok_or_else(|| GenerationError::NotFound(format!("run '{submission_id}'")))?;
         let params: Value =
@@ -164,13 +120,6 @@ impl GenerationService {
         let mut any_redacted = false;
         let mut dto_outputs = Vec::with_capacity(outputs.len());
         for out in outputs {
-            let stage = if (out.stage.is_empty() || out.stage == "saved" || out.stage == "preview")
-                && workflow_json.is_some()
-            {
-                output_stage(workflow_json, &out.node_execution_id, &out.image_type)
-            } else {
-                out.stage
-            };
             let nsfw_verdict = match out.asset_sha256.as_deref() {
                 Some(sha) => self.assets().nsfw_verdict(sha).ok().flatten(),
                 None => None,
@@ -183,13 +132,13 @@ impl GenerationService {
             let (media_url, thumb_url) = if can_view && let Some(sha) = out.asset_sha256.as_deref()
             {
                 let media = self.signer().sign_media_path(
-                    &format!("/api/v2/assets/{sha}/bytes"),
+                    &format!("/api/media/blob/{sha}"),
                     sha,
                     scope.media_policy,
                     MEDIA_URL_TTL,
                 )?;
                 let thumb = self.signer().sign_media_path(
-                    &format!("/api/v2/assets/{sha}/thumb"),
+                    &format!("/api/media/thumb/{sha}"),
                     sha,
                     scope.media_policy,
                     MEDIA_URL_TTL,
@@ -199,6 +148,7 @@ impl GenerationService {
                 (None, None)
             };
 
+            let stage = out.stage;
             dto_outputs.push(RunOutputDto {
                 position: out.position,
                 node_execution_id: out.node_execution_id,
@@ -249,7 +199,6 @@ impl GenerationService {
     ) -> Result<Vec<RunDetail>, GenerationError> {
         let summaries = self.list_runs(principal, limit)?;
         let mut details = Vec::with_capacity(summaries.len());
-        let mut workflow_cache: HashMap<String, Option<Value>> = HashMap::new();
         for summary in summaries {
             let scope = self.auth().check_access(
                 principal,
@@ -257,14 +206,7 @@ impl GenerationService {
                 &summary.submission_id,
                 AccessLevel::Read,
             )?;
-            let wf_json = workflow_cache
-                .entry(summary.workflow_id.clone())
-                .or_insert_with(|| load_workflow_by_id(self.workflows_dir(), &summary.workflow_id));
-            details.push(self.build_run_detail_with_workflow(
-                &summary.submission_id,
-                &scope,
-                wf_json.as_ref(),
-            )?);
+            details.push(self.build_run_detail(&summary.submission_id, &scope)?);
         }
         Ok(details)
     }
@@ -329,23 +271,12 @@ impl GenerationService {
         principal: &Principal,
     ) -> Result<Option<BatchSummary>, GenerationError> {
         let recent = self.list_batches(principal, 50)?;
-        let singles: Vec<BatchSummary> = recent
-            .into_iter()
-            .filter(|b| b.items.len() == 1 && b.items[0].id == b.id)
-            .collect();
+        let singles: Vec<BatchSummary> =
+            recent.into_iter().filter(|b| b.kind == "single").collect();
         if let Some(active) = singles.iter().find(|b| {
-            b.items.iter().any(|i| {
-                matches!(
-                    i.status.as_str(),
-                    "queued"
-                        | "preparing"
-                        | "submitting"
-                        | "running"
-                        | "downloading"
-                        | "reconnecting"
-                        | "needs_review"
-                )
-            })
+            b.items
+                .iter()
+                .any(|i| matches!(i.status.as_str(), "queued" | "submitting" | "running"))
         }) {
             return Ok(Some(active.clone()));
         }

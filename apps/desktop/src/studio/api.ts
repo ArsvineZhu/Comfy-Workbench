@@ -65,12 +65,6 @@ function adaptCollectionSummary(item: ProtocolCollectionSummary): CollectionSumm
   };
 }
 
-function normalizeBatchItemStatus(raw: string): BatchItemStatus {
-  if (raw === "succeeded") return "completed";
-  if (raw === "interrupted") return "cancelled";
-  return raw as BatchItemStatus;
-}
-
 function adaptBatch(batch: BatchSummary): StudioBatch {
   return {
     id: batch.id,
@@ -81,7 +75,7 @@ function adaptBatch(batch: BatchSummary): StudioBatch {
     createdAt: batch.createdAt,
     updatedAt: batch.updatedAt,
     items: batch.items.map((item) => {
-      const status = normalizeBatchItemStatus(item.status);
+      const status = item.status as BatchItemStatus;
       return {
         sceneId: item.sceneId,
         title: item.title,

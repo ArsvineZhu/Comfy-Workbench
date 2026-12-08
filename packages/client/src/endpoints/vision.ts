@@ -2,7 +2,6 @@ import type {
   AssetNsfwVerdict,
   AssetPalette,
   JobSnapshot,
-  JsonValue,
   VisionAnalysisResult,
   VisionAnalyzeRequest,
   WatermarkCandidateDto,
@@ -125,13 +124,13 @@ export function createVisionEndpoints(client: WorkbenchClient) {
     },
 
     checkNsfw(
-      payload: { shas?: string[]; items?: JsonValue[] },
+      shas: string[],
       signal?: AbortSignal,
     ): Promise<{ results: Record<string, AssetNsfwVerdict | null>; enqueuedJobId?: string | null }> {
       return client.post<{
         results: Record<string, AssetNsfwVerdict | null>;
         enqueuedJobId?: string | null;
-      }>("/api/vision/nsfw/check", payload, { signal });
+      }>("/api/vision/nsfw/check", { shas }, { signal });
     },
 
     enqueueNsfwScan(sha256s: string[], signal?: AbortSignal): Promise<JobSnapshot> {

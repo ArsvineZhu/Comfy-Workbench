@@ -97,22 +97,23 @@ pub(crate) fn update_run_and_item_state(
     submission_id: &str,
     batch_id: Option<&str>,
     item_id: Option<&str>,
-    state: &str,
+    states: (&str, &str),
     error: &str,
     archived: bool,
 ) -> Result<DateTime<Utc>, GenerationError> {
+    let (run_state, item_status) = states;
     let now = Utc::now();
     let now_str = now.to_rfc3339();
     store.with_write(|tx| {
         tx.execute(
             "UPDATE runs SET state = ?1, updated_at = ?2 WHERE submission_id = ?3",
-            params![state, &now_str, submission_id],
+            params![run_state, &now_str, submission_id],
         )
         .map_err(StoreError::from)?;
         if let Some(iid) = item_id {
             tx.execute(
                 "UPDATE batch_items SET status = ?1, error = ?2, archived = ?3 WHERE id = ?4",
-                params![state, error, i64::from(archived), iid],
+                params![item_status, error, i64::from(archived), iid],
             )
             .map_err(StoreError::from)?;
         }

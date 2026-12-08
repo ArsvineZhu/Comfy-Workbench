@@ -1,10 +1,11 @@
 use std::error::Error;
 use std::fs;
+use std::path::PathBuf;
 
 use rusqlite::{Connection, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
-use workbench_cli::import_v1::run_import_v1;
+use workbench_cli::import_v1::{run_import_v1, run_import_v1_with_workflows};
 use workbench_contracts::Principal;
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_platform::files::blob_path;
@@ -248,5 +249,179 @@ fn import_v1_links_local_sha256_run_outputs_and_normalizes_nsfw_cache_keys() -> 
     assert!(run.outputs[0].media_url.is_some());
     assert_eq!(run.outputs[1].stage, "preview");
     assert_eq!(run.outputs[1].asset_sha256.as_deref(), Some(SHA_C));
+    Ok(())
+}
+
+#[test]
+fn import_v1_normalizes_swatches_llm_key_workflow_stages_and_batches() -> TestResult {
+    let tmp = TempDir::new()?;
+    let legacy_dir = tmp.path().join("legacy");
+    let target_dir = tmp.path().join("v2_target");
+    fs::create_dir_all(legacy_dir.join("assets").join("blobs"))?;
+    fs::write(
+        legacy_dir
+            .join("assets")
+            .join("blobs")
+            .join(format!("{SHA_C}.png")),
+        b"png-bytes",
+    )?;
+    let conn = create_minimal_assets_db(&legacy_dir.join("studio.sqlite3"))?;
+    conn.execute_batch(
+        "CREATE TABLE asset_palettes (sha256 TEXT PRIMARY KEY, is_subject INTEGER, coverage REAL, average_hex TEXT, selected_average_hex TEXT, swatches TEXT, updated_at TEXT);
+         CREATE TABLE studio_kv (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);
+         CREATE TABLE archived_runs (submission_id TEXT PRIMARY KEY, instance_kind TEXT, instance_name TEXT, workflow_id TEXT, state TEXT, created_at TEXT, updated_at TEXT, title TEXT, positive TEXT, negative TEXT, documents_json TEXT, outputs_json TEXT, raw_json TEXT, params_json TEXT DEFAULT '{}');
+         CREATE TABLE studio_batches (id TEXT PRIMARY KEY, collection_id TEXT, title TEXT, instance_kind TEXT, instance_name TEXT, instance_url TEXT, created_at TEXT, updated_at TEXT);
+         CREATE TABLE studio_batch_items (id TEXT PRIMARY KEY, batch_id TEXT, position INTEGER, scene_id TEXT, title TEXT, workflow_name TEXT, request_json TEXT, seed INTEGER, status TEXT, error TEXT, expected_json TEXT, archived INTEGER, attempts INTEGER, next_at REAL, missing_since REAL, armed INTEGER, cancel_requested INTEGER);",
+    )?;
+    let ts = "2026-01-01T00:00:00Z";
+    let upper_c = SHA_C.to_ascii_uppercase();
+    conn.execute(
+        "INSERT INTO assets VALUES (?1, ?2, 768, 1368, 'image/png', 9, ?3, ?3)",
+        params![upper_c, format!("assets/blobs/{SHA_C}.png"), ts],
+    )?;
+    conn.execute(
+        "INSERT INTO asset_palettes VALUES (?1, 1, 0.9, '#112233', '#112233', ?2, ?3)",
+        params![upper_c, r##"[["#112233", 17, 34, 51, 0.75]]"##, ts],
+    )?;
+    conn.execute(
+        "INSERT INTO studio_kv VALUES ('llm_settings', ?1, ?2)",
+        params![
+            json!({"baseUrl": "https://api.example.com", "apiKey": "sk-secret"}).to_string(),
+            ts
+        ],
+    )?;
+    let outputs_json = json!([
+        {"nodeId": "77", "type": "output", "filename": "final.png", "subfolder": "", "stage": "saved", "sha256": upper_c},
+        {"nodeExecutionId": "24", "type": "temp", "filename": "pose.png", "subfolder": "", "stage": "", "localSha256": SHA_C}
+    ]).to_string();
+    conn.execute(
+        "INSERT INTO archived_runs VALUES ('run-1', 'local', 'Local', 'CunnyLite-EX-V1', 'completed', ?1, ?1, 'Title', '1girl', '', '{}', ?2, '{}', '{}')",
+        params![ts, outputs_json],
+    )?;
+    conn.execute(
+        "INSERT INTO studio_batches VALUES ('batch-s', 'col-123', 'Single', 'local', 'Local', 'http://127.0.0.1:8188', ?1, ?1)",
+        params![ts],
+    )?;
+    conn.execute(
+        "INSERT INTO studio_batch_items VALUES ('batch-s', 'batch-s', 0, '', 'Single', 'CunnyLite-EX-V1', '{}', 1, 'running', '', NULL, 0, 0, 0.0, NULL, 1, 0)",
+        [],
+    )?;
+    drop(conn);
+
+    let workflows_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("workflows");
+    let report =
+        run_import_v1_with_workflows(&legacy_dir, &target_dir, Some(&workflows_dir), false)?;
+    assert_eq!(report.redacted_secret_fields, vec!["llm_settings.apiKey"]);
+
+    let services = AppServices::boot(CoreBootstrapConfig {
+        data_dir: target_dir.clone(),
+        repo_root: Some(target_dir.clone()),
+        ..Default::default()
+    })?;
+    let detail = services.assets.get_detail(&Principal::Owner, SHA_C)?;
+    let palette = detail
+        .palettes
+        .first()
+        .ok_or("expected normalized palette swatches")?;
+    assert_eq!(palette.swatches[0].hex, "#112233");
+    assert_eq!(palette.swatches[0].r, 17);
+
+    let run = services.generation.get_run(&Principal::Owner, "run-1")?;
+    assert_eq!(run.summary.state, "succeeded");
+    assert_eq!(run.outputs[0].stage, "final");
+    assert_eq!(run.outputs[1].stage, "pose");
+
+    let batch = services
+        .generation
+        .get_batch(&Principal::Owner, "batch-s")?;
+    assert_eq!(batch.kind, "single");
+    assert_eq!(batch.items[0].status, "cancelled");
+    assert!(!batch.items[0].error.is_empty());
+
+    let store = StudioStore::open(target_dir.join("studio.sqlite3"))?;
+    store.with_read(|c| {
+        let llm_json: String = c.query_row(
+            "SELECT value_json FROM runtime_state WHERE key = 'studio_llm_settings'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!llm_json.contains("apiKey"));
+        Ok::<_, StoreError>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn import_v1_exclude_txt_matches_exact_relative_path_without_group_collision() -> TestResult {
+    let tmp = TempDir::new()?;
+    let legacy_dir = tmp.path().join("legacy");
+    let target_dir = tmp.path().join("v2_target");
+    let raw_dir = legacy_dir
+        .join("lora_projects")
+        .join("style_excl")
+        .join("01_raw")
+        .join("outfit_a");
+    let reports_dir = legacy_dir
+        .join("lora_projects")
+        .join("style_excl")
+        .join("03_reports");
+    fs::create_dir_all(&raw_dir)?;
+    fs::create_dir_all(&reports_dir)?;
+    fs::write(raw_dir.join("dup.png"), b"dup-bytes")?;
+    fs::write(raw_dir.join("keep.png"), b"keep-bytes")?;
+    fs::write(reports_dir.join("exclude.txt"), "outfit_a/dup.png\n")?;
+
+    let dup_sha = workbench_platform::files::sha256_bytes(b"dup-bytes");
+    let keep_sha = workbench_platform::files::sha256_bytes(b"keep-bytes");
+    let conn = create_minimal_assets_db(&legacy_dir.join("studio.sqlite3"))?;
+    conn.execute_batch(
+        "CREATE TABLE lora_projects (name TEXT PRIMARY KEY, preset TEXT, base_model TEXT, trigger_word TEXT, created_at TEXT, updated_at TEXT);
+         CREATE TABLE lora_project_items (project_name TEXT, sha256 TEXT, group_folder TEXT, caption_override TEXT, excluded INTEGER, updated_at TEXT);",
+    )?;
+    let ts = "2026-01-01T00:00:00Z";
+    conn.execute(
+        "INSERT INTO assets VALUES (?1, 'lora_projects/style_excl/01_raw/outfit_a/dup.png', 512, 512, 'image/png', 9, ?2, ?2)",
+        params![dup_sha, ts],
+    )?;
+    conn.execute(
+        "INSERT INTO assets VALUES (?1, 'lora_projects/style_excl/01_raw/outfit_a/keep.png', 512, 512, 'image/png', 10, ?2, ?2)",
+        params![keep_sha, ts],
+    )?;
+    conn.execute(
+        "INSERT INTO lora_projects VALUES ('style_excl', 'locon', 'base.safetensors', 'style_excl', ?1, ?1)",
+        params![ts],
+    )?;
+    conn.execute(
+        "INSERT INTO lora_project_items VALUES ('style_excl', ?1, 'outfit_a', NULL, 0, ?2)",
+        params![dup_sha, ts],
+    )?;
+    conn.execute(
+        "INSERT INTO lora_project_items VALUES ('style_excl', ?1, 'outfit_a', NULL, 0, ?2)",
+        params![keep_sha, ts],
+    )?;
+    drop(conn);
+
+    let report = run_import_v1(&legacy_dir, &target_dir, false)?;
+    assert_eq!(report.lora_exclusions_merged, 1);
+
+    let store = StudioStore::open(target_dir.join("studio.sqlite3"))?;
+    store.with_read(|c| {
+        let dup_excl: i64 = c.query_row(
+            "SELECT excluded FROM lora_project_items WHERE project_name = 'style_excl' AND sha256 = ?1",
+            params![dup_sha],
+            |r| r.get(0),
+        )?;
+        let keep_excl: i64 = c.query_row(
+            "SELECT excluded FROM lora_project_items WHERE project_name = 'style_excl' AND sha256 = ?1",
+            params![keep_sha],
+            |r| r.get(0),
+        )?;
+        assert_eq!(dup_excl, 1);
+        assert_eq!(keep_excl, 0);
+        Ok::<_, StoreError>(())
+    })?;
     Ok(())
 }

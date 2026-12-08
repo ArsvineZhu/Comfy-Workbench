@@ -406,9 +406,9 @@ fn verify_imported_files(target_dir: &Path) -> TestResult {
 fn verify_imported_db(target_dir: &Path) -> TestResult {
     let store = StudioStore::open(target_dir.join("studio.sqlite3"))?;
     store.with_read(|conn| {
-        // Verify llm_settings apiKey was stripped.
+        // Verify llm_settings apiKey was stripped and stored under canonical key.
         let llm_json: String = conn.query_row(
-            "SELECT value_json FROM runtime_state WHERE key = 'llm_settings'",
+            "SELECT value_json FROM runtime_state WHERE key = 'studio_llm_settings'",
             [],
             |r| r.get(0),
         )?;

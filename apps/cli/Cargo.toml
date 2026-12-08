@@ -29,6 +29,7 @@ workbench-contracts.workspace = true
 workbench-core.workspace = true
 workbench-mcp.workspace = true
 workbench-platform.workspace = true
+workbench-workflows.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

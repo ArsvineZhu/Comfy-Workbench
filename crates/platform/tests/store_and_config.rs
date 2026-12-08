@@ -11,7 +11,7 @@ use workbench_platform::config::{
     remove_runtime_file, resolve_data_dir,
 };
 use workbench_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
-use workbench_platform::store::{Connection, SCHEMA_USER_VERSION, StoreError, StudioStore, params};
+use workbench_platform::store::{Connection, StoreError, StudioStore, params};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -325,25 +325,18 @@ fn open_rejects_legacy_v1_schema_without_mutating_it() {
                 .map_err(StoreError::from)
         })
         .unwrap();
-    assert_eq!(version, SCHEMA_USER_VERSION);
+    assert_eq!(version, 0);
     drop(v2_store);
     assert!(StudioStore::open(&v2_path).is_ok());
 
     let legacy_path = dir.path().join("legacy_v1.sqlite3");
     let conn = Connection::open(&legacy_path).unwrap();
-    conn.execute_batch("CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL);")
+    conn.execute_batch("CREATE TABLE archived_runs (submission_id TEXT PRIMARY KEY NOT NULL);")
         .unwrap();
     drop(conn);
 
     let err = StudioStore::open(&legacy_path).unwrap_err();
-    assert!(matches!(
-        err,
-        StoreError::IncompatibleSchema {
-            found: 0,
-            expected: 2,
-            ..
-        }
-    ));
+    assert!(matches!(err, StoreError::LegacySchemaDetected { .. }));
     assert!(err.to_string().contains("workbench import-v1"));
 
     // Verify legacy DB remained completely untouched
@@ -356,4 +349,8 @@ fn open_rejects_legacy_v1_schema_without_mutating_it() {
         )
         .unwrap();
     assert_eq!(agent_tables, 0);
+    let legacy_version: i64 = inspect
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(legacy_version, 0);
 }

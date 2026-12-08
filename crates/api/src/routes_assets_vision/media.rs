@@ -57,8 +57,6 @@ pub fn media_router() -> Router<ApiState> {
         .route("/api/media/blob/{sha}", get(serve_media_blob))
         .route("/api/media/thumb/{sha}", get(serve_media_thumb))
         .route("/api/media/mask/{sha}", get(serve_media_mask))
-        .route("/api/v2/assets/{sha}/bytes", get(serve_media_blob))
-        .route("/api/v2/assets/{sha}/thumb", get(serve_media_thumb))
 }
 
 pub(crate) fn has_subject_mask(state: &ApiState, sha256: &str) -> bool {

@@ -326,27 +326,7 @@ async fn startup_reconciliation_recovers_history_and_fails_missing_runs() {
 
 #[tokio::test]
 async fn run_detail_hydrates_dimensions_nsfw_and_stage_and_reconciles_stale_batches() {
-    let dir = tempdir().unwrap();
-    let wf_dir = dir.path().join("workflows");
-    std::fs::create_dir_all(&wf_dir).unwrap();
-    std::fs::write(
-        wf_dir.join("DemoWf.json"),
-        json!({
-            "extra": {
-                "prompt_ide": {
-                    "outputStages": {
-                        "9": "final",
-                        "12": "pose"
-                    }
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
     let h = new_harness();
-    let gen_svc = h.gen_svc.clone().with_workflows_dir(Some(wf_dir));
     let img = make_png(768, 1368, [40, 80, 120, 255]);
     let summary = h.assets.import_bytes(&img).unwrap();
     h.assets
@@ -365,13 +345,13 @@ async fn run_detail_hydrates_dimensions_nsfw_and_stage_and_reconciles_stale_batc
             .map_err(StoreError::from)?;
             tx.execute(
                 "INSERT INTO run_outputs (run_id, position, node_execution_id, image_type, filename, subfolder, stage, asset_sha256, instance_url) \
-                 VALUES ('run-hydrated', 0, '9', 'output', 'final.png', '', 'saved', ?1, 'http://127.0.0.1:8188')",
+                 VALUES ('run-hydrated', 0, '9', 'output', 'final.png', '', 'final', ?1, 'http://127.0.0.1:8188')",
                 params![&summary.sha256],
             )
             .map_err(StoreError::from)?;
             tx.execute(
                 "INSERT INTO run_outputs (run_id, position, node_execution_id, image_type, filename, subfolder, stage, asset_sha256, instance_url) \
-                 VALUES ('run-hydrated', 1, '12', 'temp', 'pose.png', '', 'preview', ?1, 'http://127.0.0.1:8188')",
+                 VALUES ('run-hydrated', 1, '12', 'temp', 'pose.png', '', 'pose', ?1, 'http://127.0.0.1:8188')",
                 params![&summary.sha256],
             )
             .map_err(StoreError::from)?;
@@ -405,18 +385,33 @@ async fn run_detail_hydrates_dimensions_nsfw_and_stage_and_reconciles_stale_batc
         })
         .unwrap();
 
-    let detail = gen_svc.get_run(&Principal::Owner, "run-hydrated").unwrap();
+    let detail = h
+        .gen_svc
+        .get_run(&Principal::Owner, "run-hydrated")
+        .unwrap();
     assert_eq!(detail.outputs.len(), 2);
     assert_eq!(detail.outputs[0].stage, "final");
     assert_eq!(detail.outputs[0].width, Some(768));
     assert_eq!(detail.outputs[0].height, Some(1368));
     assert_eq!(detail.outputs[0].size_bytes, Some(summary.size_bytes));
     assert!(detail.outputs[0].nsfw.as_ref().is_some_and(|v| v.is_nsfw));
+    assert!(
+        detail.outputs[0]
+            .media_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("/api/media/blob/"))
+    );
+    assert!(
+        detail.outputs[0]
+            .thumb_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("/api/media/thumb/"))
+    );
     assert_eq!(detail.outputs[1].stage, "pose");
     assert!(detail.outputs[1].nsfw.is_none());
 
-    let _ = gen_svc.reconcile_on_startup().await.unwrap();
-    let current = gen_svc.current_batch(&Principal::Owner).unwrap().unwrap();
+    let _ = h.gen_svc.reconcile_on_startup().await.unwrap();
+    let current = h.gen_svc.current_batch(&Principal::Owner).unwrap().unwrap();
     assert_eq!(current.id, "single-stale");
     assert_eq!(current.items[0].status, "cancelled");
 }

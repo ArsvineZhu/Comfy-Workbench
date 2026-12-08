@@ -1,24 +1,32 @@
+use std::time::Duration;
+
 use chrono::Utc;
 use serde_json::json;
 use workbench_assets::AssetService;
-use workbench_auth::{AuthError, AuthService, CreateProposalRequest};
+use workbench_auth::{AuthError, AuthService, CreateProposalRequest, MediaUrlSigner};
 use workbench_contracts::{
     AccessLevel, AgentCapability, AgentProposal, AgentProposalStatus, LoraPreset,
     LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, MediaPolicy, PredictionType,
     Principal, ResourceKind, WatermarkRegionRect,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
-use workbench_platform::store::{StoreError, StudioStore, params};
+use workbench_platform::store::{StoreError, StudioStore};
 
-use crate::audit::{AuditConfig, AuditInputItem, build_effective_caption_tags};
+use crate::audit::{AuditInputItem, build_effective_caption_tags};
 use crate::error::TrainingError;
 use crate::prepare::validate_mask_rect;
-use crate::quick_tags::{build_effective_blacklist, validate_quick_tag_groups};
+use crate::quick_tags::build_effective_blacklist;
+use crate::store_mutations::{
+    delete_project_row, fetch_item_fields, insert_project_row, to_audit_config,
+    update_item_caption_row, update_project_row, upsert_item_row, validate_project_config,
+};
 use crate::store_ops::{
-    LoraProjectConfig, StoredProjectRow, fetch_asset_is_nsfw, fetch_asset_tags_by_category,
+    LoraProjectConfig, fetch_asset_is_nsfw, fetch_asset_tags_by_category,
     fetch_asset_user_tag_revisions, fetch_project_items, fetch_project_row, fetch_project_summary,
     prediction_to_str, preset_to_str,
 };
+
+const SIGNED_MEDIA_TTL: Duration = Duration::from_mins(15);
 
 #[derive(Debug, Clone)]
 pub struct CreateProjectRequest {
@@ -48,51 +56,43 @@ pub struct UpsertItemRequest {
     pub mask_rects: Vec<WatermarkRegionRect>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum FieldPatch<T> {
+    #[default]
+    Keep,
+    Clear,
+    Set(T),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PatchItemRequest {
+    pub group_folder: Option<String>,
+    pub caption_override: FieldPatch<String>,
+    pub excluded: Option<bool>,
+    pub mask_rects: Option<Vec<WatermarkRegionRect>>,
+}
+
 #[derive(Clone)]
 pub struct TrainingService {
     store: StudioStore,
     auth: AuthService,
     assets: AssetService,
-}
-
-fn validate_project_config(cfg: &LoraProjectConfig) -> Result<(), TrainingError> {
-    if !(50..=50_000).contains(&cfg.target_steps) {
-        return Err(TrainingError::InvalidInput(
-            "targetSteps must be between 50 and 50000".to_owned(),
-        ));
-    }
-    if !(0.05..=0.95).contains(&cfg.general_threshold) {
-        return Err(TrainingError::InvalidInput(
-            "generalThreshold must be between 0.05 and 0.95".to_owned(),
-        ));
-    }
-    if let Some(groups) = &cfg.quick_tag_groups {
-        let _ = validate_quick_tag_groups(groups)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn to_audit_config(row: &StoredProjectRow) -> AuditConfig {
-    AuditConfig {
-        project_name: row.name.clone(),
-        trigger_word: row.trigger_word.clone(),
-        general_threshold: row.config.general_threshold,
-        extra_blacklist: row.config.extra_blacklist.clone(),
-        keep_tags: row.config.keep_tags.clone(),
-        min_short_side_warn: row.config.min_short_side_warn,
-        max_long_side: row.config.max_long_side,
-        dhash_max_distance: row.config.dhash_max_distance,
-        char_quota_warn_pct: row.config.char_quota_warn_pct,
-    }
+    signer: MediaUrlSigner,
 }
 
 impl TrainingService {
     #[must_use]
-    pub fn new(store: StudioStore, auth: AuthService, assets: AssetService) -> Self {
+    pub fn new(
+        store: StudioStore,
+        auth: AuthService,
+        assets: AssetService,
+        signer: MediaUrlSigner,
+    ) -> Self {
         Self {
             store,
             auth,
             assets,
+            signer,
         }
     }
 
@@ -170,26 +170,16 @@ impl TrainingService {
         let cfg_json = serde_json::to_string(&req.config)?;
 
         self.store.with_write(|tx| {
-            if fetch_project_row(tx, clean_name)?.is_some() {
-                return Err(TrainingError::Conflict(format!(
-                    "LoRA project '{clean_name}' already exists"
-                )));
-            }
-            tx.execute(
-                "INSERT INTO lora_projects \
-                 (name, preset, base_model, prediction_type, trigger_word, config_json, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![
-                    clean_name,
-                    preset_to_str(req.preset),
-                    req.base_model.trim(),
-                    prediction_to_str(req.prediction_type),
-                    req.trigger_word.trim(),
-                    &cfg_json,
-                    &now_str,
-                ],
-            )
-            .map_err(StoreError::from)?;
+            insert_project_row(
+                tx,
+                clean_name,
+                preset_to_str(req.preset),
+                req.base_model.trim(),
+                prediction_to_str(req.prediction_type),
+                req.trigger_word.trim(),
+                &cfg_json,
+                &now_str,
+            )?;
             let row = fetch_project_row(tx, clean_name)?
                 .ok_or_else(|| TrainingError::NotFound(clean_name.to_owned()))?;
             fetch_project_summary(tx, &row)
@@ -218,26 +208,16 @@ impl TrainingService {
         let cfg_json = serde_json::to_string(&req.config)?;
 
         self.store.with_write(|tx| {
-            let updated = tx
-                .execute(
-                    "UPDATE lora_projects \
-                     SET preset = ?1, base_model = ?2, prediction_type = ?3, trigger_word = ?4, \
-                         config_json = ?5, updated_at = ?6 \
-                     WHERE name = ?7",
-                    params![
-                        preset_to_str(req.preset),
-                        req.base_model.trim(),
-                        prediction_to_str(req.prediction_type),
-                        req.trigger_word.trim(),
-                        &cfg_json,
-                        &now_str,
-                        clean_name,
-                    ],
-                )
-                .map_err(StoreError::from)?;
-            if updated == 0 {
-                return Err(TrainingError::NotFound(clean_name.to_owned()));
-            }
+            update_project_row(
+                tx,
+                clean_name,
+                preset_to_str(req.preset),
+                req.base_model.trim(),
+                prediction_to_str(req.prediction_type),
+                req.trigger_word.trim(),
+                &cfg_json,
+                &now_str,
+            )?;
             let row = fetch_project_row(tx, clean_name)?
                 .ok_or_else(|| TrainingError::NotFound(clean_name.to_owned()))?;
             fetch_project_summary(tx, &row)
@@ -251,14 +231,8 @@ impl TrainingService {
             )));
         }
         let clean_name = validate_safe_slug(name.trim())?;
-        self.store.with_write(|tx| {
-            tx.execute(
-                "DELETE FROM lora_projects WHERE name = ?1",
-                params![clean_name],
-            )
-            .map_err(StoreError::from)?;
-            Ok(())
-        })
+        self.store
+            .with_write(|tx| delete_project_row(tx, clean_name))
     }
 
     pub fn upsert_item(
@@ -267,50 +241,87 @@ impl TrainingService {
         project_name: &str,
         req: &UpsertItemRequest,
     ) -> Result<(), TrainingError> {
+        self.patch_item(
+            principal,
+            project_name,
+            &req.sha256,
+            &PatchItemRequest {
+                group_folder: Some(req.group_folder.clone()),
+                caption_override: req
+                    .caption_override
+                    .clone()
+                    .map_or(FieldPatch::Clear, FieldPatch::Set),
+                excluded: Some(req.excluded),
+                mask_rects: Some(req.mask_rects.clone()),
+            },
+        )
+    }
+
+    pub fn patch_item(
+        &self,
+        principal: &Principal,
+        project_name: &str,
+        sha256: &str,
+        req: &PatchItemRequest,
+    ) -> Result<(), TrainingError> {
         if !principal.is_owner() {
             return Err(TrainingError::Auth(AuthError::Forbidden(
                 "Only Owner may directly mutate LoRA project items; Agents must use propose_caption_edit".to_owned(),
             )));
         }
         let clean_proj = validate_safe_slug(project_name.trim())?;
-        let clean_group = validate_safe_slug(req.group_folder.trim())?;
-        let sha = validate_sha256(req.sha256.trim())?;
-        for rect in &req.mask_rects {
-            validate_mask_rect(rect)?;
+        let sha = validate_sha256(sha256.trim())?;
+        let clean_group = req
+            .group_folder
+            .as_deref()
+            .map(|g| validate_safe_slug(g.trim()))
+            .transpose()?
+            .map(str::to_owned);
+        if let Some(rects) = &req.mask_rects {
+            for rect in rects {
+                validate_mask_rect(rect)?;
+            }
         }
-        let masks_json = if req.mask_rects.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&req.mask_rects)?)
-        };
+        let next_masks_json = req
+            .mask_rects
+            .as_ref()
+            .map(|rects| {
+                if rects.is_empty() {
+                    Ok(None)
+                } else {
+                    serde_json::to_string(rects).map(Some)
+                }
+            })
+            .transpose()?;
         let now_str = Utc::now().to_rfc3339();
 
         self.store.with_write(|tx| {
-            if fetch_project_row(tx, clean_proj)?.is_none() {
-                return Err(TrainingError::NotFound(clean_proj.to_owned()));
-            }
-            tx.execute(
-                "INSERT INTO lora_project_items \
-                 (project_name, sha256, group_folder, caption_override, excluded, mask_rects_json, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                 ON CONFLICT(project_name, sha256) DO UPDATE SET \
-                   group_folder = excluded.group_folder, \
-                   caption_override = excluded.caption_override, \
-                   excluded = excluded.excluded, \
-                   mask_rects_json = excluded.mask_rects_json, \
-                   updated_at = excluded.updated_at",
-                params![
-                    clean_proj,
-                    sha,
-                    clean_group,
-                    req.caption_override.as_deref(),
-                    i64::from(req.excluded),
-                    masks_json.as_deref(),
-                    &now_str,
-                ],
+            let existing = fetch_item_fields(tx, clean_proj, sha)?;
+            let group_folder = clean_group
+                .or_else(|| existing.as_ref().map(|e| e.group_folder.clone()))
+                .unwrap_or_else(|| "default".to_owned());
+            let caption_override = match &req.caption_override {
+                FieldPatch::Keep => existing.as_ref().and_then(|e| e.caption_override.clone()),
+                FieldPatch::Clear => None,
+                FieldPatch::Set(val) => Some(val.clone()),
+            };
+            let excluded = req
+                .excluded
+                .unwrap_or_else(|| existing.as_ref().is_some_and(|e| e.excluded));
+            let masks_json = match &next_masks_json {
+                Some(opt) => opt.clone(),
+                None => existing.as_ref().and_then(|e| e.mask_rects_json.clone()),
+            };
+            upsert_item_row(
+                tx,
+                clean_proj,
+                sha,
+                &group_folder,
+                caption_override.as_deref(),
+                excluded,
+                masks_json.as_deref(),
+                &now_str,
             )
-            .map_err(StoreError::from)?;
-            Ok(())
         })
     }
 
@@ -365,9 +376,20 @@ impl TrainingService {
                 let (media_url, thumb_url) = if item_redacted {
                     (None, None)
                 } else {
+                    let clean = item.sha256.to_ascii_lowercase();
                     (
-                        Some(format!("/api/assets/{}/content", item.sha256)),
-                        Some(format!("/api/assets/{}/thumb", item.sha256)),
+                        Some(self.signer.sign_media_path(
+                            &format!("/api/media/blob/{clean}"),
+                            &clean,
+                            scope.media_policy,
+                            SIGNED_MEDIA_TTL,
+                        )?),
+                        Some(self.signer.sign_media_path(
+                            &format!("/api/media/thumb/{clean}"),
+                            &clean,
+                            scope.media_policy,
+                            SIGNED_MEDIA_TTL,
+                        )?),
                     )
                 };
                 dtos.push(LoraProjectItemDto {
@@ -458,15 +480,8 @@ impl TrainingService {
                 TrainingError::InvalidInput("proposal missing captionOverride".to_owned())
             })?;
         let now_str = Utc::now().to_rfc3339();
-        self.store.with_write(|tx| {
-            tx.execute(
-                "UPDATE lora_project_items SET caption_override = ?1, updated_at = ?2 \
-                 WHERE project_name = ?3 AND sha256 = ?4",
-                params![caption, &now_str, project_name, sha],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, TrainingError>(())
-        })?;
+        self.store
+            .with_write(|tx| update_item_caption_row(tx, project_name, sha, caption, &now_str))?;
         Ok(resolved)
     }
 }

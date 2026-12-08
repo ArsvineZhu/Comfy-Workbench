@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -7,6 +8,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 use workbench_compute::install_bundled_nodes;
 use workbench_contracts::{AgentCapability, JobKind, JobSnapshot, JobStatus, Principal};
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -98,11 +100,27 @@ async fn compute_preflight(
     let key_ready = key_path.is_file();
 
     let hf_configured = state.services.secrets.has("hf_token").unwrap_or(false);
-    let google_authenticated = state
-        .services
-        .secrets
-        .has("colab_oauth_token")
-        .unwrap_or(false);
+    let auth_state = tokio::time::timeout(
+        Duration::from_secs(10),
+        state
+            .services
+            .compute
+            .colab_auth_status(&principal, CancellationToken::new()),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    let google_authenticated = auth_state.authenticated;
+    let google_detail = if google_authenticated {
+        auth_state
+            .account
+            .unwrap_or_else(|| "configured".to_owned())
+    } else {
+        auth_state
+            .error
+            .unwrap_or_else(|| "not_signed_in".to_owned())
+    };
     let manifest_ready = !state.services.manifest.models.is_empty();
 
     let expose_path = |opt: Option<PathBuf>| -> String {
@@ -131,7 +149,7 @@ async fn compute_preflight(
         },
         "googleAuth": {
             "authenticated": google_authenticated,
-            "detail": if google_authenticated { "configured" } else { "not_signed_in" },
+            "detail": google_detail,
         },
         "hfTokenConfigured": hf_configured,
         "manifestReady": manifest_ready,
@@ -350,17 +368,40 @@ fn resolve_colab_session(state: &ApiState, explicit: Option<String>) -> String {
         .unwrap_or_else(|| state.services.manifest.colab_defaults.session.clone())
 }
 
-fn resolve_ssh_key_path(state: &ApiState) -> PathBuf {
+pub(crate) fn expand_home_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty());
+        if let Some(home_dir) = home {
+            let rest = trimmed[1..].trim_start_matches(['/', '\\']);
+            return if rest.is_empty() {
+                PathBuf::from(home_dir)
+            } else {
+                PathBuf::from(home_dir).join(rest)
+            };
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+pub(crate) fn resolve_ssh_key_path(state: &ApiState) -> PathBuf {
     state
         .services
         .local_overrides
         .colab
         .ssh_key_path
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let def = state.services.manifest.colab_defaults.ssh_key_path.trim();
+            (!def.is_empty()).then_some(def)
+        })
         .map_or_else(
             || state.services.data_dir.join("colab_ssh_key"),
-            PathBuf::from,
+            expand_home_path,
         )
 }
 
