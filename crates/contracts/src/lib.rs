@@ -1,3 +1,4 @@
+pub mod api;
 pub mod assets;
 pub mod auth;
 pub mod compute;
@@ -15,6 +16,12 @@ pub mod worker_rpc;
 pub mod worker_vision;
 pub mod workflows;
 
+pub use api::{
+    ActiveInstanceRequest, AuthSessionRequest, AuthSessionResponse, CreateGrantPayload,
+    CreateProposalPayload, DictionaryLintRequest, DictionaryLookupRequest, JobApprovePayload,
+    JobInputPayload, MediaSignedUrls, MintTokenRequest, MintTokenResponse, SettingsChoiceSpec,
+    SettingsMap, SettingsSchema, SystemInfoResponse, WorkflowCompileRequest,
+};
 pub use assets::{
     AssetDetail, AssetNsfwVerdict, AssetPalette, AssetSummary, AssetTag, AssetUserTag,
     AssetUserTagState,

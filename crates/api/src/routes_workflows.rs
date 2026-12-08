@@ -1,0 +1,354 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::http::header::IF_MATCH;
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde_json::Value;
+use workbench_contracts::{
+    CollectionSummary, DomainEvent, ErrorCode, ResourceKind, ResourceRef, Sensitivity,
+    WorkflowCompileRequest, WorkflowSummary,
+};
+use workbench_core::AppServices;
+use workbench_platform::files::validate_safe_slug;
+use workbench_workflows::{
+    CompileOptions, CompiledScenePrompt, CompiledWorkflow, PresetSummary, PromptBasePreset,
+    PromptCollection, StoredCollection, StoredPreset, WorkflowSchema, build_workflow_schema,
+    compile_workflow, summarize_workflow,
+};
+
+use crate::error::{ApiResponseError, ApiResult};
+use crate::middleware::{ApiState, AuthPrincipal, require_meta_read};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionQuery {
+    expected_revision: Option<String>,
+}
+
+pub fn router() -> Router<ApiState> {
+    Router::new()
+        .route("/api/workflows", get(list_workflows))
+        .route("/api/workflows/{name}/schema", get(workflow_schema))
+        .route(
+            "/api/workflows/{name}/compile",
+            post(compile_workflow_route),
+        )
+        .route(
+            "/api/studio/collections",
+            get(list_collections).post(create_collection),
+        )
+        .route(
+            "/api/studio/collections/{id}",
+            get(get_collection)
+                .put(update_collection)
+                .delete(delete_collection),
+        )
+        .route(
+            "/api/studio/collections/{id}/scenes/{scene_id}/compile",
+            post(compile_scene_route),
+        )
+        .route("/api/studio/presets", get(list_presets).post(create_preset))
+        .route(
+            "/api/studio/presets/{id}",
+            get(get_preset).put(update_preset).delete(delete_preset),
+        )
+}
+
+pub(crate) fn discover_workflow_files(services: &AppServices) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let Some(repo_root) = services.repo_root.as_ref() else {
+        return found;
+    };
+    for rel in &services.manifest.sync.workflows {
+        let path = repo_root.join(rel);
+        if path.is_file()
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
+        {
+            found.insert(name.to_owned(), path);
+        }
+    }
+    if let Some(dir) = services.workflows_dir()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().is_some_and(|e| e == "json")
+                && let Some(name) = path.file_name().and_then(|s| s.to_str())
+            {
+                found.entry(name.to_owned()).or_insert(path);
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn load_workflow_json(services: &AppServices, name: &str) -> ApiResult<(String, Value)> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiResponseError::bad_request(
+            "workflow name must not be empty",
+        ));
+    }
+    let stem = trimmed.strip_suffix(".json").unwrap_or(trimmed);
+    let _ = validate_safe_slug(stem)?;
+    let canonical = if std::path::Path::new(trimmed)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.json")
+    };
+    let files = discover_workflow_files(services);
+    let path = files
+        .get(&canonical)
+        .or_else(|| files.get(trimmed))
+        .ok_or_else(|| ApiResponseError::not_found(format!("workflow '{trimmed}'")))?;
+    let raw = fs::read_to_string(path).map_err(|err| {
+        ApiResponseError::new(
+            ErrorCode::InternalError,
+            format!("failed to read workflow '{canonical}': {err}"),
+        )
+    })?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
+        ApiResponseError::new(
+            ErrorCode::InternalError,
+            format!("invalid workflow JSON '{canonical}': {err}"),
+        )
+    })?;
+    Ok((canonical, parsed))
+}
+
+async fn list_workflows(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<Vec<WorkflowSummary>>> {
+    require_meta_read(&principal)?;
+    let mut out = Vec::new();
+    for (name, path) in discover_workflow_files(&state.services) {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if let Ok(summary) = summarize_workflow(&name, &parsed, None) {
+            out.push(summary);
+        }
+    }
+    Ok(Json(out))
+}
+
+async fn workflow_schema(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(name): Path<String>,
+) -> ApiResult<Json<WorkflowSchema>> {
+    require_meta_read(&principal)?;
+    let (canonical, wf) = load_workflow_json(&state.services, &name)?;
+    let empty_state = BTreeMap::new();
+    Ok(Json(build_workflow_schema(
+        &canonical,
+        &wf,
+        &empty_state,
+        None,
+        None,
+    )?))
+}
+
+async fn compile_workflow_route(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(name): Path<String>,
+    Json(req): Json<WorkflowCompileRequest>,
+) -> ApiResult<Json<CompiledWorkflow>> {
+    require_meta_read(&principal)?;
+    let (_, wf) = load_workflow_json(&state.services, &name)?;
+    let compiled = compile_workflow(
+        &wf,
+        &CompileOptions {
+            positive: req.positive,
+            negative: req.negative,
+            overrides: req.overrides,
+            random_seed: req.random_seed,
+            random_seed_value: req.seed,
+            normalize: true,
+        },
+        None,
+    )?;
+    Ok(Json(compiled))
+}
+
+async fn list_collections(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<Vec<CollectionSummary>>> {
+    Ok(Json(state.services.workflows.list_collections(&principal)?))
+}
+
+async fn create_collection(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(collection): Json<PromptCollection>,
+) -> ApiResult<Json<StoredCollection>> {
+    let stored = state
+        .services
+        .workflows
+        .put_collection(&principal, &collection, None, true)?;
+    emit_collection_updated(&state.services, &stored);
+    Ok(Json(stored))
+}
+
+async fn get_collection(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<StoredCollection>> {
+    Ok(Json(
+        state.services.workflows.get_collection(&principal, &id)?,
+    ))
+}
+
+async fn update_collection(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+    Query(query): Query<RevisionQuery>,
+    headers: HeaderMap,
+    Json(mut collection): Json<PromptCollection>,
+) -> ApiResult<Json<StoredCollection>> {
+    if collection.id.trim().is_empty() {
+        collection.id = id;
+    } else if collection.id != id {
+        return Err(ApiResponseError::bad_request(
+            "path collection id does not match body id",
+        ));
+    }
+    let expected = resolve_expected_revision(query.expected_revision.as_deref(), &headers);
+    let stored = state.services.workflows.put_collection(
+        &principal,
+        &collection,
+        expected.as_deref(),
+        false,
+    )?;
+    emit_collection_updated(&state.services, &stored);
+    Ok(Json(stored))
+}
+
+async fn delete_collection(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    state
+        .services
+        .workflows
+        .delete_collection(&principal, &id)?;
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+}
+
+async fn compile_scene_route(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((id, scene_id)): Path<(String, String)>,
+) -> ApiResult<Json<CompiledScenePrompt>> {
+    Ok(Json(state.services.workflows.compile_scene_prompt(
+        &principal,
+        &id,
+        Some(&scene_id),
+    )?))
+}
+
+async fn list_presets(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<Vec<PresetSummary>>> {
+    Ok(Json(state.services.workflows.list_presets(&principal)?))
+}
+
+async fn create_preset(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(preset): Json<PromptBasePreset>,
+) -> ApiResult<Json<StoredPreset>> {
+    Ok(Json(
+        state
+            .services
+            .workflows
+            .put_preset(&principal, &preset, None, true)?,
+    ))
+}
+
+async fn get_preset(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<StoredPreset>> {
+    Ok(Json(state.services.workflows.get_preset(&principal, &id)?))
+}
+
+async fn update_preset(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+    Query(query): Query<RevisionQuery>,
+    headers: HeaderMap,
+    Json(mut preset): Json<PromptBasePreset>,
+) -> ApiResult<Json<StoredPreset>> {
+    if preset.id.trim().is_empty() {
+        preset.id = id;
+    } else if preset.id != id {
+        return Err(ApiResponseError::bad_request(
+            "path preset id does not match body id",
+        ));
+    }
+    let expected = resolve_expected_revision(query.expected_revision.as_deref(), &headers);
+    Ok(Json(state.services.workflows.put_preset(
+        &principal,
+        &preset,
+        expected.as_deref(),
+        false,
+    )?))
+}
+
+async fn delete_preset(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    state.services.workflows.delete_preset(&principal, &id)?;
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+}
+
+fn resolve_expected_revision(query_rev: Option<&str>, headers: &HeaderMap) -> Option<String> {
+    if let Some(rev) = query_rev.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(rev.to_owned());
+    }
+    headers
+        .get(IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().trim_matches('"').to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn emit_collection_updated(services: &AppServices, stored: &StoredCollection) {
+    services.events.publish(
+        Some(ResourceRef {
+            kind: ResourceKind::Collection,
+            id: stored.collection.id.clone(),
+        }),
+        Sensitivity::UserContent,
+        DomainEvent::CollectionUpdated {
+            collection_id: stored.collection.id.clone(),
+            revision: stored.revision.clone(),
+            updated_at: stored.updated_at,
+        },
+    );
+}

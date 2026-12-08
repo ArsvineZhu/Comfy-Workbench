@@ -1,0 +1,157 @@
+use std::error::Error;
+use std::fs;
+use std::net::SocketAddr;
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use workbench_cli::client::{ConnectionConfig, DaemonClient, RUNTIME_FILENAME};
+use workbench_cli::error::CliError;
+use workbench_contracts::{
+    AccessLevel, ApiError, ErrorCode, GrantRequiredDetails, HealthResponse, ResourceKind,
+    RuntimeFileInfo, RuntimeMode,
+};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+async fn spawn_mock_server() -> Result<(SocketAddr, tokio::task::JoinHandle<()>), Box<dyn Error>> {
+    let app = Router::new()
+        .route(
+            "/health",
+            get(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer runtime-owner-token" && auth != "Bearer cw_ag_override" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({
+                            "code": "UNAUTHORIZED",
+                            "message": "missing bearer token",
+                            "retryable": false
+                        })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!(HealthResponse {
+                        ok: true,
+                        version: "2.0.0-alpha.0".to_owned(),
+                        api_version: 2,
+                        pid: 4242,
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/studio/collections/private-col",
+            get(|| async {
+                let err = ApiError {
+                    code: ErrorCode::GrantRequired,
+                    message: "Explicit grant required for collection private-col".to_owned(),
+                    retryable: false,
+                    details: serde_json::to_value(GrantRequiredDetails {
+                        resource_kind: ResourceKind::Collection,
+                        resource_id: "private-col".to_owned(),
+                        suggested_access: AccessLevel::Read,
+                    })
+                    .ok(),
+                };
+                (StatusCode::FORBIDDEN, Json(err))
+            }),
+        )
+        .route(
+            "/api/dictionary/lookup",
+            post(|Json(body): Json<Value>| async move {
+                let count = body
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (StatusCode::OK, Json(json!({ "items": [], "count": count })))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((addr, handle))
+}
+
+#[tokio::test]
+async fn daemon_client_resolves_runtime_file_and_formats_grant_required() -> TestResult {
+    let (addr, server_handle) = spawn_mock_server().await?;
+    let tmp = TempDir::new()?;
+
+    let rt = RuntimeFileInfo {
+        pid: 4242,
+        port: addr.port(),
+        token: "runtime-owner-token".to_owned(),
+        started_at: Utc::now(),
+        mode: RuntimeMode::Daemon,
+        api_version: 2,
+    };
+    fs::write(
+        tmp.path().join(RUNTIME_FILENAME),
+        serde_json::to_string_pretty(&rt)?,
+    )?;
+
+    // 1. Auto-discovers URL + bearer token from .workbench.runtime.json.
+    let cfg = ConnectionConfig::resolve(None, None, None, Some(tmp.path()))?;
+    assert_eq!(cfg.base_url, format!("http://127.0.0.1:{}", addr.port()));
+    let client = DaemonClient::new(cfg)?;
+    let health: HealthResponse = client.get_json("/health", &[]).await?;
+    assert!(health.ok);
+    assert_eq!(health.pid, 4242);
+
+    // 2. Explicit --agent-token overrides runtime owner token.
+    let agent_cfg =
+        ConnectionConfig::resolve(None, None, Some("cw_ag_override"), Some(tmp.path()))?;
+    let agent_client = DaemonClient::new(agent_cfg)?;
+    let agent_health: HealthResponse = agent_client.get_json("/health", &[]).await?;
+    assert!(agent_health.ok);
+
+    // 3. POST JSON round-trip works.
+    let lookup_res: Value = agent_client
+        .post_json(
+            "/api/dictionary/lookup",
+            Some(&json!({ "tags": ["1girl", "solo"] })),
+        )
+        .await?;
+    assert_eq!(lookup_res["count"], json!(2));
+
+    // 4. 403 GRANT_REQUIRED parses into structured CliError::Api with rich human & JSON format.
+    let err = agent_client
+        .get_json::<Value>("/api/studio/collections/private-col", &[])
+        .await;
+    let Err(cli_err) = err else {
+        return Err("expected GRANT_REQUIRED error".into());
+    };
+    assert!(matches!(
+        cli_err,
+        CliError::Api {
+            status: 403,
+            api_error: ApiError {
+                code: ErrorCode::GrantRequired,
+                ..
+            }
+        }
+    ));
+    let human = cli_err.format_human();
+    assert!(human.contains("GRANT_REQUIRED"));
+    assert!(human.contains("private-col"));
+    assert!(human.contains("workbench agent grant"));
+
+    let as_json = cli_err.to_json_value();
+    assert_eq!(as_json["status"], json!(403));
+    assert_eq!(as_json["error"]["code"], json!("GRANT_REQUIRED"));
+
+    server_handle.abort();
+    Ok(())
+}

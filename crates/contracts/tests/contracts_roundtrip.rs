@@ -4,14 +4,18 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use workbench_contracts::{
-    AccessLevel, AgentCapability, ApiError, AssetDetail, AssetNsfwVerdict, AssetSummary,
-    AssetUserTag, AssetUserTagState, CancelParams, ColabAuthState, ComputeStatusSummary,
-    DictionaryEntryDto, DomainEvent, ErrorCode, GrantRequiredDetails, InstanceDescriptor,
-    InstanceKind, JobId, JobKind, JobStatus, LintDiagnostic, LintSeverity, LoraPreset, ModelEntry,
-    ModelVerifyStatus, OutputStageInfo, PredictionType, Principal, PromptReplyParams, ResourceKind,
-    RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, Sensitivity,
-    SubmitGenerationRequest, TaggedEvent, TunnelStatus, VisionAnalyzeRequest,
-    VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode, WorkflowSummary,
+    AccessLevel, ActiveInstanceRequest, AgentCapability, ApiError, AssetDetail, AssetNsfwVerdict,
+    AssetSummary, AssetUserTag, AssetUserTagState, AuthSessionRequest, AuthSessionResponse,
+    CancelParams, ColabAuthState, ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload,
+    DictionaryEntryDto, DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode,
+    GrantRequiredDetails, InstanceDescriptor, InstanceKind, JobApprovePayload, JobId,
+    JobInputPayload, JobKind, JobStatus, LintDiagnostic, LintSeverity, LoraPreset, MediaPolicy,
+    MediaSignedUrls, MintTokenRequest, ModelEntry, ModelVerifyStatus, OutputStageInfo,
+    PredictionType, Principal, PromptReplyParams, ResourceKind, RpcError, RpcErrorData, RpcId,
+    RpcNotification, RpcRequest, RpcResponse, Sensitivity, SettingsChoiceSpec, SettingsMap,
+    SettingsSchema, SubmitGenerationRequest, SystemInfoResponse, TaggedEvent, TunnelStatus,
+    VisionAnalyzeRequest, VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode,
+    WorkflowCompileRequest, WorkflowSummary,
 };
 
 #[test]
@@ -268,5 +272,136 @@ fn compute_vision_and_training_dtos_round_trip() {
     assert_eq!(
         serde_json::to_value(PredictionType::Vpred).unwrap(),
         "vpred"
+    );
+}
+
+#[test]
+fn settings_and_auth_api_dtos_round_trip() {
+    let mut map = BTreeMap::new();
+    map.insert("locale".to_owned(), "zh-CN".to_owned());
+    let settings = SettingsMap::from(map);
+    assert_eq!(serde_json::to_value(&settings).unwrap()["locale"], "zh-CN");
+
+    let mut categories = BTreeMap::new();
+    let mut appearance = BTreeMap::new();
+    appearance.insert(
+        "locale".to_owned(),
+        SettingsChoiceSpec {
+            default: "zh-CN".to_owned(),
+            choices: Some(vec!["zh-CN".to_owned(), "en-US".to_owned()]),
+        },
+    );
+    categories.insert("appearance".to_owned(), appearance);
+    let schema = SettingsSchema { categories };
+    assert_eq!(
+        serde_json::to_value(&schema).unwrap()["categories"]["appearance"]["locale"]["default"],
+        "zh-CN"
+    );
+
+    let agent_info = SystemInfoResponse {
+        version: "0.2.0".to_owned(),
+        api_version: 2,
+        principal: Principal::Agent {
+            token_id: "tok-1".to_owned(),
+            capabilities: vec![AgentCapability::MetaRead],
+            expires_at: None,
+        },
+        dictionary_revision: "rev-1".to_owned(),
+        dictionary_entry_count: 100,
+        data_dir: None,
+        repo_root: None,
+    };
+    let info_json = serde_json::to_value(&agent_info).unwrap();
+    assert!(info_json.get("dataDir").is_none());
+    assert!(info_json.get("repoRoot").is_none());
+
+    let mint = MintTokenRequest {
+        name: "cli-agent".to_owned(),
+        capabilities: vec![AgentCapability::MetaRead],
+        expires_at: None,
+    };
+    assert_eq!(serde_json::to_value(&mint).unwrap()["name"], "cli-agent");
+
+    let grant = CreateGrantPayload {
+        token_id: "tok-1".to_owned(),
+        resource_kind: ResourceKind::Scene,
+        resource_id: "s1".to_owned(),
+        access_level: AccessLevel::Read,
+        media_policy: MediaPolicy::SafeImagesOnly,
+        expires_at: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&grant).unwrap()["mediaPolicy"],
+        "safeImagesOnly"
+    );
+
+    let proposal = CreateProposalPayload {
+        resource_kind: ResourceKind::Scene,
+        resource_id: "s1".to_owned(),
+        summary: "Adjust tags".to_owned(),
+        patch: serde_json::json!({ "positive": "1girl" }),
+    };
+    assert_eq!(
+        serde_json::to_value(&proposal).unwrap()["resourceKind"],
+        "scene"
+    );
+}
+
+#[test]
+fn control_plane_action_dtos_round_trip() {
+    let session_req = AuthSessionRequest {
+        token: "owner-token".to_owned(),
+    };
+    let session_resp = AuthSessionResponse {
+        authenticated: true,
+        principal: Principal::Owner,
+    };
+    assert_eq!(
+        serde_json::to_value(&session_req).unwrap()["token"],
+        "owner-token"
+    );
+    assert_eq!(
+        serde_json::to_value(&session_resp).unwrap()["authenticated"],
+        true
+    );
+
+    let approve = JobApprovePayload {
+        approved: true,
+        reason: Some("ok".to_owned()),
+    };
+    let input = JobInputPayload {
+        prompt_id: "p1".to_owned(),
+        reply: "yes".to_owned(),
+        cancelled: false,
+    };
+    let lookup = DictionaryLookupRequest {
+        tags: vec!["1girl".to_owned()],
+    };
+    let lint = DictionaryLintRequest {
+        prompt: "1girl".to_owned(),
+        negative: None,
+    };
+    let compile = WorkflowCompileRequest::default();
+    let active = ActiveInstanceRequest {
+        url: "http://127.0.0.1:8188".to_owned(),
+    };
+    let urls = MediaSignedUrls {
+        blob_url: "/api/media/blob/abc?policy=safe&exp=1&sig=x".to_owned(),
+        thumb_url: "/api/media/thumb/abc?policy=safe&exp=1&sig=y".to_owned(),
+        policy: MediaPolicy::SafeImagesOnly,
+        expires_at: Utc::now(),
+    };
+    assert_eq!(serde_json::to_value(&approve).unwrap()["approved"], true);
+    assert_eq!(serde_json::to_value(&input).unwrap()["promptId"], "p1");
+    assert_eq!(serde_json::to_value(&lookup).unwrap()["tags"][0], "1girl");
+    assert_eq!(serde_json::to_value(&lint).unwrap()["prompt"], "1girl");
+    assert_eq!(serde_json::to_value(&compile).unwrap()["randomSeed"], false);
+    assert_eq!(
+        serde_json::to_value(&active).unwrap()["url"],
+        "http://127.0.0.1:8188"
+    );
+    assert_eq!(
+        serde_json::to_value(&urls).unwrap()["policy"],
+        "safeImagesOnly"
     );
 }
