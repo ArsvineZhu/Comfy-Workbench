@@ -89,17 +89,16 @@ export function LoraCaptionEditorDialog({
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  const savedMasks = item?.maskRects ?? [];
-  const savedMasksKey = JSON.stringify(savedMasks);
+  const savedMasks = useMemo(() => item?.maskRects ?? [], [item?.maskRects]);
   const savedCaptionList = useMemo(() => item?.tags ?? item?.tagsPreview ?? [], [item]);
 
   useEffect(() => {
     if (open && item) {
       setDraftText(savedCaptionList.join(", "));
-      setDraftMasks(item.maskRects ?? []);
+      setDraftMasks(savedMasks);
       setNewTagInput("");
     }
-  }, [open, item?.sha256, item?.captionOverride, savedMasksKey]);
+  }, [open, item, savedCaptionList, savedMasks]);
 
   const draftTags = useMemo(() => splitTags(draftText), [draftText]);
   const tagSet = useMemo(() => new Set(draftTags.map((tag) => tag.toLowerCase())), [draftTags]);

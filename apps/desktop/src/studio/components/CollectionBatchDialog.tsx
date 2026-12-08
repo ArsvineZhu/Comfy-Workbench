@@ -193,9 +193,9 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
   };
 
   const create = useMutation({
-    mutationFn: async ({ collection, scenes }: { collection: PromptCollection; scenes: PromptScene[] }) => {
-      const request = { collectionId: collection.id, instanceUrl,
-        scenes: await buildBatchScenes(collection, preset, scenes, workflows, getControls, t) };
+    mutationFn: async ({ targetCollection, scenes }: { targetCollection: PromptCollection; scenes: PromptScene[] }) => {
+      const request = { collectionId: targetCollection.id, instanceUrl,
+        scenes: await buildBatchScenes(targetCollection, preset, scenes, workflows, getControls, t) };
       const signature = JSON.stringify(request);
       const id = lastAttempt.current?.signature === signature ? lastAttempt.current.id : createUuid();
       lastAttempt.current = { signature, id };
@@ -226,7 +226,7 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
         <DialogTitle>{t("studio.batchGenerate")}</DialogTitle>
         <div className={cn("grid gap-4 overflow-y-auto overscroll-contain", collection && "sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]")}>
           {collection ? <SceneSelection key={collection.id} collection={collection} ready={ready} submitting={create.isPending}
-            onSubmit={(collection, scenes) => create.mutate({ collection, scenes })} /> : null}
+            onSubmit={(targetCollection, scenes) => create.mutate({ targetCollection, scenes })} /> : null}
           <section className="min-w-0 space-y-2" aria-label={t("studio.batchQueue")}>
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">{t("studio.batchQueue")}</h3>

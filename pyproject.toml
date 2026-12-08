@@ -1,40 +1,14 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
 [project]
-name = "Comfy-Workbench"
-version = "1.1.0"
-description = "Comfy Workbench: unified Studio & Hub workbench and portable ComfyUI toolchain for local inference and Google Colab"
+name = "comfy-workbench"
+version = "2.0.0a0"
+description = "Comfy Workbench v2 Python tooling and workspace root for crash-isolated ML/CV/Colab workers"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Arsvine Zhu", email = "arsvinezhu@gmail.com" }]
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Environment :: Console",
-    "Operating System :: MacOS :: MacOS X",
-    "Operating System :: Microsoft :: Windows",
-    "Operating System :: POSIX :: Linux",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Typing :: Typed",
-]
-dependencies = ["psutil>=7.0"]
+dependencies = ["workbench-worker"]
 
 [project.optional-dependencies]
-cloud = ["google-colab-cli>=0.8.1,<0.9"]
-studio = [
-    "filelock>=4.3.2,<5",
-    "pillow>=10.4",
-    "numpy>=1.26,<3",
-    "onnxruntime-directml>=1.24; sys_platform == 'win32'",
-    "onnxruntime>=1.24; sys_platform != 'win32'",
-    "urllib3>=2.6,<3",
-    "websocket-client>=1.8",
-    "opencv-python-headless>=4.12",
-    "scikit-image>=0.25",
-]
+colab = ["workbench-worker[colab]"]
 
 [dependency-groups]
 dev = [
@@ -43,34 +17,26 @@ dev = [
     "types-psutil>=7.0",
 ]
 
-[project.scripts]
-comfy-kit = "comfy_kit.cli:main"
-comfy-cloud = "comfy_kit.cli:main_cloud"
-comfy-studio = "comfy_studio.cli:main"
+[tool.uv]
+package = false
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.uv.workspace]
+members = ["python"]
 
-[tool.setuptools.package-data]
-"comfy_kit" = ["py.typed"]
-"comfy_kit.cloud.remote" = ["*.py"]
-"comfy_studio" = ["py.typed", "settings.json"]
-"comfy_studio.vision.character_colors" = ["THIRD_PARTY.md"]
-"comfy_studio.lora.configs" = ["*.toml", "*.txt"]
-"comfy_studio.lora.remote" = ["*.py"]
+[tool.uv.sources]
+workbench-worker = { workspace = true }
 
 [tool.basedpyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["src", "tests", "scripts"]
-exclude = ["custom_nodes", "runtime"]
-extraPaths = ["src"]
+include = ["scripts", "tests"]
+exclude = ["custom_nodes", "runtime", "python"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-src = ["src", "tests"]
-extend-exclude = ["custom_nodes", "runtime"]
+src = ["scripts", "tests"]
+extend-exclude = ["custom_nodes", "runtime", "python"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID"]

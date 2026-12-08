@@ -62,8 +62,8 @@ export function LoraColorCalibrationPanel({
   }, [profile]);
 
   const itemBySha = useMemo(() => new Map(items.map((item) => [item.sha256, item])), [items]);
-  const calItems = calibration?.items ?? [];
-  const availableRegimes = calibration?.availableRegimes ?? [];
+  const calItems = useMemo(() => calibration?.items ?? [], [calibration?.items]);
+  const availableRegimes = useMemo(() => calibration?.availableRegimes ?? [], [calibration?.availableRegimes]);
   const labelById = useMemo(
     () => new Map(availableRegimes.map((reg) => [reg.id, reg.label])),
     [availableRegimes],

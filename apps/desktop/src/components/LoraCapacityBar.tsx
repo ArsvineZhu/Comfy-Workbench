@@ -125,9 +125,10 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
         contentClassName="space-y-3 border-t border-[var(--border-hairline)] pt-3 text-xs"
       >
             <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--fg-secondary)]">Network Dim</span>
+              <div className="space-y-1">
+                <label htmlFor="lora-cap-dim" className="block text-[11px] text-[var(--fg-secondary)]">Network Dim</label>
                 <Input
+                  id="lora-cap-dim"
                   type="number"
                   min={4}
                   max={256}
@@ -137,10 +138,11 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                   onChange={(e) => setDimDraft(e.target.value)}
                   className="h-7 tabular-mono text-[11px]"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--fg-secondary)]">Network Alpha</span>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="lora-cap-alpha" className="block text-[11px] text-[var(--fg-secondary)]">Network Alpha</label>
                 <Input
+                  id="lora-cap-alpha"
                   type="number"
                   min={1}
                   max={256}
@@ -150,12 +152,13 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                   onChange={(e) => setAlphaDraft(e.target.value)}
                   className="h-7 tabular-mono text-[11px]"
                 />
-              </label>
+              </div>
               {activePreset === "locon" ? (
                 <>
-                  <label className="space-y-1">
-                    <span className="block text-[11px] text-[var(--fg-secondary)]">Conv Dim</span>
+                  <div className="space-y-1">
+                    <label htmlFor="lora-cap-conv-dim" className="block text-[11px] text-[var(--fg-secondary)]">Conv Dim</label>
                     <Input
+                      id="lora-cap-conv-dim"
                       type="number"
                       min={1}
                       max={128}
@@ -165,10 +168,11 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                       onChange={(e) => setConvDimDraft(e.target.value)}
                       className="h-7 tabular-mono text-[11px]"
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[11px] text-[var(--fg-secondary)]">Conv Alpha</span>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="lora-cap-conv-alpha" className="block text-[11px] text-[var(--fg-secondary)]">Conv Alpha</label>
                     <Input
+                      id="lora-cap-conv-alpha"
                       type="number"
                       min={1}
                       max={128}
@@ -178,12 +182,13 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                       onChange={(e) => setConvAlphaDraft(e.target.value)}
                       className="h-7 tabular-mono text-[11px]"
                     />
-                  </label>
+                  </div>
                 </>
               ) : null}
-              <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</span>
+              <div className="space-y-1">
+                <label htmlFor="lora-cap-lr" className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</label>
                 <Input
+                  id="lora-cap-lr"
                   type="number"
                   min={0.000001}
                   max={0.01}
@@ -193,7 +198,7 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
                   onChange={(e) => setLrDraft(e.target.value)}
                   className="h-7 tabular-mono text-[11px]"
                 />
-              </label>
+              </div>
             </div>
 
             <div className="space-y-2">

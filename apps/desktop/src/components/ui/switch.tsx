@@ -44,7 +44,7 @@ export function Switch({ checked, disabled, className, "aria-label": label, onCh
 
   return (
     <span ref={ref} className={cn("ui-switch", className)} data-disabled={disabled || undefined} data-glass-host>
-      <input className="ui-switch__input" type="checkbox" role="switch" aria-label={label}
+      <input className="ui-switch__input" type="checkbox" role="switch" aria-checked={checked} aria-label={label}
         checked={checked} disabled={disabled}
         onChange={(event) => {
           if (!event.nativeEvent.defaultPrevented) onCheckedChange(event.currentTarget.checked);

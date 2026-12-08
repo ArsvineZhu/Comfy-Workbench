@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eraser, Loader2, Plus, ScanSearch, Undo2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,11 @@ export function WatermarkRegionControls({ regions, disabled, showDetect = true, 
 }) {
   const { t } = useI18n();
   const [manualOpen, setManualOpen] = useState(false);
+  const firstInputRef = useRef<HTMLInputElement | null>(null);
   const [coordinates, setCoordinates] = useState({ x: 75, y: 80, w: 20, h: 15 });
+  useEffect(() => {
+    if (manualOpen) firstInputRef.current?.focus();
+  }, [manualOpen]);
   const valid = Object.values(coordinates).every(Number.isFinite) && coordinates.x >= 0 && coordinates.y >= 0 &&
     coordinates.x < 100 && coordinates.y < 100 && coordinates.w >= 0.1 && coordinates.h >= 0.1 &&
     coordinates.x + coordinates.w <= 100 && coordinates.y + coordinates.h <= 100;
@@ -57,7 +61,7 @@ export function WatermarkRegionControls({ regions, disabled, showDetect = true, 
         {(["x", "y", "w", "h"] as const).map((key, index) => (
           <label key={key} className="space-y-1 text-[10px] text-[var(--fg-muted)]">
             <span>{t(`vision.watermark.${key}`)} %</span>
-            <Input className="w-18" type="number" min={0} max={100} step={1} autoFocus={index === 0}
+            <Input ref={index === 0 ? firstInputRef : undefined} className="w-18" type="number" min={0} max={100} step={1}
               value={coordinates[key]} onChange={(event) => setCoordinates((old) => ({ ...old, [key]: Number(event.target.value) }))} />
           </label>
         ))}

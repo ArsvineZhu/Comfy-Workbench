@@ -439,7 +439,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <aside className="w-[92px] shrink-0 min-h-0 overflow-y-auto border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/50 p-2 space-y-2">
             {assets.map((asset) => {
-              const selected = asset.sha256 === selectedSha;
+              const isSelected = asset.sha256 === selectedSha;
               const check = nsfwCheckForAsset(asset.sha256);
               return (
                 <button
@@ -448,7 +448,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
                   onClick={() => setSelectedSha(asset.sha256)}
                   className={cn(
                     "relative block h-[72px] w-[72px] overflow-hidden rounded-md border bg-[var(--bg-app)] transition-all cursor-pointer",
-                    selected
+                    isSelected
                       ? "border-[var(--geist-blue)] ring-2 ring-[var(--geist-blue)]/40"
                       : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]",
                   )}

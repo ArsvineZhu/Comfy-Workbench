@@ -1,0 +1,87 @@
+version = 1
+
+exclude = [
+  "**/.git/**",
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/.venv/**",
+  "**/venv/**",
+  "**/__pycache__/**",
+  "**/.ruff_cache/**",
+  "**/.mypy_cache/**",
+  "**/.pytest_cache/**",
+  "**/.playwright-cli/**",
+  "**/data/tags/**",
+  "**/pnpm-lock.yaml",
+  "**/Cargo.lock",
+  "**/target/**",
+  "**/studio_data/**",
+  "**/.cargo-home/**",
+  "**/.npm-cache/**",
+  "**/.pnpm-store/**",
+  "**/.tmp/**",
+  "**/src-tauri/gen/**",
+  "**/packages/protocol/src/generated/**",
+  "**/python/workbench_worker/schemas/**",
+  "**/.codegraph/**",
+  "uv.lock",
+  "**/workflows/**",
+  "**/runtime/**",
+  "**/.github/**",
+]
+
+# Prefer an inline file-header waiver on the offending file.
+# Comment body must be exactly: repo-kit: allow length reason="..."
+# Use [[waivers]] here only for paths that cannot host a comment.
+[[waivers]]
+path = "docs/agents/antirlhf/Revised-vs-AI-gen.diff"
+reason = "Historical reference diff snapshot that cannot host an inline waiver comment"
+
+[limits.default]
+warn = 600
+block = 800
+
+[limits.extensions.py]
+warn = 600
+block = 800
+
+[limits.extensions.md]
+warn = 800
+block = 1200
+
+[limits.extensions.toml]
+warn = 200
+block = 400
+
+[limits.extensions.yaml]
+warn = 200
+block = 400
+
+[limits.extensions.yml]
+warn = 200
+block = 400
+
+[limits.extensions.ts]
+warn = 600
+block = 900
+
+[limits.extensions.tsx]
+warn = 600
+block = 900
+
+[limits.extensions.js]
+warn = 600
+block = 900
+
+[limits.extensions.jsx]
+warn = 600
+block = 900
+
+[limits.extensions.rs]
+warn = 500
+block = 800
+
+[limits.extensions.css]
+warn = 600
+block = 900

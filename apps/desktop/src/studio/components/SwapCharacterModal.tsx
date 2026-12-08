@@ -63,10 +63,10 @@ export function SwapCharacterModal({
     setTitle(t("studio.swappedName", { name: collection.title }));
     setCharacterLora(currentCharacterLora && currentCharacterLora !== "None" ? currentCharacterLora : "");
     setCharacterStrength(String(currentCharacterStrength));
-    setTriggersRaw(collection.shared.triggers.map((t) => t.raw).join(", "));
-    setCharacterRaw(collection.shared.character.map((t) => t.raw).join(", "));
+    setTriggersRaw(collection.shared.triggers.map((tok) => tok.raw).join(", "));
+    setCharacterRaw(collection.shared.character.map((tok) => tok.raw).join(", "));
     setWardrobeMode("keep");
-    setWardrobeRaw(collection.shared.wardrobe.map((t) => t.raw).join(", "));
+    setWardrobeRaw(collection.shared.wardrobe.map((tok) => tok.raw).join(", "));
     setLoraQuery("");
 
   }, [collection, currentCharacterLora, currentCharacterStrength, open, t]);

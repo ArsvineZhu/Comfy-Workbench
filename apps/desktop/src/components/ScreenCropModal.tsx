@@ -106,6 +106,9 @@ export function ScreenCropModal({ open, imageDataUrl, onCancel, onConfirm }: Scr
         <div className="mt-3 flex max-h-[70vh] items-center justify-center overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
           {imageDataUrl ? (
             <div
+              role="button"
+              tabIndex={0}
+              aria-label={t("crop.title")}
               className="relative inline-block select-none cursor-crosshair"
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}

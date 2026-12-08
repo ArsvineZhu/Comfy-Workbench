@@ -49,8 +49,9 @@ custom_nodes/ComfyUI-Prompt-IDE/user/
 custom_nodes/ComfyUI-Prompt-IDE/.cache/
 custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/color_profiles/*.json
 
-# Local CodeGraph index
+# Local CodeGraph & Playwright caches
 .codegraph/
+.playwright-cli/
 
 # Rust / Desktop / Node / Tauri build artifacts
 /target/

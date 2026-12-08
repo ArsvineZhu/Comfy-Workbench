@@ -104,18 +104,20 @@ export function StudioWorkspace({
     onNotify,
   });
 
+  const { restoreRunAsScene, importInboundScene, loading: studioLoading } = studio;
+
   const handleRestoreRun = useCallback(
     (payload: RestoreRunPayload) => {
       setSubView("compose");
-      void studio.restoreRunAsScene(payload, runner.getControlsForWorkflow).catch((err) => {
+      void restoreRunAsScene(payload, runner.getControlsForWorkflow).catch((err) => {
         onNotify(errorMessage(err), "error");
       });
     },
-    [onNotify, runner.getControlsForWorkflow, studio.restoreRunAsScene],
+    [onNotify, runner.getControlsForWorkflow, restoreRunAsScene],
   );
 
   useEffect(() => {
-    if (!inboundDraft || studio.loading || consumedDraftIdRef.current === inboundDraft.id) return;
+    if (!inboundDraft || studioLoading || consumedDraftIdRef.current === inboundDraft.id) return;
     consumedDraftIdRef.current = inboundDraft.id;
     setSubView("compose");
     const shouldRestoreRun =
@@ -124,7 +126,7 @@ export function StudioWorkspace({
       || Boolean(inboundDraft.inputAssets)
       || inboundDraft.seedUsed !== undefined;
     const task = shouldRestoreRun
-      ? studio.restoreRunAsScene(
+      ? restoreRunAsScene(
           {
             title: inboundDraft.title,
             positive: inboundDraft.positive,
@@ -137,15 +139,15 @@ export function StudioWorkspace({
           },
           runner.getControlsForWorkflow,
         )
-      : studio.importInboundScene(inboundDraft);
+      : importInboundScene(inboundDraft);
     void task.then(() => onConsumeRef.current()).catch((err) => onNotify(errorMessage(err), "error"));
   }, [
     inboundDraft,
     onNotify,
     runner.getControlsForWorkflow,
-    studio.importInboundScene,
-    studio.loading,
-    studio.restoreRunAsScene,
+    importInboundScene,
+    studioLoading,
+    restoreRunAsScene,
   ]);
 
   const insertTagsIntoActiveScene = (rawTags: string[], targetTitle?: string) => {

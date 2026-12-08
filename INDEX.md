@@ -1,44 +1,55 @@
 # Comfy Workbench 仓库索引
 
-Comfy Workbench 采用统一控制面与无头 ComfyUI 执行架构，前端工作台分为 **Studio** 与 **Hub** 两部分：核心 CLI 与云端部署位于 `src/comfy_kit/`，工作台控制面位于 `src/comfy_studio/`，统一前端与 Tauri 壳位于 `apps/desktop/`，无头自定义推理节点位于 `custom_nodes/ComfyUI-Prompt-IDE/`。
+Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker + React 19 / Tauri v2 桌面与 Web 双端界面 + 无头 ComfyUI 节点包** 架构，工作台界面分为 **Studio**（创作编排）与 **Hub**（视觉分析、历史回溯、LoRA 训练与算力运维）。详细架构见 [docs/architecture-v2.md](docs/architecture-v2.md)。
 
-## 顶层目录与入口
+## 顶层配置与入口脚本
 
-- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、5 个远端依赖节点提交与 1 个内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型（合计 32.05 GiB，核心组 15.00 GiB）、声明式 `[sync.bundled_nodes]` 清单与云端预热 Profile。
-- [local.toml.example](local.toml.example) — 本机配置模板（被 Git 忽略的 `local.toml` 从此复制）。
-- [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 初始化本地运行环境。
-- [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 服务。
-- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动 Comfy Workbench 桌面端或浏览器网页模式（`-Web` / `--web`）。
-- [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) & [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json) — 随仓库分发的两套生产工作流（分别为 9 个与 8 个子图）。
-- [data/tags/](data/tags/) & [scripts/build_tag_dictionary.py](scripts/build_tag_dictionary.py) — 15.5 万 Danbooru 双语词库源与 `compact-v1` 构建脚本。
-- [docs/comfystudio-architecture.md](docs/comfystudio-architecture.md) — Comfy Workbench（Studio & Hub）统一架构与双端集成设计。
-- [docs/agent-workflow.md](docs/agent-workflow.md) — Agent 与开发者的入口、离线验证和模拟环境。
+- [Cargo.toml](Cargo.toml) & [pnpm-workspace.yaml](pnpm-workspace.yaml) & [pyproject.toml](pyproject.toml) — Rust、TypeScript/pnpm 与 Python/uv 三端工作区清单。
+- [justfile](justfile) — 跨平台开发与验收任务入口（`just check`、`just verify`、`just verify-json`、`just hygiene`、`just contracts-update`、`just dict-build`、`just index`）。
+- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、远端依赖节点提交与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 15.00 GiB）、声明式 `[sync.bundled_nodes]` 规则与云端预热 Profile。
+- [config/settings.json](config/settings.json) — 工作台偏好默认值与选项的单一真相源（Rust 核心与桌面端共用）。
+- [local.toml.example](local.toml.example) — 宿主机本机配置模板（Git 忽略的 `local.toml` 从此复制）。
+- [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 安装并校验 Rust、uv/Python 与 pnpm 本地开发环境。
+- [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 推理后端。
+- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动桌面端、热重载开发模式（`-Dev` / `--dev`）、浏览器网页模式（`-Web` / `--web`）或转发 `workbench` CLI 命令。
+- [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) & [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json) — 随仓库分发的两套生产工作流。
+- [data/tags/](data/tags/) — 15.5 万 Danbooru 双语词库源文件与预编译压缩二进制索引 [dictionary.wbdict.zst](data/tags/dictionary.wbdict.zst)。
 
-## 运维与云端工具链（`src/comfy_kit/`）
+## Rust Core（`crates/`）
 
-- `cli.py` / `cli_args.py` / `commands.py` — `comfy-kit` 与 `comfy-cloud` 命令解析与本地命令分发。
-- `manifest.py` / `types.py` — `manifest.toml` 与 `local.toml` 读取、强类型契约及共享 JSON/TOML 收窄辅助函数。
-- `local_env.py` / `bundled_nodes.py` / `workflow_sanitizer.py` — 本地环境管理、声明式内置节点同步、工作流隐私清洗与导出。
-- `model_manager.py` / `release_manager.py` / `verifier.py` / `gpu.py` / `host_tools.py` — 模型下载、SHA-256 校验、GitHub Release 发布与宿主验证。
-- `cloud/` — Colab 会话调度与 SDK 适配（`colab_sdk_adapter.py`、`colab_runner.py`、`colab_kernel.py`）、部署与同步（`deploy.py`、`syncer.py`、`remote_io.py`、`remote_scripts.py`）、SSH 隧道与公网分享（`ssh_tunnel.py`、`share.py`）及远端脚本 `remote/{setup,fetch_hf_models,nvme_stager,link_and_start}.py`。
+- [crates/contracts/](crates/contracts/) — API、SSE 领域事件、Worker RPC、Agent 鉴权与业务 DTO 单一定义，由 `ts-rs` 与 `schemars` 自动导出 TS 类型和 JSON Schema。
+- [crates/platform/](crates/platform/) — 底座设施：配置与单实例锁（`config/`）、SQLite WAL 存储 `StudioStore`（`store/`）、事件总线 `EventBus`（`events/`）、持久化作业调度 `JobScheduler`（`jobs/`）、隔离 HTTP 客户端 `NetworkHub`（`network/`）、进程监督 `ProcessSupervisor`（`process/`）、密钥存储 `SecretStore`（`secrets/`）、流式传输 `TransferEngine`（`transfer/`）与安全文件辅助（`files/`）。
+- [crates/auth/](crates/auth/) — `AuthService`（`Principal::Owner` / `Principal::Agent` 令牌、默认拒绝的 `AgentGrant`、`AgentProposal`、审计日志）与 `MediaUrlSigner`（HMAC-SHA256 签名媒体 URL）。
+- [crates/dictionary/](crates/dictionary/) — `DictionaryIndex` 与 `workbench-dict-build` 编译器，负责 155k 双语词库加载、前缀/模糊搜索、查译与规则 Lint。
+- [crates/assets/](crates/assets/) — `AssetService` 内容寻址素材库（SHA-256 去重原图、缩略图、主体蒙版、标签与 NSFW 裁决存储）。
+- [crates/models/](crates/models/) — `ModelService` 模型状态检查、SHA-256 校验、断点下载、离线导入与节点同步。
+- [crates/workflows/](crates/workflows/) — `WorkflowDocumentStore`（合集/场景/预设乐观并发存储）、工作流编译与模式裁剪规格（[node_specs.json](crates/workflows/spec/node_specs.json)、[workflow_modes.json](crates/workflows/spec/workflow_modes.json)）。
+- [crates/generation/](crates/generation/) — `GenerationService`、`ComfyClient` 与 `ComfyWsBridge`，负责单次/批量提交、WS 进度与潜空间预览帧桥接及运行归档。
+- [crates/compute/](crates/compute/) — `ComputeService`、本地 ComfyUI 启动与探测、`ColabProvider` 及 `SshTunnelManager`。
+- [crates/vision/](crates/vision/) — `VisionService`、`VisionWorkerPool` 与 `NsfwScanQueue`，驱动 ONNX/CV 子进程执行打标、主体蒙版、Oklab 色板、角色特征色、水印检测与 NSFW 扫描。
+- [crates/training/](crates/training/) — `TrainingService`，管理 SDXL LoRA / LoCon 工程、数据集审计、CIELAB 色彩校准、预处理与 Colab 训练编排。
+- [crates/core/](crates/core/) — 组合根 `AppServices` 与 `SettingsService`，统一装配全部领域服务和后台生命周期。
+- [crates/mcp/](crates/mcp/) — `WorkbenchMcpServer`（官方 MCP 协议服务端，支持 Stdio 与 Streamable HTTP，复用 `AuthService` 权限与媒体脱敏策略）。
+- [crates/api/](crates/api/) — Axum HTTP v2 路由、Cookie/Bearer 鉴权中间件、HMAC 签名媒体端点、统一 `/api/events` SSE 推送、`/mcp` 挂载与 SPA 静态托管。
 
-## Comfy Workbench 控制面与前端（`src/comfy_studio/` & `apps/desktop/`）
+## 可执行应用与共享包（`apps/` & `packages/`）
 
-- `src/comfy_studio/{db,paths,settings,tags}.py` — SQLite、控制面路径、工作台偏好和标签规范化的归属。宿主机 TOML 由 `comfy_kit.manifest` 读取，工作台偏好定义在 `src/comfy_studio/settings.json`。
-- `src/comfy_studio/services/` — 业务服务层：`lora_workspace.py`、`lora_item_ops.py`、`lora_auto_train.py`、`lora_calibration.py`、`media_nsfw.py`、`compute_manager.py`、`studio_runner.py`。
-- `src/comfy_studio/studio/` — Studio 领域与持久化：v2 合集/场景/预设校验（`validation.py`）与存储（`store.py`、`prompt_store.py`）、ComfyUI WebSocket/SSE 事件桥与运行归档（`comfy_bridge.py`）、LiteGraph 编译与工作流模式（`workflows/`）、本地图库/元数据/模型扫描（`media/`）、语义冲突规则/自定义白名单/OpenAI 兼容配词（`intelligence/`）。
-- `src/comfy_studio/assets/` — SHA-256 去重资产库（原图、U²-Net 灰度主体蒙版 PNG、标签、Oklab 色板、运行历史与 LoRA 项目索引）。
-- `src/comfy_studio/vision/` — 跨平台 ONNX Runtime 适配、PixAI Tagger、U²-Net 主体提取、Oklab 主色聚类、角色特征色提取、水印检测与 NSFW 脱敏守卫。水印检测模型约 10.6 MiB，首次检查时按需下载。
-- `src/comfy_studio/lora/` — SDXL LoRA / LoCon 项目工作区、打标、数据集审计、CIELAB 色彩校准、预处理与 Colab 训练编排。
-- `src/comfy_studio/api/` & `src/comfy_studio/cli.py` — 精简 HTTP 路由与控制面入口（`/api/studio/*`、`/api/history/*`、`/api/assets/*`、`/api/vision/*`、`/api/lora/*`、`/api/compute/*`）、SSE 实时流 `/api/studio/events` 与浏览器 SPA 静态托管。
-- [apps/desktop/](apps/desktop/) — 统一 React 19 + TypeScript + Tailwind CSS v4 + Radix UI 全栈前端（Tauri v2 与 Web 双端共享）：Studio（`src/studio/api.ts`、合集/场景编排、离线双语词典与拼写检查 Web Worker、纯黑实时预览舞台与工作流检查器）、Hub（`src/views/HubShell.tsx`）、统一 HTTP 与领域 API（`src/api/{http,system,vision,history,compute,lora,studioEvents}.ts`）、共享 Hooks（`src/hooks/{useBackendRuntime,useJobPoller,useDebouncedKeepaliveSave,useKeywordSearch}.ts`）、工具层（`src/lib/{nsfw,storage,tagNormalize}.ts`）与前端边界测试（`src/architecture.test.ts`）。
+- [apps/server/](apps/server/) — `comfy-workbench-server` 独立控制面守护进程（支持 `--desktop-sidecar`、`--attach-or-spawn`、`--web` 与 `data_dir` 单实例锁）。
+- [apps/cli/](apps/cli/) — `workbench` 命令行客户端（`health`、`settings`、`dict`、`workflows`、`runs`、`models`、`compute`、`jobs`、`agent`、`mcp`、`import-v1`，全局支持 `--json`）。
+- [apps/desktop/](apps/desktop/) — React 19 + TypeScript + Tailwind CSS v4 + Radix UI 桌面与浏览器共享前端（Studio、Hub、Agent 访问控制 UI、SSE 驱动状态与前端架构测试 [architecture.test.ts](apps/desktop/src/architecture.test.ts)）及 Tauri v2 原生壳 [apps/desktop/src-tauri/](apps/desktop/src-tauri/)。
+- [packages/protocol/](packages/protocol/) — `@comfy-workbench/protocol` 自动生成的 TypeScript 协议类型与运行时守卫。
+- [packages/client/](packages/client/) — `@comfy-workbench/client` 统一 HTTP 客户端、错误规范化与支持 `Last-Event-ID` 续传的 SSE 客户端。
 
-## 无头推理节点包（`custom_nodes/`）
+## Python Worker 与无头节点（`python/` & `custom_nodes/`）
 
-- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 纯无头推理节点包（7 个 ComfyUI 节点 + `PromptIDEWorkflowModes` `on_prompt` Hook），详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+- [python/workbench_worker/](python/workbench_worker/) — 崩溃隔离的 stdio JSON-RPC Worker：`vision_worker.py`（ONNX PixAI / U²-Net / YOLO11 水印）、`cv_worker.py`（Oklab 色板与角色特征色提取）、`colab_worker.py`（Colab SDK 适配、远端部署与分块增量同步）；JSON Schema 位于 `python/workbench_worker/schemas/`，单测位于 [python/tests/](python/tests/)。
+- [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 纯无头 ComfyUI 推理节点包（7 个推理节点 + `on_prompt` 模式裁剪 Hook），详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
-## 测试与仓库治理
+## 文档、脚本与治理（`docs/`、`scripts/`、`tests/`）
 
-- [tests/](tests/) — 运维与云端核心测试、Comfy Workbench 底座与接口单测（含 `test_studio_foundation.py`、`test_studio_unified.py` 等）、模式裁剪一致性单测（`test_workflow_modes_parity.py`）与架构边界 AST 门禁（`test_architecture_boundaries.py`）。
-- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库一键验收脚本（Ruff、核心/脚本/Prompt-IDE BasedPyright strict、词典构建校验、Python 与 Prompt-IDE 单测、桌面端 Typecheck/Vitest/Knip/Build、文件长度治理）。
-- [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml) & [.github/workflows/ci.yml](.github/workflows/ci.yml) — 行数门禁与 GitHub Actions CI 配置。
+- [docs/architecture-v2.md](docs/architecture-v2.md) — v2 模块化单体架构、Agent 安全模型与协议设计规格。
+- [docs/agent-workflow.md](docs/agent-workflow.md) — 开发者与外部 Agent 的环境准备、校验范围、MCP 接入与合成数据调试指南。
+- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库分层增量验收入口（`rust`、`contracts`、`dictionary`、`py-worker`、`desktop`、`tauri`、`prompt-ide`、`scripts`、`hygiene`、`length`，支持 `--changed` 与 `--json`）。
+- [scripts/build_windows_portable.py](scripts/build_windows_portable.py) — Windows x64 便携包构建脚本。
+- [tests/](tests/) — 跨语言模式裁剪一致性测试（[test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py)）、仓库架构边界测试（[test_architecture_boundaries.py](tests/test_architecture_boundaries.py)）、便携构建规格测试（[test_portable_build_spec.py](tests/test_portable_build_spec.py)）与共享黄金用例 [workflow_modes_golden.json](tests/fixtures/workflow_modes_golden.json)。
+- [.config/skills/length.toml](.config/skills/length.toml)、[.config/nextest.toml](.config/nextest.toml)、[deny.toml](deny.toml)、[_typos.toml](_typos.toml)、[.oxlintrc.json](.oxlintrc.json) & [.github/workflows/ci.yml](.github/workflows/ci.yml) — 行数门禁、`cargo-nextest`、`cargo-deny`、`typos`、`oxlint` 质量配置与 GitHub Actions CI 工作流。

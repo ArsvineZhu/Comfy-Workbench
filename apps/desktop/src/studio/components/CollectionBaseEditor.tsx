@@ -340,8 +340,8 @@ export function CollectionBaseEditor({
                               ...cur,
                               shared: {
                                 ...cur.shared,
-                                [layer.key]: cur.shared[layer.key].map((t) =>
-                                  t.id === token.id ? { ...t, enabled: !t.enabled } : t,
+                                [layer.key]: cur.shared[layer.key].map((tok) =>
+                                  tok.id === token.id ? { ...tok, enabled: !tok.enabled } : tok,
                                 ),
                               },
                             }))
@@ -360,7 +360,7 @@ export function CollectionBaseEditor({
                               ...cur,
                               shared: {
                                 ...cur.shared,
-                                [layer.key]: cur.shared[layer.key].filter((t) => t.id !== token.id),
+                                [layer.key]: cur.shared[layer.key].filter((tok) => tok.id !== token.id),
                               },
                             }))
                           }

@@ -88,17 +88,17 @@ export function TagSectionCard({
   const updateToken = (tokenId: string, patch: Partial<TagToken>) => {
     onChange({
       ...section,
-      tokens: section.tokens.map((t) => {
-        if (t.id !== tokenId) {
-          return t;
+      tokens: section.tokens.map((tok) => {
+        if (tok.id !== tokenId) {
+          return tok;
         }
-        const merged: TagToken = { id: t.id, raw: patch.raw ?? t.raw, enabled: patch.enabled ?? t.enabled };
-        const red = patch.redacted !== undefined ? patch.redacted : t.redacted;
+        const merged: TagToken = { id: tok.id, raw: patch.raw ?? tok.raw, enabled: patch.enabled ?? tok.enabled };
+        const red = patch.redacted !== undefined ? patch.redacted : tok.redacted;
         if (red) {
           merged.redacted = true;
         }
-        if (t.origin) {
-          merged.origin = t.origin;
+        if (tok.origin) {
+          merged.origin = tok.origin;
         }
         return merged;
       }),
@@ -106,7 +106,7 @@ export function TagSectionCard({
   };
 
   const removeToken = (tokenId: string) => {
-    onChange({ ...section, tokens: section.tokens.filter((t) => t.id !== tokenId) });
+    onChange({ ...section, tokens: section.tokens.filter((tok) => tok.id !== tokenId) });
   };
 
   const stepWeight = (token: TagToken, delta: number) => {
@@ -127,7 +127,7 @@ export function TagSectionCard({
         <div className="flex items-center gap-2 min-w-0">
           {renaming ? (
             <Input
-              autoFocus
+              ref={(el) => { el?.focus(); }}
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               onBlur={commitTitle}
@@ -154,7 +154,7 @@ export function TagSectionCard({
             </button>
           )}
           <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] tabular-mono text-[var(--fg-muted)]">
-            {section.tokens.filter((t) => t.enabled).length}/{section.tokens.length}
+            {section.tokens.filter((tok) => tok.enabled).length}/{section.tokens.length}
           </span>
         </div>
 
@@ -186,7 +186,7 @@ export function TagSectionCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => {
-                  const text = section.tokens.filter((t) => t.enabled).map((t) => t.raw).join(", ");
+                  const text = section.tokens.filter((tok) => tok.enabled).map((tok) => tok.raw).join(", ");
                   void copyText(text);
                   onNotify(t("studio.groupCopied"));
                 }}

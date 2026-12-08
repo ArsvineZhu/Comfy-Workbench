@@ -230,7 +230,8 @@ export function useBackendRuntime({
           setConnecting(false);
           return;
         }
-        for (let attempt = 0; !cfg.baseUrl && attempt < 40 && !cancelled; attempt += 1) {
+        for (let attempt = 0; !cfg.baseUrl && attempt < 40; attempt += 1) {
+          if (cancelled) return;
           if (await pingBackend().catch(() => false)) {
             break;
           }

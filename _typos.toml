@@ -1,0 +1,46 @@
+[files]
+extend-exclude = [
+  "target/",
+  "node_modules/",
+  "dist/",
+  ".venv/",
+  ".venv-prompt-ide/",
+  ".codegraph/",
+  ".playwright-cli/",
+  "local.toml",
+  "studio_data/",
+  "user/",
+  "legacy-readable-export/",
+  "packages/protocol/src/generated/",
+  "python/workbench_worker/schemas/",
+  "data/tags/",
+  "workflows/",
+  "custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/color_profiles/",
+  "Cargo.lock",
+  "pnpm-lock.yaml",
+  "uv.lock",
+  "docs/agents/antirlhf/",
+]
+
+[default.extend-words]
+locon = "locon"
+vpred = "vpred"
+taesd = "taesd"
+oklab = "oklab"
+dhash = "dhash"
+karras = "karras"
+kohya = "kohya"
+lycoris = "lycoris"
+cunnylite = "cunnylite"
+noobai = "noobai"
+danbooru = "danbooru"
+pixai = "pixai"
+u2net = "u2net"
+wbdict = "wbdict"
+rmcp = "rmcp"
+oxlint = "oxlint"
+nextest = "nextest"
+knip = "knip"
+
+[default.extend-identifiers]
+iy = "iy"

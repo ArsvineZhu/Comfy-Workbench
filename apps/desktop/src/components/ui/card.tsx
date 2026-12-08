@@ -18,9 +18,11 @@ export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDiv
   return <div className={cn("ui-card__header", className)} {...props} />;
 }
 
-export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
+export function CardTitle({ className, children, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
   return (
-    <h3 className={cn("ui-card__title", className)} {...props} />
+    <h3 className={cn("ui-card__title", className)} {...props}>
+      {children}
+    </h3>
   );
 }
 

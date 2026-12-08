@@ -6,11 +6,75 @@ on:
   pull_request:
 
 jobs:
-  lint-type-test:
+  rust-core:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      NEXTEST_PROFILE: ci
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - name: Install root verification tooling
+        run: uv sync --locked --dev
+      - name: Verify Rust core, contracts, and dictionary gates
+        run: uv run --no-sync python scripts/verify_repo.py rust contracts dictionary
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-shear,cargo-deny,typos
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - name: Install root verification tooling
+        run: uv sync --locked --dev
+      - name: Verify dependency, license, typo, and file-length hygiene
+        run: uv run --no-sync python scripts/verify_repo.py hygiene length
+
+  tauri-shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install desktop workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build desktop frontend bundle
+        run: pnpm --filter comfy-studio-desktop run build
+      - name: Verify Tauri v2 shell
+        run: python scripts/verify_repo.py tauri
+
+  py-worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -18,33 +82,18 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dev dependencies
-        run: uv sync --locked --extra studio --dev
-      - name: Core and repository checks
-        run: uv run --no-sync python scripts/verify_repo.py core length
+      - name: Install Python workspace and dev dependencies
+        run: uv sync --locked --dev --all-extras
+      - name: Verify Python workers and repository scripts
+        run: uv run --no-sync python scripts/verify_repo.py py-worker scripts
       - name: Exercise POSIX launchers
         if: runner.os != 'Windows'
         run: |
           ./bootstrap.sh --help
           ./start.sh --help
-      - name: Check cloud and studio commands on native host
-        run: |
-          uv run --locked --extra cloud comfy-cloud tunnel --help
-          uv run --no-sync comfy-studio --help
+          ./studio.sh --help
 
-  prompt-ide:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.13"
-      - name: Install root tooling
-        run: uv sync --locked --dev
-      - name: Prompt IDE headless node pack lint, strict typecheck, and tests
-        run: uv run --no-sync python scripts/verify_repo.py prompt-ide --install-torch
-
-  studio-desktop:
+  desktop:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,5 +107,17 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Desktop checks
+      - name: Verify desktop frontend (oxlint, tsc, vitest, knip, build), protocol, and client packages
         run: python3 scripts/verify_repo.py desktop
+
+  prompt-ide:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - name: Install root verification tooling
+        run: uv sync --locked --dev
+      - name: Prompt IDE headless node pack lint, strict typecheck, and tests
+        run: uv run --no-sync python scripts/verify_repo.py prompt-ide --install-torch

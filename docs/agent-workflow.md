@@ -1,38 +1,81 @@
 # Comfy Workbench 开发与 Agent 指南
 
-用 [仓库索引](../INDEX.md) 定位入口，用[术语表](../GLOSSARY.md) 确认业务对象。修改一条业务路径时，从用户操作跟到它的前端入口、HTTP 或 CLI 入口、业务实现与存储，再沿同一条路径验证结果。需要索引时先运行 `codegraph index`，索引保存在本机，可从源码重建。
+使用 [仓库索引](../INDEX.md) 定位模块，使用 [术语表](../GLOSSARY.md) 确认领域对象，架构全貌见 [v2 架构规格](architecture-v2.md)。修改业务路径时，沿着 前端 / CLI / MCP -> Rust API -> Domain Service -> SQLite / Worker 端到端核对行为。需要刷新本地代码图谱时运行 `codegraph index`。
 
 ## 准备开发环境
 
+确保已安装 Rust 工具链（`rustup` 含 `clippy`、`rustfmt`）、[uv](https://docs.astral.sh/uv/) 与 Node 24 / pnpm 12；建议同时安装质量工具链 `just`、`cargo-nextest`、`cargo-shear`、`cargo-deny` 与 `typos-cli`：
+
 ```sh
-uv sync --locked --extra studio --dev
-pnpm --dir apps/desktop install --frozen-lockfile
+uv sync --locked --dev
+uv sync --locked --project python --extra colab --dev
+pnpm install --frozen-lockfile
 ```
 
-只改 Python 时运行第一条，只改前端时运行第二条。依赖就绪后，通过 `uv run --no-sync` 使用当前环境。使用本机已有的 PyTorch 和 NumPy，可以直接给 Prompt IDE 检查传入 Python 可执行文件。检查也可用 uv 的离线缓存准备仓库下的 `.venv-prompt-ide`。首次缺少 CPU 测试依赖时加 `--install-torch`，之后复用这个环境。
+依赖就绪后使用 `uv run --no-sync` 或 [justfile](../justfile)（`just --list`）调用任务。刷新本地代码图谱运行 `just index`（即 `codegraph index`）。验收无头节点时，可用 `--prompt-ide-python PATH` 复用已有 PyTorch 解释器，或首次加 `--install-torch` 在 `.venv-prompt-ide` 中准备 CPU 测试环境。
 
-## 检查与耗时
+## 分层校验、质量工具链与增量范围
 
-| 变动范围 | 从仓库根目录运行 |
-| --- | --- |
-| 控制面、CLI、测试与 Python 脚本 | `uv run --no-sync python scripts/verify_repo.py core` |
-| Studio、Hub、前端依赖边界与构建 | `uv run --no-sync python scripts/verify_repo.py desktop` |
-| 无头 ComfyUI 节点 | `uv run --no-sync python scripts/verify_repo.py prompt-ide --prompt-ide-python PATH` |
-| 文件长度 | `uv run --no-sync python scripts/verify_repo.py length` |
-| 全仓库 | `uv run --no-sync python scripts/verify_repo.py --prompt-ide-python PATH` |
+从仓库根目录运行统一入口 [scripts/verify_repo.py](../scripts/verify_repo.py) 或对应的 `just` 快捷命令（本地与 CI 共用）：
 
-可以一次指定多个范围，默认并行运行最多三个。可用 `--jobs 1` 串行复测耗时，或用 `--verbose` 查看通过项的工具输出，包括耗时最长的 Python 测试。给 Agent 加 `--json`，可直接读取每项的 `name`、`exit_code`、`seconds`，以及失败或长度警告的 `output`。超出告警行数会报告 `WARN`，超出上限会报告 `BLOCK` 并返回失败。CI 和本地共用同一入口。[校验命令源码](../scripts/verify_repo.py)
+| 变动范围 | `verify_repo.py` 命令 | `just` 快捷 | 覆盖内容 |
+| --- | --- | --- | --- |
+| Rust 核心与 CLI | `uv run --no-sync python scripts/verify_repo.py rust` | `just rust` | `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo-nextest`（[.config/nextest.toml](../.config/nextest.toml)） |
+| 协议契约导出 | `uv run --no-sync python scripts/verify_repo.py contracts` | `just contracts` | Rust `ts-rs` / `schemars` 导出产物一致性（更新产物用 `just contracts-update`） |
+| 双语词库索引 | `uv run --no-sync python scripts/verify_repo.py dictionary` | `just dict` | `data/tags/dictionary.wbdict.zst` 与源 CSV 校验一致（重建用 `just dict-build`） |
+| Python Worker | `uv run --no-sync python scripts/verify_repo.py py-worker` | `just py` | `python/` 下 Ruff、BasedPyright strict 与 Worker 单测 |
+| 前端与 TS SDK | `uv run --no-sync python scripts/verify_repo.py desktop` | `just desktop` | `oxlint`（[.oxlintrc.json](../.oxlintrc.json)）、`tsc`、`vitest`、`knip`、`vite build` |
+| Tauri v2 原生壳 | `uv run --no-sync python scripts/verify_repo.py tauri` | `just tauri` | `apps/desktop/src-tauri` 的 `cargo fmt --check` 与 `clippy -D warnings` |
+| 无头 ComfyUI 节点 | `uv run --no-sync python scripts/verify_repo.py prompt-ide` | `just prompt-ide` | `custom_nodes/ComfyUI-Prompt-IDE` 的 Ruff、BasedPyright strict 与节点单测 |
+| 脚本与架构边界 | `uv run --no-sync python scripts/verify_repo.py scripts` | `just scripts` | `scripts/` & `tests/` 的 Ruff、BasedPyright strict、模式裁剪一致性与仓库边界测试 |
+| 仓库卫生门禁 | `uv run --no-sync python scripts/verify_repo.py hygiene` | `just hygiene` | `cargo-shear`、`cargo-deny check bans licenses sources`（[deny.toml](../deny.toml)）与 `typos`（[_typos.toml](../_typos.toml)） |
+| 文件长度门禁 | `uv run --no-sync python scripts/verify_repo.py length` | `just length` | 按 [.config/skills/length.toml](../.config/skills/length.toml) 检查行数告警与阻断 |
+| 变更增量 / 全量 | `uv run --no-sync python scripts/verify_repo.py --changed` / 无参数 | `just check` / `just verify` | 自动推导 `git diff` 受影响范围，或执行全量验收 |
 
-## 用合成数据调试
+常用选项：
 
-- Studio 的编译、提交、进度和归档可以用 `tests/test_studio_unified.py` 中的 `test_workflows_compile_state_and_mock_run_sse` 验证。测试用临时 SQLite、临时工作区和本机模拟 ComfyUI。执行 `core` 检查时，工具会注入临时运行配置与数据目录。
-- Hub 的素材、历史、LoRA 和算力测试见 `tests/test_studio_media_and_nsfw.py`、`tests/test_studio_lora_workbench.py` 和 `tests/test_studio_hub_and_compute.py`。为新的网络场景添加模拟响应时，从 HTTP 请求、事件与持久化记录判断行为。
-- 前端只改一条流程时，可以用 `pnpm --dir apps/desktop run test <测试文件>`。检查真实交互时，给开发页面提供合成 API 响应，并验证 loading、成功、失败与返回时的行为。
-- 查询工作台设置字段、允许值和默认值，用 `uv run --no-sync comfy-studio settings schema`。它直接读取共享设置定义，适合在修改设置 UI、HTTP 或 CLI 前查看。
-- 定位请求耗时，先在浏览器网络面板看 `Server-Timing` 的 `workbench` 指标，再检查响应大小与并行请求。普通接口的指标覆盖读取、业务执行与序列化。生成进度使用事件流，按提交、首帧和归档完成分别计时。
+- `--changed`（`just check`）：按 `git diff` 自动推导受影响范围，适合快速迭代回归。
+- `--json`（`just verify-json`）：输出结构化诊断 JSON（`ok`、`seconds`、`scopes`、`failed` 失败尾部摘要与 `checks` 明细），供 AI Agent 直接消费。
+- `--jobs N` / `--verbose`：控制并发度或展开通过项的完整输出。
+
+## 接入外部 AI Agent（MCP 与 CLI）
+
+Comfy Workbench 通过受控的 MCP 协议与 `--json` CLI 暴露能力，严禁直接读取用户本地数据库或私有目录。
+
+### 签发令牌与资源授权
+
+1. 在桌面端右上角 **Agent** 浮层 -> **管理令牌**（或运行 `workbench agent token-mint`）创建 `cw_ag_*` 令牌并勾选所需 `AgentCapability`。
+2. 在 Studio 场景、运行历史或 LoRA 工具栏点击 **共享给 Agent**（或运行 `workbench agent grant`），为单个资源授予 `read` / `propose` / `run` 权限、选择 `MediaPolicy`（默认 `metadataOnly`）与 TTL。
+3. 随时在右上角 **Agent** 浮层审批待确认作业、撤销单个授权或一键 **全部撤销**。
+
+### MCP 连接方式
+
+- **Stdio（推荐本地 Agent 客户端）**：
+  ```sh
+  workbench mcp --agent-token cw_ag_<token>
+  ```
+- **Streamable HTTP（远程或浏览器侧工具）**：
+  `http://127.0.0.1:<port>/mcp`，携带请求头 `Authorization: Bearer cw_ag_<token>`。
+- **结构化 CLI**：
+  ```sh
+  workbench --json --agent-token cw_ag_<token> dict search 1girl --limit 10
+  workbench --json --agent-token cw_ag_<token> workflows list
+  workbench --json settings schema
+  ```
+
+## 使用合成数据与隔离目录调试
+
+严禁在调试、测试或截图时读取仓库中的 `local.toml`、`studio_data/` 或 `user/prompt-ide/`。
+
+- **Rust 端到端测试**：`crates/api/tests/` 与 `apps/cli/tests/` 均使用 `tempfile::TempDir` 创建隔离数据目录与本地模拟 ComfyUI，验证 HTTP、SSE、HMAC 媒体签名、Agent 权限与审批门禁。
+- **隔离运行完整后端 + 前端（含 Playwright CLI 验收）**：
+  ```sh
+  cargo run -p comfy-workbench-server -- --web --port 0 --data-dir /tmp/wb-smoke --spa-dir apps/desktop/dist
+  ```
+  使用输出的本地端口与 `#token=` 链接在无头浏览器中驱动真实前端交互，只注入合成测试图片与临时合集。
+- **前端定向测试**：运行 `pnpm --filter comfy-studio-desktop run test <测试文件>` 或 `pnpm --filter @comfy-workbench/client run test`。
+- **耗时排查**：在浏览器网络面板查看响应头中的 `Server-Timing` 与 `/api/events` SSE 推送延迟。
 
 ## 让测试保护用户目标
 
-围绕用户操作、业务规则和可观察结果选择测试。模拟网络和模型边界时，让真实界面与业务代码参与；不要用模拟出来的界面证明界面已经工作。色彩提取应检查颜色接近程度、主体与背景的取舍，而不是把某次计算得到的精确色值固定成标准答案。工作流测试应验证控件与场景行为，节点编号可以随工作流整理变化。
-
-数据格式、安全边界和对外协议需要精确断言；内部实现细节只在它们直接影响用户结果时检查。发现旧测试记录了不合理的现状时，先明确期望行为，再调整实现和测试。
+围绕用户操作、跨层协议与安全不变式编写测试：数据格式、权限拒绝（`GRANT_REQUIRED`）、NSFW 脱敏、`?token=` 拒绝与乐观并发冲突必须精确断言；视觉色彩与聚类断言应验证结构与容差范围，而非脆弱的精确像素值；工作流测试聚焦控件语义与模式裁剪结果，不绑定脆弱的节点编号。

@@ -62,7 +62,7 @@ export function SegmentedControl<T extends string>({
 
   return (
     <div
-      role={kind === "tabs" ? "tablist" : "group"}
+      role={kind === "tabs" ? "tablist" : "toolbar"}
       aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
       style={glass ? { "--segment-count": options.length, "--segment-index": selectedIndex } as React.CSSProperties : undefined}

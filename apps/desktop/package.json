@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5175",
+    "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "deadcode": "knip",
@@ -39,6 +40,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "jsdom": "^31.0.1",
     "knip": "^6.50.0",
+    "oxlint": "^1.97.0",
     "tailwindcss": "^4.3.5",
     "typescript": "7.0.2",
     "vite": "8.4.0",

@@ -16,18 +16,18 @@ import tomllib
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Literal, cast, get_args
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "apps" / "desktop"
+TAURI_MANIFEST = DESKTOP / "src-tauri" / "Cargo.toml"
 PROTOCOL_PKG = ROOT / "packages" / "protocol"
 CLIENT_PKG = ROOT / "packages" / "client"
 PY_WORKER = ROOT / "python"
 PROMPT_IDE = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE"
 PROMPT_IDE_ENV = ROOT / ".venv-prompt-ide"
-LENGTH_CONFIG = ROOT / ".config" / "arsvine-skills" / "length.toml"
+LENGTH_CONFIG = ROOT / ".config" / "skills" / "length.toml"
 TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 LENGTH_WAIVER = re.compile(r'repo-kit:\s*allow length reason="[^"]+"')
 NODE_ENV_UNAVAILABLE = 78
@@ -53,7 +53,9 @@ sys.path.insert(0, '.')
 runpy.run_module('unittest', run_name='__main__')
 """
 
-type Scope = Literal["core", "desktop", "prompt-ide", "length", "rust", "contracts", "dictionary", "py-worker"]
+type Scope = Literal[
+    "rust", "contracts", "dictionary", "py-worker", "desktop", "tauri", "prompt-ide", "scripts", "hygiene", "length"
+]
 SCOPES = cast("tuple[Scope, ...]", get_args(Scope.__value__))
 
 
@@ -117,43 +119,75 @@ def python_style(scope: str, *paths: str, cwd: Path = ROOT) -> list[Check]:
     ]
 
 
-def check_core() -> list[Check]:
-    results = [
-        *python_style("core", "src", "tests", "scripts"),
-        python_check("core/types", "basedpyright", "--project", "pyproject.toml"),
-        check("core/dictionary", [sys.executable, "scripts/build_tag_dictionary.py", "--check"]),
+def check_scripts() -> list[Check]:
+    return [
+        *python_style("scripts", "scripts", "tests"),
+        python_check("scripts/types", "basedpyright", "--project", "pyproject.toml"),
+        check("scripts/tests", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "--durations", "10"]),
     ]
-    with TemporaryDirectory(prefix="comfy-check-") as directory:
-        root = Path(directory)
-        config = root / "fixture.toml"
-        config.write_text(f"[local]\nruntime_dir = {json.dumps((root / 'runtime').as_posix())}\n", encoding="utf-8")
-        results.append(
-            check(
-                "core/tests",
-                [sys.executable, "-m", "unittest", "discover", "-s", "tests", "--durations", "10"],
-                env={
-                    "COMFY_KIT_HOME": str(ROOT),
-                    "COMFY_KIT_LOCAL": str(config),
-                    "COMFY_STUDIO_DATA_DIR": str(root / "data"),
-                },
-            )
-        )
+
+
+def _pnpm_executable() -> str | None:
+    return shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm") or shutil.which("pnpm")
+
+
+def _is_ci() -> bool:
+    return os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
+
+
+def check_hygiene() -> list[Check]:
+    cargo, ci_mode = shutil.which("cargo"), _is_ci()
+    tools = (
+        ("shear", "cargo-shear", [cargo or "cargo", "shear"]),
+        ("deny", "cargo-deny", [cargo or "cargo", "deny", "check", "bans", "licenses", "sources"]),
+        ("typos", "typos", ["typos"]),
+    )
+    results: list[Check] = []
+    for label, binary, args in tools:
+        resolved = shutil.which(binary)
+        if resolved is None or (binary.startswith("cargo-") and cargo is None):
+            msg = f"Missing required CI hygiene tool: {binary}" if ci_mode else f"skipped ({binary} not installed)"
+            results.append(Check(f"hygiene/{label}", int(ci_mode), 0.0, msg))
+            continue
+        results.append(check(f"hygiene/{label}", [resolved, *args[1:]] if args[0] == binary else args))
     return results
 
 
 def check_desktop() -> list[Check]:
-    pnpm = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm") or shutil.which("pnpm")
+    pnpm = _pnpm_executable()
     if pnpm is None:
         return [Check("desktop/pnpm", 1, 0, "Install pnpm to run the desktop checks.")]
     tasks: list[tuple[str, list[str], Path]] = [
-        (f"desktop/{task}", [pnpm, "run", task], DESKTOP) for task in ("typecheck", "test", "deadcode", "build")
+        (f"desktop/{task}", [pnpm, "run", task], DESKTOP) for task in ("lint", "typecheck", "test", "deadcode", "build")
     ]
     if (PROTOCOL_PKG / "src" / "generated" / "index.ts").is_file():
         tasks.append(("protocol/typecheck", [pnpm, "run", "typecheck"], PROTOCOL_PKG))
         if (CLIENT_PKG / "package.json").is_file():
-            tasks.append(("client/typecheck", [pnpm, "run", "typecheck"], CLIENT_PKG))
-            tasks.append(("client/test", [pnpm, "run", "test"], CLIENT_PKG))
+            tasks.extend((f"client/{task}", [pnpm, "run", task], CLIENT_PKG) for task in ("lint", "typecheck", "test"))
     return [check(name, args, cwd) for name, args, cwd in tasks]
+
+
+def check_tauri() -> list[Check]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return [Check("tauri/cargo", 1, 0, "Install Rust (cargo) to run the tauri scope.")]
+    if not TAURI_MANIFEST.is_file():
+        return [Check("tauri/manifest", 1, 0, f"Missing {TAURI_MANIFEST.relative_to(ROOT)}")]
+    results: list[Check] = []
+    if not (DESKTOP / "dist" / "index.html").is_file():
+        pnpm = _pnpm_executable()
+        if pnpm is None:
+            return [Check("tauri/dist", 1, 0, "apps/desktop/dist missing and pnpm not found to build it.")]
+        build_dist = check("tauri/dist", [pnpm, "run", "build"], DESKTOP)
+        results.append(build_dist)
+        if build_dist.exit_code != 0:
+            return results
+    manifest = str(TAURI_MANIFEST)
+    fmt = check("tauri/fmt", [cargo, "fmt", "--manifest-path", manifest, "--", "--check"])
+    clippy = check(
+        "tauri/clippy", [cargo, "clippy", "--manifest-path", manifest, "--all-targets", "--", "-D", "warnings"]
+    )
+    return [*results, fmt, clippy]
 
 
 def check_rust() -> list[Check]:
@@ -162,8 +196,9 @@ def check_rust() -> list[Check]:
         return [Check("rust/cargo", 1, 0, "Install Rust (cargo) to run the rust scope.")]
     if not (ROOT / "Cargo.toml").is_file():
         return [Check("rust/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
-    nextest = shutil.which("cargo-nextest")
-    test_args = [cargo, "nextest", "run", "--workspace"] if nextest else [cargo, "test", "--workspace"]
+    test_args = (
+        [cargo, "nextest", "run", "--workspace"] if shutil.which("cargo-nextest") else [cargo, "test", "--workspace"]
+    )
     return [
         check("rust/fmt", [cargo, "fmt", "--all", "--", "--check"]),
         check("rust/clippy", [cargo, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
@@ -178,8 +213,7 @@ def _snapshot_tree(directories: tuple[Path, ...]) -> dict[str, str]:
             continue
         for file in sorted(directory.rglob("*")):
             if file.is_file():
-                rel = file.relative_to(ROOT).as_posix()
-                snapshot[rel] = hashlib.sha256(file.read_bytes()).hexdigest()
+                snapshot[file.relative_to(ROOT).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
     return snapshot
 
 
@@ -187,23 +221,17 @@ def check_contracts(options: Options) -> list[Check]:
     cargo = shutil.which("cargo")
     if cargo is None:
         return [Check("contracts/cargo", 1, 0, "Install Rust (cargo) to export and verify contracts.")]
-    if not (ROOT / "Cargo.toml").is_file():
-        return [Check("contracts/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
-
     before = _snapshot_tree(CONTRACT_OUTPUT_DIRS)
     export = check("contracts/export", [cargo, "run", "-q", "-p", "workbench-contracts", "--bin", "export-contracts"])
     if export.exit_code != 0:
         return [export]
-
     started = perf_counter()
     after = _snapshot_tree(CONTRACT_OUTPUT_DIRS)
     index_ts = PROTOCOL_PKG / "src" / "generated" / "index.ts"
     if not index_ts.is_file():
         return [export, Check("contracts/drift", 1, perf_counter() - started, f"Missing {index_ts.relative_to(ROOT)}")]
-
     if options.update_contracts:
         return [export]
-
     drifted = [
         *(f"ADDED {path}" for path in sorted(after.keys() - before.keys())),
         *(f"REMOVED {path}" for path in sorted(before.keys() - after.keys())),
@@ -219,8 +247,6 @@ def check_dictionary() -> list[Check]:
     cargo = shutil.which("cargo")
     if cargo is None:
         return [Check("dictionary/cargo", 1, 0, "Install Rust (cargo) to verify the dictionary snapshot.")]
-    if not (ROOT / "Cargo.toml").is_file():
-        return [Check("dictionary/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
     return [
         check(
             "dictionary/snapshot",
@@ -233,7 +259,6 @@ def check_py_worker() -> list[Check]:
     pyproject = PY_WORKER / "pyproject.toml"
     if not pyproject.is_file():
         return [Check("py-worker/package", 1, 0, "python/pyproject.toml not found.")]
-    env = {"PYTHONPATH": str(PY_WORKER)}
     return [
         *python_style("py-worker", "python"),
         python_check("py-worker/types", "basedpyright", "--project", str(pyproject)),
@@ -241,7 +266,7 @@ def check_py_worker() -> list[Check]:
             "py-worker/tests",
             [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
             cwd=PY_WORKER,
-            env=env,
+            env={"PYTHONPATH": str(PY_WORKER)},
         ),
     ]
 
@@ -271,17 +296,14 @@ def cpu_node_python(*, install: bool) -> Path:
         )
         if probe.returncode == 0:
             return python
-
     uv = shutil.which("uv")
     if uv is None:
         raise ValueError("Prompt IDE requires uv or --prompt-ide-python PATH with PyTorch and NumPy.")
-    args = [uv, "--quiet", "--no-python-downloads"]
-    if not install:
-        args.append("--offline")
-    setup = [
+    args = [uv, "--quiet", "--no-python-downloads", *([] if install else ["--offline"])]
+    setup = (
         ["venv", "--allow-existing", "--python", sys.executable, str(PROMPT_IDE_ENV)],
         ["pip", "install", "--index", TORCH_INDEX, "--python", str(python), "torch", "numpy"],
-    ]
+    )
     for step in setup:
         result = command([*args, *step], PROMPT_IDE)
         if result.returncode:
@@ -292,47 +314,35 @@ def cpu_node_python(*, install: bool) -> Path:
     return python
 
 
-def run_prompt_ide_tests(options: Options) -> tuple[Path, Check]:
-    node_python = existing_node_python(options)
-    if node_python is not None:
-        tests = run_node_tests(node_python)
-        if tests.exit_code != NODE_ENV_UNAVAILABLE or options.prompt_ide_python is not None:
-            return node_python, tests
-    node_python = cpu_node_python(install=options.install_torch)
-    return node_python, run_node_tests(node_python, isolate=True)
+def run_node_tests(python: Path, *, isolate: bool = False) -> Check:
+    args = [str(python), "-I", "-X", "utf8"] if isolate else [str(python)]
+    return check("prompt-ide/tests", [*args, "-c", NODE_TEST_RUNNER, "discover", "-s", "tests"], PROMPT_IDE)
 
 
 def check_prompt_ide(options: Options) -> list[Check]:
     results = python_style("prompt-ide", "__init__.py", "prompt_ide", "tests", cwd=PROMPT_IDE)
     started = perf_counter()
     try:
-        node_python, tests = run_prompt_ide_tests(options)
+        node_python = existing_node_python(options)
+        tests = run_node_tests(node_python) if node_python is not None else None
+        if tests is None or (tests.exit_code == NODE_ENV_UNAVAILABLE and options.prompt_ide_python is None):
+            node_python = cpu_node_python(install=options.install_torch)
+            tests = run_node_tests(node_python, isolate=True)
     except (OSError, ValueError) as error:
-        results.append(Check("prompt-ide/python", 1, perf_counter() - started, str(error)))
-        return results
+        return [*results, Check("prompt-ide/python", 1, perf_counter() - started, str(error))]
     setup_seconds = max(0.0, perf_counter() - started - tests.seconds)
     if tests.exit_code == NODE_ENV_UNAVAILABLE:
-        results.append(Check("prompt-ide/python", 1, setup_seconds, tests.output))
-        return results
-    results.append(Check("prompt-ide/python", 0, setup_seconds, str(node_python)))
-    results.append(
-        python_check(
-            "prompt-ide/types",
-            "basedpyright",
-            "--project",
-            "pyproject.toml",
-            "--pythonpath",
-            str(node_python),
-            cwd=PROMPT_IDE,
-        )
+        return [*results, Check("prompt-ide/python", 1, setup_seconds, tests.output)]
+    types = python_check(
+        "prompt-ide/types",
+        "basedpyright",
+        "--project",
+        "pyproject.toml",
+        "--pythonpath",
+        str(node_python),
+        cwd=PROMPT_IDE,
     )
-    results.append(tests)
-    return results
-
-
-def run_node_tests(python: Path, *, isolate: bool = False) -> Check:
-    args = [str(python), "-I", "-X", "utf8"] if isolate else [str(python)]
-    return check("prompt-ide/tests", [*args, "-c", NODE_TEST_RUNNER, "discover", "-s", "tests"], PROMPT_IDE)
+    return [*results, Check("prompt-ide/python", 0, setup_seconds, str(node_python)), types, tests]
 
 
 def _as_opt_list(value: object) -> list[object] | None:
@@ -412,92 +422,92 @@ def _changed_files() -> list[str]:
 
 def detect_changed_scopes() -> list[Scope]:
     selected: list[Scope] = []
-    has_rust = (ROOT / "Cargo.toml").is_file()
-    has_py_worker = (PY_WORKER / "pyproject.toml").is_file()
+    hygiene_roots = {
+        "Cargo.toml",
+        "Cargo.lock",
+        "deny.toml",
+        "_typos.toml",
+        ".config/nextest.toml",
+        "justfile",
+        ".oxlintrc.json",
+    }
+    hygiene_dirs = ("crates/", "apps/", "packages/", "scripts/", "tests/", "python/", "custom_nodes/")
 
-    def add(scope: Scope) -> None:
-        if scope not in selected:
-            selected.append(scope)
+    def add(*items: Scope) -> None:
+        for item in items:
+            if item not in selected:
+                selected.append(item)
 
     for rel in _changed_files():
-        if rel.startswith("crates/dictionary/"):
-            if has_rust:
-                add("rust")
-                add("dictionary")
+        if rel in hygiene_roots or rel.startswith(hygiene_dirs):
+            add("hygiene")
+        if rel.startswith(("crates/dictionary/", "data/tags/")):
+            add("rust", "dictionary")
         elif rel.startswith(("crates/", "apps/server/", "apps/cli/", ".cargo/")) or rel in {
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
         }:
-            if has_rust:
-                add("rust")
-                add("contracts")
-        elif rel.startswith("data/tags/"):
-            add("core")
-            if has_rust:
-                add("dictionary")
+            add("rust", "contracts")
+        elif rel.startswith("apps/desktop/src-tauri/"):
+            add("tauri")
         elif rel.startswith("python/"):
-            if has_py_worker:
-                add("py-worker")
-            if rel.startswith("python/workbench_worker/schemas/") and has_rust:
+            add("py-worker")
+            if rel.startswith("python/workbench_worker/schemas/"):
                 add("contracts")
         elif rel.startswith(("packages/", "apps/desktop/")) or rel in {
             "pnpm-workspace.yaml",
             "pnpm-lock.yaml",
             "config/settings.json",
+            ".oxlintrc.json",
         }:
             add("desktop")
-            if rel.startswith("packages/protocol/src/generated/") and has_rust:
+            if rel.startswith("packages/protocol/src/generated/"):
                 add("contracts")
-        elif rel.startswith(("src/", "tests/", "scripts/")) or rel in {
-            "manifest.toml",
-            "pyproject.toml",
-        }:
-            add("core")
+        elif rel.startswith(("scripts/", "tests/")) or rel in {"manifest.toml", "pyproject.toml", "uv.lock"}:
+            add("scripts")
         elif rel.startswith("custom_nodes/"):
             add("prompt-ide")
+            if rel.endswith(("workflow_modes.json", "workflow_modes.py")):
+                add("scripts")
 
     add("length")
     return selected
 
 
 def default_scopes() -> list[Scope]:
-    scopes: list[Scope] = ["core", "desktop", "prompt-ide", "length"]
-    if (ROOT / "Cargo.toml").is_file():
-        scopes.extend(("rust", "contracts", "dictionary"))
-    if (PY_WORKER / "pyproject.toml").is_file():
-        scopes.append("py-worker")
-    return scopes
+    return list(SCOPES)
+
+
+def _check_length_scope() -> list[Check]:
+    started = perf_counter()
+    try:
+        status, findings = check_file_lengths()
+    except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        status, findings = 1, str(error)
+    return [Check("length/files", status, perf_counter() - started, findings)]
 
 
 def run_scope(scope: Scope, options: Options) -> list[Check]:
-    match scope:
-        case "core":
-            return check_core()
-        case "desktop":
-            return check_desktop()
-        case "prompt-ide":
-            return check_prompt_ide(options)
-        case "rust":
-            return check_rust()
-        case "contracts":
-            return check_contracts(options)
-        case "dictionary":
-            return check_dictionary()
-        case "py-worker":
-            return check_py_worker()
-        case "length":
-            started = perf_counter()
-            try:
-                status, findings = check_file_lengths()
-            except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as error:
-                status, findings = 1, str(error)
-            return [Check("length/files", status, perf_counter() - started, findings)]
+    if scope == "contracts":
+        return check_contracts(options)
+    if scope == "prompt-ide":
+        return check_prompt_ide(options)
+    dispatch = {
+        "rust": check_rust,
+        "dictionary": check_dictionary,
+        "py-worker": check_py_worker,
+        "desktop": check_desktop,
+        "tauri": check_tauri,
+        "scripts": check_scripts,
+        "hygiene": check_hygiene,
+        "length": _check_length_scope,
+    }
+    return dispatch[scope]()
 
 
 def show_result(result: Check, *, verbose: bool) -> None:
-    status = "FAIL" if result.exit_code else "PASS"
-    print(f"{status} {result.name} {result.seconds:.2f}s")
+    print(f"{'FAIL' if result.exit_code else 'PASS'} {result.name} {result.seconds:.2f}s")
     if result.output and (result.exit_code or verbose or result.name == "length/files"):
         print(result.output)
 
@@ -517,39 +527,54 @@ def main() -> int:
     )
     options = Options()
     parser.parse_intermixed_args(namespace=options)
-    unknown = [scope for scope in options.scopes if scope not in SCOPES]
-    if unknown:
+    if unknown := [scope for scope in options.scopes if scope not in SCOPES]:
         parser.error(f"unknown scope: {', '.join(unknown)}")
     if options.jobs < 1:
         parser.error("--jobs must be at least 1")
 
-    if options.scopes:
-        scopes: list[Scope] = list(dict.fromkeys(options.scopes))
-    elif options.changed:
-        scopes = detect_changed_scopes()
-    else:
-        scopes = default_scopes()
-
+    scopes: list[Scope] = (
+        list(dict.fromkeys(options.scopes))
+        if options.scopes
+        else (detect_changed_scopes() if options.changed else default_scopes())
+    )
     started = perf_counter()
     if not options.json:
         print(f"Checking {', '.join(scopes)} ...", flush=True)
+
+    deferred_tauri = "desktop" in scopes and "tauri" in scopes
+    first_wave: list[Scope] = [scope for scope in scopes if not (deferred_tauri and scope == "tauri")]
     by_scope: dict[Scope, list[Check]] = {}
-    with ThreadPoolExecutor(max_workers=min(options.jobs, len(scopes))) as executor:
-        pending: dict[Future[list[Check]], Scope] = {
-            executor.submit(run_scope, scope, options): scope for scope in scopes
-        }
+    with ThreadPoolExecutor(max_workers=min(options.jobs, len(first_wave))) as executor:
+        pending: dict[Future[list[Check]], Scope] = {executor.submit(run_scope, s, options): s for s in first_wave}
         for future in as_completed(pending):
             results = future.result()
             by_scope[pending[future]] = results
             if not options.json:
                 for result in results:
                     show_result(result, verbose=options.verbose)
+    if deferred_tauri:
+        by_scope["tauri"] = run_scope("tauri", options)
+        if not options.json:
+            for result in by_scope["tauri"]:
+                show_result(result, verbose=options.verbose)
+
     results = [result for scope in scopes for result in by_scope[scope]]
     ok = all(result.exit_code == 0 for result in results)
     elapsed = round(perf_counter() - started, 3)
     if options.json:
-        payload = [result.report(verbose=options.verbose) for result in results]
-        print(json.dumps({"ok": ok, "seconds": elapsed, "checks": payload}, ensure_ascii=True))
+        failed = [
+            {"name": r.name, "exit_code": r.exit_code, "tail": "\n".join(r.output.splitlines()[-40:])}
+            for r in results
+            if r.exit_code != 0
+        ]
+        summary = {
+            "ok": ok,
+            "seconds": elapsed,
+            "scopes": scopes,
+            "failed": failed,
+            "checks": [r.report(verbose=options.verbose) for r in results],
+        }
+        print(json.dumps(summary, ensure_ascii=True))
     else:
         print(f"{'All checks passed' if ok else 'Verification failed'} in {elapsed:.2f}s.")
     return 0 if ok else 1

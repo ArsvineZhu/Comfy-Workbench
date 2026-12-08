@@ -122,8 +122,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (preferredId?: string) => {
       const listRes = await studioApi.listCollections("", 200);
       if (listRes.items.length === 0) {
-        const t = tRef.current;
-        const starter = createCollection({ title: t("studio.starterCollection"), sceneTitle: t("studio.starterScene") }, t);
+        const tr = tRef.current;
+        const starter = createCollection({ title: tr("studio.starterCollection"), sceneTitle: tr("studio.starterScene") }, tr);
         const created = await studioApi.createCollection(starter);
         setCollections([toCollectionSummary(created.collection, created.revision, created.updatedAt)]);
         setLoadedDocument(created.collection, created.revision);
@@ -274,14 +274,14 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
 
   const importInboundScene = useCallback(
     async (draft: StudioInboundDraft) => {
-      const t = tRef.current;
-      const scene = buildInboundScene(draft, t);
+      const tr = tRef.current;
+      const scene = buildInboundScene(draft, tr);
 
       if (!historyRef.current) {
         const fresh = createCollection({
-          title: draft.title || t("studio.importCollection"),
+          title: draft.title || tr("studio.importCollection"),
           workflowName: draft.workflowName ?? null,
-        }, t);
+        }, tr);
         fresh.scenes = [scene];
         fresh.activeSceneId = scene.id;
         const created = await studioApi.createCollection(fresh);
@@ -294,7 +294,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
           scenes: [scene, ...cur.scenes],
         }));
       }
-      onNotifyRef.current(t("studio.importedPrompt"));
+      onNotifyRef.current(tr("studio.importedPrompt"));
     },
     [commitCollectionChange, refreshCollectionsAndSelect],
   );
@@ -348,7 +348,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       getControlsForWorkflow: (workflowName: string) => Promise<WorkflowControlField[]>,
     ) => {
       const current = historyRef.current?.present ?? null;
-      const t = tRef.current;
+      const tr = tRef.current;
       const targetWf = payload.workflowName || current?.workflowName || "";
       let controls: WorkflowControlField[] = [];
       if (targetWf) {
@@ -362,10 +362,10 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       const latest = historyRef.current?.present ?? null;
       if (!latest) {
         const fresh = createCollection({
-          title: payload.title || t("studio.restoreCollection"),
+          title: payload.title || tr("studio.restoreCollection"),
           workflowName: payload.workflowName ?? null,
-        }, t);
-        const scene = buildRestoredRunScene(fresh, null, controls, payload, t);
+        }, tr);
+        const scene = buildRestoredRunScene(fresh, null, controls, payload, tr);
         fresh.scenes = [scene];
         fresh.activeSceneId = scene.id;
         const created = await studioApi.createCollection(fresh);
@@ -377,14 +377,14 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         if (historyRef.current?.present.id !== latest.id) {
           return;
         }
-        const scene = buildRestoredRunScene(latest, preset, controls, payload, t);
+        const scene = buildRestoredRunScene(latest, preset, controls, payload, tr);
         commitCollectionChange((cur) => ({
           ...cur,
           activeSceneId: scene.id,
           scenes: [scene, ...cur.scenes],
         }));
       }
-      onNotifyRef.current(t("studio.restoredScene"));
+      onNotifyRef.current(tr("studio.restoredScene"));
     },
     [commitCollectionChange, queryClient, refreshCollectionsAndSelect],
   );
@@ -440,8 +440,8 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const addScene = useCallback(
     (title: string, folderId?: string) => {
       commitCollectionChange((col) => {
-        const t = tRef.current;
-        const scene = createScene(title.trim() || t("studio.numberedScene", { count: col.scenes.length + 1 }), col.defaultSceneSections, t);
+        const tr = tRef.current;
+        const scene = createScene(title.trim() || tr("studio.numberedScene", { count: col.scenes.length + 1 }), col.defaultSceneSections, tr);
         if (folderId && col.sceneFolders?.some((folder) => folder.id === folderId)) {
           scene.folderId = folderId;
         }

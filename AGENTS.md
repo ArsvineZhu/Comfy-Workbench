@@ -1,6 +1,6 @@
 # Comfy Workbench 维护指南
 
-Comfy Workbench 交付统一工作台（**Studio** 与 **Hub**）与无头 ComfyUI 运维工具链。入口见 [INDEX.md](INDEX.md)，术语见 [GLOSSARY.md](GLOSSARY.md)，独立开发、验证和排查见 [Agent 与开发者工作流](docs/agent-workflow.md)。修改无头推理节点时同步遵循 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
+Comfy Workbench 交付统一工作台（**Studio** 与 **Hub**）、Agent-Native MCP/CLI 控制面与无头 ComfyUI 运维工具链。入口见 [INDEX.md](INDEX.md)，术语见 [GLOSSARY.md](GLOSSARY.md)，架构设计见 [v2 架构规格](docs/architecture-v2.md)，开发、验证与排查见 [Agent 与开发者工作流](docs/agent-workflow.md)。修改无头推理节点时同步遵循 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
 ## AntiRLHF Rules
 
@@ -8,34 +8,47 @@ Comfy Workbench 交付统一工作台（**Studio** 与 **Hub**）与无头 Comfy
 
 Read the [CONSTITUTION](docs/agents/antirlhf/CONSTITUTION.zh-CN.md) before acting; if its complete text has already been supplied in the session/context, use that copy. The [AntiRLHF Charter](docs/agents/antirlhf/CHARTER.md) explains its background and intent.
 
-## 工程约束与架构边界
+## 架构概览与边界门禁
 
-- **当前格式**。代码、CLI 和 HTTP 接口只维护当前定义。若数据格式需要转换，只在产生变化的提交中提供一次性转换脚本，运行时禁止持久数据迁移（`ALTER TABLE` / `PRAGMA table_info`）。为内部重构保留版本号原值。
-- **架构隔离（由 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py) 与 [apps/desktop/src/architecture.test.ts](apps/desktop/src/architecture.test.ts) 强门禁）**：
-  - `src/comfy_kit/` 与 `src/comfy_studio/` 严禁导入 `prompt_ide`；`prompt_ide/workflow_modes.py` 与 `src/comfy_studio/studio/workflows/modes.py` 的行为一致性由 [tests/test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py) 验证。
-  - `colab_cli` 仅允许在 [src/comfy_kit/cloud/colab_sdk_adapter.py](src/comfy_kit/cloud/colab_sdk_adapter.py) 导入；`ColabCliError` 等 SDK 符号统一从该模块导入。
-  - `sqlite3` 仅允许在 [src/comfy_studio/db.py](src/comfy_studio/db.py) 导入与连接。
-  - [manifest.py](src/comfy_kit/manifest.py) 独占 `local.toml` 的路径选择、文件读取和解析。[paths.py](src/comfy_studio/paths.py) 解析控制面的数据目录与 ComfyUI 端口；新增宿主机设置时同步更新 [local.toml.example](local.toml.example)。
-  - 纯 `src/comfy_studio/lora/` 算法模块（除 `tagger.py` 与 `colab_*.py` 外）严禁导入 `comfy_kit`、`comfy_studio.api`、`comfy_studio.assets` 或 `comfy_studio.services`。
+- **Modular Monolith Rust Core**：14 个核心 crate 位于 `crates/{contracts,platform,auth,dictionary,assets,models,workflows,generation,compute,vision,training,core,mcp,api}`，入口二进制位于 `apps/server`（`comfy-workbench-server`）与 `apps/cli`（`workbench`）。
+- **桌面壳、前端与共享 SDK**：Tauri v2 壳与 React 19 前端位于 [apps/desktop/](apps/desktop/)；由 Rust `ts-rs` 导出的协议类型位于 [packages/protocol/](packages/protocol/)，共享 TypeScript HTTP/SSE 客户端位于 [packages/client/](packages/client/)。
+- **崩溃隔离的 Python Worker**：ONNX/CV/Colab 计算任务通过持久 stdio JSON-RPC 子进程运行在 [python/workbench_worker/](python/workbench_worker/)（`vision_worker.py`、`cv_worker.py`、`colab_worker.py`），无头推理节点位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)。
+- **当前格式**：代码、CLI 和 HTTP 接口只维护当前定义。运行时禁止持久数据迁移（`ALTER TABLE` / `PRAGMA table_info`）；历史 v1 数据目录仅通过离线命令 `workbench import-v1` 一次性导入。内部重构保留版本号原值。
+- **强门禁约束**（由 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)、[apps/desktop/src/architecture.test.ts](apps/desktop/src/architecture.test.ts) 与 Rust workspace lints 强制执行）：
+  - 根 [Cargo.toml](Cargo.toml) 在生产代码启用 `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` 与严格 clippy pedantic 规则；所有测试与校验保持零警告。
+  - `src/` 旧控制面已移除；`rusqlite` 仅封装在 `crates/platform/src/store/` 与离线 `apps/cli/src/import_v1/`，`python/` 严禁导入 `sqlite3`。
+  - `colab_cli` 仅允许在 `python/workbench_worker/colab/` 导入。
+  - [crates/workflows/spec/workflow_modes.json](crates/workflows/spec/workflow_modes.json) 与 [custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json](custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json) 必须保持完全一致，并由 [tests/test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py) 与 Rust 黄金测试 `crates/workflows/tests/modes_golden.rs` 双端校验。
+  - 前端原始 `fetch()` 仅允许出现在 `apps/desktop/src/api/http.ts` 与 `packages/client/`；`src/components/` 严禁导入 `src/views/`，`src/api/` 严禁导入 `src/studio/`，生产模块零循环依赖。
   - 严禁使用 `# type: ignore`、`# pyright: ignore`、`@ts-ignore`、`@ts-expect-error` 或 `as any`。
-- **配置、模型与工作流同步**：
-  - [manifest.toml](manifest.toml) 为版本、模型校验、工作流列表（[workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) 与 [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json)）及 `[sync.bundled_nodes]` 的单一真相源；同步内置节点时排除未跟踪的 `prompt_ide/color_profiles/*.json`。
-  - 增删模型时同步更新目标文件名、字节数、完整 SHA-256 及 `README.md` / `INDEX.md` 体积说明；导入本机编辑的工作流使用 `comfy-kit sync-from-local`，更新节点后使用 `sync-to-local` 或 `setup --apply-existing`。
-  - 双语词库源文件位于 `data/tags/`，运行 `uv run python scripts/build_tag_dictionary.py` 生成前端 `tags.json` 并用 `--check` 校验一致。
-  - 工作台偏好的默认值和选项在 [settings.json](src/comfy_studio/settings.json) 定义，由 Python 和桌面端直接读取。宿主机配置、工作台偏好、场景设置和凭据各归属其领域。
-- **文件行数与代码图谱**：文件长度上限定义在 [.config/arsvine-skills/length.toml](.config/arsvine-skills/length.toml)；`.codegraph/` 为本地代码图谱索引缓存，需要刷新时运行 `codegraph index`。
-- **前端样式归属**：组件结构、交互与数据保留在 TSX。组件的布局、外观和状态规则放在同目录的 CSS 文件，复用 `src/styles/tokens.css` 的语义变量。共享控件使用 `@layer components`，让调用方的布局样式可以覆盖默认值。避免在结构里堆叠长串样式类。
+
+## Agent-Native 安全与隐私不变式
+
+- **双主体隔离**：`Principal::Owner` 拥有完整本地控制权；外部 `Principal::Agent`（`cw_ag_*` 令牌）遵循**默认拒绝**策略，必须同时具备能力位（`AgentCapability`）与针对具体资源的显式授权（`AgentGrant`）才能访问合集、场景、运行记录、素材或 LoRA 工程。
+- **媒体与 NSFW 策略**：按授权 `MediaPolicy`（`metadataOnly` / `safeImagesOnly` / `includeNsfw`）在服务端字节读取前执行强门禁与 HMAC-SHA256 签名 URL（`/api/media/{blob,thumb,mask}/{sha}`）；严禁通过 URL `?token=` 传参鉴权，浏览器会话使用 `POST /api/auth/session` 下发的 `HttpOnly; SameSite=Strict` Cookie。
+- **提案与审批门禁**：Agent 修改提示词仅能提交暂存 `AgentProposal` 供用户在 Studio 审阅后可撤销地应用；高风险远端作业（Colab/训练等）进入 `JobStatus::AwaitingApproval`，待用户在界面或 CLI 批准后方可执行。
 - **安全与隐私红线**：**严禁**在无用户明确要求时执行真实 Colab 会话或线上传输命令；**严禁**读取、列举或修改 `local.toml`、`user/prompt-ide/`、`studio_data/` 或 `legacy-readable-export/`。不得查看用户未指出的图像、标签与生图提示词。
-- **少依赖不是目的**：让复杂度由开发者、自己承担和维护才是最大的问题。使用依赖解决所需的功能，减少自行维护代码数量；仅在自研功能超出依赖能力范围或依赖提供能力远远大于所需时才自行实现。
+
+## 单一真相源与治理
+
+- **清单与工作流**：[manifest.toml](manifest.toml) 为 ComfyUI 版本、模型校验、工作流列表（[workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) 与 [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json)）及 `[sync.bundled_nodes]` 的单一真相源；同步内置节点时排除未跟踪的 `prompt_ide/color_profiles/*.json`。增删模型时同步更新目标文件名、字节数、完整 SHA-256 及 `README.md` / `INDEX.md` 体积说明。
+- **配置与词库**：工作台偏好的默认值和选项定义在 [config/settings.json](config/settings.json)，由 Rust 核心与桌面前端直接读取；宿主机覆盖模板见 [local.toml.example](local.toml.example)。双语词库源文件位于 `data/tags/`，编译产物为 [data/tags/dictionary.wbdict.zst](data/tags/dictionary.wbdict.zst)（通过 `workbench-dict-build` 生成与校验）。
+- **文件行数、质量工具链与代码图谱**：文件长度上限定义在 [.config/skills/length.toml](.config/skills/length.toml)；Rust 依赖与许可治理位于 [deny.toml](deny.toml)（`cargo-deny`、`cargo-shear`）和 [.config/nextest.toml](.config/nextest.toml)，拼写校验位于 [_typos.toml](_typos.toml)（`typos`），前端静态检查位于 [.oxlintrc.json](.oxlintrc.json)（`oxlint`），常用开发任务汇总在 [justfile](justfile)；`.codegraph/` 为本地代码图谱索引缓存，需要刷新时运行 `just index` 或 `codegraph index`。
+- **前端样式归属**：组件结构、交互与数据保留在 TSX；布局、外观和状态规则放在同目录 CSS 文件，复用 `apps/desktop/src/styles/tokens.css` 语义变量。共享控件使用 `@layer components`，避免在结构里堆叠长串样式类。
+- **少依赖不是目的**：优先使用成熟依赖承载复杂能力，减少自维护代码；仅在需求超出依赖边界或依赖远重于所需时才自行实现。
 
 ## 开发与校验命令
 
-从仓库根目录运行。按改动范围选择验证，交付前跑完整入口。
+从仓库根目录运行。可用 `just`（[justfile](justfile)）或直接调用 `scripts/verify_repo.py`，按改动范围选择校验，交付前运行完整入口：
 
 ```sh
-uv run --no-sync python scripts/verify_repo.py core
+just check                                                      # 仅校验当前 git diff 受影响范围
+just hygiene                                                    # cargo-shear + cargo-deny + typos
+uv run --no-sync python scripts/verify_repo.py rust
+uv run --no-sync python scripts/verify_repo.py contracts dictionary
+uv run --no-sync python scripts/verify_repo.py py-worker scripts
+uv run --no-sync python scripts/verify_repo.py desktop tauri
 uv run --no-sync python scripts/verify_repo.py prompt-ide
-uv run --no-sync python scripts/verify_repo.py desktop
-uv run --no-sync python scripts/verify_repo.py length
-uv run --no-sync python scripts/verify_repo.py
+uv run --no-sync python scripts/verify_repo.py hygiene length
+uv run --no-sync python scripts/verify_repo.py                  # 全量验收（等价 just verify）
 ```

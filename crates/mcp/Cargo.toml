@@ -4,21 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-chrono.workspace = true
 http.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
-tracing.workspace = true
 workbench-assets.workspace = true
 workbench-auth.workspace = true
 workbench-compute.workspace = true
@@ -36,5 +33,6 @@ workbench-workflows.workspace = true
 axum.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio.workspace = true
 uuid.workspace = true
+chrono.workspace = true
