@@ -1,4 +1,5 @@
 import type {
+  ColabReadinessReport,
   ColorCalibrationProfile,
   DatasetAuditSummary,
   JobSnapshot,
@@ -184,8 +185,12 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       );
     },
 
-    getColabReadiness(name: string, session?: string, signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>(
+    getColabReadiness(
+      name: string,
+      session?: string,
+      signal?: AbortSignal,
+    ): Promise<ColabReadinessReport> {
+      return client.get<ColabReadinessReport>(
         `/api/lora/projects/${encodeURIComponent(name)}/colab/readiness`,
         { query: session ? { session } : undefined, signal },
       );

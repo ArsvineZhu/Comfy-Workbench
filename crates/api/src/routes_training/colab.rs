@@ -74,6 +74,12 @@ pub(super) async fn enqueue_train(
     let req = build_train_request(&state, name, body);
     let runner = make_runner(&state);
     let snap = runner.enqueue_train_job(&principal, &req)?;
+    if snap.status == workbench_contracts::JobStatus::Queued {
+        let job_id = snap.id.clone();
+        tokio::spawn(async move {
+            let _ = runner.execute_train_job(&job_id, &req).await;
+        });
+    }
     Ok(Json(snap))
 }
 
@@ -84,16 +90,21 @@ pub(super) async fn colab_readiness(
     Query(query): Query<ReadinessQuery>,
 ) -> ApiResult<Json<ColabReadinessReport>> {
     let runner = make_runner(&state);
-    let report = runner
-        .check_readiness(
+    let (report_res, compute_res) = tokio::join!(
+        runner.check_readiness(
             &principal,
             &name,
             query.session.as_deref(),
             query.drive_root.as_deref(),
             query.lora_root.as_deref(),
             CancellationToken::new(),
-        )
-        .await?;
+        ),
+        state.services.compute.status(&principal),
+    );
+    let mut report = report_res?;
+    if let Ok(summary) = compute_res {
+        report.authenticated = summary.colab_auth.authenticated;
+    }
     Ok(Json(report))
 }
 

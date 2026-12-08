@@ -143,7 +143,7 @@ async fn test_llm_settings(
     let mut req = state
         .services
         .network
-        .external()
+        .client_for_str(&url)
         .get(&url)
         .timeout(LLM_HTTP_TIMEOUT);
     if let Some(secret) = key.as_deref().filter(|s| !s.is_empty()) {

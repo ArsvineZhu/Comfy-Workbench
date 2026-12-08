@@ -236,7 +236,7 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<LoraStartTrainingParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let staging_root = self.services.data_dir.join("training_staging");
+        let staging_root = self.services.data_dir.join("lora_staging");
         let runner = ColabTrainingRunner::new(
             self.services.training.clone(),
             self.services.jobs.clone(),
@@ -271,6 +271,12 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
+        if job.status == workbench_contracts::JobStatus::Queued {
+            let job_id = job.id.clone();
+            tokio::spawn(async move {
+                let _ = runner.execute_train_job(&job_id, &req).await;
+            });
+        }
         ok_structured(
             &self.services,
             &principal,

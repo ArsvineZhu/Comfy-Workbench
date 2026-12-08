@@ -29,7 +29,11 @@ impl AppServices {
     #[allow(clippy::needless_pass_by_value)]
     pub fn boot(config: CoreBootstrapConfig) -> Result<Arc<Self>, CoreError> {
         let env = resolve_bootstrap_env(&config)?;
-        let infra = build_platform_infra(&env, config.in_memory_db)?;
+        let ephemeral_secrets = config.ephemeral_secrets
+            || std::env::var("COMFY_WORKBENCH_EPHEMERAL_SECRETS").is_ok_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+        let infra = build_platform_infra(&env, config.in_memory_db, ephemeral_secrets)?;
 
         let dictionary = Arc::new(RwLock::new(load_single_dictionary(
             env.repo_root.as_deref(),

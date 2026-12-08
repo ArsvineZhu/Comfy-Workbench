@@ -46,12 +46,13 @@ pub use quick_tags::{
     normalize_lora_tag, validate_quick_tag_groups,
 };
 pub use runner::{ColabTrainOutcome, ColabTrainRequest, ColabTrainingRunner};
-pub use runner_stages::{ColabReadinessReport, ColabStageKind};
+pub use runner_stages::ColabStageKind;
 pub use store_ops::LoraProjectConfig;
 pub use train_builder::{
     BuiltTrainPlan, TrainPlanRequest, VramTier, build_train_plan_artifacts, classify_vram_tier,
     clear_resume_states,
 };
+pub use workbench_contracts::ColabReadinessReport;
 pub use workbench_contracts::{
     ColorCalibrationProfile, DatasetAuditIssue, DatasetAuditSummary, LoraPreset, LoraProjectDetail,
     LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,

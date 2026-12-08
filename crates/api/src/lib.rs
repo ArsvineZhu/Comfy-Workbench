@@ -1,6 +1,7 @@
 //! Axum HTTP/SSE/SPA transport delegating strictly to `AppServices` and `Principal`.
 
 pub mod error;
+mod job_dispatch;
 pub mod middleware;
 mod routes_assets_vision;
 mod routes_auth;

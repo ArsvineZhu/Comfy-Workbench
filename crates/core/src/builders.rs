@@ -72,13 +72,14 @@ pub(crate) fn resolve_bootstrap_env(
 pub(crate) fn build_platform_infra(
     env: &BootstrapEnv,
     in_memory_db: bool,
+    ephemeral_secrets: bool,
 ) -> Result<PlatformInfra, CoreError> {
     let store = if in_memory_db {
         StudioStore::open_in_memory()?
     } else {
         StudioStore::open(env.data_dir.join("studio.sqlite3"))?
     };
-    let secrets: Arc<dyn SecretStore> = if in_memory_db {
+    let secrets: Arc<dyn SecretStore> = if in_memory_db || ephemeral_secrets {
         Arc::new(MemorySecretStore::new())
     } else {
         Arc::new(KeyringSecretStore::default_workbench())
@@ -136,7 +137,11 @@ pub(crate) fn build_compute_stack(
         comfy_python,
         infra.network.clone(),
     );
-    let tunnel_manager = SshTunnelManager::default();
+    let tunnel_manager = std::env::var("COMFY_WORKBENCH_SSH_EXE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map_or_else(SshTunnelManager::default, SshTunnelManager::new);
     let colab_provider = build_colab_provider(
         worker_python,
         env.repo_root.as_deref(),
@@ -269,13 +274,29 @@ fn shorten_windows_junction(candidate: PathBuf) -> PathBuf {
     candidate
 }
 
-pub(crate) fn build_vision_pool(python_exe: &Path, repo_root: Option<&Path>) -> VisionWorkerPool {
-    let mut cfg = VisionWorkerConfig::new(python_exe);
+fn merge_python_path(repo_root: Option<&Path>) -> Option<PathBuf> {
+    let mut entries = std::env::var_os("PYTHONPATH")
+        .map(|raw| std::env::split_paths(&raw).collect::<Vec<_>>())
+        .unwrap_or_default();
     if let Some(root) = repo_root {
         let py_dir = root.join("python");
         if py_dir.is_dir() {
-            cfg.python_path = Some(shorten_windows_junction(py_dir));
+            let short = shorten_windows_junction(py_dir);
+            if !entries.contains(&short) {
+                entries.push(short);
+            }
         }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    std::env::join_paths(entries).ok().map(PathBuf::from)
+}
+
+pub(crate) fn build_vision_pool(python_exe: &Path, repo_root: Option<&Path>) -> VisionWorkerPool {
+    let mut cfg = VisionWorkerConfig::new(python_exe);
+    cfg.python_path = merge_python_path(repo_root);
+    if let Some(root) = repo_root {
         cfg.cwd = Some(root.to_path_buf());
     }
     VisionWorkerPool::new(cfg)
@@ -410,16 +431,13 @@ fn build_colab_provider(
     tunnel: SshTunnelManager,
 ) -> ColabProvider {
     let mut worker_cfg = ColabWorkerConfig::python_module(python_exe);
+    if let Some(py_path) = merge_python_path(repo_root) {
+        worker_cfg.env.insert(
+            "PYTHONPATH".to_owned(),
+            py_path.to_string_lossy().into_owned(),
+        );
+    }
     if let Some(root) = repo_root {
-        let py_dir = root.join("python");
-        if py_dir.is_dir() {
-            worker_cfg.env.insert(
-                "PYTHONPATH".to_owned(),
-                shorten_windows_junction(py_dir)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
         worker_cfg.cwd = Some(root.to_path_buf());
     }
     ColabProvider::new(worker_cfg, network, tunnel)

@@ -3,7 +3,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use workbench_compute::ColabCallOptions;
 use workbench_contracts::{
-    AccessLevel, ColabExecParams, JobId, JobKind, JobSnapshot, Principal, ResourceKind, ResourceRef,
+    AccessLevel, ColabExecParams, ColabReadinessReport, JobId, JobKind, JobSnapshot, Principal,
+    ResourceKind, ResourceRef,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -25,18 +26,74 @@ pub enum ColabStageKind {
     Attach,
 }
 
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ColabReadinessReport {
-    pub project_name: String,
-    pub active_item_count: usize,
-    pub session_available: bool,
-    pub session_name: Option<String>,
-    pub drive_mounted: bool,
-    pub venv_ready: bool,
-    pub sd_scripts_ready: bool,
-    pub detail: String,
+fn readiness_stub(
+    project_name: &str,
+    raw_item_count: u32,
+    active_item_count: u32,
+    authenticated: bool,
+    session_name: Option<String>,
+    sessions: Vec<String>,
+    detail: String,
+) -> ColabReadinessReport {
+    ColabReadinessReport {
+        project_name: project_name.to_owned(),
+        raw_item_count,
+        active_item_count,
+        authenticated,
+        session_available: session_name.is_some(),
+        session_name,
+        sessions,
+        drive_mounted: false,
+        venv_ready: false,
+        sd_scripts_ready: false,
+        gpu_name: None,
+        vram_total_mib: 0,
+        detail,
+    }
+}
+
+fn readiness_from_probe(
+    project_name: &str,
+    raw_item_count: u32,
+    active_item_count: u32,
+    authenticated: bool,
+    session_name: String,
+    sessions: Vec<String>,
+    parsed: &Value,
+) -> ColabReadinessReport {
+    ColabReadinessReport {
+        project_name: project_name.to_owned(),
+        raw_item_count,
+        active_item_count,
+        authenticated,
+        session_available: true,
+        session_name: Some(session_name),
+        sessions,
+        drive_mounted: parsed
+            .get("driveMounted")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        venv_ready: parsed
+            .get("venvReady")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        sd_scripts_ready: parsed
+            .get("sdScriptsReady")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        gpu_name: parsed
+            .get("gpuName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        vram_total_mib: parsed
+            .get("vramTotalMiB")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0),
+        detail: "Colab runtime reachable".to_owned(),
+    }
 }
 
 impl ColabTrainingRunner {
@@ -86,43 +143,48 @@ impl ColabTrainingRunner {
             AccessLevel::Read,
         )?;
         let (row, items) = self.training.load_prepare_inputs(clean_proj)?;
-        let active_item_count = items.iter().filter(|i| !i.audit.excluded).count();
+        let raw_item_count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        let active_item_count =
+            u32::try_from(items.iter().filter(|i| !i.audit.excluded).count()).unwrap_or(u32::MAX);
 
         let listed = self.colab.list_sessions(cancel.clone()).await;
-        let session_name = match listed {
-            Ok(res) => preferred_session
-                .and_then(|pref| {
-                    res.sessions
-                        .iter()
-                        .find(|s| s.name == pref)
-                        .map(|s| s.name.clone())
-                })
-                .or_else(|| res.sessions.first().map(|s| s.name.clone())),
+        let authenticated = listed.is_ok();
+        let (session_name, sessions) = match listed {
+            Ok(res) => {
+                let names: Vec<String> = res.sessions.iter().map(|s| s.name.clone()).collect();
+                let picked = preferred_session
+                    .and_then(|pref| {
+                        res.sessions
+                            .iter()
+                            .find(|s| s.name == pref)
+                            .map(|s| s.name.clone())
+                    })
+                    .or_else(|| res.sessions.first().map(|s| s.name.clone()));
+                (picked, names)
+            }
             Err(err) => {
-                return Ok(ColabReadinessReport {
-                    project_name: clean_proj.to_owned(),
+                return Ok(readiness_stub(
+                    clean_proj,
+                    raw_item_count,
                     active_item_count,
-                    session_available: false,
-                    session_name: None,
-                    drive_mounted: false,
-                    venv_ready: false,
-                    sd_scripts_ready: false,
-                    detail: format!("Colab session probe unavailable: {err}"),
-                });
+                    false,
+                    None,
+                    Vec::new(),
+                    format!("Colab session probe unavailable: {err}"),
+                ));
             }
         };
 
         let Some(session) = session_name else {
-            return Ok(ColabReadinessReport {
-                project_name: clean_proj.to_owned(),
+            return Ok(readiness_stub(
+                clean_proj,
+                raw_item_count,
                 active_item_count,
-                session_available: false,
-                session_name: None,
-                drive_mounted: false,
-                venv_ready: false,
-                sd_scripts_ready: false,
-                detail: "No active Colab runtime session found".to_owned(),
-            });
+                authenticated,
+                None,
+                sessions,
+                "No active Colab runtime session found".to_owned(),
+            ));
         };
 
         let drv = drive_root.unwrap_or(DEFAULT_DRIVE_ROOT);
@@ -150,35 +212,24 @@ impl ColabTrainingRunner {
             parse_marker_json(&res.output, "LORA_PROBE_BEGIN", "LORA_PROBE_END", "probe")
                 .map_err(|e| workbench_compute::ComputeError::Internal(e.to_string()))
         }) {
-            Ok(parsed) => Ok(ColabReadinessReport {
-                project_name: clean_proj.to_owned(),
+            Ok(parsed) => Ok(readiness_from_probe(
+                clean_proj,
+                raw_item_count,
                 active_item_count,
-                session_available: true,
-                session_name: Some(session),
-                drive_mounted: parsed
-                    .get("driveMounted")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                venv_ready: parsed
-                    .get("venvReady")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                sd_scripts_ready: parsed
-                    .get("sdScriptsReady")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                detail: "Colab runtime reachable".to_owned(),
-            }),
-            Err(err) => Ok(ColabReadinessReport {
-                project_name: clean_proj.to_owned(),
+                authenticated,
+                session,
+                sessions,
+                &parsed,
+            )),
+            Err(err) => Ok(readiness_stub(
+                clean_proj,
+                raw_item_count,
                 active_item_count,
-                session_available: true,
-                session_name: Some(session),
-                drive_mounted: false,
-                venv_ready: false,
-                sd_scripts_ready: false,
-                detail: format!("Remote probe failed: {err}"),
-            }),
+                authenticated,
+                Some(session),
+                sessions,
+                format!("Remote probe failed: {err}"),
+            )),
         }
     }
 
@@ -195,10 +246,11 @@ impl ColabTrainingRunner {
                 let _ = self.jobs.complete(job_id, Some(&val));
                 Ok(val)
             }
-            Err(TrainingError::Cancelled) => {
+            Err(err) if err.is_cancelled() => {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("Cancelled by user".to_owned()));
+                    .append_log(job_id, "info", "Training stage cancelled by user.");
+                let _ = self.jobs.mark_cancelled(job_id, None);
                 Err(TrainingError::Cancelled)
             }
             Err(err) => {

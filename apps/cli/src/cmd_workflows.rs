@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use serde_json::Value;
-use workbench_contracts::{WorkflowCompileRequest, WorkflowControlField, WorkflowSummary};
+use workbench_contracts::{WorkflowCompileRequest, WorkflowSummary};
+use workbench_workflows::WorkflowSchema;
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
@@ -60,15 +61,11 @@ pub async fn run_workflows(
         }
         WorkflowsCmd::Schema { name } => {
             let path = format!("/api/workflows/{name}/schema");
-            let fields: Vec<WorkflowControlField> = client.get_json(&path, &[]).await?;
-            print_value(&fields, as_json, |list| {
-                list.iter()
-                    .map(|f| {
-                        format!(
-                            "{} [{}] ({}) group={}",
-                            f.key, f.control_type, f.label, f.group
-                        )
-                    })
+            let schema: WorkflowSchema = client.get_json(&path, &[]).await?;
+            print_value(&schema, as_json, |s| {
+                s.controls
+                    .iter()
+                    .map(|f| format!("{} [{}] ({}) group={}", f.key, f.kind, f.label, f.group))
                     .collect::<Vec<_>>()
                     .join("\n")
             })

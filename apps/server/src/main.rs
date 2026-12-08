@@ -67,10 +67,11 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
     let services = AppServices::boot(CoreBootstrapConfig {
         data_dir: data_dir.clone(),
         repo_root: repo_root.clone(),
-        manifest_path: None,
-        local_config_path: None,
-        python_executable: None,
+        manifest_path: args.manifest.clone(),
+        local_config_path: args.local_config.clone(),
+        python_executable: args.python.clone(),
         in_memory_db: false,
+        ephemeral_secrets: args.ephemeral_secrets,
     })
     .map_err(|err| format!("failed to boot AppServices: {err}"))?;
 
@@ -161,13 +162,19 @@ async fn handle_already_locked(args: &ServerArgs, data_dir: &Path) -> Result<(),
 
 fn resolve_cli_data_dir(args: &ServerArgs, repo_root: Option<&Path>) -> PathBuf {
     let env_dir = std::env::var("COMFY_STUDIO_DATA_DIR").ok();
-    let local_pair = repo_root.and_then(|root| {
-        let path = root.join("local.toml");
-        if !path.is_file() {
-            return None;
-        }
-        LocalOverrides::from_file(&path).ok().map(|ov| (ov, path))
-    });
+    let local_pair = if let Some(explicit) = &args.local_config {
+        LocalOverrides::from_file(explicit)
+            .ok()
+            .map(|ov| (ov, explicit.clone()))
+    } else {
+        repo_root.and_then(|root| {
+            let path = root.join("local.toml");
+            if !path.is_file() {
+                return None;
+            }
+            LocalOverrides::from_file(&path).ok().map(|ov| (ov, path))
+        })
+    };
     let borrowed_pair = local_pair.as_ref().map(|(ov, p)| (ov, p.as_path()));
     resolve_data_dir(
         args.data_dir.as_deref(),

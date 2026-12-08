@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
     CancelParams, LogParams, ProgressParams, PromptReplyParams, PromptRequestParams, RpcError,
-    RpcId, RpcNotification, RpcRequest, RpcResponse,
+    RpcId, RpcNotification, RpcRequest, RpcResponse, WorkerErrorCode,
 };
 
 use crate::process::{ProcessError, ProcessSupervisor, SpawnConfig, SupervisedChild};
@@ -55,6 +55,20 @@ pub enum RpcClientError {
     },
     #[error("rpc response missing result and error fields")]
     MalformedResponse,
+}
+
+impl RpcClientError {
+    pub fn worker_error_code(&self) -> Option<WorkerErrorCode> {
+        match self {
+            Self::Remote { error, .. } => error.data.as_ref().map(|d| d.error_code),
+            _ => None,
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+            || self.worker_error_code() == Some(WorkerErrorCode::Cancelled)
+    }
 }
 
 pub struct JsonRpcProcess {

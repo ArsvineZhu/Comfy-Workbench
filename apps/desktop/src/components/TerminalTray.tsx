@@ -315,7 +315,7 @@ export function TerminalTray({
         </div>
       ) : null}
 
-      {job?.error ? (
+      {job?.error && job.status !== "cancelled" ? (
         <div className="border-b border-[var(--geist-red)]/30 bg-[var(--geist-red-soft)] px-3 py-1.5 text-[11px] text-[var(--geist-red)] shrink-0">
           {job.error}
         </div>

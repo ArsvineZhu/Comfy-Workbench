@@ -95,6 +95,10 @@ impl NetworkHub {
         }
     }
 
+    pub fn client_for_str(&self, raw_url: &str) -> &Client {
+        Url::parse(raw_url).map_or(&self.external, |parsed| self.client_for_url(&parsed))
+    }
+
     /// Execute an HTTP request following up to `max_redirects` redirects while
     /// stripping `Authorization` and rewriting GitHub `Accept: application/octet-stream`
     /// on any cross-origin redirect.
@@ -109,7 +113,7 @@ impl NetworkHub {
         let client = if use_loopback_client {
             &self.loopback
         } else {
-            &self.external
+            self.client_for_str(url)
         };
         send_safe_redirects_inner(client, method, url, headers, timeout, DEFAULT_MAX_REDIRECTS)
             .await

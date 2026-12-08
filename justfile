@@ -33,6 +33,10 @@ tauri:
 desktop:
     uv run --no-sync python scripts/verify_repo.py desktop
 
+# Run full-stack Playwright E2E suite (server + SPA + CLI + MCP + simulators)
+e2e:
+    uv run --no-sync python scripts/verify_repo.py e2e
+
 # Verify Python crash-isolated workers
 py:
     uv run --no-sync python scripts/verify_repo.py py-worker

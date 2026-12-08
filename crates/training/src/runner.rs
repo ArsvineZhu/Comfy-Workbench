@@ -409,10 +409,11 @@ impl ColabTrainingRunner {
                 let _ = self.jobs.complete(job_id, Some(&val));
                 Ok(res)
             }
-            Err(TrainingError::Cancelled) => {
+            Err(err) if err.is_cancelled() => {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("Training cancelled by user".to_owned()));
+                    .append_log(job_id, "info", "Training cancelled by user.");
+                let _ = self.jobs.mark_cancelled(job_id, None);
                 Err(TrainingError::Cancelled)
             }
             Err(err) => {

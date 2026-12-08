@@ -189,6 +189,8 @@ impl ModelService {
                 "kind": spec.kind(),
                 "saveAs": save_as,
                 "expectedBytes": spec.expected_bytes(),
+                "overrideUrl": req.override_url,
+                "useLoopbackClient": req.use_loopback_client,
             }),
             requires_approval,
         })?;

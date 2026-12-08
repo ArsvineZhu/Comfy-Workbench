@@ -97,7 +97,9 @@ async fn approve_job(
     require_owner(&principal)?;
     let job_id = JobId::from(id);
     let snap = if payload.approved {
-        state.services.jobs.approve(&job_id)?
+        let approved = state.services.jobs.approve(&job_id)?;
+        crate::job_dispatch::spawn_approved_job(state.services.clone(), &approved);
+        approved
     } else {
         state.services.jobs.cancel(&job_id)?
     };

@@ -152,6 +152,31 @@ pub struct TrainingProgressSnapshot {
     pub updated_at: DateTime<Utc>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabReadinessReport {
+    pub project_name: String,
+    pub raw_item_count: u32,
+    pub active_item_count: u32,
+    pub authenticated: bool,
+    pub session_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_name: Option<String>,
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    pub drive_mounted: bool,
+    pub venv_ready: bool,
+    pub sd_scripts_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gpu_name: Option<String>,
+    #[serde(default)]
+    pub vram_total_mib: u32,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ColorCalibrationProfile {

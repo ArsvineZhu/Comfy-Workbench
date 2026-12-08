@@ -1,4 +1,5 @@
 import type {
+  ColabReadinessReport,
   ColorCalibrationProfile,
   DatasetAuditSummary,
   LoraProjectDetail as ProtocolLoraProjectDetail,
@@ -462,5 +463,51 @@ export function adaptCalibrationWorkspace(
     },
     availableRegimes: [{ id: regimeId, label: profile.name || "Balanced" }],
     items: [],
+  };
+}
+
+export function adaptColabReadiness(report: ColabReadinessReport): LoraColabReadiness {
+  return {
+    local: {
+      rawCount: report.rawItemCount,
+      preparedCount: report.activeItemCount,
+      preset: "locon",
+      baseModel: "",
+      predictionType: "eps",
+    },
+    preflight: {
+      colabCli: { ready: true, path: "", error: "" },
+      sshClient: { ready: true, path: "" },
+      sshKey: { ready: true, path: "" },
+      googleAuth: {
+        authenticated: report.authenticated,
+        source: "colab",
+        detail: report.detail,
+      },
+      hfTokenConfigured: false,
+      manifestReady: true,
+    },
+    session: report.sessionName ?? null,
+    sessions: report.sessions,
+    remote: report.sessionAvailable
+      ? {
+          sessionOnline: true,
+          driveMounted: report.driveMounted,
+          venvReady: report.venvReady,
+          sdScriptsReady: report.sdScriptsReady,
+          baseModelReady: false,
+          baseModelPath: "",
+          gpuName: report.gpuName ?? "",
+          vramUsedMiB: 0,
+          vramFreeMiB: report.vramTotalMib,
+          vramTotalMiB: report.vramTotalMib,
+          comfyRunning: false,
+          comfyQueueRunning: 0,
+          trainRunning: false,
+          trainPid: null,
+          remoteCheckpoints: [],
+        }
+      : null,
+    probeError: report.sessionAvailable ? "" : report.detail,
   };
 }

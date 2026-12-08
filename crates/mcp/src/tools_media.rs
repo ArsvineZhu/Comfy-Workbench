@@ -277,6 +277,14 @@ impl WorkbenchMcpServer {
                     ));
                 }
             };
+        if job.status == workbench_contracts::JobStatus::Queued {
+            let generation = self.services.generation.clone();
+            let job_id = job.id.clone();
+            let batch_id = batch.id.clone();
+            tokio::spawn(async move {
+                let _ = generation.execute_batch_job(&job_id, &batch_id).await;
+            });
+        }
         let payload = json!({ "batch": batch, "job": job });
         ok_structured(
             &self.services,

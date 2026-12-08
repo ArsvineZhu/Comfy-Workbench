@@ -175,8 +175,21 @@ async fn run_mcp(
     owner: bool,
 ) -> Result<(), CliError> {
     let resolved_data_dir = default_data_dir(data_dir);
+    let env_path = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    let ephemeral_secrets = std::env::var("COMFY_WORKBENCH_EPHEMERAL_SECRETS")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
     let services = AppServices::boot(CoreBootstrapConfig {
         data_dir: resolved_data_dir,
+        manifest_path: env_path("COMFY_WORKBENCH_MANIFEST"),
+        local_config_path: env_path("COMFY_WORKBENCH_LOCAL_CONFIG"),
+        python_executable: env_path("COMFY_WORKBENCH_PYTHON"),
+        ephemeral_secrets,
         ..CoreBootstrapConfig::default()
     })?;
 

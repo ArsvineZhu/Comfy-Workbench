@@ -78,6 +78,7 @@ pub struct CoreBootstrapConfig {
     pub local_config_path: Option<PathBuf>,
     pub python_executable: Option<PathBuf>,
     pub in_memory_db: bool,
+    pub ephemeral_secrets: bool,
 }
 
 #[derive(Clone)]

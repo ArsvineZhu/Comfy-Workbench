@@ -19,6 +19,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal, cast, get_args
 
+import verify_e2e
+
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "apps" / "desktop"
 TAURI_MANIFEST = DESKTOP / "src-tauri" / "Cargo.toml"
@@ -54,7 +56,17 @@ runpy.run_module('unittest', run_name='__main__')
 """
 
 type Scope = Literal[
-    "rust", "contracts", "dictionary", "py-worker", "desktop", "tauri", "prompt-ide", "scripts", "hygiene", "length"
+    "rust",
+    "contracts",
+    "dictionary",
+    "py-worker",
+    "desktop",
+    "tauri",
+    "prompt-ide",
+    "scripts",
+    "hygiene",
+    "length",
+    "e2e",
 ]
 SCOPES = cast("tuple[Scope, ...]", get_args(Scope.__value__))
 
@@ -121,7 +133,7 @@ def python_style(scope: str, *paths: str, cwd: Path = ROOT) -> list[Check]:
 
 def check_scripts() -> list[Check]:
     return [
-        *python_style("scripts", "scripts", "tests"),
+        *python_style("scripts", "scripts", "tests", "e2e/sim"),
         python_check("scripts/types", "basedpyright", "--project", "pyproject.toml"),
         check("scripts/tests", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "--durations", "10"]),
     ]
@@ -164,7 +176,7 @@ def check_desktop() -> list[Check]:
         tasks.append(("protocol/typecheck", [pnpm, "run", "typecheck"], PROTOCOL_PKG))
         if (CLIENT_PKG / "package.json").is_file():
             tasks.extend((f"client/{task}", [pnpm, "run", task], CLIENT_PKG) for task in ("lint", "typecheck", "test"))
-    return [check(name, args, cwd) for name, args, cwd in tasks]
+    return [check(n, a, c) for n, a, c in tasks] + verify_e2e.check_e2e_static(ROOT, check, Check)
 
 
 def check_tauri() -> list[Check]:
@@ -431,7 +443,7 @@ def detect_changed_scopes() -> list[Scope]:
         "justfile",
         ".oxlintrc.json",
     }
-    hygiene_dirs = ("crates/", "apps/", "packages/", "scripts/", "tests/", "python/", "custom_nodes/")
+    hygiene_dirs = ("crates/", "apps/", "packages/", "scripts/", "tests/", "python/", "custom_nodes/", "e2e/")
 
     def add(*items: Scope) -> None:
         for item in items:
@@ -466,6 +478,8 @@ def detect_changed_scopes() -> list[Scope]:
                 add("contracts")
         elif rel.startswith(("scripts/", "tests/")) or rel in {"manifest.toml", "pyproject.toml", "uv.lock"}:
             add("scripts")
+        elif rel.startswith("e2e/"):
+            add("desktop", "scripts")
         elif rel.startswith("custom_nodes/"):
             add("prompt-ide")
             if rel.endswith(("workflow_modes.json", "workflow_modes.py")):
@@ -476,7 +490,7 @@ def detect_changed_scopes() -> list[Scope]:
 
 
 def default_scopes() -> list[Scope]:
-    return list(SCOPES)
+    return [scope for scope in SCOPES if scope != "e2e"]
 
 
 def _check_length_scope() -> list[Check]:
@@ -502,6 +516,7 @@ def run_scope(scope: Scope, options: Options) -> list[Check]:
         "scripts": check_scripts,
         "hygiene": check_hygiene,
         "length": _check_length_scope,
+        "e2e": lambda: verify_e2e.check_e2e(ROOT, check, Check, lambda item: item.exit_code != 0),
     }
     return dispatch[scope]()
 

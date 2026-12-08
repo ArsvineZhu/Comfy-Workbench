@@ -163,6 +163,24 @@ pub(super) fn select_snapshot_by_id(
     row.transpose()
 }
 
+pub(super) fn select_payload_json(
+    conn: &rusqlite::Connection,
+    job_id: &JobId,
+) -> Result<Option<serde_json::Value>, JobError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT payload_json FROM jobs WHERE id = ?1",
+            params![job_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    raw.as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(JobError::from)
+}
+
 pub(super) fn select_logs_since(
     conn: &rusqlite::Connection,
     job_id: &JobId,

@@ -50,6 +50,26 @@ pub struct ServerArgs {
     /// Optional repository root override (manifest.toml / workflows / data).
     #[arg(long)]
     pub repo_root: Option<PathBuf>,
+
+    /// Optional explicit manifest.toml path override.
+    #[arg(long, env = "COMFY_WORKBENCH_MANIFEST")]
+    pub manifest: Option<PathBuf>,
+
+    /// Optional explicit local.toml path override (skips <repo_root>/local.toml).
+    #[arg(long, env = "COMFY_WORKBENCH_LOCAL_CONFIG")]
+    pub local_config: Option<PathBuf>,
+
+    /// Optional explicit Python interpreter override for workers and local ComfyUI.
+    #[arg(long, env = "COMFY_WORKBENCH_PYTHON")]
+    pub python: Option<PathBuf>,
+
+    /// Use an in-memory secret store instead of the OS keyring (for isolated runs).
+    #[arg(
+        long,
+        env = "COMFY_WORKBENCH_EPHEMERAL_SECRETS",
+        default_value_t = false
+    )]
+    pub ephemeral_secrets: bool,
 }
 
 impl ServerArgs {

@@ -3,6 +3,7 @@ import { workbenchApi } from "./http";
 import {
   adaptAuditSummary,
   adaptCalibrationWorkspace,
+  adaptColabReadiness,
   adaptPlan,
   adaptProjectDetail,
   adaptProjectSummary,
@@ -243,8 +244,8 @@ export const loraApi = {
     job: adaptProtocolJob(await workbenchApi.training.colabAction(name, action, payload)),
   }),
 
-  getColabReadiness: (name: string, session?: string) =>
-    workbenchApi.training.getColabReadiness(name, session) as unknown as Promise<LoraColabReadiness>,
+  getColabReadiness: async (name: string, session?: string): Promise<LoraColabReadiness> =>
+    adaptColabReadiness(await workbenchApi.training.getColabReadiness(name, session)),
 
   startAutoTrain: async (
     name: string,

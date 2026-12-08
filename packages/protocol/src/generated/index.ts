@@ -40,6 +40,7 @@ export type { ColabKernelListResult } from "./ColabKernelListResult";
 export type { ColabKernelStartBgParams } from "./ColabKernelStartBgParams";
 export type { ColabKernelStartBgResult } from "./ColabKernelStartBgResult";
 export type { ColabOkResult } from "./ColabOkResult";
+export type { ColabReadinessReport } from "./ColabReadinessReport";
 export type { ColabSessionCreateParams } from "./ColabSessionCreateParams";
 export type { ColabSessionCreateResult } from "./ColabSessionCreateResult";
 export type { ColabSessionInfo } from "./ColabSessionInfo";

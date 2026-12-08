@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use tokio_util::sync::CancellationToken;
@@ -14,7 +14,7 @@ use workbench_contracts::{
 };
 use workbench_dictionary::DictionaryIndex;
 use workbench_models::ModelService;
-use workbench_platform::files::{mask_path, validate_sha256};
+use workbench_platform::files::{atomic_replace_file, mask_path, validate_sha256};
 use workbench_platform::store::StudioStore;
 
 use crate::cloud::run_cloud_vision_batch;
@@ -198,18 +198,22 @@ impl VisionService {
         let Some(ref colab) = self.colab else {
             return Ok((false, false, false));
         };
-        let Ok(batch_res) = run_cloud_vision_batch(
+        let batch_res = match run_cloud_vision_batch(
             colab,
             &self.models,
             &self.data_dir,
             valid_sha,
             image_path_str,
             req,
-            cancel,
+            cancel.clone(),
         )
         .await
-        else {
-            return Ok((false, false, false));
+        {
+            Ok(res) => res,
+            Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
+                return Err(VisionError::Cancelled);
+            }
+            Err(_) => return Ok((false, false, false)),
         };
 
         let mut tagged = false;
@@ -224,6 +228,14 @@ impl VisionService {
             {
                 let _ = upsert_asset_palette(&self.store, valid_sha, pal)?;
                 paletted = true;
+            }
+            if let Some(ref src_str) = item.mask_path {
+                let src = Path::new(src_str);
+                let dest = mask_path(&self.data_dir, valid_sha)?;
+                if src != dest.as_path() && src.is_file() {
+                    atomic_replace_file(src, &dest)
+                        .map_err(workbench_platform::files::FileError::Io)?;
+                }
             }
         }
         Ok((true, tagged, paletted))

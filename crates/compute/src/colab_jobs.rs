@@ -205,7 +205,7 @@ async fn upload_sync_bundle(
             up.part_paths
         }),
         Err(err) => {
-            if call_opts.cancel.is_cancelled() || matches!(err, ComputeError::Cancelled) {
+            if call_opts.cancel.is_cancelled() || err.is_cancelled() {
                 return Err(ComputeError::Cancelled);
             }
             if let Some(log) = &call_opts.on_log {

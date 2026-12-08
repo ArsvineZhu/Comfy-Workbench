@@ -198,7 +198,7 @@ async fn request_llm_decomposition(
     let resp = state
         .services
         .network
-        .external()
+        .client_for_str(&url)
         .post(&url)
         .bearer_auth(api_key)
         .timeout(LLM_HTTP_TIMEOUT)

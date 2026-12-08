@@ -29,6 +29,18 @@ pub struct NsfwScanQueue {
     jobs: JobScheduler,
 }
 
+pub fn normalize_scan_shas(sha256s: &[String]) -> Result<Vec<String>, VisionError> {
+    let mut seen = HashSet::with_capacity(sha256s.len());
+    let mut clean_shas = Vec::with_capacity(sha256s.len());
+    for sha in sha256s {
+        let valid = validate_sha256(sha)?;
+        if seen.insert(valid.to_owned()) {
+            clean_shas.push(valid.to_owned());
+        }
+    }
+    Ok(clean_shas)
+}
+
 impl NsfwScanQueue {
     pub fn new(vision: VisionService, jobs: JobScheduler) -> Self {
         Self { vision, jobs }
@@ -40,20 +52,14 @@ impl NsfwScanQueue {
         principal: &Principal,
         sha256s: &[String],
     ) -> Result<JobSnapshot, VisionError> {
-        let mut seen = HashSet::with_capacity(sha256s.len());
-        let mut clean_shas = Vec::with_capacity(sha256s.len());
-        for sha in sha256s {
-            let valid = validate_sha256(sha)?;
-            if !seen.insert(valid.to_owned()) {
-                continue;
-            }
+        let clean_shas = normalize_scan_shas(sha256s)?;
+        for valid in &clean_shas {
             let _ = self.vision.auth().check_access(
                 principal,
                 ResourceKind::Asset,
                 valid,
                 AccessLevel::Read,
             )?;
-            clean_shas.push(valid.to_owned());
         }
 
         let snapshot = self.jobs.enqueue(EnqueueJobRequest {
@@ -73,8 +79,9 @@ impl NsfwScanQueue {
         job_id: &JobId,
         sha256s: &[String],
     ) -> Result<NsfwScanSummary, VisionError> {
+        let clean_shas = normalize_scan_shas(sha256s)?;
         let (_, cancel_token) = self.jobs.mark_running(job_id)?;
-        let total = u32::try_from(sha256s.len()).unwrap_or(u32::MAX);
+        let total = u32::try_from(clean_shas.len()).unwrap_or(u32::MAX);
         let mut scanned = 0_u32;
         let mut nsfw_count = 0_u32;
         let mut safe_count = 0_u32;
@@ -86,7 +93,7 @@ impl NsfwScanQueue {
             .resolve_local_path(MODEL_PIXAI_ONNX)
             .zip(self.vision.models().resolve_local_path(MODEL_PIXAI_CONFIG));
 
-        for (index, raw_sha) in sha256s.iter().enumerate() {
+        for (index, raw_sha) in clean_shas.iter().enumerate() {
             if cancel_token.is_cancelled() {
                 let _ = self
                     .jobs
@@ -95,7 +102,7 @@ impl NsfwScanQueue {
             }
             let _ = self.jobs.update_progress(
                 job_id,
-                &serde_json::json!({ "current": index + 1, "total": sha256s.len() }),
+                &serde_json::json!({ "current": index + 1, "total": clean_shas.len() }),
             );
 
             match self
@@ -120,6 +127,12 @@ impl NsfwScanQueue {
                     return Err(VisionError::Cancelled);
                 }
             }
+        }
+
+        if total > 0 && scanned == 0 && failed > 0 {
+            let msg = format!("NSFW scan failed for all {failed}/{total} assets");
+            let _ = self.jobs.fail(job_id, msg.clone());
+            return Err(VisionError::Internal(msg));
         }
 
         let summary = NsfwScanSummary {
@@ -196,7 +209,7 @@ impl NsfwScanQueue {
                 Ok(_) => ScanOutcome::Safe,
                 Err(_) => ScanOutcome::Failed,
             },
-            Err(VisionError::Cancelled) => ScanOutcome::Cancelled,
+            Err(err) if err.is_cancelled() => ScanOutcome::Cancelled,
             Err(err) => {
                 let _ = self.jobs.append_log(
                     job_id,

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use workbench_auth::EffectiveScope;
-use workbench_contracts::{DomainEvent, ResourceKind, ResourceRef, RunDetail, Sensitivity};
+use workbench_contracts::{
+    DomainEvent, Principal, ResourceKind, ResourceRef, RunDetail, Sensitivity,
+};
 use workbench_workflows::{CompileOptions, compile_workflow, output_stage};
 
 use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
@@ -44,7 +46,7 @@ impl GenerationService {
         preview_method: &str,
         cancel_token: &CancellationToken,
     ) -> Result<RunDetail, GenerationError> {
-        let (prompt_id, mut ws_guard) = self
+        let (comfy_prompt_id, mut ws_guard) = match self
             .stage_and_submit_item(
                 target,
                 batch_id,
@@ -53,10 +55,26 @@ impl GenerationService {
                 object_info,
                 preview_method,
             )
-            .await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = update_run_and_item_state(
+                    self.store(),
+                    &item.id,
+                    Some(batch_id),
+                    Some(&item.id),
+                    ("failed", "failed"),
+                    &err.to_string(),
+                    false,
+                );
+                self.emit_run_updated(&item.id, "failed", chrono::Utc::now());
+                return Err(err);
+            }
+        };
 
         let ws_outputs = match self
-            .wait_for_ws_completion(&target.url, &prompt_id, &mut ws_guard, cancel_token)
+            .wait_for_ws_completion(&target.url, &comfy_prompt_id, &mut ws_guard, cancel_token)
             .await
         {
             Ok(outputs) => outputs,
@@ -64,58 +82,61 @@ impl GenerationService {
                 let _ = self.comfy_client().interrupt(&target.url).await;
                 let _ = self
                     .comfy_client()
-                    .delete_queue_prompt(&target.url, &prompt_id)
+                    .delete_queue_prompt(&target.url, &comfy_prompt_id)
                     .await;
                 let ts = update_run_and_item_state(
                     self.store(),
-                    &prompt_id,
+                    &item.id,
                     Some(batch_id),
                     Some(&item.id),
                     ("interrupted", "cancelled"),
                     "Cancelled by user",
                     false,
                 )?;
-                self.emit_run_updated(&prompt_id, "interrupted", ts);
+                self.emit_run_updated(&item.id, "interrupted", ts);
                 return Err(GenerationError::Cancelled);
             }
             Err(err) => {
                 let ts = update_run_and_item_state(
                     self.store(),
-                    &prompt_id,
+                    &item.id,
                     Some(batch_id),
                     Some(&item.id),
                     ("failed", "failed"),
                     &err.to_string(),
                     false,
                 )?;
-                self.emit_run_updated(&prompt_id, "failed", ts);
+                self.emit_run_updated(&item.id, "failed", ts);
                 return Err(err);
             }
         };
 
         let mut all_outputs = ws_outputs;
-        if let Ok(Some(history_entry)) = self.comfy_client().history(&target.url, &prompt_id).await
+        if let Ok(Some(history_entry)) = self
+            .comfy_client()
+            .history(&target.url, &comfy_prompt_id)
+            .await
         {
             merge_unique_outputs(&mut all_outputs, extract_history_outputs(&history_entry));
         }
 
         let archived = self
-            .archive_outputs(&target.url, &prompt_id, Some(workflow_json), &all_outputs)
+            .archive_outputs(&target.url, &item.id, Some(workflow_json), &all_outputs)
             .await?;
         let finished_at = update_run_and_item_state(
             self.store(),
-            &prompt_id,
+            &item.id,
             Some(batch_id),
             Some(&item.id),
             ("succeeded", "completed"),
             "",
             !archived.is_empty(),
         )?;
-        self.emit_run_updated(&prompt_id, "succeeded", finished_at);
+        self.emit_run_updated(&item.id, "succeeded", finished_at);
         self.events().publish(
             Some(ResourceRef {
                 kind: ResourceKind::Run,
-                id: prompt_id.clone(),
+                id: item.id.clone(),
             }),
             Sensitivity::UserContent,
             DomainEvent::BatchStatusChanged {
@@ -124,7 +145,34 @@ impl GenerationService {
                 output_changed: !archived.is_empty(),
             },
         );
-        self.build_run_detail(&prompt_id, &EffectiveScope::owner())
+        self.build_run_detail(&item.id, &EffectiveScope::owner())
+    }
+
+    async fn stage_input_assets_on_target(
+        &self,
+        target_url: &str,
+        req: &mut StoredSceneRequest,
+    ) -> Result<(), GenerationError> {
+        for (binding, sha) in &req.input_assets {
+            let trimmed_sha = sha.trim();
+            if trimmed_sha.is_empty() {
+                continue;
+            }
+            let (bytes, mime) = self.assets().read_bytes(&Principal::Owner, trimmed_sha)?;
+            let filename = format!("wb_{}.png", &trimmed_sha[..16.min(trimmed_sha.len())]);
+            let uploaded = self
+                .comfy_client()
+                .upload_image(target_url, &filename, bytes, &mime, "", true)
+                .await?;
+            let remote_name = uploaded
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&filename);
+            req.overrides
+                .insert(binding.clone(), Value::String(remote_name.to_owned()));
+        }
+        Ok(())
     }
 
     async fn stage_and_submit_item(
@@ -136,7 +184,9 @@ impl GenerationService {
         object_info: Option<&Value>,
         preview_method: &str,
     ) -> Result<(String, RunWatchGuard), GenerationError> {
-        let req: StoredSceneRequest = serde_json::from_str(&item.request_json)?;
+        let mut req: StoredSceneRequest = serde_json::from_str(&item.request_json)?;
+        self.stage_input_assets_on_target(&target.url, &mut req)
+            .await?;
         let compiled = compile_workflow(
             workflow_json,
             &CompileOptions {
@@ -173,7 +223,7 @@ impl GenerationService {
             },
         )?;
 
-        let ws_guard = self.ws().watch_run(&target.url, &item.id).await?;
+        let mut ws_guard = self.ws().watch_run(&target.url, &item.id).await?;
         let submitted = self
             .comfy_client()
             .submit_prompt(
@@ -183,19 +233,19 @@ impl GenerationService {
                 preview_method,
             )
             .await?;
-        let prompt_id = submitted.prompt_id;
+        ws_guard.bind_comfy_prompt_id(&submitted.prompt_id);
 
         let running_at = update_run_and_item_state(
             self.store(),
-            &prompt_id,
+            &item.id,
             Some(batch_id),
             Some(&item.id),
             ("running", "running"),
             "",
             false,
         )?;
-        self.emit_run_updated(&prompt_id, "running", running_at);
-        Ok((prompt_id, ws_guard))
+        self.emit_run_updated(&item.id, "running", running_at);
+        Ok((submitted.prompt_id, ws_guard))
     }
 
     async fn wait_for_ws_completion(

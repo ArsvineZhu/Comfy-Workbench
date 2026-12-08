@@ -95,7 +95,13 @@ async fn compute_preflight(
         .as_ref()
         .is_some_and(|root| root.join("python/workbench_worker").is_dir());
 
-    let ssh_path = find_executable_on_path("ssh");
+    let ssh_path = std::env::var("COMFY_WORKBENCH_SSH_EXE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| find_executable_on_path("ssh"));
     let key_path = resolve_ssh_key_path(&state);
     let key_ready = key_path.is_file();
 
@@ -395,9 +401,8 @@ pub(crate) fn expand_home_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-pub(crate) fn resolve_ssh_key_path(state: &ApiState) -> PathBuf {
-    state
-        .services
+pub(crate) fn resolve_ssh_key_path_for(services: &workbench_core::AppServices) -> PathBuf {
+    services
         .local_overrides
         .colab
         .ssh_key_path
@@ -405,13 +410,14 @@ pub(crate) fn resolve_ssh_key_path(state: &ApiState) -> PathBuf {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let def = state.services.manifest.colab_defaults.ssh_key_path.trim();
+            let def = services.manifest.colab_defaults.ssh_key_path.trim();
             (!def.is_empty()).then_some(def)
         })
-        .map_or_else(
-            || state.services.data_dir.join("colab_ssh_key"),
-            expand_home_path,
-        )
+        .map_or_else(|| services.data_dir.join("colab_ssh_key"), expand_home_path)
+}
+
+pub(crate) fn resolve_ssh_key_path(state: &ApiState) -> PathBuf {
+    resolve_ssh_key_path_for(&state.services)
 }
 
 fn find_executable_on_path(program: &str) -> Option<PathBuf> {

@@ -15,7 +15,7 @@ use workbench_contracts::{
     ColabSessionStopParams, ColabSessionStopResult, ColabSessionsListResult,
     ColabUploadChunkedParams, ColabUploadChunkedResult, ColabVisionBatchParams,
     ColabVisionBatchResult, ErrorCode, InstanceDescriptor, InstanceHardware, InstanceKind,
-    PromptReplyParams, PromptRequestParams,
+    PromptReplyParams, PromptRequestParams, WorkerErrorCode,
 };
 use workbench_platform::jobs::JobError;
 use workbench_platform::network::NetworkHub;
@@ -52,7 +52,21 @@ pub enum ComputeError {
 }
 
 impl ComputeError {
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled) || matches!(self, Self::Rpc(rpc) if rpc.is_cancelled())
+    }
+
+    pub fn is_gpu_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc(rpc) if rpc.worker_error_code() == Some(WorkerErrorCode::GpuUnavailable)
+        )
+    }
+
     pub fn to_api_error(&self) -> ApiError {
+        if self.is_cancelled() {
+            return ApiError::new(ErrorCode::Cancelled, "Compute operation cancelled");
+        }
         match self {
             Self::Auth(err) => err.to_api_error(),
             Self::InvalidInput(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),

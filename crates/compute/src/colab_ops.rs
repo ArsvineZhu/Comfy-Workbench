@@ -120,6 +120,17 @@ fn hardware_matches(existing_hw: &str, requested_gpu: Option<&str>) -> bool {
         .contains(&target.to_ascii_uppercase())
 }
 
+const GPU_RETRY_ATTEMPTS: usize = 3;
+const DEFAULT_GPU_RETRY_DELAY_MS: u64 = 5_000;
+
+fn gpu_retry_delay() -> Duration {
+    let ms = std::env::var("COMFY_WORKBENCH_COLAB_RETRY_DELAY_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_GPU_RETRY_DELAY_MS);
+    Duration::from_millis(ms)
+}
+
 pub(crate) async fn ensure_colab_session(
     colab: &dyn ColabRemoteOps,
     tunnel: &SshTunnelManager,
@@ -164,22 +175,67 @@ pub(crate) async fn ensure_colab_session(
             .await?;
     }
 
+    create_session_with_gpu_retry(colab, jobs, job_id, req, gpu_retry_delay(), opts).await
+}
+
+async fn create_session_with_gpu_retry(
+    colab: &dyn ColabRemoteOps,
+    jobs: &JobScheduler,
+    job_id: &JobId,
+    req: &ColabUpRequest,
+    retry_delay: Duration,
+    opts: ColabCallOptions,
+) -> Result<(), ComputeError> {
     let _ = jobs.append_log(
         job_id,
         "info",
         &format!("Creating Colab session '{}'", req.session),
     );
-    let _ = colab
-        .create_session(
-            ColabSessionCreateParams {
-                session: req.session.clone(),
-                gpu: req.gpu.clone(),
-                retries: Some(3),
-            },
-            opts,
-        )
-        .await?;
-    Ok(())
+    let gpu_label = req.gpu.as_deref().unwrap_or("CPU");
+    for attempt in 1..=GPU_RETRY_ATTEMPTS {
+        if opts.cancel.is_cancelled() {
+            return Err(ComputeError::Cancelled);
+        }
+        match colab
+            .create_session(
+                ColabSessionCreateParams {
+                    session: req.session.clone(),
+                    gpu: req.gpu.clone(),
+                    retries: Some(3),
+                },
+                opts.clone(),
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(err) if err.is_cancelled() => return Err(ComputeError::Cancelled),
+            Err(err) if err.is_gpu_unavailable() && attempt < GPU_RETRY_ATTEMPTS => {
+                let next_attempt = attempt + 1;
+                let secs = retry_delay.as_secs_f32();
+                let _ = jobs.append_log(
+                    job_id,
+                    "warn",
+                    &format!(
+                        "Requested GPU ({gpu_label}) temporarily unavailable (HTTP 503). Retrying in {secs:.1}s (attempt {next_attempt}/{GPU_RETRY_ATTEMPTS})..."
+                    ),
+                );
+                tokio::select! {
+                    biased;
+                    () = opts.cancel.cancelled() => return Err(ComputeError::Cancelled),
+                    () = tokio::time::sleep(retry_delay) => {}
+                }
+            }
+            Err(err) if err.is_gpu_unavailable() => {
+                return Err(ComputeError::Internal(format!(
+                    "Colab GPU '{gpu_label}' is currently unavailable (HTTP 503) after {GPU_RETRY_ATTEMPTS} attempts; switch GPU tier or retry later."
+                )));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(ComputeError::Internal(format!(
+        "Colab GPU '{gpu_label}' is currently unavailable (HTTP 503) after {GPU_RETRY_ATTEMPTS} attempts."
+    )))
 }
 
 async fn sync_bundle_before_setup(
@@ -208,8 +264,8 @@ async fn sync_bundle_before_setup(
         restart: false,
     };
     if let Err(err) = run_live_sync_steps(colab, runtime, &sync_opts, call_opts).await {
-        if matches!(err, ComputeError::Cancelled) {
-            return Err(err);
+        if err.is_cancelled() {
+            return Err(ComputeError::Cancelled);
         }
         let _ = jobs.append_log(
             job_id,
@@ -471,3 +527,7 @@ pub(crate) fn build_local_config_summary(
         installed,
     }
 }
+
+#[cfg(test)]
+#[path = "colab_ops_tests.rs"]
+mod tests;

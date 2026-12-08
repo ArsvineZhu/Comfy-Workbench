@@ -1,0 +1,492 @@
+import { spawn, execFile, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { MockComfyServer } from "../sim/mock_comfy_server.ts";
+import { makeSyntheticPng, sha256Hex } from "../sim/png.ts";
+import { MockExternalHttpServer, type MockModelArtifact } from "../sim/mock_external_http.ts";
+
+const execFileAsync = promisify(execFile);
+
+export const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+
+export interface SimStateSnapshot {
+  authenticated: boolean;
+  account: string | null;
+  sessions: Array<{
+    name: string;
+    endpoint: string;
+    hardware: string;
+    shape: string;
+    variant: string;
+    isTracked: boolean;
+  }>;
+  driveMounted: boolean;
+  createFail503Count: number;
+  createBlockSeconds: number;
+  mountPromptOnce: boolean;
+  mountPromptReplies: string[];
+  fail429Once: boolean;
+  clearedSshCount: number;
+  trainPollStep: number;
+  trainStopped: boolean;
+  crashVisionOnce: boolean;
+  crashVisionAlways: boolean;
+  crashVisionStderr: string;
+  visionForceNsfw: boolean;
+  uploadCount: number;
+}
+
+export interface ApiRequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: BodyInit | null;
+  jsonBody?: unknown;
+  token?: string | null;
+}
+
+const DEFAULT_SIM_STATE: SimStateSnapshot = {
+  authenticated: true,
+  account: "e2e-user@example.com",
+  sessions: [],
+  driveMounted: false,
+  createFail503Count: 0,
+  createBlockSeconds: 0,
+  mountPromptOnce: false,
+  mountPromptReplies: [],
+  fail429Once: false,
+  clearedSshCount: 0,
+  trainPollStep: 0,
+  trainStopped: false,
+  crashVisionOnce: false,
+  crashVisionAlways: false,
+  crashVisionStderr: "simulated onnxruntime fatal crash",
+  visionForceNsfw: false,
+  uploadCount: 0,
+};
+
+function toTomlPath(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
+function buildIsolatedBaseEnv(): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (
+      k.startsWith("COMFY_WORKBENCH_") ||
+      k.startsWith("WORKBENCH_") ||
+      k === "COMFY_STUDIO_DATA_DIR" ||
+      k === "PYTHONPATH"
+    ) {
+      continue;
+    }
+    clean[k] = v;
+  }
+  return clean;
+}
+
+async function reserveFreePort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close();
+        reject(new Error("Failed to reserve ephemeral port"));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+function resolveBinary(name: string): string {
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  const candidate = path.join(REPO_ROOT, "target", "debug", `${name}${suffix}`);
+  if (!fs.existsSync(candidate)) {
+    throw new Error(`Missing built Rust binary: ${candidate}. Run 'cargo build --bin ${name}' first.`);
+  }
+  return candidate;
+}
+
+function resolveVenvPython(): string {
+  const candidates =
+    process.platform === "win32"
+      ? [path.join(REPO_ROOT, ".venv", "Scripts", "python.exe"), path.join(REPO_ROOT, "python", ".venv", "Scripts", "python.exe")]
+      : [path.join(REPO_ROOT, ".venv", "bin", "python"), path.join(REPO_ROOT, "python", ".venv", "bin", "python")];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return "python";
+}
+
+function buildSyntheticSafetensors(): Buffer {
+  const header = Buffer.from(JSON.stringify({ __metadata__: { e2e: "true", format: "pt" } }), "utf-8");
+  const lenPrefix = Buffer.alloc(8);
+  lenPrefix.writeBigUInt64LE(BigInt(header.length), 0);
+  const weights = Buffer.alloc(Math.max(0, 4096 - 8 - header.length), 0x42);
+  return Buffer.concat([lenPrefix, header, weights]);
+}
+
+export class WorkbenchE2EHarness {
+  public readonly tmpRoot: string;
+  public readonly dataDir: string;
+  public readonly modelsRoot: string;
+  public readonly manifestPath: string;
+  public readonly localConfigPath: string;
+  public readonly simControlFile: string;
+  public readonly sshKeyPath: string;
+  public readonly sshExePath: string;
+  public readonly fakeComfyDir: string;
+  public readonly pythonExe: string;
+  public readonly pyOverrideDir: string;
+  public readonly serverBin: string;
+  public readonly cliBin: string;
+  public readonly spaDir: string;
+  public readonly ownerToken: string;
+
+  public readonly mockComfy = new MockComfyServer();
+  public readonly mockExternal = new MockExternalHttpServer();
+  public testModelArtifact!: MockModelArtifact;
+  public localComfyPort = 0;
+  public colabTunnelPort = 0;
+  public port = 0;
+  public baseUrl = "";
+
+  private serverProc: ChildProcess | null = null;
+  private serverLogs: string[] = [];
+
+  private constructor(tmpRoot: string) {
+    this.tmpRoot = tmpRoot;
+    this.dataDir = path.join(tmpRoot, "data");
+    this.modelsRoot = path.join(tmpRoot, "models");
+    this.manifestPath = path.join(tmpRoot, "manifest.toml");
+    this.localConfigPath = path.join(tmpRoot, "local.toml");
+    this.simControlFile = path.join(tmpRoot, "sim_control.json");
+    this.sshKeyPath = path.join(tmpRoot, "colab_ed25519");
+    this.sshExePath = path.join(tmpRoot, process.platform === "win32" ? "fake_ssh.cmd" : "fake_ssh.sh");
+    this.fakeComfyDir = path.join(tmpRoot, "fake_comfy");
+    this.pythonExe = resolveVenvPython();
+    this.pyOverrideDir = path.join(REPO_ROOT, "e2e", "sim", "py_override");
+    this.serverBin = resolveBinary("comfy-workbench-server");
+    this.cliBin = resolveBinary("workbench");
+    this.spaDir = path.join(REPO_ROOT, "apps", "desktop", "dist");
+    this.ownerToken = `e2e_owner_${crypto.randomBytes(16).toString("hex")}`;
+  }
+
+  static async start(): Promise<WorkbenchE2EHarness> {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "cwb-e2e-"));
+    const harness = new WorkbenchE2EHarness(tmpRoot);
+    try {
+      await harness.boot();
+      return harness;
+    } catch (err) {
+      await harness.stop();
+      throw err;
+    }
+  }
+
+  private async boot(): Promise<void> {
+    if (!fs.existsSync(path.join(this.spaDir, "index.html"))) {
+      throw new Error(`Missing built desktop SPA at ${this.spaDir}. Run 'pnpm --dir apps/desktop run build' first.`);
+    }
+
+    await fsp.mkdir(this.dataDir, { recursive: true });
+    await fsp.mkdir(this.modelsRoot, { recursive: true });
+    await fsp.mkdir(this.fakeComfyDir, { recursive: true });
+
+    await this.mockComfy.start();
+    await this.mockExternal.start();
+    this.localComfyPort = await reserveFreePort();
+    this.colabTunnelPort = await reserveFreePort();
+
+    const artifactBytes = buildSyntheticSafetensors();
+    this.testModelArtifact = this.mockExternal.registerModelArtifact(
+      "/e2e/test-repo/resolve/main/e2e_test_lora.safetensors",
+      artifactBytes,
+    );
+
+    await this.seedVisionModelFiles();
+    await fsp.copyFile(path.join(REPO_ROOT, "e2e", "sim", "fake_local_comfy.py"), path.join(this.fakeComfyDir, "main.py"));
+    await fsp.writeFile(this.sshKeyPath, "MOCK_ED25519_PRIVATE_KEY\n", "utf-8");
+    await this.writeSshWrapper();
+    await fsp.writeFile(this.simControlFile, JSON.stringify(DEFAULT_SIM_STATE, null, 2), "utf-8");
+    await this.writeManifestAndLocalConfig();
+
+    await this.spawnServer();
+  }
+
+  private async seedVisionModelFiles(): Promise<void> {
+    const rels = [
+      "pixai-tagger-v1.0/model_fp16.onnx",
+      "pixai-tagger-v1.0/config.json",
+      "u2net/u2net.onnx",
+      "watermark/yolo11.onnx",
+    ];
+    for (const rel of rels) {
+      const target = path.join(this.dataDir, "vision_models", rel);
+      await fsp.mkdir(path.dirname(target), { recursive: true });
+      await fsp.writeFile(target, JSON.stringify({ e2eMockModel: rel }), "utf-8");
+    }
+  }
+
+  private async writeSshWrapper(): Promise<void> {
+    const script = path.join(REPO_ROOT, "e2e", "sim", "fake_ssh_tunnel.py");
+    if (process.platform === "win32") {
+      const content = `@echo off\r\n"${this.pythonExe}" "${script}" %*\r\n`;
+      await fsp.writeFile(this.sshExePath, content, "utf-8");
+    } else {
+      const content = `#!/bin/sh\nexec "${this.pythonExe}" "${script}" "$@"\n`;
+      await fsp.writeFile(this.sshExePath, content, "utf-8");
+      await fsp.chmod(this.sshExePath, 0o755);
+    }
+  }
+
+  private async writeManifestAndLocalConfig(): Promise<void> {
+    const baseManifest = await fsp.readFile(path.join(REPO_ROOT, "manifest.toml"), "utf-8");
+    const extraModelToml = [
+      "",
+      "[[models]]",
+      'id = "e2e_test_model"',
+      'dest = "models/loras"',
+      'save_as = "e2e_test_lora.safetensors"',
+      'source = "hf"',
+      'group = "extra_loras"',
+      'url = "https://huggingface.co/e2e/test-repo/resolve/main/e2e_test_lora.safetensors"',
+      `bytes = ${this.testModelArtifact.bytes}`,
+      `sha256 = "${this.testModelArtifact.sha256}"`,
+      "",
+    ].join("\n");
+    await fsp.writeFile(this.manifestPath, baseManifest + extraModelToml, "utf-8");
+
+    const localToml = [
+      "[local]",
+      'mode = "managed"',
+      `comfy_root = "${toTomlPath(this.fakeComfyDir)}"`,
+      `models_root = "${toTomlPath(this.modelsRoot)}"`,
+      'listen = "127.0.0.1"',
+      `port = ${this.localComfyPort}`,
+      "",
+      "[models]",
+      `hf_endpoint = "${this.mockExternal.baseUrl}"`,
+      "",
+      "[colab]",
+      'gpu = "L4"',
+      'session = "comfy-l4"',
+      `local_port = ${this.colabTunnelPort}`,
+      'stage_profile = "cunnylite"',
+      'stage_source = "auto"',
+      `ssh_key_path = "${toTomlPath(this.sshKeyPath)}"`,
+      "ssh_connect_timeout = 8",
+      "ssh_startup_timeout = 12",
+      "",
+    ].join("\n");
+    await fsp.writeFile(this.localConfigPath, localToml, "utf-8");
+  }
+
+  public workerEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    return {
+      ...buildIsolatedBaseEnv(),
+      PYTHONPATH: this.pyOverrideDir,
+      PYTHONUTF8: "1",
+      PYTHONUNBUFFERED: "1",
+      E2E_SIM_CONTROL_FILE: this.simControlFile,
+      E2E_MOCK_COMFY_PORT: String(this.mockComfy.serverPort),
+      COMFY_WORKBENCH_SSH_EXE: this.sshExePath,
+      COMFY_WORKBENCH_COLAB_RETRY_DELAY_MS: "25",
+      COMFY_WORKBENCH_EPHEMERAL_SECRETS: "1",
+      COMFY_WORKBENCH_MANIFEST: this.manifestPath,
+      COMFY_WORKBENCH_LOCAL_CONFIG: this.localConfigPath,
+      COMFY_WORKBENCH_PYTHON: this.pythonExe,
+      ...extra,
+    };
+  }
+
+  public cliEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    return {
+      ...this.workerEnv(),
+      WORKBENCH_DATA_DIR: this.dataDir,
+      WORKBENCH_URL: this.baseUrl,
+      WORKBENCH_TOKEN: this.ownerToken,
+      ...extra,
+    };
+  }
+
+  private async spawnServer(): Promise<void> {
+    const args = [
+      "--web",
+      "--spa-dir",
+      this.spaDir,
+      "--data-dir",
+      this.dataDir,
+      "--repo-root",
+      REPO_ROOT,
+      "--local-config",
+      this.localConfigPath,
+      "--manifest",
+      this.manifestPath,
+      "--python",
+      this.pythonExe,
+      "--ephemeral-secrets",
+      "--token",
+      this.ownerToken,
+      "--port",
+      "0",
+    ];
+    const child = spawn(this.serverBin, args, {
+      cwd: REPO_ROOT,
+      env: this.workerEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.serverProc = child;
+
+    const boundUrl = await new Promise<string>((resolve, reject) => {
+      let stdoutBuf = "";
+      const timer = setTimeout(() => {
+        reject(new Error(`Server startup timed out.\nLogs:\n${this.serverLogs.join("")}`));
+      }, 20_000);
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf-8");
+        this.serverLogs.push(text);
+        stdoutBuf += text;
+        const match = stdoutBuf.match(/https?:\/\/127\.0\.0\.1:(\d+)/);
+        if (match) {
+          clearTimeout(timer);
+          resolve(match[0]);
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        this.serverLogs.push(chunk.toString("utf-8"));
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Server exited early with code ${code}.\nLogs:\n${this.serverLogs.join("")}`));
+      });
+    });
+
+    this.baseUrl = boundUrl;
+    this.port = Number(new URL(boundUrl).port);
+    await this.waitForHealth();
+  }
+
+  public async waitForHealth(): Promise<void> {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        const resp = await fetch(`${this.baseUrl}/health`);
+        if (resp.ok) {
+          const body = (await resp.json()) as { ok?: boolean };
+          if (body.ok) return;
+        }
+      } catch {
+        // Retry until ready.
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Timed out waiting for /health at ${this.baseUrl}`);
+  }
+
+  public async api(routePath: string, opts: ApiRequestOptions = {}): Promise<Response> {
+    const cleanPath = routePath.startsWith("/") ? routePath : `/${routePath}`;
+    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    const hasExplicitAuth = Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
+    const token = opts.token === undefined ? (hasExplicitAuth ? null : this.ownerToken) : opts.token;
+    if (token !== null) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    let body = opts.body;
+    if (opts.jsonBody !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(opts.jsonBody);
+    }
+    return await fetch(`${this.baseUrl}${cleanPath}`, {
+      method: opts.method ?? (body !== undefined ? "POST" : "GET"),
+      headers,
+      body,
+    });
+  }
+
+  public async apiJson<T = unknown>(routePath: string, opts: ApiRequestOptions = {}): Promise<T> {
+    const resp = await this.api(routePath, opts);
+    const text = await resp.text();
+    if (!resp.ok) {
+      throw new Error(`API ${opts.method ?? "GET"} ${routePath} failed (${resp.status}): ${text}`);
+    }
+    return JSON.parse(text) as T;
+  }
+
+  public async readSimState(): Promise<SimStateSnapshot> {
+    const raw = await fsp.readFile(this.simControlFile, "utf-8");
+    return JSON.parse(raw) as SimStateSnapshot;
+  }
+
+  public async updateSimState(patch: Partial<SimStateSnapshot>): Promise<SimStateSnapshot> {
+    const current = await this.readSimState();
+    const next = { ...current, ...patch };
+    await fsp.writeFile(this.simControlFile, JSON.stringify(next, null, 2), "utf-8");
+    return next;
+  }
+
+  public async createTempPngFile(
+    filename: string,
+    opts?: { width?: number; height?: number; rgba?: [number, number, number, number]; nsfw?: boolean },
+  ): Promise<{ filePath: string; bytes: Buffer; sha256: string }> {
+    const bytes = makeSyntheticPng({
+      width: opts?.width ?? 64,
+      height: opts?.height ?? 64,
+      rgba: opts?.rgba ?? [56, 132, 224, 255],
+      textChunks: opts?.nsfw ? { e2e_nsfw: "1" } : undefined,
+    });
+    const filePath = path.join(this.tmpRoot, filename);
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    await fsp.writeFile(filePath, bytes);
+    return { filePath, bytes, sha256: sha256Hex(bytes) };
+  }
+
+  public async buildLegacyV1Fixture(folderName = "legacy_v1_src"): Promise<{ legacyDir: string; sha256: string }> {
+    const legacyDir = path.join(this.tmpRoot, folderName);
+    const script = path.join(REPO_ROOT, "e2e", "sim", "legacy_v1_fixture.py");
+    const { stdout } = await execFileAsync(this.pythonExe, [script, "--out", legacyDir], {
+      cwd: REPO_ROOT,
+      env: this.workerEnv(),
+    });
+    return JSON.parse(stdout.trim()) as { legacyDir: string; sha256: string };
+  }
+
+  public getLogs(): string {
+    return this.serverLogs.join("");
+  }
+
+  public async stop(): Promise<void> {
+    if (this.serverProc) {
+      const child = this.serverProc;
+      this.serverProc = null;
+      if (child.exitCode === null && child.pid !== undefined) {
+        if (process.platform === "win32") {
+          await execFileAsync("taskkill", ["/PID", String(child.pid), "/T", "/F"]).catch(() => undefined);
+        } else {
+          child.kill("SIGTERM");
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 3_000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+    await this.mockComfy.stop().catch(() => undefined);
+    await this.mockExternal.stop().catch(() => undefined);
+    await fsp.rm(this.tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }).catch(() => undefined);
+  }
+}

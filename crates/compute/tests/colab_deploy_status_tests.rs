@@ -356,3 +356,86 @@ async fn compute_status_handles_null_state_dedupes_tunnel_port_and_redacts_agent
     let _ = f.tunnel.stop_tunnel().await;
     f.colab.shutdown_worker().await.unwrap();
 }
+
+const MOCK_CANCELLED_RPC_WORKER_PY: &str = r#"import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    rid = msg.get("id")
+    if rid is None:
+        continue
+    method = msg["method"]
+    if method == "colab.sessions.list":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessions": []}})
+    elif method == "colab.sessions.create":
+        send({
+            "jsonrpc": "2.0",
+            "id": rid,
+            "error": {
+                "code": -32000,
+                "message": "Colab command cancelled.",
+                "data": {"errorCode": "CANCELLED"},
+            },
+        })
+    else:
+        send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+"#;
+
+#[tokio::test]
+async fn execute_colab_up_job_treats_remote_cancelled_rpc_as_cancelled_without_error() {
+    let dir = tempdir().unwrap();
+    let worker_py = dir.path().join("mock_cancel_worker.py");
+    std::fs::write(&worker_py, MOCK_CANCELLED_RPC_WORKER_PY).unwrap();
+
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(32);
+    let jobs = JobScheduler::new(store.clone(), bus.clone());
+    let network = NetworkHub::new().unwrap();
+    let local = LocalProvider::new(
+        LocalComfyConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 18190,
+            name: "Local".to_owned(),
+            launch_config: None,
+        },
+        network.clone(),
+    );
+    let tunnel = SshTunnelManager::default();
+    let mut cfg = ColabWorkerConfig::python_module(find_python());
+    cfg.args = vec![worker_py.to_string_lossy().into_owned()];
+    let colab = ColabProvider::new(cfg, network.clone(), tunnel.clone());
+    let external = ExternalComfyProvider::new(Vec::new(), network);
+    let svc = ComputeService::new(
+        store,
+        bus,
+        jobs.clone(),
+        local,
+        colab.clone(),
+        external,
+        tunnel,
+    );
+
+    let mut req = workbench_compute::ColabUpRequest::new("comfy-l4", dir.path().join("k"));
+    req.mount_drive = false;
+    req.deploy_comfyui = false;
+    req.open_tunnel = false;
+
+    let snap = svc.colab_up(&Principal::Owner, &req).unwrap();
+    let res = svc.execute_colab_up_job(&snap.id, &req).await;
+    assert!(matches!(
+        res,
+        Err(workbench_compute::ComputeError::Cancelled)
+    ));
+
+    let final_snap = jobs.snapshot(&snap.id).unwrap().unwrap();
+    assert_eq!(final_snap.status, workbench_contracts::JobStatus::Cancelled);
+    assert_eq!(final_snap.error, None);
+    colab.shutdown_worker().await.unwrap();
+}

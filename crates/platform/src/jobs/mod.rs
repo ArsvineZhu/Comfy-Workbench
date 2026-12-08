@@ -14,7 +14,7 @@ use workbench_contracts::{
 
 use self::codec::{
     fetch_job_meta, insert_log_tx, reconcile_orphans_tx, select_job_list, select_logs_since,
-    select_snapshot_by_id, serialize_resource_ref,
+    select_payload_json, select_snapshot_by_id, serialize_resource_ref,
 };
 use crate::events::EventBus;
 use crate::store::{StoreError, StudioStore, params};
@@ -429,6 +429,11 @@ impl JobScheduler {
     pub fn snapshot(&self, job_id: &JobId) -> Result<Option<JobSnapshot>, JobError> {
         self.store
             .with_read(|conn| select_snapshot_by_id(conn, job_id))
+    }
+
+    pub fn payload(&self, job_id: &JobId) -> Result<Option<serde_json::Value>, JobError> {
+        self.store
+            .with_read(|conn| select_payload_json(conn, job_id))
     }
 
     pub fn logs_since(&self, job_id: &JobId, since_seq: i64) -> Result<Vec<JobLogEntry>, JobError> {

@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
 import {
+  type LoraAuditData,
+  type LoraColorCalibrationWorkspace,
   type LoraConfigPatch,
   type LoraItem,
+  type LoraPlan,
   type LoraProjectDetail,
   loraApi,
 } from "@/api/lora";
@@ -37,7 +40,26 @@ export function useLoraProject({
   const [preferredName, setSelectedName] = useState("");
   const selectedName = projects.find((project) => project.name === preferredName)?.name ?? projects[0]?.name ?? "";
   const projectQuery = useQuery({ ...hubQueries.loraProject(selectedName), enabled: active && Boolean(selectedName) });
-  const detail = projectQuery.data ?? null;
+  const [computedByProject, setComputedByProject] = useState<
+    Record<
+      string,
+      {
+        auditData?: LoraAuditData | null;
+        planSummary?: LoraPlan | null;
+        calibration?: LoraColorCalibrationWorkspace | null;
+      }
+    >
+  >({});
+  const rawDetail = projectQuery.data ?? null;
+  const computed = selectedName ? computedByProject[selectedName] : undefined;
+  const detail: LoraProjectDetail | null = rawDetail
+    ? {
+        ...rawDetail,
+        auditData: computed?.auditData ?? rawDetail.auditData,
+        planSummary: computed?.planSummary ?? rawDetail.planSummary,
+        calibration: computed?.calibration ?? rawDetail.calibration,
+      }
+    : null;
   const { data: baseModels } = useQuery({ ...hubQueries.loraBaseModels(), enabled: active && baseModelsNeeded });
   const readinessQuery = useQuery({ ...hubQueries.loraReadiness(selectedName), enabled: active && trainingOpen && Boolean(selectedName) });
   const [form, setForm] = useState<{ name: string; preset: "lora" | "locon"; targetSteps: number } | null>(null);
@@ -112,6 +134,20 @@ export function useLoraProject({
     }
   };
 
+  const setProjectComputed = (
+    name: string,
+    patch: {
+      auditData?: LoraAuditData | null;
+      planSummary?: LoraPlan | null;
+      calibration?: LoraColorCalibrationWorkspace | null;
+    },
+  ) => {
+    setComputedByProject((prev) => ({
+      ...prev,
+      [name]: { ...prev[name], ...patch },
+    }));
+  };
+
   const updateDetail = (update: (previous: LoraProjectDetail) => LoraProjectDetail) => {
     queryClient.setQueryData(hubQueries.loraProject(selectedName).queryKey, (previous) => previous && update(previous));
   };
@@ -144,9 +180,11 @@ export function useLoraProject({
 
   const prepareProject = () =>
     run("prepare", async () => {
-      const res = await loraApi.prepareProject(selectedName);
-      await reloadDetailOnly(selectedName, false);
-      void loadReadiness(selectedName);
+      const targetName = selectedName;
+      const res = await loraApi.prepareProject(targetName);
+      setProjectComputed(targetName, { auditData: res.auditData });
+      await reloadDetailOnly(targetName, false);
+      void loadReadiness(targetName);
       onNotify(t("lora.toast.prepared", { prepared: res.preparedCount, skipped: res.skippedExcluded }));
     });
 
@@ -160,18 +198,22 @@ export function useLoraProject({
 
   const auditProject = () =>
     run("audit", async () => {
-      await loraApi.auditProject(selectedName);
-      await reloadDetailOnly(selectedName, false);
+      const targetName = selectedName;
+      const res = await loraApi.auditProject(targetName);
+      setProjectComputed(targetName, { auditData: res.auditData });
+      await reloadDetailOnly(targetName, false);
       onNotify(t("lora.toast.audited"));
     });
 
   const planProject = () =>
     run("plan", async () => {
+      const targetName = selectedName;
       if (detail && targetSteps !== detail.project.targetSteps) {
-        await loraApi.updateConfig(selectedName, { targetSteps });
+        await loraApi.updateConfig(targetName, { targetSteps });
       }
-      const { plan } = await loraApi.planProject(selectedName, { preset, targetSteps });
-      await reloadDetailOnly(selectedName, true);
+      const { plan } = await loraApi.planProject(targetName, { preset, targetSteps });
+      setProjectComputed(targetName, { planSummary: plan });
+      await reloadDetailOnly(targetName, true);
       onNotify(t("lora.toast.planned", { steps: plan.totalSteps }));
     });
 
@@ -271,8 +313,10 @@ export function useLoraProject({
 
   const toggleExclude = (relPath: string, excluded: boolean, announce = false) =>
     run("exclude", async () => {
-      await loraApi.excludeRelPath(selectedName, relPath, excluded);
-      await reloadDetailOnly(selectedName, false);
+      const targetName = selectedName;
+      const res = await loraApi.excludeRelPath(targetName, relPath, excluded);
+      setProjectComputed(targetName, { auditData: res.auditData });
+      await reloadDetailOnly(targetName, false);
       if (announce) {
         onNotify(excluded ? t("lora.toast.itemExcluded", { relPath }) : t("lora.toast.itemRestored", { relPath }));
       }
@@ -325,7 +369,9 @@ export function useLoraProject({
       return;
     }
     await run("calibration", async () => {
-      const res = await loraApi.calibrateProject(selectedName, payload);
+      const targetName = selectedName;
+      const res = await loraApi.calibrateProject(targetName, payload);
+      setProjectComputed(targetName, { calibration: res.calibration });
       updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
       onNotify(
         t("lora.toast.calibrated", {
@@ -341,7 +387,9 @@ export function useLoraProject({
       return;
     }
     await run("calibration-override", async () => {
-      const res = await loraApi.overrideCalibration(selectedName, { relPath, regime });
+      const targetName = selectedName;
+      const res = await loraApi.overrideCalibration(targetName, { relPath, regime });
+      setProjectComputed(targetName, { calibration: res.calibration });
       updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
       onNotify(t("lora.toast.calibrationUpdated"));
     });

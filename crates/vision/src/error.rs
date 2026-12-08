@@ -45,3 +45,11 @@ pub enum VisionError {
     #[error("{0}")]
     Internal(String),
 }
+
+impl VisionError {
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+            || matches!(self, Self::Compute(err) if err.is_cancelled())
+            || matches!(self, Self::Rpc(err) if err.is_cancelled())
+    }
+}

@@ -40,9 +40,19 @@ impl ComputeService {
             payload: serde_json::json!({
                 "session": req.session,
                 "gpu": req.gpu,
+                "driveRoot": req.drive_root,
+                "remoteComfyRoot": req.remote_comfy_root,
+                "remoteNvmeModels": req.remote_nvme_models,
                 "localPort": req.local_port,
                 "remotePort": req.remote_port,
+                "keyPath": req.key_path,
+                "colabExe": req.colab_exe,
                 "stageProfile": req.stage_profile,
+                "stageSource": req.stage_source,
+                "ephemeral": req.ephemeral,
+                "pinCommits": req.pin_commits,
+                "sshConnectTimeout": req.ssh_connect_timeout,
+                "sshStartupTimeout": req.ssh_startup_timeout,
                 "mountDrive": req.mount_drive,
                 "deployComfyui": req.deploy_comfyui,
                 "openTunnel": req.open_tunnel,
@@ -71,10 +81,11 @@ impl ComputeService {
                 );
                 Ok(tunnel_status)
             }
-            Err(ComputeError::Cancelled) => {
+            Err(err) if err.is_cancelled() => {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("Colab startup cancelled".to_owned()));
+                    .append_log(job_id, "info", "Colab startup cancelled.");
+                let _ = self.jobs.mark_cancelled(job_id, None);
                 Err(ComputeError::Cancelled)
             }
             Err(err) => {
@@ -98,6 +109,7 @@ impl ComputeService {
             resource_ref: None,
             payload: serde_json::json!({
                 "session": req.session,
+                "sshKeyPath": req.ssh_key_path,
                 "workflowsOnly": req.workflows_only,
                 "pluginsOnly": req.plugins_only,
                 "restart": req.restart,
@@ -164,10 +176,11 @@ impl ComputeService {
                 );
                 Ok(())
             }
-            Err(ComputeError::Cancelled) => {
+            Err(err) if err.is_cancelled() => {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("Colab sync cancelled".to_owned()));
+                    .append_log(job_id, "info", "Colab sync cancelled.");
+                let _ = self.jobs.mark_cancelled(job_id, None);
                 Err(ComputeError::Cancelled)
             }
             Err(err) => {
@@ -233,10 +246,11 @@ impl ComputeService {
                 );
                 Ok(())
             }
-            Err(ComputeError::Cancelled) => {
+            Err(err) if err.is_cancelled() => {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("Colab model fetch cancelled".to_owned()));
+                    .append_log(job_id, "info", "Colab model fetch cancelled.");
+                let _ = self.jobs.mark_cancelled(job_id, None);
                 Err(ComputeError::Cancelled)
             }
             Err(err) => {

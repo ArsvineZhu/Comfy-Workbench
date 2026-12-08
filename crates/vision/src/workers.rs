@@ -137,8 +137,17 @@ impl VisionWorkerConfig {
 }
 
 async fn format_worker_exit_error(proc: &JsonRpcProcess, err: RpcClientError) -> VisionError {
-    if matches!(err, RpcClientError::WorkerExited) {
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    if matches!(
+        err,
+        RpcClientError::WorkerExited | RpcClientError::TransportClosed
+    ) {
+        for _ in 0..10 {
+            let lines = proc.stderr_tail();
+            if lines.iter().any(|l| !l.trim().is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let tail: Vec<String> = proc
             .stderr_tail()
             .into_iter()
@@ -223,7 +232,7 @@ impl VisionWorkerPool {
             .await
         {
             Ok(result) => Ok(result),
-            Err(RpcClientError::Cancelled) => Err(VisionError::Cancelled),
+            Err(err) if err.is_cancelled() => Err(VisionError::Cancelled),
             Err(err @ (RpcClientError::WorkerExited | RpcClientError::TransportClosed)) => {
                 let formatted = format_worker_exit_error(&proc, err).await;
                 self.discard_vision(&proc).await;
@@ -382,7 +391,7 @@ impl VisionWorkerOps for VisionWorkerPool {
 
             match tokio::time::timeout(self.config.cv_timeout, call_fut).await {
                 Ok(Ok(result)) => Ok(result),
-                Ok(Err(RpcClientError::Cancelled)) => {
+                Ok(Err(err)) if err.is_cancelled() => {
                     self.discard_cv(&proc).await;
                     Err(VisionError::Cancelled)
                 }

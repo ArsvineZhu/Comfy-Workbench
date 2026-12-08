@@ -400,11 +400,53 @@ impl ComputeService {
         cancel: CancellationToken,
     ) -> Result<ColabSessionStopResult, ComputeError> {
         require_control(principal)?;
+        let clean_session = session
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let clean_endpoint = endpoint
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty());
+        let tunnel_session = self.tunnel.status().await.session;
+        let saved_session = load_last_colab_tunnel(&self.store)?.map(|t| t.session);
+
         let _ = self.tunnel.stop_tunnel().await;
         clear_last_colab_tunnel(&self.store)?;
+
+        let mut resolved_session = if clean_session.is_some() || clean_endpoint.is_some() {
+            clean_session
+        } else {
+            tunnel_session.or(saved_session)
+        };
+
+        if resolved_session.is_none() && clean_endpoint.is_none() {
+            let listed = self.colab.list_sessions(cancel.clone()).await?;
+            let preferred = self.context.as_ref().and_then(|ctx| {
+                ctx.local_overrides
+                    .colab
+                    .session
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(Some(ctx.manifest.colab_defaults.session.as_str()))
+                    .map(ToOwned::to_owned)
+            });
+            resolved_session = preferred
+                .filter(|pref| listed.sessions.iter().any(|s| &s.name == pref))
+                .or_else(|| listed.sessions.first().map(|s| s.name.clone()));
+            if resolved_session.is_none() {
+                self.emit_instance_status(None, false);
+                return Ok(ColabSessionStopResult { stopped: false });
+            }
+        }
+
         let stopped = self
             .colab
-            .stop_session(ColabSessionStopParams { session, endpoint }, cancel)
+            .stop_session(
+                ColabSessionStopParams {
+                    session: resolved_session,
+                    endpoint: clean_endpoint,
+                },
+                cancel,
+            )
             .await?;
         self.emit_instance_status(None, false);
         Ok(stopped)

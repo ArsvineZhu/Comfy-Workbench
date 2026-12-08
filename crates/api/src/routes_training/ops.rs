@@ -240,45 +240,19 @@ pub(super) async fn watermark_scan(
         payload: json!({
             "projectName": clean_proj,
             "count": shas.len(),
+            "shas": shas,
             "threshold": body.threshold,
         }),
         requires_approval: !principal.is_owner(),
     })?;
 
     if principal.is_owner() {
-        let jobs = state.services.jobs.clone();
-        let vision = state.services.vision.clone();
-        let job_id = snap.id.clone();
-        let threshold = body.threshold;
-        tokio::spawn(async move {
-            let Ok((_, cancel)) = jobs.mark_running(&job_id) else {
-                return;
-            };
-            let total = shas.len();
-            let mut scanned = 0_usize;
-            let mut failed = 0_usize;
-            for sha in &shas {
-                if cancel.is_cancelled() {
-                    let _ = jobs.mark_cancelled(&job_id, Some("Cancelled".to_owned()));
-                    return;
-                }
-                match vision
-                    .detect_watermarks(&Principal::Owner, sha, threshold, cancel.clone())
-                    .await
-                {
-                    Ok(_) => scanned += 1,
-                    Err(_) => failed += 1,
-                }
-                let _ = jobs.update_progress(
-                    &job_id,
-                    &json!({ "scanned": scanned, "failed": failed, "total": total }),
-                );
-            }
-            let _ = jobs.complete(
-                &job_id,
-                Some(&json!({ "scanned": scanned, "failed": failed, "total": total })),
-            );
-        });
+        crate::job_dispatch::spawn_watermark_scan(
+            state.services.clone(),
+            snap.id.clone(),
+            shas,
+            body.threshold,
+        );
     }
 
     Ok(Json(snap))

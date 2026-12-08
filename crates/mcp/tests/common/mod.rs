@@ -207,6 +207,7 @@ pub fn setup_fixture() -> Result<TestFixture, Box<dyn std::error::Error>> {
         local_config_path: Some(synthetic_local),
         python_executable: None,
         in_memory_db: true,
+        ephemeral_secrets: true,
     };
     let services = AppServices::boot(config)?;
 

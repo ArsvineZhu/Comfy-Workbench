@@ -41,3 +41,9 @@ pub enum TrainingError {
     #[error("{0}")]
     Internal(String),
 }
+
+impl TrainingError {
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled) || matches!(self, Self::Compute(err) if err.is_cancelled())
+    }
+}

@@ -202,6 +202,7 @@ pub struct ComfyWsBridge {
     client_id: String,
     events: EventBus,
     runs: Arc<Mutex<HashMap<String, ActiveRunSubscription>>>,
+    aliases: Arc<Mutex<HashMap<String, String>>>,
     connections: Arc<Mutex<HashMap<String, ActiveConnection>>>,
 }
 
@@ -211,6 +212,7 @@ impl ComfyWsBridge {
             client_id: client_id.into(),
             events,
             runs: Arc::new(Mutex::new(HashMap::new())),
+            aliases: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -248,8 +250,18 @@ impl ComfyWsBridge {
             bridge: self.clone(),
             base_url: clean_url,
             prompt_id: prompt_id.to_owned(),
+            comfy_prompt_id: None,
             rx,
         })
+    }
+
+    fn bind_alias(&self, comfy_prompt_id: &str, submission_id: &str) {
+        if comfy_prompt_id == submission_id || comfy_prompt_id.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.aliases.lock() {
+            map.insert(comfy_prompt_id.to_owned(), submission_id.to_owned());
+        }
     }
 
     fn ensure_connection(
@@ -278,16 +290,22 @@ impl ComfyWsBridge {
         let (ready_tx, ready_rx) = oneshot::channel();
         let ws_url = build_ws_url(clean_url, &self.client_id)?;
         let runs = Arc::clone(&self.runs);
+        let aliases = Arc::clone(&self.aliases);
         let events = self.events.clone();
         tokio::spawn(async move {
-            run_ws_loop(ws_url, cancel, runs, events, Some(ready_tx)).await;
+            run_ws_loop(ws_url, cancel, runs, aliases, events, Some(ready_tx)).await;
         });
         Ok(Some(ready_rx))
     }
 
-    fn release_run(&self, clean_url: &str, prompt_id: &str) {
+    fn release_run(&self, clean_url: &str, prompt_id: &str, comfy_prompt_id: Option<&str>) {
         if let Ok(mut runs) = self.runs.lock() {
             runs.remove(prompt_id);
+        }
+        if let Some(alias) = comfy_prompt_id
+            && let Ok(mut map) = self.aliases.lock()
+        {
+            map.remove(alias);
         }
         if let Ok(mut conns) = self.connections.lock()
             && let Some(entry) = conns.get_mut(clean_url)
@@ -305,10 +323,18 @@ pub struct RunWatchGuard {
     bridge: ComfyWsBridge,
     base_url: String,
     prompt_id: String,
+    comfy_prompt_id: Option<String>,
     rx: mpsc::UnboundedReceiver<ComfyWsEvent>,
 }
 
 impl RunWatchGuard {
+    pub fn bind_comfy_prompt_id(&mut self, comfy_prompt_id: &str) {
+        if comfy_prompt_id != self.prompt_id && !comfy_prompt_id.trim().is_empty() {
+            self.bridge.bind_alias(comfy_prompt_id, &self.prompt_id);
+            self.comfy_prompt_id = Some(comfy_prompt_id.to_owned());
+        }
+    }
+
     pub async fn recv(&mut self) -> Option<ComfyWsEvent> {
         self.rx.recv().await
     }
@@ -316,7 +342,11 @@ impl RunWatchGuard {
 
 impl Drop for RunWatchGuard {
     fn drop(&mut self) {
-        self.bridge.release_run(&self.base_url, &self.prompt_id);
+        self.bridge.release_run(
+            &self.base_url,
+            &self.prompt_id,
+            self.comfy_prompt_id.as_deref(),
+        );
     }
 }
 
@@ -340,6 +370,7 @@ async fn run_ws_loop(
     ws_url: String,
     cancel: CancellationToken,
     runs: Arc<Mutex<HashMap<String, ActiveRunSubscription>>>,
+    aliases: Arc<Mutex<HashMap<String, String>>>,
     events: EventBus,
     mut ready_tx: Option<oneshot::Sender<()>>,
 ) {
@@ -379,12 +410,12 @@ async fn run_ws_loop(
             match next_msg {
                 Some(Ok(Message::Text(text))) => {
                     if let Some(ev) = decode_text_ws_message(&text) {
-                        dispatch_ws_event(&runs, &events, ev);
+                        dispatch_ws_event(&runs, &aliases, &events, ev);
                     }
                 }
                 Some(Ok(Message::Binary(bin))) => {
                     if let Some(ev) = decode_binary_preview(&bin) {
-                        dispatch_ws_event(&runs, &events, ev);
+                        dispatch_ws_event(&runs, &aliases, &events, ev);
                     }
                 }
                 Some(Ok(Message::Ping(payload))) => {
@@ -404,10 +435,16 @@ async fn run_ws_loop(
 
 fn dispatch_ws_event(
     runs: &Arc<Mutex<HashMap<String, ActiveRunSubscription>>>,
+    aliases: &Arc<Mutex<HashMap<String, String>>>,
     events: &EventBus,
     ev: ComfyWsEvent,
 ) {
-    let prompt_id = ev.prompt_id().to_owned();
+    let raw_prompt_id = ev.prompt_id();
+    let prompt_id = aliases
+        .lock()
+        .ok()
+        .and_then(|map| map.get(raw_prompt_id).cloned())
+        .unwrap_or_else(|| raw_prompt_id.to_owned());
     let (tx_opt, resource_ref) = if let Ok(map) = runs.lock() {
         if let Some(sub) = map.get(&prompt_id) {
             (Some(sub.tx.clone()), sub.resource_ref.clone())
@@ -432,10 +469,10 @@ fn dispatch_ws_event(
 
     match &ev {
         ComfyWsEvent::Progress {
-            prompt_id,
             node_id,
             value,
             max,
+            ..
         } => {
             events.publish(
                 Some(resource_ref),
@@ -449,10 +486,10 @@ fn dispatch_ws_event(
             );
         }
         ComfyWsEvent::Preview {
-            prompt_id,
             node_id,
             mime_type,
             data_url,
+            ..
         } => {
             events.publish(
                 Some(resource_ref),
