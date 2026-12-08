@@ -46,6 +46,7 @@ fn sqlite_schema_tables_cascades_and_rollback() {
         "assets",
         "vision_workspace",
         "asset_tags",
+        "asset_user_tags",
         "asset_palettes",
         "asset_character_colors",
         "asset_watermark_regions",

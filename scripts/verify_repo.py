@@ -53,7 +53,7 @@ sys.path.insert(0, '.')
 runpy.run_module('unittest', run_name='__main__')
 """
 
-type Scope = Literal["core", "desktop", "prompt-ide", "length", "rust", "contracts", "py-worker"]
+type Scope = Literal["core", "desktop", "prompt-ide", "length", "rust", "contracts", "dictionary", "py-worker"]
 SCOPES = cast("tuple[Scope, ...]", get_args(Scope.__value__))
 
 
@@ -213,6 +213,20 @@ def check_contracts(options: Options) -> list[Check]:
         detail = "Generated contract files differ from crates/contracts. Run export-contracts:\n" + "\n".join(drifted)
         return [export, Check("contracts/drift", 1, perf_counter() - started, detail)]
     return [export, Check("contracts/drift", 0, perf_counter() - started)]
+
+
+def check_dictionary() -> list[Check]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return [Check("dictionary/cargo", 1, 0, "Install Rust (cargo) to verify the dictionary snapshot.")]
+    if not (ROOT / "Cargo.toml").is_file():
+        return [Check("dictionary/workspace", 1, 0, "Workspace Cargo.toml not found at repository root.")]
+    return [
+        check(
+            "dictionary/snapshot",
+            [cargo, "run", "-q", "-p", "workbench-dictionary", "--bin", "build-dictionary", "--", "--check"],
+        )
+    ]
 
 
 def check_py_worker() -> list[Check]:
@@ -406,7 +420,11 @@ def detect_changed_scopes() -> list[Scope]:
             selected.append(scope)
 
     for rel in _changed_files():
-        if rel.startswith(("crates/", "apps/server/", "apps/cli/", ".cargo/")) or rel in {
+        if rel.startswith("crates/dictionary/"):
+            if has_rust:
+                add("rust")
+                add("dictionary")
+        elif rel.startswith(("crates/", "apps/server/", "apps/cli/", ".cargo/")) or rel in {
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
@@ -414,6 +432,10 @@ def detect_changed_scopes() -> list[Scope]:
             if has_rust:
                 add("rust")
                 add("contracts")
+        elif rel.startswith("data/tags/"):
+            add("core")
+            if has_rust:
+                add("dictionary")
         elif rel.startswith("python/"):
             if has_py_worker:
                 add("py-worker")
@@ -427,7 +449,7 @@ def detect_changed_scopes() -> list[Scope]:
             add("desktop")
             if rel.startswith("packages/protocol/src/generated/") and has_rust:
                 add("contracts")
-        elif rel.startswith(("src/", "tests/", "scripts/", "data/tags/")) or rel in {
+        elif rel.startswith(("src/", "tests/", "scripts/")) or rel in {
             "manifest.toml",
             "pyproject.toml",
         }:
@@ -442,7 +464,7 @@ def detect_changed_scopes() -> list[Scope]:
 def default_scopes() -> list[Scope]:
     scopes: list[Scope] = ["core", "desktop", "prompt-ide", "length"]
     if (ROOT / "Cargo.toml").is_file():
-        scopes.extend(("rust", "contracts"))
+        scopes.extend(("rust", "contracts", "dictionary"))
     if (PY_WORKER / "pyproject.toml").is_file():
         scopes.append("py-worker")
     return scopes
@@ -460,6 +482,8 @@ def run_scope(scope: Scope, options: Options) -> list[Check]:
             return check_rust()
         case "contracts":
             return check_contracts(options)
+        case "dictionary":
+            return check_dictionary()
         case "py-worker":
             return check_py_worker()
         case "length":

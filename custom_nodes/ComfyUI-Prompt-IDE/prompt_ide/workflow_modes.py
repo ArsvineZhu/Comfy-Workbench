@@ -1,15 +1,135 @@
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from math import isfinite
+from pathlib import Path
 
 from ._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
 
-MODE_CLASS = "PromptIDEWorkflowModes"
-SHARED_NUMBERS = ("controlnet_strength", "ipadapter_strength", "lower_erase_ratio")
+SPEC_PATH = Path(__file__).with_name("workflow_modes.json")
+
+
+@dataclass(frozen=True)
+class _InputRule:
+    name: str
+    kind: str
+    allowed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _OutputRule:
+    slot: int
+    name: str
+    kind: str
+    expr: JsonObject
+
+
+@dataclass(frozen=True)
+class _PostFoldRule:
+    class_type: str
+    when_input_false: str
+    drop_linked_input: str
+    set_inputs: JsonObject
+
+
+@dataclass(frozen=True)
+class _WorkflowModesSpec:
+    mode_class: str
+    switch_class: str
+    primitive_float_class: str
+    shared_number_inputs: tuple[str, ...]
+    inputs: tuple[_InputRule, ...]
+    outputs: tuple[_OutputRule, ...]
+    bool_slots: frozenset[int]
+    post_fold_rules: tuple[_PostFoldRule, ...]
+    default_output_classes: frozenset[str]
+
+
+def _expect_str(obj: Mapping[str, object], key: str) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str):
+        raise ValueError(f"workflow_modes.json: expected string for '{key}'")
+    return val
+
+
+def _expect_str_tuple(obj: Mapping[str, object], key: str) -> tuple[str, ...]:
+    raw = obj.get(key)
+    if not is_object_list(raw):
+        raise ValueError(f"workflow_modes.json: expected list for '{key}'")
+    items: list[str] = []
+    for elem in raw:
+        if not isinstance(elem, str):
+            raise ValueError(f"workflow_modes.json: expected string element in '{key}'")
+        items.append(elem)
+    return tuple(items)
+
+
+def _load_spec() -> _WorkflowModesSpec:
+    raw: object = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
+    if not is_json_dict(raw):
+        raise ValueError("workflow_modes.json must be a JSON object")
+
+    raw_inputs = raw.get("inputs")
+    if not is_object_list(raw_inputs):
+        raise ValueError("workflow_modes.json: 'inputs' must be a list")
+    input_rules: list[_InputRule] = []
+    for item in raw_inputs:
+        if not is_json_dict(item):
+            raise ValueError("workflow_modes.json: input entry must be an object")
+        allowed = _expect_str_tuple(item, "allowed") if "allowed" in item else ()
+        input_rules.append(_InputRule(_expect_str(item, "name"), _expect_str(item, "kind"), allowed))
+
+    raw_outputs = raw.get("outputs")
+    if not is_object_list(raw_outputs):
+        raise ValueError("workflow_modes.json: 'outputs' must be a list")
+    output_rules: list[_OutputRule] = []
+    for item in raw_outputs:
+        if not is_json_dict(item):
+            raise ValueError("workflow_modes.json: output entry must be an object")
+        slot = item.get("slot")
+        expr = item.get("expr")
+        if type(slot) is not int or not is_json_dict(expr):
+            raise ValueError("workflow_modes.json: invalid output entry")
+        output_rules.append(_OutputRule(slot, _expect_str(item, "name"), _expect_str(item, "kind"), expr))
+    output_rules.sort(key=lambda rule: rule.slot)
+
+    raw_rules = raw.get("postFoldRules")
+    if not is_object_list(raw_rules):
+        raise ValueError("workflow_modes.json: 'postFoldRules' must be a list")
+    post_fold_rules: list[_PostFoldRule] = []
+    for item in raw_rules:
+        if not is_json_dict(item):
+            raise ValueError("workflow_modes.json: postFoldRules entry must be an object")
+        set_inputs = item.get("setInputs")
+        post_fold_rules.append(
+            _PostFoldRule(
+                class_type=_expect_str(item, "classType"),
+                when_input_false=_expect_str(item, "whenInputFalse"),
+                drop_linked_input=_expect_str(item, "dropLinkedInput"),
+                set_inputs=set_inputs if is_json_dict(set_inputs) else {},
+            )
+        )
+
+    return _WorkflowModesSpec(
+        mode_class=_expect_str(raw, "modeClass"),
+        switch_class=_expect_str(raw, "switchClass"),
+        primitive_float_class=_expect_str(raw, "primitiveFloatClass"),
+        shared_number_inputs=_expect_str_tuple(raw, "sharedNumberInputs"),
+        inputs=tuple(input_rules),
+        outputs=tuple(output_rules),
+        bool_slots=frozenset(rule.slot for rule in output_rules if rule.kind == "bool"),
+        post_fold_rules=tuple(post_fold_rules),
+        default_output_classes=frozenset(_expect_str_tuple(raw, "defaultOutputClasses")),
+    )
+
+
+_SPEC = _load_spec()
+MODE_CLASS = _SPEC.mode_class
+SHARED_NUMBERS = _SPEC.shared_number_inputs
 
 
 class WorkflowModeError(ValueError):
@@ -78,24 +198,72 @@ def number(inputs: Mapping[str, object], field: str, *, ratio: bool = False) -> 
     return value
 
 
+def _eval_output_expr(
+    expr: Mapping[str, object],
+    parsed: Mapping[str, str | bool | float],
+    computed: Mapping[str, bool | float],
+) -> bool | float:
+    op = _expect_str(expr, "op")
+    if op == "eq":
+        return parsed[_expect_str(expr, "input")] == _expect_str(expr, "value")
+    if op == "and_nonzero":
+        flag = parsed[_expect_str(expr, "flag")]
+        num = parsed[_expect_str(expr, "number")]
+        return bool(flag) and num != 0
+    if op == "gt":
+        num = parsed[_expect_str(expr, "input")]
+        threshold = expr.get("value")
+        if not isinstance(num, float) or not isinstance(threshold, int | float):
+            raise ValueError("Invalid gt expression in workflow_modes.json")
+        return num > float(threshold)
+    if op == "input":
+        val = parsed[_expect_str(expr, "input")]
+        if not isinstance(val, bool | float):
+            raise ValueError("Invalid input expression in workflow_modes.json")
+        return val
+    if op == "if_output_else":
+        cond = computed[_expect_str(expr, "condition")]
+        else_val = expr.get("elseValue")
+        if not isinstance(else_val, int | float):
+            raise ValueError("Invalid if_output_else expression in workflow_modes.json")
+        if bool(cond):
+            then_val = parsed[_expect_str(expr, "thenInput")]
+            if not isinstance(then_val, float):
+                raise ValueError("Invalid thenInput expression in workflow_modes.json")
+            return then_val
+        return float(else_val)
+    raise ValueError(f"Unknown workflow_modes.json expression op: {op}")
+
+
 def compute_modes(inputs: Mapping[str, object]) -> ModeValues:
-    scene = option(inputs, "source", ("scene", "empty")) == "scene"
-    estimated = option(inputs, "pose_source", ("estimated", "drawn")) == "estimated"
-    controlnet_strength = number(inputs, "controlnet_strength")
-    ipadapter_strength = number(inputs, "ipadapter_strength")
-    lower_erase_ratio = number(inputs, "lower_erase_ratio", ratio=True)
-    denoise = number(inputs, "img2img_denoise", ratio=True)
+    parsed: dict[str, str | bool | float] = {}
+    for rule in _SPEC.inputs:
+        if rule.kind == "enum":
+            parsed[rule.name] = option(inputs, rule.name, rule.allowed)
+        elif rule.kind == "bool":
+            parsed[rule.name] = boolean(inputs, rule.name)
+        elif rule.kind == "ratio":
+            parsed[rule.name] = number(inputs, rule.name, ratio=True)
+        elif rule.kind == "number":
+            parsed[rule.name] = number(inputs, rule.name)
+        else:
+            raise ValueError(f"Unknown input kind in workflow_modes.json: {rule.kind}")
+
+    computed: dict[str, bool | float] = {}
+    for out_rule in _SPEC.outputs:
+        computed[out_rule.name] = _eval_output_expr(out_rule.expr, parsed, computed)
+
     return ModeValues(
-        use_scene=scene,
-        use_estimated_pose=estimated,
-        use_controlnet=boolean(inputs, "controlnet_enabled") and controlnet_strength != 0,
-        use_ipadapter=boolean(inputs, "ipadapter_enabled") and ipadapter_strength != 0,
-        use_lower_erase=lower_erase_ratio > 0,
-        use_mask_erase=boolean(inputs, "mask_erase_enabled"),
-        use_wash=boolean(inputs, "wash_enabled"),
-        use_upscale=boolean(inputs, "upscale_enabled"),
-        use_face=boolean(inputs, "face_enabled"),
-        main_denoise=denoise if scene else 1.0,
+        use_scene=bool(computed["use_scene"]),
+        use_estimated_pose=bool(computed["use_estimated_pose"]),
+        use_controlnet=bool(computed["use_controlnet"]),
+        use_ipadapter=bool(computed["use_ipadapter"]),
+        use_lower_erase=bool(computed["use_lower_erase"]),
+        use_mask_erase=bool(computed["use_mask_erase"]),
+        use_wash=bool(computed["use_wash"]),
+        use_upscale=bool(computed["use_upscale"]),
+        use_face=bool(computed["use_face"]),
+        main_denoise=float(computed["main_denoise"]),
     )
 
 
@@ -143,7 +311,7 @@ def normalize_production_prompt(
     controlled: dict[str, int] = {}
     literal_switches: dict[str, bool] = {}
     for node_id, node in prompt.items():
-        if node.get("class_type") == "ComfySwitchNode":
+        if node.get("class_type") == _SPEC.switch_class:
             switch_value = _node_inputs(node).get("switch")
             edge = link(switch_value)
             if edge and edge[0] == mode_id:
@@ -157,7 +325,7 @@ def normalize_production_prompt(
         if edge:
             source, slot = edge
             primitive = prompt.get(source)
-            if slot != 0 or primitive is None or primitive.get("class_type") != "PrimitiveFloat":
+            if slot != 0 or primitive is None or primitive.get("class_type") != _SPEC.primitive_float_class:
                 raise invalid(field, "需要字面量或核心 PrimitiveFloat 输出")
             mode_inputs[field] = _node_inputs(primitive).get("value")
             candidate_roots.add(source)
@@ -165,7 +333,7 @@ def normalize_production_prompt(
 
     resolved_switches: dict[str, bool] = dict(literal_switches)
     for node_id, slot in controlled.items():
-        if not 0 <= slot < 9:
+        if slot not in _SPEC.bool_slots:
             raise invalid(f"{node_id}.switch", "开关需要生成模式的 BOOLEAN 输出")
         resolved_switches[node_id] = bool(outputs[slot])
 
@@ -190,11 +358,14 @@ def normalize_production_prompt(
                 if not 0 <= edge[1] < len(outputs):
                     raise invalid(f"{node_id}.{name}", "生成模式输出不存在")
                 node_in[name] = outputs[edge[1]]
-        if node.get("class_type") == "PromptIDESkinLightingGrade" and node_in.get("reference_enabled") is False:
-            ref_edge = link(node_in.pop("reference_image", None))
-            if ref_edge and ref_edge[0] in prompt:
-                candidate_roots.add(ref_edge[0])
-            node_in["reference_match"] = 0.0
+        for rule in _SPEC.post_fold_rules:
+            if node.get("class_type") == rule.class_type and node_in.get(rule.when_input_false) is False:
+                ref_edge = link(node_in.pop(rule.drop_linked_input, None))
+                if ref_edge and ref_edge[0] in prompt:
+                    candidate_roots.add(ref_edge[0])
+                for key, val in rule.set_inputs.items():
+                    node_in[key] = deepcopy(val)
+
     candidates = ancestors(prompt, candidate_roots)
     for node_id, active in resolved_switches.items():
         discard = "on_false" if active else "on_true"

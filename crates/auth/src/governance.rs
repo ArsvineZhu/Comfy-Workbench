@@ -1,0 +1,309 @@
+use chrono::Utc;
+use uuid::Uuid;
+use workbench_contracts::{
+    AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentProposal, AgentProposalStatus,
+    DomainEvent, Principal, ResourceKind, ResourceRef, Sensitivity, TaggedEvent,
+};
+use workbench_platform::events::EventGrantChecker;
+use workbench_platform::store::{OptionalExtension, StoreError, params};
+
+use crate::codec::{
+    RawAuditRow, RawProposalRow, audit_decision_to_str, decode_audit, decode_proposal,
+    proposal_status_to_str, resource_kind_to_str,
+};
+use crate::error::AuthError;
+use crate::service::AuthService;
+
+#[derive(Debug, Clone)]
+pub struct CreateProposalRequest {
+    pub resource_kind: ResourceKind,
+    pub resource_id: String,
+    pub summary: String,
+    pub patch: serde_json::Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditRecordInput {
+    pub token_id: String,
+    pub transport: String,
+    pub action: String,
+    pub resource_kind: Option<ResourceKind>,
+    pub resource_id: Option<String>,
+    pub decision: AgentAuditDecision,
+}
+
+impl AuthService {
+    pub fn create_proposal(
+        &self,
+        principal: &Principal,
+        req: CreateProposalRequest,
+    ) -> Result<AgentProposal, AuthError> {
+        let _scope = self.check_access(
+            principal,
+            req.resource_kind,
+            &req.resource_id,
+            AccessLevel::Propose,
+        )?;
+        let token_id = principal.id().to_owned();
+        let id = Uuid::new_v4().simple().to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let kind_str = resource_kind_to_str(req.resource_kind);
+        let patch_json = serde_json::to_string(&req.patch)?;
+
+        self.store().with_write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_proposals (id, token_id, resource_kind, resource_id, summary, patch_json, status, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+                params![
+                    &id,
+                    &token_id,
+                    kind_str,
+                    &req.resource_id,
+                    &req.summary,
+                    &patch_json,
+                    &now_str
+                ],
+            )
+            .map_err(StoreError::from)?;
+            Ok::<_, AuthError>(())
+        })?;
+
+        let proposal = AgentProposal {
+            id,
+            token_id,
+            resource_kind: req.resource_kind,
+            resource_id: req.resource_id.clone(),
+            summary: req.summary,
+            patch: req.patch,
+            status: AgentProposalStatus::Pending,
+            created_at: now,
+            resolved_at: None,
+        };
+        self.events().publish(
+            Some(ResourceRef {
+                kind: req.resource_kind,
+                id: req.resource_id,
+            }),
+            Sensitivity::UserContent,
+            DomainEvent::AgentProposalCreated {
+                proposal: proposal.clone(),
+            },
+        );
+        Ok(proposal)
+    }
+
+    pub fn list_proposals(
+        &self,
+        status: Option<AgentProposalStatus>,
+    ) -> Result<Vec<AgentProposal>, AuthError> {
+        self.store().with_read(|conn| {
+            let rows: Vec<RawProposalRow> = if let Some(filter) = status {
+                let status_str = proposal_status_to_str(filter);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, token_id, resource_kind, resource_id, summary, patch_json, status, created_at, resolved_at \
+                         FROM agent_proposals WHERE status = ?1 ORDER BY created_at DESC, id DESC",
+                    )
+                    .map_err(StoreError::from)?;
+                stmt.query_map(params![status_str], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, token_id, resource_kind, resource_id, summary, patch_json, status, created_at, resolved_at \
+                         FROM agent_proposals ORDER BY created_at DESC, id DESC",
+                    )
+                    .map_err(StoreError::from)?;
+                stmt.query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?
+            };
+            rows.into_iter().map(decode_proposal).collect()
+        })
+    }
+
+    pub fn resolve_proposal(
+        &self,
+        proposal_id: &str,
+        decision: AgentProposalStatus,
+    ) -> Result<AgentProposal, AuthError> {
+        if !matches!(
+            decision,
+            AgentProposalStatus::Applied | AgentProposalStatus::Discarded
+        ) {
+            return Err(AuthError::InvalidState(
+                "proposal resolution must be Applied or Discarded".to_owned(),
+            ));
+        }
+        let now_str = Utc::now().to_rfc3339();
+        let next_status = proposal_status_to_str(decision);
+        self.store().with_write(|tx| {
+            let current_status: Option<String> = tx
+                .query_row(
+                    "SELECT status FROM agent_proposals WHERE id = ?1",
+                    params![proposal_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let status_raw = current_status
+                .ok_or_else(|| AuthError::NotFound(format!("proposal '{proposal_id}'")))?;
+            if status_raw != "pending" {
+                return Err(AuthError::InvalidState(format!(
+                    "proposal '{proposal_id}' already resolved as '{status_raw}'"
+                )));
+            }
+            tx.execute(
+                "UPDATE agent_proposals SET status = ?1, resolved_at = ?2 WHERE id = ?3",
+                params![next_status, &now_str, proposal_id],
+            )
+            .map_err(StoreError::from)?;
+            let raw: RawProposalRow = tx
+                .query_row(
+                    "SELECT id, token_id, resource_kind, resource_id, summary, patch_json, status, created_at, resolved_at \
+                     FROM agent_proposals WHERE id = ?1",
+                    params![proposal_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                        ))
+                    },
+                )
+                .map_err(StoreError::from)?;
+            decode_proposal(raw)
+        })
+    }
+
+    pub fn record_audit(&self, input: AuditRecordInput) -> Result<AgentAuditEntry, AuthError> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let kind_str = input.resource_kind.map(resource_kind_to_str);
+        let decision_str = audit_decision_to_str(input.decision);
+        let id = self.store().with_write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_audit_log (token_id, transport, action, resource_kind, resource_id, decision, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &input.token_id,
+                    &input.transport,
+                    &input.action,
+                    kind_str,
+                    input.resource_id.as_deref(),
+                    decision_str,
+                    &now_str
+                ],
+            )
+            .map_err(StoreError::from)?;
+            Ok::<_, AuthError>(tx.last_insert_rowid())
+        })?;
+        Ok(AgentAuditEntry {
+            id,
+            token_id: input.token_id,
+            transport: input.transport,
+            action: input.action,
+            resource_kind: input.resource_kind,
+            resource_id: input.resource_id,
+            decision: input.decision,
+            created_at: now,
+        })
+    }
+
+    pub fn list_audit_entries(&self, limit: usize) -> Result<Vec<AgentAuditEntry>, AuthError> {
+        let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+        self.store().with_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, token_id, transport, action, resource_kind, resource_id, decision, created_at \
+                     FROM agent_audit_log ORDER BY id DESC LIMIT ?1",
+                )
+                .map_err(StoreError::from)?;
+            let rows: Vec<RawAuditRow> = stmt
+                .query_map(params![cap], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                })
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
+            rows.into_iter().map(decode_audit).collect()
+        })
+    }
+}
+
+/// Bridges `AuthService` into `EventBus::subscribe_for` so unauthorized and NSFW events are
+/// dropped before serialization.
+#[derive(Clone)]
+pub struct AuthGrantChecker {
+    auth: AuthService,
+}
+
+impl AuthGrantChecker {
+    pub fn new(auth: AuthService) -> Self {
+        Self { auth }
+    }
+}
+
+impl EventGrantChecker for AuthGrantChecker {
+    fn can_receive(&self, principal: &Principal, event: &TaggedEvent) -> bool {
+        if principal.is_owner() {
+            return true;
+        }
+        let Some(rref) = &event.resource_ref else {
+            return event.sensitivity == Sensitivity::Public;
+        };
+        let Ok(scope) = self
+            .auth
+            .check_access(principal, rref.kind, &rref.id, AccessLevel::Read)
+        else {
+            return false;
+        };
+        match event.sensitivity {
+            Sensitivity::Public | Sensitivity::UserContent => true,
+            Sensitivity::SensitiveMedia => scope.allows_nsfw(),
+        }
+    }
+}

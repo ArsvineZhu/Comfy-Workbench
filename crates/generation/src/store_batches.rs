@@ -1,0 +1,317 @@
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use workbench_contracts::{BatchItemSummary, BatchSummary};
+use workbench_platform::store::{Connection, OptionalExtension, StoreError, StudioStore, params};
+
+use crate::comfy_client::ComfyTarget;
+use crate::error::GenerationError;
+
+#[derive(Debug, Clone)]
+pub(crate) struct StoredBatchItem {
+    pub id: String,
+    pub title: String,
+    pub workflow_name: String,
+    pub request_json: String,
+    pub seed: Option<u64>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NewBatchItemInput {
+    pub id: String,
+    pub position: u32,
+    pub scene_id: String,
+    pub title: String,
+    pub workflow_name: String,
+    pub request_json: String,
+    pub seed: Option<u64>,
+}
+
+pub(crate) struct NewBatchInput<'a> {
+    pub batch_id: &'a str,
+    pub kind: &'a str,
+    pub collection_id: &'a str,
+    pub title: &'a str,
+    pub target: &'a ComfyTarget,
+    pub workflows: &'a BTreeMap<String, Value>,
+    pub items: &'a [NewBatchItemInput],
+}
+
+pub(crate) struct BatchExecutionState {
+    pub target: ComfyTarget,
+    pub workflows: BTreeMap<String, Value>,
+    pub items: Vec<StoredBatchItem>,
+}
+
+pub(crate) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, GenerationError> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|err| {
+            GenerationError::Store(StoreError::InvalidData(format!(
+                "invalid timestamp '{raw}': {err}"
+            )))
+        })
+}
+
+pub(crate) fn insert_batch(
+    store: &StudioStore,
+    input: &NewBatchInput<'_>,
+) -> Result<(), GenerationError> {
+    let now_str = Utc::now().to_rfc3339();
+    let encoded_workflows: Vec<(String, String)> = input
+        .workflows
+        .iter()
+        .map(|(name, wf)| Ok((name.clone(), serde_json::to_string(wf)?)))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+
+    store.with_write(|tx| {
+        tx.execute(
+            "INSERT INTO batches (id, kind, collection_id, title, instance_kind, instance_name, instance_url, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![
+                input.batch_id,
+                input.kind,
+                input.collection_id,
+                input.title,
+                &input.target.kind,
+                &input.target.name,
+                &input.target.url,
+                &now_str
+            ],
+        )
+        .map_err(StoreError::from)?;
+
+        for (name, wf_json) in &encoded_workflows {
+            tx.execute(
+                "INSERT INTO batch_workflows (batch_id, name, workflow_json) VALUES (?1, ?2, ?3)",
+                params![input.batch_id, name, wf_json],
+            )
+            .map_err(StoreError::from)?;
+        }
+
+        for item in input.items {
+            let seed_i64 = item.seed.map(|s| s as i64);
+            tx.execute(
+                "INSERT INTO batch_items (id, batch_id, position, scene_id, title, workflow_name, request_json, seed, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued')",
+                params![
+                    &item.id,
+                    input.batch_id,
+                    i64::from(item.position),
+                    &item.scene_id,
+                    &item.title,
+                    &item.workflow_name,
+                    &item.request_json,
+                    seed_i64
+                ],
+            )
+            .map_err(StoreError::from)?;
+        }
+        Ok::<_, GenerationError>(())
+    })
+}
+
+pub(crate) fn fetch_batch_summary(
+    store: &StudioStore,
+    batch_id: &str,
+) -> Result<Option<(BatchSummary, ComfyTarget)>, GenerationError> {
+    store.with_read(|conn| {
+        type RawBatch = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        );
+        let row: Option<RawBatch> = conn
+            .query_row(
+                "SELECT id, kind, collection_id, title, instance_kind, instance_name, instance_url, created_at, updated_at \
+                 FROM batches WHERE id = ?1",
+                params![batch_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::from)?;
+        let Some((
+            id,
+            kind,
+            collection_id,
+            title,
+            instance_kind,
+            instance_name,
+            instance_url,
+            created_raw,
+            updated_raw,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let items = fetch_batch_item_summaries(conn, &id)?;
+        let target = ComfyTarget {
+            kind: instance_kind.clone(),
+            name: instance_name.clone(),
+            url: instance_url,
+        };
+        Ok(Some((
+            BatchSummary {
+                id,
+                kind,
+                collection_id,
+                title,
+                instance_kind,
+                instance_name,
+                created_at: parse_timestamp(&created_raw)?,
+                updated_at: parse_timestamp(&updated_raw)?,
+                items,
+            },
+            target,
+        )))
+    })
+}
+
+fn fetch_batch_item_summaries(
+    conn: &Connection,
+    batch_id: &str,
+) -> Result<Vec<BatchItemSummary>, GenerationError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, batch_id, position, scene_id, title, workflow_name, status, seed, error, archived, attempts \
+             FROM batch_items WHERE batch_id = ?1 ORDER BY position ASC",
+        )
+        .map_err(StoreError::from)?;
+    let rows = stmt
+        .query_map(params![batch_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, i64>(9)? != 0,
+                r.get::<_, i64>(10)?,
+            ))
+        })
+        .map_err(StoreError::from)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                batch_id,
+                position,
+                scene_id,
+                title,
+                workflow_name,
+                status,
+                seed,
+                error,
+                archived,
+                attempts,
+            )| BatchItemSummary {
+                id,
+                batch_id,
+                position: u32::try_from(position.max(0)).unwrap_or(0),
+                scene_id,
+                title,
+                workflow_name,
+                status,
+                seed: seed.map(|s| s as u64),
+                error,
+                archived,
+                attempts: u32::try_from(attempts.max(0)).unwrap_or(0),
+            },
+        )
+        .collect())
+}
+
+pub(crate) fn load_batch_execution_state(
+    store: &StudioStore,
+    batch_id: &str,
+) -> Result<BatchExecutionState, GenerationError> {
+    let (_, target) = fetch_batch_summary(store, batch_id)?
+        .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
+
+    let (workflows, items) = store.with_read(|conn| {
+        let mut wf_stmt = conn
+            .prepare("SELECT name, workflow_json FROM batch_workflows WHERE batch_id = ?1")
+            .map_err(StoreError::from)?;
+        let wf_rows = wf_stmt
+            .query_map(params![batch_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(StoreError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)?;
+        let mut workflows = BTreeMap::new();
+        for (name, raw) in wf_rows {
+            workflows.insert(name, serde_json::from_str(&raw)?);
+        }
+
+        let mut item_stmt = conn
+            .prepare(
+                "SELECT id, title, workflow_name, request_json, seed, status \
+                 FROM batch_items WHERE batch_id = ?1 ORDER BY position ASC",
+            )
+            .map_err(StoreError::from)?;
+        let item_rows = item_stmt
+            .query_map(params![batch_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(StoreError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)?;
+
+        let items: Vec<StoredBatchItem> = item_rows
+            .into_iter()
+            .map(
+                |(id, title, workflow_name, request_json, seed, status)| StoredBatchItem {
+                    id,
+                    title,
+                    workflow_name,
+                    request_json,
+                    seed: seed.map(|s| s as u64),
+                    status,
+                },
+            )
+            .collect();
+        Ok::<_, GenerationError>((workflows, items))
+    })?;
+    Ok(BatchExecutionState {
+        target,
+        workflows,
+        items,
+    })
+}

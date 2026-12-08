@@ -1,10 +1,10 @@
 # Local machine overrides & runtime directory
 local.toml
-runtime/
-studio_data/
-models/
-input/
-output/
+/runtime/
+/studio_data/
+/models/
+/input/
+/output/
 
 # Model weights & partial downloads
 *.safetensors
@@ -53,7 +53,7 @@ custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/color_profiles/*.json
 .codegraph/
 
 # Rust / Desktop / Node / Tauri build artifacts
-target/
+/target/
 node_modules/
 apps/desktop/dist/
 apps/desktop/src-tauri/target/

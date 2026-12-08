@@ -3,6 +3,12 @@ resolver = "3"
 members = [
     "crates/contracts",
     "crates/platform",
+    "crates/auth",
+    "crates/dictionary",
+    "crates/assets",
+    "crates/models",
+    "crates/workflows",
+    "crates/generation",
 ]
 exclude = [
     "apps/desktop/src-tauri",
@@ -40,6 +46,22 @@ cast_possible_wrap = "allow"
 
 [workspace.dependencies]
 workbench-contracts = { path = "crates/contracts" }
+workbench-platform = { path = "crates/platform" }
+workbench-auth = { path = "crates/auth" }
+workbench-dictionary = { path = "crates/dictionary" }
+workbench-assets = { path = "crates/assets" }
+workbench-models = { path = "crates/models" }
+workbench-workflows = { path = "crates/workflows" }
+base64 = "0.23.1"
+axum = { version = "0.8.9", features = ["ws"] }
+csv = "1.4.0"
+hmac = "0.13.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+petgraph = "0.8.3"
+postcard = { version = "1.2.0", features = ["use-std"] }
+rand = "0.10.4"
+subtle = "2.6.1"
+zstd = "0.14.5"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "stream", "multipart"] }

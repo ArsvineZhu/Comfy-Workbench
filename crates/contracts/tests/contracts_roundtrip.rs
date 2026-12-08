@@ -1,11 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use workbench_contracts::{
-    AccessLevel, AgentCapability, ApiError, CancelParams, DomainEvent, ErrorCode,
-    GrantRequiredDetails, JobId, JobKind, JobStatus, Principal, PromptReplyParams, ResourceKind,
-    RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, Sensitivity,
-    TaggedEvent, VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode,
+    AccessLevel, AgentCapability, ApiError, AssetDetail, AssetNsfwVerdict, AssetSummary,
+    AssetUserTag, AssetUserTagState, CancelParams, DictionaryEntryDto, DomainEvent, ErrorCode,
+    GrantRequiredDetails, JobId, JobKind, JobStatus, LintDiagnostic, LintSeverity, ModelEntry,
+    ModelVerifyStatus, OutputStageInfo, Principal, PromptReplyParams, ResourceKind, RpcError,
+    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, Sensitivity,
+    SubmitGenerationRequest, TaggedEvent, VisionDetectWatermarksResult, WatermarkBox,
+    WorkerErrorCode, WorkflowSummary,
 };
 
 #[test]
@@ -115,4 +120,118 @@ fn worker_rpc_envelopes_round_trip() {
     };
     let wm_json = serde_json::to_value(&wm).unwrap();
     assert_eq!(wm_json["providersUsed"][0], "CPUExecutionProvider");
+}
+
+#[test]
+fn domain_dtos_round_trip_camel_case() {
+    let now = Utc::now();
+    let asset = AssetDetail {
+        summary: AssetSummary {
+            sha256: "a".repeat(64),
+            width: 1024,
+            height: 1536,
+            mime_type: "image/png".to_owned(),
+            size_bytes: 12345,
+            created_at: now,
+            updated_at: now,
+            in_vision_workspace: true,
+            nsfw: Some(AssetNsfwVerdict {
+                is_nsfw: false,
+                level: "safe".to_owned(),
+                score: 0.02,
+                source: "pixai".to_owned(),
+                updated_at: now,
+            }),
+        },
+        tags: vec![],
+        user_tags: vec![AssetUserTag {
+            tag: "solo".to_owned(),
+            state: AssetUserTagState::Added,
+            updated_at: now,
+        }],
+        palettes: vec![],
+        character_colors: vec!["#112233".to_owned()],
+        redacted: false,
+        media_url: None,
+        thumb_url: None,
+    };
+    let asset_json = serde_json::to_value(&asset).unwrap();
+    assert_eq!(asset_json["summary"]["mimeType"], "image/png");
+    assert_eq!(asset_json["userTags"][0]["state"], "added");
+    assert!(asset_json.get("mediaUrl").is_none());
+
+    let model = ModelEntry {
+        id: "m1".to_owned(),
+        name: "Model 1".to_owned(),
+        kind: "comfy".to_owned(),
+        group: "core".to_owned(),
+        sub_dest: "checkpoints".to_owned(),
+        save_as: "m1.safetensors".to_owned(),
+        source: "hf".to_owned(),
+        expected_bytes: Some(1024),
+        expected_sha256: Some("b".repeat(64)),
+        actual_bytes: None,
+        actual_sha256: None,
+        status: ModelVerifyStatus::Missing,
+        optional: false,
+    };
+    let model_json = serde_json::to_value(&model).unwrap();
+    assert_eq!(model_json["status"], "MISSING");
+    assert_eq!(model_json["saveAs"], "m1.safetensors");
+}
+
+#[test]
+fn dictionary_workflow_and_generation_dtos_round_trip() {
+    let dict = DictionaryEntryDto {
+        tag: "1girl".to_owned(),
+        zh: "1个女孩".to_owned(),
+        category: 0,
+        post_count: 5_000_000,
+        aliases: vec!["one_girl".to_owned()],
+        group: "subject".to_owned(),
+        is_nsfw: false,
+    };
+    let dict_json = serde_json::to_value(&dict).unwrap();
+    assert_eq!(dict_json["postCount"], 5_000_000);
+    assert_eq!(dict_json["isNsfw"], false);
+
+    let diag = LintDiagnostic {
+        rule_id: "conflict".to_owned(),
+        severity: LintSeverity::Warning,
+        message: "Conflicting tags".to_owned(),
+        tag: Some("day".to_owned()),
+        suggestion: None,
+    };
+    assert_eq!(serde_json::to_value(&diag).unwrap()["severity"], "warning");
+
+    let wf = WorkflowSummary {
+        name: "NoobAI-VPred-V1.json".to_owned(),
+        title: "NoobAI VPred".to_owned(),
+        control_count: 12,
+        output_stages: vec![OutputStageInfo {
+            node_id: "9".to_owned(),
+            stage: "final".to_owned(),
+        }],
+    };
+    assert_eq!(serde_json::to_value(&wf).unwrap()["controlCount"], 12);
+
+    let submit = SubmitGenerationRequest {
+        request_id: None,
+        workflow_name: "NoobAI-VPred-V1.json".to_owned(),
+        title: None,
+        collection_id: None,
+        scene_id: None,
+        positive: "1girl".to_owned(),
+        negative: "bad anatomy".to_owned(),
+        overrides: BTreeMap::new(),
+        input_assets: BTreeMap::new(),
+        random_seed: true,
+        seed: None,
+        batch_size: Some(1),
+        instance_url: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&submit).unwrap()["workflowName"],
+        "NoobAI-VPred-V1.json"
+    );
 }

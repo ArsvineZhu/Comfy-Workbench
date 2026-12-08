@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import override
 from unittest.mock import patch
 
-from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict
-from prompt_ide.workflow_modes import WorkflowModeError, compute_modes, normalize_production_prompt
+from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
+from prompt_ide.workflow_modes import SPEC_PATH, WorkflowModeError, compute_modes, normalize_production_prompt
 
 DEFAULT: JsonObject = {
     "source": "scene",
@@ -283,3 +285,47 @@ class WorkflowModesTests(unittest.TestCase):
         self.assertNotIn("reference_image", _inputs(result, "grade"))
         self.assertEqual(_inputs(result, "grade")["reference_match"], 0.0)
         self.assertFalse(_inputs(result, "grade")["reference_enabled"])
+
+    def test_shared_golden_corpus_and_spec_sync(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        rust_spec = repo_root / "crates" / "workflows" / "spec" / "workflow_modes.json"
+        if rust_spec.is_file():
+            self.assertEqual(
+                SPEC_PATH.read_text(encoding="utf-8"),
+                rust_spec.read_text(encoding="utf-8"),
+            )
+
+        golden_path = repo_root / "tests" / "fixtures" / "workflow_modes_golden.json"
+        if not golden_path.is_file():
+            return
+        raw_doc: object = json.loads(golden_path.read_text(encoding="utf-8"))
+        self.assertTrue(is_json_dict(raw_doc))
+        if not is_json_dict(raw_doc):
+            return
+        cases = raw_doc.get("cases")
+        self.assertTrue(is_object_list(cases))
+        if not is_object_list(cases):
+            return
+        for case in cases:
+            self.assertTrue(is_json_dict(case))
+            if not is_json_dict(case):
+                continue
+            name = str(case.get("name", "unnamed"))
+            raw_prompt = case.get("prompt")
+            raw_expected = case.get("expected")
+            if not is_json_dict(raw_prompt) or not is_json_dict(raw_expected):
+                raise AssertionError(f"Invalid golden case: {name}")
+            prompt: PromptNodeMap = {
+                node_id: node_val for node_id, node_val in raw_prompt.items() if is_json_dict(node_val)
+            }
+            registry = {
+                value["class_type"]: SimpleNamespace(OUTPUT_NODE=value["class_type"] in {"PreviewImage", "SaveImage"})
+                for value in prompt.values()
+                if isinstance(value.get("class_type"), str)
+            }
+            with (
+                self.subTest(case=name),
+                patch.dict(sys.modules, {"nodes": SimpleNamespace(NODE_CLASS_MAPPINGS=registry)}),
+            ):
+                actual = normalize_production_prompt(prompt)
+                self.assertEqual(actual, raw_expected)

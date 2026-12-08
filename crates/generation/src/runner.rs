@@ -1,0 +1,313 @@
+use std::collections::{BTreeMap, HashSet};
+
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+use workbench_auth::EffectiveScope;
+use workbench_contracts::{DomainEvent, ResourceKind, ResourceRef, RunDetail, Sensitivity};
+use workbench_workflows::{CompileOptions, compile_workflow, output_stage};
+
+use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
+use crate::error::GenerationError;
+use crate::service::GenerationService;
+use crate::store_batches::StoredBatchItem;
+use crate::store_runs::{
+    NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, replace_run_outputs,
+    update_run_and_item_state,
+};
+use crate::ws_bridge::{ComfyWsEvent, RunWatchGuard};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredSceneRequest {
+    pub positive: String,
+    pub negative: String,
+    pub overrides: BTreeMap<String, Value>,
+    pub input_assets: BTreeMap<String, String>,
+    pub random_seed: bool,
+    pub seed: Option<u64>,
+    pub batch_size: Option<u32>,
+}
+
+impl GenerationService {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_single_item(
+        &self,
+        target: &ComfyTarget,
+        batch_id: &str,
+        item: &StoredBatchItem,
+        workflow_json: &Value,
+        object_info: Option<&Value>,
+        preview_method: &str,
+        cancel_token: &CancellationToken,
+    ) -> Result<RunDetail, GenerationError> {
+        let (prompt_id, mut ws_guard) = self
+            .stage_and_submit_item(
+                target,
+                batch_id,
+                item,
+                workflow_json,
+                object_info,
+                preview_method,
+            )
+            .await?;
+
+        let ws_outputs = match self
+            .wait_for_ws_completion(&target.url, &prompt_id, &mut ws_guard, cancel_token)
+            .await
+        {
+            Ok(outputs) => outputs,
+            Err(GenerationError::Cancelled) => {
+                let _ = self.comfy_client().interrupt(&target.url).await;
+                let _ = self
+                    .comfy_client()
+                    .delete_queue_prompt(&target.url, &prompt_id)
+                    .await;
+                let ts = update_run_and_item_state(
+                    self.store(),
+                    &prompt_id,
+                    Some(batch_id),
+                    Some(&item.id),
+                    "cancelled",
+                    "Cancelled by user",
+                    false,
+                )?;
+                self.emit_run_updated(&prompt_id, "cancelled", ts);
+                return Err(GenerationError::Cancelled);
+            }
+            Err(err) => {
+                let ts = update_run_and_item_state(
+                    self.store(),
+                    &prompt_id,
+                    Some(batch_id),
+                    Some(&item.id),
+                    "failed",
+                    &err.to_string(),
+                    false,
+                )?;
+                self.emit_run_updated(&prompt_id, "failed", ts);
+                return Err(err);
+            }
+        };
+
+        let mut all_outputs = ws_outputs;
+        if let Ok(Some(history_entry)) = self.comfy_client().history(&target.url, &prompt_id).await
+        {
+            merge_unique_outputs(&mut all_outputs, extract_history_outputs(&history_entry));
+        }
+
+        let archived = self
+            .archive_outputs(&target.url, &prompt_id, Some(workflow_json), &all_outputs)
+            .await?;
+        let finished_at = update_run_and_item_state(
+            self.store(),
+            &prompt_id,
+            Some(batch_id),
+            Some(&item.id),
+            "succeeded",
+            "",
+            !archived.is_empty(),
+        )?;
+        self.emit_run_updated(&prompt_id, "succeeded", finished_at);
+        self.events().publish(
+            Some(ResourceRef {
+                kind: ResourceKind::Run,
+                id: prompt_id.clone(),
+            }),
+            Sensitivity::UserContent,
+            DomainEvent::BatchStatusChanged {
+                batch_id: batch_id.to_owned(),
+                updated_at: finished_at,
+                output_changed: !archived.is_empty(),
+            },
+        );
+        self.build_run_detail(&prompt_id, &EffectiveScope::owner())
+    }
+
+    async fn stage_and_submit_item(
+        &self,
+        target: &ComfyTarget,
+        batch_id: &str,
+        item: &StoredBatchItem,
+        workflow_json: &Value,
+        object_info: Option<&Value>,
+        preview_method: &str,
+    ) -> Result<(String, RunWatchGuard), GenerationError> {
+        let req: StoredSceneRequest = serde_json::from_str(&item.request_json)?;
+        let compiled = compile_workflow(
+            workflow_json,
+            &CompileOptions {
+                positive: req.positive.clone(),
+                negative: req.negative.clone(),
+                overrides: req.overrides.clone(),
+                random_seed: req.random_seed,
+                random_seed_value: item.seed.or(req.seed),
+                normalize: true,
+            },
+            object_info,
+        )?;
+        let params_json = serde_json::to_string(&serde_json::json!({
+            "seedUsed": compiled.seed_used,
+            "previewMethod": preview_method,
+            "overrides": req.overrides,
+            "inputAssets": req.input_assets,
+        }))?;
+
+        // Arm-before-submit in SQLite BEFORE calling POST /prompt
+        arm_item_and_stage_run(
+            self.store(),
+            &item.id,
+            batch_id,
+            &NewRunInput {
+                submission_id: item.id.clone(),
+                target: target.clone(),
+                workflow_id: item.workflow_name.clone(),
+                state: "submitting".to_owned(),
+                title: item.title.clone(),
+                positive: req.positive,
+                negative: req.negative,
+                params_json,
+            },
+        )?;
+
+        let ws_guard = self.ws().watch_run(&target.url, &item.id).await?;
+        let submitted = self
+            .comfy_client()
+            .submit_prompt(
+                &target.url,
+                &compiled.prompt,
+                Some(&item.id),
+                preview_method,
+            )
+            .await?;
+        let prompt_id = submitted.prompt_id;
+
+        let running_at = update_run_and_item_state(
+            self.store(),
+            &prompt_id,
+            Some(batch_id),
+            Some(&item.id),
+            "running",
+            "",
+            false,
+        )?;
+        self.emit_run_updated(&prompt_id, "running", running_at);
+        Ok((prompt_id, ws_guard))
+    }
+
+    async fn wait_for_ws_completion(
+        &self,
+        base_url: &str,
+        prompt_id: &str,
+        ws_guard: &mut RunWatchGuard,
+        cancel_token: &CancellationToken,
+    ) -> Result<Vec<ComfyOutputRef>, GenerationError> {
+        let mut collected = Vec::new();
+        let deadline = tokio::time::sleep(self.run_wait_timeout());
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => return Err(GenerationError::Cancelled),
+                () = &mut deadline => {
+                    if let Ok(Some(entry)) = self.comfy_client().history(base_url, prompt_id).await {
+                        merge_unique_outputs(&mut collected, extract_history_outputs(&entry));
+                        return Ok(collected);
+                    }
+                    return Err(GenerationError::ComfyExecution(format!(
+                        "timed out waiting for ComfyUI run '{prompt_id}'"
+                    )));
+                }
+                maybe_ev = ws_guard.recv() => {
+                    let Some(ev) = maybe_ev else {
+                        return Err(GenerationError::ComfyOffline(
+                            "ComfyUI WebSocket channel closed".to_owned(),
+                        ));
+                    };
+                    match ev {
+                        ComfyWsEvent::Executed { outputs, .. } => {
+                            merge_unique_outputs(&mut collected, outputs);
+                        }
+                        ComfyWsEvent::ExecutionSuccess { .. }
+                        | ComfyWsEvent::ExecutingFinished { .. } => {
+                            return Ok(collected);
+                        }
+                        ComfyWsEvent::ExecutionError { message, .. } => {
+                            return Err(GenerationError::ComfyExecution(message));
+                        }
+                        ComfyWsEvent::ExecutionInterrupted { .. } => {
+                            return Err(GenerationError::Cancelled);
+                        }
+                        ComfyWsEvent::Progress { .. } | ComfyWsEvent::Preview { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn archive_outputs(
+        &self,
+        base_url: &str,
+        submission_id: &str,
+        workflow: Option<&Value>,
+        outputs: &[ComfyOutputRef],
+    ) -> Result<Vec<StoredRunOutputRow>, GenerationError> {
+        let downloads = join_all(outputs.iter().enumerate().map(|(idx, out)| {
+            let comfy = self.comfy_client().clone();
+            let url = base_url.to_owned();
+            let item = out.clone();
+            async move {
+                let bytes_res = comfy
+                    .download_view(&url, &item.filename, &item.subfolder, &item.image_type)
+                    .await;
+                (idx, item, bytes_res)
+            }
+        }))
+        .await;
+
+        let mut stored = Vec::with_capacity(downloads.len());
+        for (idx, item, bytes_res) in downloads {
+            let (raw_bytes, _) = bytes_res?;
+            let summary = self.assets().import_bytes(&raw_bytes)?;
+            let stage = output_stage(workflow, &item.node_execution_id, &item.image_type);
+            stored.push(StoredRunOutputRow {
+                position: u32::try_from(idx).unwrap_or(u32::MAX),
+                node_execution_id: item.node_execution_id,
+                image_type: item.image_type,
+                filename: item.filename,
+                subfolder: item.subfolder,
+                stage,
+                asset_sha256: Some(summary.sha256),
+            });
+        }
+        replace_run_outputs(self.store(), submission_id, base_url, &stored)?;
+        Ok(stored)
+    }
+}
+
+fn merge_unique_outputs(dest: &mut Vec<ComfyOutputRef>, incoming: Vec<ComfyOutputRef>) {
+    let mut seen: HashSet<(String, String, String, String)> = dest
+        .iter()
+        .map(|o| {
+            (
+                o.node_execution_id.clone(),
+                o.image_type.clone(),
+                o.subfolder.clone(),
+                o.filename.clone(),
+            )
+        })
+        .collect();
+    for item in incoming {
+        let key = (
+            item.node_execution_id.clone(),
+            item.image_type.clone(),
+            item.subfolder.clone(),
+            item.filename.clone(),
+        );
+        if seen.insert(key) {
+            dest.push(item);
+        }
+    }
+}

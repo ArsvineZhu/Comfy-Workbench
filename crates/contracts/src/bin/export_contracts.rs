@@ -7,24 +7,30 @@ use schemars::schema_for;
 use ts_rs::{Config, TS};
 use workbench_contracts::{
     AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal,
-    AgentProposalStatus, AgentTokenSummary, ApiError, CancelParams, ColabAuthCompleteParams,
-    ColabAuthStartResult, ColabAuthStatusResult, ColabClearSshParams, ColabClearSshResult,
-    ColabDriveParams, ColabDriveResult, ColabExecParams, ColabExecResult, ColabKernelDeleteParams,
-    ColabKernelDeleteResult, ColabKernelInfo, ColabKernelListParams, ColabKernelListResult,
-    ColabKernelStartBgParams, ColabKernelStartBgResult, ColabOkResult, ColabRpcSchemaBundle,
-    ColabSessionCreateParams, ColabSessionCreateResult, ColabSessionInfo, ColabSessionStopParams,
-    ColabSessionStopResult, ColabSessionsListResult, ColabUploadChunkedParams,
-    ColabUploadChunkedResult, ColabUsageResult, ColabVisionBatchItem, ColabVisionBatchParams,
-    ColabVisionBatchResult, ColabVisionBatchResultItem, CvExtractCharacterColorsParams,
-    CvExtractCharacterColorsResult, CvRpcSchemaBundle, DomainEvent, ErrorCode,
-    GrantRequiredDetails, HealthResponse, JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot,
-    JobStatus, LogParams, MediaPolicy, PaletteSwatchDto, Principal, ProgressParams,
+    AgentProposalStatus, AgentTokenSummary, ApiError, AssetDetail, AssetNsfwVerdict, AssetPalette,
+    AssetSummary, AssetTag, AssetUserTag, AssetUserTagState, BatchItemSummary, BatchSummary,
+    CancelParams, ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthStatusResult,
+    ColabClearSshParams, ColabClearSshResult, ColabDriveParams, ColabDriveResult, ColabExecParams,
+    ColabExecResult, ColabKernelDeleteParams, ColabKernelDeleteResult, ColabKernelInfo,
+    ColabKernelListParams, ColabKernelListResult, ColabKernelStartBgParams,
+    ColabKernelStartBgResult, ColabOkResult, ColabRpcSchemaBundle, ColabSessionCreateParams,
+    ColabSessionCreateResult, ColabSessionInfo, ColabSessionStopParams, ColabSessionStopResult,
+    ColabSessionsListResult, ColabUploadChunkedParams, ColabUploadChunkedResult, ColabUsageResult,
+    ColabVisionBatchItem, ColabVisionBatchParams, ColabVisionBatchResult,
+    ColabVisionBatchResultItem, CollectionSceneSummary, CollectionSummary,
+    CvExtractCharacterColorsParams, CvExtractCharacterColorsResult, CvRpcSchemaBundle,
+    DictionaryEntryDto, DictionarySearchResult, DomainEvent, ErrorCode, GrantRequiredDetails,
+    HealthResponse, JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus,
+    LintDiagnostic, LintSeverity, LogParams, MediaPolicy, ModelEntry, ModelInventorySummary,
+    ModelVerifyStatus, OutputStageInfo, PaletteSwatchDto, Principal, ProgressParams,
     PromptReplyParams, PromptRequestParams, ResourceKind, ResourceRef, RpcEnvelopeSchemaBundle,
-    RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RuntimeFileInfo,
-    RuntimeMode, Sensitivity, TaggedEvent, VisionDetectWatermarksParams,
-    VisionDetectWatermarksResult, VisionOklabParams, VisionOklabResult, VisionRpcSchemaBundle,
-    VisionSubjectMaskParams, VisionSubjectMaskResult, VisionTagParams, VisionTagResult,
-    VisionUnloadParams, VisionUnloadResult, WatermarkBox, WorkerErrorCode,
+    RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RunDetail,
+    RunOutputDto, RunSummary, RuntimeFileInfo, RuntimeMode, Sensitivity, SubmitBatchRequest,
+    SubmitBatchSceneItem, SubmitGenerationRequest, TagLookupItem, TagLookupResult, TaggedEvent,
+    VisionDetectWatermarksParams, VisionDetectWatermarksResult, VisionOklabParams,
+    VisionOklabResult, VisionRpcSchemaBundle, VisionSubjectMaskParams, VisionSubjectMaskResult,
+    VisionTagParams, VisionTagResult, VisionUnloadParams, VisionUnloadResult, WatermarkBox,
+    WorkerErrorCode, WorkflowControlField, WorkflowSummary,
 };
 
 fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
@@ -149,7 +155,7 @@ fn write_json_schema<T: schemars::JsonSchema>(
     Ok(())
 }
 
-fn export_all_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
+fn export_core_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<ErrorCode>(cfg)?;
     export_ts_type::<GrantRequiredDetails>(cfg)?;
     export_ts_type::<ApiError>(cfg)?;
@@ -177,6 +183,43 @@ fn export_all_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<RuntimeMode>(cfg)?;
     export_ts_type::<HealthResponse>(cfg)?;
     export_ts_type::<RuntimeFileInfo>(cfg)?;
+    Ok(())
+}
+
+fn export_domain_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
+    export_ts_type::<AssetTag>(cfg)?;
+    export_ts_type::<AssetUserTagState>(cfg)?;
+    export_ts_type::<AssetUserTag>(cfg)?;
+    export_ts_type::<AssetNsfwVerdict>(cfg)?;
+    export_ts_type::<AssetPalette>(cfg)?;
+    export_ts_type::<AssetSummary>(cfg)?;
+    export_ts_type::<AssetDetail>(cfg)?;
+    export_ts_type::<ModelVerifyStatus>(cfg)?;
+    export_ts_type::<ModelEntry>(cfg)?;
+    export_ts_type::<ModelInventorySummary>(cfg)?;
+    export_ts_type::<DictionaryEntryDto>(cfg)?;
+    export_ts_type::<DictionarySearchResult>(cfg)?;
+    export_ts_type::<TagLookupItem>(cfg)?;
+    export_ts_type::<TagLookupResult>(cfg)?;
+    export_ts_type::<LintSeverity>(cfg)?;
+    export_ts_type::<LintDiagnostic>(cfg)?;
+    export_ts_type::<OutputStageInfo>(cfg)?;
+    export_ts_type::<WorkflowControlField>(cfg)?;
+    export_ts_type::<WorkflowSummary>(cfg)?;
+    export_ts_type::<CollectionSceneSummary>(cfg)?;
+    export_ts_type::<CollectionSummary>(cfg)?;
+    export_ts_type::<RunOutputDto>(cfg)?;
+    export_ts_type::<RunSummary>(cfg)?;
+    export_ts_type::<RunDetail>(cfg)?;
+    export_ts_type::<BatchItemSummary>(cfg)?;
+    export_ts_type::<BatchSummary>(cfg)?;
+    export_ts_type::<SubmitGenerationRequest>(cfg)?;
+    export_ts_type::<SubmitBatchSceneItem>(cfg)?;
+    export_ts_type::<SubmitBatchRequest>(cfg)?;
+    Ok(())
+}
+
+fn export_worker_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<RpcId>(cfg)?;
     export_ts_type::<RpcRequest>(cfg)?;
     export_ts_type::<WorkerErrorCode>(cfg)?;
@@ -250,7 +293,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let result = (|| -> Result<(), Box<dyn Error>> {
         let cfg = Config::from_env().with_out_dir(&staging);
-        export_all_ts(&cfg)?;
+        export_core_ts(&cfg)?;
+        export_domain_ts(&cfg)?;
+        export_worker_ts(&cfg)?;
         write_barrel_index(&staging)?;
         sync_directory(&staging, &ts_dir)?;
         Ok(())

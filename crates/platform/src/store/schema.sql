@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS asset_tags (
     PRIMARY KEY (sha256, category, tag)
 );
 
+CREATE TABLE IF NOT EXISTS asset_user_tags (
+    sha256 TEXT NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('added', 'removed')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (sha256, tag)
+);
+
 CREATE TABLE IF NOT EXISTS asset_palettes (
     sha256 TEXT NOT NULL REFERENCES assets(sha256) ON DELETE CASCADE,
     is_subject INTEGER NOT NULL,
