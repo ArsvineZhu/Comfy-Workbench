@@ -136,6 +136,29 @@ impl VisionWorkerConfig {
     }
 }
 
+async fn format_worker_exit_error(proc: &JsonRpcProcess, err: RpcClientError) -> VisionError {
+    if matches!(err, RpcClientError::WorkerExited) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let tail: Vec<String> = proc
+            .stderr_tail()
+            .into_iter()
+            .rev()
+            .filter(|line| !line.trim().is_empty())
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !tail.is_empty() {
+            return VisionError::Internal(format!(
+                "worker exited before responding: {}",
+                tail.join(" | ")
+            ));
+        }
+    }
+    VisionError::Rpc(err)
+}
+
 /// Supervises the warm resident `vision-worker` and isolated single-flight `cv-worker`.
 pub struct VisionWorkerPool {
     config: VisionWorkerConfig,
@@ -202,8 +225,9 @@ impl VisionWorkerPool {
             Ok(result) => Ok(result),
             Err(RpcClientError::Cancelled) => Err(VisionError::Cancelled),
             Err(err @ (RpcClientError::WorkerExited | RpcClientError::TransportClosed)) => {
+                let formatted = format_worker_exit_error(&proc, err).await;
                 self.discard_vision(&proc).await;
-                Err(VisionError::Rpc(err))
+                Err(formatted)
             }
             Err(err) => Err(VisionError::Rpc(err)),
         }
@@ -363,8 +387,9 @@ impl VisionWorkerOps for VisionWorkerPool {
                     Err(VisionError::Cancelled)
                 }
                 Ok(Err(err)) => {
+                    let formatted = format_worker_exit_error(&proc, err).await;
                     self.discard_cv(&proc).await;
-                    Err(VisionError::Rpc(err))
+                    Err(formatted)
                 }
                 Err(_elapsed) => {
                     call_cancel.cancel();

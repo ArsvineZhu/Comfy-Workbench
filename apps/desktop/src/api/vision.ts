@@ -247,7 +247,7 @@ export const visionApi = {
   },
 
   checkMediaNsfw: async (items: NsfwCheckItem[]): Promise<{ results: Record<string, NsfwVerdict> }> => {
-    const shas = items.map((item) => item.sha256).filter((s): s is string => Boolean(s));
+    const shas = Array.from(new Set(items.map((item) => item.sha256).filter((s): s is string => Boolean(s))));
     const res = await workbenchApi.vision.checkNsfw({
       shas,
       items: items as unknown as JsonValue[],
@@ -256,6 +256,15 @@ export const visionApi = {
     for (const [key, val] of Object.entries(res.results)) {
       const verdict = adaptNsfw(val);
       if (verdict) normalized[key] = verdict;
+    }
+    for (const item of items) {
+      if (normalized[item.id]) continue;
+      const bySha = item.sha256 ? adaptNsfw(res.results[item.sha256]) : null;
+      if (bySha) {
+        normalized[item.id] = bySha;
+      } else if (item.sha256 && res.enqueuedJobId) {
+        normalized[item.id] = { isNsfw: false, level: "safe", score: 0, source: "unavailable" };
+      }
     }
     return { results: normalized };
   },

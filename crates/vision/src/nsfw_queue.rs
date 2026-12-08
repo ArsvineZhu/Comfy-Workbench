@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
@@ -9,9 +10,7 @@ use workbench_platform::files::validate_sha256;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
 
 use crate::error::VisionError;
-use crate::nsfw_eval::evaluate_tags_nsfw;
 use crate::service::{MODEL_PIXAI_CONFIG, MODEL_PIXAI_ONNX, VisionService};
-use crate::store_ops::{load_asset_tags, load_nsfw_verdict};
 
 const PIXAI_SCAN_RAW_THRESHOLD: f64 = 0.10;
 
@@ -41,9 +40,13 @@ impl NsfwScanQueue {
         principal: &Principal,
         sha256s: &[String],
     ) -> Result<JobSnapshot, VisionError> {
+        let mut seen = HashSet::with_capacity(sha256s.len());
         let mut clean_shas = Vec::with_capacity(sha256s.len());
         for sha in sha256s {
             let valid = validate_sha256(sha)?;
+            if !seen.insert(valid.to_owned()) {
+                continue;
+            }
             let _ = self.vision.auth().check_access(
                 principal,
                 ResourceKind::Asset,
@@ -144,8 +147,8 @@ impl NsfwScanQueue {
             return ScanOutcome::Failed;
         };
 
-        // 1. Reuse existing persisted NSFW cache if available.
-        if let Ok(Some(verdict)) = load_nsfw_verdict(self.vision.store(), valid_sha) {
+        // 1. Reuse persisted NSFW cache or existing SQLite asset_tags without spawning a worker call.
+        if let Ok(Some(verdict)) = self.vision.resolve_cached_or_tag_nsfw(valid_sha) {
             return if verdict.is_nsfw {
                 ScanOutcome::Nsfw
             } else {
@@ -153,32 +156,7 @@ impl NsfwScanQueue {
             };
         }
 
-        // 2. Reuse existing SQLite asset_tags without spawning a worker call.
-        if let Ok(existing_tags) = load_asset_tags(self.vision.store(), valid_sha)
-            && !existing_tags.is_empty()
-        {
-            let flat: Vec<(String, String, f64)> = existing_tags
-                .into_iter()
-                .map(|t| (t.category, t.tag, t.score))
-                .collect();
-            if let Some(eval) = evaluate_tags_nsfw(&flat)
-                && let Ok(verdict) = self.vision.assets().set_nsfw_verdict(
-                    valid_sha,
-                    eval.is_nsfw,
-                    eval.level,
-                    eval.score,
-                    eval.source,
-                )
-            {
-                return if verdict.is_nsfw {
-                    ScanOutcome::Nsfw
-                } else {
-                    ScanOutcome::Safe
-                };
-            }
-        }
-
-        // 3. Dispatch to warm vision-worker when local PixAI models are installed.
+        // 2. Dispatch to warm vision-worker when local PixAI models are installed.
         let Some((model_path, config_path)) = pixai_models else {
             let _ = self.jobs.append_log(
                 job_id,

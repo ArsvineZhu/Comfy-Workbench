@@ -7,7 +7,7 @@ import type {
   JobStatus,
   TaggedEvent,
 } from "@comfy-workbench/protocol";
-import type { NsfwVerdict } from "@/lib/nsfw";
+import { assetNsfwKey, type NsfwVerdict } from "@/lib/nsfw";
 import type { StudioInstancesResponse } from "./compute";
 import { workbenchClient } from "./http";
 
@@ -109,16 +109,19 @@ function dispatchDomainEvent(tagged: TaggedEvent): void {
       break;
     }
     case "nsfw_verdict_resolved": {
-      const payload: NsfwVerdictSsePayload = {
-        key: ev.cacheKey,
-        verdict: {
-          isNsfw: ev.isNsfw,
-          level: ev.level === "explicit" || ev.level === "questionable" ? ev.level : "safe",
-          score: ev.score,
-          source: ev.source || "server",
-        },
+      const verdict: NsfwVerdict = {
+        isNsfw: ev.isNsfw,
+        level: ev.level === "explicit" || ev.level === "questionable" ? ev.level : "safe",
+        score: ev.score,
+        source: ev.source || "server",
       };
-      for (const sub of subscribers) sub.onNsfwVerdict?.(payload);
+      const keys = /^[0-9a-f]{64}$/i.test(ev.cacheKey)
+        ? [ev.cacheKey, assetNsfwKey(ev.cacheKey), `asset-visual:${ev.cacheKey}`]
+        : [ev.cacheKey];
+      for (const key of keys) {
+        const payload: NsfwVerdictSsePayload = { key, verdict };
+        for (const sub of subscribers) sub.onNsfwVerdict?.(payload);
+      }
       break;
     }
     case "instance_status_changed": {

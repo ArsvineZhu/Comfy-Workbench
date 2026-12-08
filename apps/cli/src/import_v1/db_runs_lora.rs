@@ -255,10 +255,14 @@ fn normalize_run_outputs(
         }
         let node_id = obj
             .get("nodeExecutionId")
+            .or_else(|| obj.get("node_execution_id"))
             .or_else(|| obj.get("node_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("0")
-            .to_owned();
+            .and_then(|v| {
+                v.as_str()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .unwrap_or_else(|| "0".to_owned());
         let image_type = obj
             .get("type")
             .or_else(|| obj.get("imageType"))
@@ -273,14 +277,28 @@ fn normalize_run_outputs(
         let stage = obj
             .get("stage")
             .and_then(Value::as_str)
-            .unwrap_or("saved")
-            .to_owned();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || {
+                    if image_type == "output" {
+                        "saved".to_owned()
+                    } else {
+                        "preview".to_owned()
+                    }
+                },
+                ToOwned::to_owned,
+            );
         let asset_sha = obj
             .get("assetSha256")
+            .or_else(|| obj.get("localSha256"))
             .or_else(|| obj.get("sha256"))
             .and_then(Value::as_str)
-            .filter(|sha| imported_assets.contains(*sha))
-            .map(ToOwned::to_owned);
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|sha| imported_assets.contains(sha));
+        if asset_sha.is_some() {
+            report.run_outputs_linked += 1;
+        }
         let inst_url = obj
             .get("instanceUrl")
             .and_then(Value::as_str)

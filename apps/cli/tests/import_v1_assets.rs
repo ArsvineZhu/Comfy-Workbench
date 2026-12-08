@@ -5,6 +5,8 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use tempfile::TempDir;
 use workbench_cli::import_v1::run_import_v1;
+use workbench_contracts::Principal;
+use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_platform::files::blob_path;
 use workbench_platform::store::{StoreError, StudioStore};
 
@@ -154,5 +156,97 @@ tags = ["soft lighting", "rim light"]
         assert!(val.get("prediction_type").is_none());
         Ok::<_, StoreError>(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn import_v1_links_local_sha256_run_outputs_and_normalizes_nsfw_cache_keys() -> TestResult {
+    let tmp = TempDir::new()?;
+    let legacy_dir = tmp.path().join("legacy");
+    let target_dir = tmp.path().join("v2_target");
+    fs::create_dir_all(&legacy_dir)?;
+
+    let blob = legacy_dir
+        .join("assets")
+        .join("blobs")
+        .join(format!("{SHA_C}.png"));
+    if let Some(parent) = blob.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&blob, b"synthetic-run-output-png")?;
+
+    let conn = create_minimal_assets_db(&legacy_dir.join("studio.sqlite3"))?;
+    conn.execute_batch(
+        "CREATE TABLE media_nsfw_cache (
+            cache_key TEXT PRIMARY KEY NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            is_nsfw INTEGER NOT NULL,
+            level TEXT NOT NULL,
+            score REAL NOT NULL,
+            source TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE archived_runs (
+            submission_id TEXT PRIMARY KEY,
+            instance_kind TEXT NOT NULL,
+            instance_name TEXT NOT NULL,
+            workflow_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            title TEXT NOT NULL,
+            positive TEXT NOT NULL,
+            negative TEXT NOT NULL,
+            documents_json TEXT NOT NULL,
+            outputs_json TEXT NOT NULL,
+            raw_json TEXT NOT NULL,
+            params_json TEXT NOT NULL DEFAULT '{}'
+        );",
+    )?;
+    let ts = "2026-01-01T00:00:00Z";
+    conn.execute(
+        "INSERT INTO assets VALUES (?1, ?2, 512, 768, 'image/png', 24, ?3, ?3)",
+        params![SHA_C, format!("assets/blobs/{SHA_C}.png"), ts],
+    )?;
+    conn.execute(
+        "INSERT INTO media_nsfw_cache VALUES (?1, 1, 24, 1, 'explicit', 0.92, 'pixai_tags', ?2)",
+        params![format!("asset:{SHA_C}"), ts],
+    )?;
+    let outputs_json = format!(
+        r#"[{{"nodeExecutionId":9,"type":"output","filename":"final.png","subfolder":"","localSha256":"{SHA_C}"}},{{"nodeExecutionId":"3","type":"temp","filename":"preview.png","subfolder":"","localSha256":"{SHA_C}"}}]"#
+    );
+    conn.execute(
+        "INSERT INTO archived_runs VALUES ('run-legacy', 'local', 'Local ComfyUI', 'NoobAI-VPred-V1', 'succeeded', ?1, ?1, 'Run Legacy', '1girl', 'lowres', '{}', ?2, '{}', '{}')",
+        params![ts, outputs_json],
+    )?;
+    drop(conn);
+
+    let report = run_import_v1(&legacy_dir, &target_dir, false)?;
+    assert_eq!(report.run_outputs, 2);
+    assert_eq!(report.run_outputs_linked, 2);
+    assert_eq!(report.media_nsfw_cache, 1);
+
+    let services = AppServices::boot(CoreBootstrapConfig {
+        data_dir: target_dir.clone(),
+        repo_root: Some(target_dir),
+        ..Default::default()
+    })?;
+    let verdict = services.assets.nsfw_verdict(SHA_C)?;
+    assert!(
+        verdict
+            .as_ref()
+            .is_some_and(|v| v.is_nsfw && v.source == "pixai_tags")
+    );
+
+    let run = services
+        .generation
+        .get_run(&Principal::Owner, "run-legacy")?;
+    assert_eq!(run.outputs.len(), 2);
+    assert_eq!(run.outputs[0].stage, "saved");
+    assert_eq!(run.outputs[0].asset_sha256.as_deref(), Some(SHA_C));
+    assert!(run.outputs[0].media_url.is_some());
+    assert_eq!(run.outputs[1].stage, "preview");
+    assert_eq!(run.outputs[1].asset_sha256.as_deref(), Some(SHA_C));
     Ok(())
 }

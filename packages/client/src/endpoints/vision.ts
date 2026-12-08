@@ -127,12 +127,11 @@ export function createVisionEndpoints(client: WorkbenchClient) {
     checkNsfw(
       payload: { shas?: string[]; items?: JsonValue[] },
       signal?: AbortSignal,
-    ): Promise<{ results: Record<string, AssetNsfwVerdict | null> }> {
-      return client.post<{ results: Record<string, AssetNsfwVerdict | null> }>(
-        "/api/vision/nsfw/check",
-        payload,
-        { signal },
-      );
+    ): Promise<{ results: Record<string, AssetNsfwVerdict | null>; enqueuedJobId?: string | null }> {
+      return client.post<{
+        results: Record<string, AssetNsfwVerdict | null>;
+        enqueuedJobId?: string | null;
+      }>("/api/vision/nsfw/check", payload, { signal });
     },
 
     enqueueNsfwScan(sha256s: string[], signal?: AbortSignal): Promise<JobSnapshot> {

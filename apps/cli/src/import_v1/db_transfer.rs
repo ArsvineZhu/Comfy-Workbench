@@ -209,7 +209,8 @@ fn transfer_tags_palettes_nsfw(
 
     if table_exists(src, "media_nsfw_cache")? {
         let mut stmt = src.prepare(
-            "SELECT cache_key, mtime_ns, size_bytes, is_nsfw, level, score, source, updated_at FROM media_nsfw_cache",
+            "SELECT cache_key, mtime_ns, size_bytes, is_nsfw, level, score, source, updated_at \
+             FROM media_nsfw_cache ORDER BY updated_at ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -224,7 +225,8 @@ fn transfer_tags_palettes_nsfw(
             ))
         })?;
         for row in rows {
-            let (key, mtime, size, nsfw, level, score, source, updated) = row?;
+            let (raw_key, mtime, size, nsfw, level, score, source, updated) = row?;
+            let key = normalize_nsfw_cache_key(&raw_key);
             if let Some(t) = tx {
                 t.execute(
                     "INSERT OR REPLACE INTO media_nsfw_cache \
@@ -237,6 +239,17 @@ fn transfer_tags_palettes_nsfw(
         }
     }
     Ok(())
+}
+
+fn normalize_nsfw_cache_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("asset:") {
+        let lower = rest.trim().to_ascii_lowercase();
+        if validate_sha256(&lower).is_ok() {
+            return lower;
+        }
+    }
+    trimmed.to_owned()
 }
 
 fn transfer_simple_asset_table(

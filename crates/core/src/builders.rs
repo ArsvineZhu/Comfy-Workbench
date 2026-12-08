@@ -127,17 +127,18 @@ pub(crate) fn build_model_service(env: &BootstrapEnv, infra: &PlatformInfra) -> 
 pub(crate) fn build_compute_stack(
     env: &BootstrapEnv,
     infra: &PlatformInfra,
-    python_exe: &Path,
+    comfy_python: &Path,
+    worker_python: &Path,
 ) -> (ComputeService, ColabProvider, SshTunnelManager) {
     let local_provider = build_local_provider(
         &env.manifest,
         &env.local_overrides,
-        python_exe,
+        comfy_python,
         infra.network.clone(),
     );
     let tunnel_manager = SshTunnelManager::default();
     let colab_provider = build_colab_provider(
-        python_exe,
+        worker_python,
         env.repo_root.as_deref(),
         infra.network.clone(),
         tunnel_manager.clone(),
@@ -155,16 +156,54 @@ pub(crate) fn build_compute_stack(
     (compute, colab_provider, tunnel_manager)
 }
 
-pub(crate) fn resolve_python_exe(
+fn configured_local_python(overrides: &LocalOverrides) -> Option<PathBuf> {
+    overrides
+        .local
+        .python_exe
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn find_bundled_or_venv_python(repo_root: Option<&Path>) -> Option<PathBuf> {
+    let root = repo_root?;
+    let candidates = if cfg!(windows) {
+        [
+            root.join("runtime").join("python").join("python.exe"),
+            root.join(".venv").join("Scripts").join("python.exe"),
+            root.join("python")
+                .join(".venv")
+                .join("Scripts")
+                .join("python.exe"),
+        ]
+    } else {
+        [
+            root.join("runtime")
+                .join("python")
+                .join("bin")
+                .join("python"),
+            root.join(".venv").join("bin").join("python"),
+            root.join("python").join(".venv").join("bin").join("python"),
+        ]
+    };
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(shorten_windows_junction)
+}
+
+/// Resolve Python interpreter for local ComfyUI (`local.python_exe` takes precedence over repo venv).
+pub(crate) fn resolve_comfy_python_exe(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
 ) -> PathBuf {
     let env_python = std::env::var("COMFY_WORKBENCH_PYTHON").ok();
-    resolve_python_exe_with(config, overrides, repo_root, env_python.as_deref())
+    resolve_comfy_python_exe_with(config, overrides, repo_root, env_python.as_deref())
 }
 
-pub(crate) fn resolve_python_exe_with(
+pub(crate) fn resolve_comfy_python_exe_with(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
@@ -176,40 +215,37 @@ pub(crate) fn resolve_python_exe_with(
     if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(raw);
     }
-    if let Some(raw) = overrides
-        .local
-        .python_exe
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    configured_local_python(overrides)
+        .or_else(|| find_bundled_or_venv_python(repo_root))
+        .unwrap_or_else(|| PathBuf::from("python"))
+}
+
+/// Resolve Python interpreter for Workbench workers (`vision_worker`, `cv_worker`, `colab_worker`),
+/// preferring the workbench's bundled/repo `.venv` ahead of ComfyUI's `[local].python_exe`.
+pub(crate) fn resolve_worker_python_exe(
+    config: &CoreBootstrapConfig,
+    overrides: &LocalOverrides,
+    repo_root: Option<&Path>,
+) -> PathBuf {
+    let env_python = std::env::var("COMFY_WORKBENCH_PYTHON").ok();
+    resolve_worker_python_exe_with(config, overrides, repo_root, env_python.as_deref())
+}
+
+pub(crate) fn resolve_worker_python_exe_with(
+    config: &CoreBootstrapConfig,
+    overrides: &LocalOverrides,
+    repo_root: Option<&Path>,
+    env_python: Option<&str>,
+) -> PathBuf {
+    if let Some(exe) = &config.python_executable {
+        return exe.clone();
+    }
+    if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(raw);
     }
-    if let Some(root) = repo_root {
-        let candidates = if cfg!(windows) {
-            [
-                root.join("runtime").join("python").join("python.exe"),
-                root.join(".venv").join("Scripts").join("python.exe"),
-                root.join("python")
-                    .join(".venv")
-                    .join("Scripts")
-                    .join("python.exe"),
-            ]
-        } else {
-            [
-                root.join("runtime")
-                    .join("python")
-                    .join("bin")
-                    .join("python"),
-                root.join(".venv").join("bin").join("python"),
-                root.join("python").join(".venv").join("bin").join("python"),
-            ]
-        };
-        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
-            return shorten_windows_junction(found);
-        }
-    }
-    PathBuf::from("python")
+    find_bundled_or_venv_python(repo_root)
+        .or_else(|| configured_local_python(overrides))
+        .unwrap_or_else(|| PathBuf::from("python"))
 }
 
 fn shorten_windows_junction(candidate: PathBuf) -> PathBuf {

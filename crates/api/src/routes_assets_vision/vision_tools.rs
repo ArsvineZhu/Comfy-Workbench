@@ -72,6 +72,7 @@ pub(super) struct NsfwScanPayload {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NsfwCheckItem {
+    id: Option<String>,
     sha256: Option<String>,
 }
 
@@ -297,36 +298,66 @@ pub(super) async fn nsfw_check(
     AuthPrincipal(principal): AuthPrincipal,
     Json(payload): Json<NsfwCheckPayload>,
 ) -> ApiResult<Json<NsfwCheckResponse>> {
-    let mut requested = payload.shas;
+    let mut ordered_shas: Vec<String> = Vec::new();
+    let mut requested_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for raw in payload.shas {
+        let Ok(valid) = validate_sha256(raw.trim()) else {
+            continue;
+        };
+        let sha = valid.to_owned();
+        requested_ids.entry(sha.clone()).or_insert_with(|| {
+            ordered_shas.push(sha);
+            Vec::new()
+        });
+    }
     for item in payload.items {
-        if let Some(sha) = item.sha256 {
-            requested.push(sha);
+        let Some(raw_sha) = item.sha256.as_deref() else {
+            continue;
+        };
+        let Ok(valid) = validate_sha256(raw_sha.trim()) else {
+            continue;
+        };
+        let sha = valid.to_owned();
+        let ids = requested_ids.entry(sha.clone()).or_insert_with(|| {
+            ordered_shas.push(sha);
+            Vec::new()
+        });
+        if let Some(req_id) = item.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && !ids.iter().any(|existing| existing == req_id)
+        {
+            ids.push(req_id.to_owned());
         }
     }
 
     let mut results: BTreeMap<String, Option<AssetNsfwVerdict>> = BTreeMap::new();
     let mut missing_known: Vec<String> = Vec::new();
-    for raw in requested {
-        let Ok(valid) = validate_sha256(raw.trim()) else {
-            continue;
-        };
+    for valid in ordered_shas {
         if !principal.is_owner() {
             state.services.auth.check_access(
                 &principal,
                 ResourceKind::Asset,
-                valid,
+                &valid,
                 AccessLevel::Read,
             )?;
         }
-        let verdict = state.services.assets.nsfw_verdict(valid)?;
+        let verdict = state.services.vision.resolve_cached_or_tag_nsfw(&valid)?;
         if verdict.is_none()
             && principal.is_owner()
-            && state.services.assets.get_summary(&principal, valid).is_ok()
-            && !missing_known.iter().any(|s| s == valid)
+            && state
+                .services
+                .assets
+                .get_summary(&principal, &valid)
+                .is_ok()
         {
-            missing_known.push(valid.to_owned());
+            missing_known.push(valid.clone());
         }
-        results.insert(valid.to_owned(), verdict);
+        if let Some(ids) = requested_ids.remove(&valid) {
+            for req_id in ids {
+                results.insert(req_id, verdict.clone());
+            }
+        }
+        results.insert(valid, verdict);
     }
 
     let enqueued_job_id = if !missing_known.is_empty() && principal.is_owner() {

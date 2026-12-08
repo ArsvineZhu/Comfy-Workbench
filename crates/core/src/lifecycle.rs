@@ -14,7 +14,8 @@ use workbench_workflows::WorkflowDocumentStore;
 
 use crate::builders::{
     build_compute_stack, build_model_service, build_platform_infra, build_vision_pool,
-    load_single_dictionary, resolve_bootstrap_env, resolve_python_exe,
+    load_single_dictionary, resolve_bootstrap_env, resolve_comfy_python_exe,
+    resolve_worker_python_exe,
 };
 use crate::settings::SettingsService;
 use crate::{AppServices, CoreBootstrapConfig, CoreError};
@@ -53,12 +54,14 @@ impl AppServices {
             infra.network.clone(),
         );
 
-        let python_exe =
-            resolve_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());
+        let comfy_python =
+            resolve_comfy_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());
+        let worker_python =
+            resolve_worker_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());
         let (compute, colab_provider, tunnel_manager) =
-            build_compute_stack(&env, &infra, &python_exe);
+            build_compute_stack(&env, &infra, &comfy_python, &worker_python);
 
-        let vision_pool = Arc::new(build_vision_pool(&python_exe, env.repo_root.as_deref()));
+        let vision_pool = Arc::new(build_vision_pool(&worker_python, env.repo_root.as_deref()));
         let vision = VisionService::new(
             &env.data_dir,
             infra.store.clone(),

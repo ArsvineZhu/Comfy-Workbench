@@ -34,6 +34,7 @@ pub struct ImportV1Report {
     pub lint_rules_imported: bool,
     pub runs: usize,
     pub run_outputs: usize,
+    pub run_outputs_linked: usize,
     pub batches: usize,
     pub batch_workflows: usize,
     pub batch_items: usize,
@@ -136,7 +137,7 @@ pub fn format_report_human(report: &ImportV1Report) -> String {
         "COMPLETED"
     };
     let mut out = format!(
-        "v1 -> v2 import {mode}\n  Assets: {} (blobs: {}, missing: {}, masks: {}, vision_models: {}, aux_files: {})\n  Vision: {} tags, {} palettes, {} char-colors, {} wm-regions, {} wm-candidates, {} nsfw-cache\n  Studio: {} collections, {} presets, lint_rules={}\n  Runs/Batches: {} runs ({} outputs), {} batches ({} items)\n  LoRA: {} projects, {} items (masks merged: {}, exclusions merged: {})\n  Config: {} settings, {} runtime_state, {} remote_catalogs",
+        "v1 -> v2 import {mode}\n  Assets: {} (blobs: {}, missing: {}, masks: {}, vision_models: {}, aux_files: {})\n  Vision: {} tags, {} palettes, {} char-colors, {} wm-regions, {} wm-candidates, {} nsfw-cache\n  Studio: {} collections, {} presets, lint_rules={}\n  Runs/Batches: {} runs ({} outputs, {} linked), {} batches ({} items)\n  LoRA: {} projects, {} items (masks merged: {}, exclusions merged: {})\n  Config: {} settings, {} runtime_state, {} remote_catalogs",
         report.assets,
         report.blobs_copied,
         report.missing_asset_blobs,
@@ -154,6 +155,7 @@ pub fn format_report_human(report: &ImportV1Report) -> String {
         report.lint_rules_imported,
         report.runs,
         report.run_outputs,
+        report.run_outputs_linked,
         report.batches,
         report.batch_items,
         report.lora_projects,
