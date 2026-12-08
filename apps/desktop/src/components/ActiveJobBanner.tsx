@@ -1,5 +1,5 @@
 import { Loader2, Terminal } from "lucide-react";
-import type { JobSnapshot } from "@/api/system";
+import { isJobActiveStatus, type JobSnapshot } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
@@ -21,7 +21,7 @@ export function ActiveJobBanner({ job, onOpenConsole, className }: ActiveJobBann
       )}
     >
       <div className="flex items-center gap-2 min-w-0">
-        {job.status === "running" ? (
+        {isJobActiveStatus(job.status) ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--geist-blue)] shrink-0" />
         ) : (
           <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />

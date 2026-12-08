@@ -122,6 +122,7 @@ pub(crate) fn api_error_from_training(err: &TrainingError) -> ApiError {
 pub(crate) fn api_error_from_job(err: &JobError) -> ApiError {
     match err {
         JobError::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
+        JobError::InvalidPromptId { .. } => ApiError::new(ErrorCode::BadRequest, err.to_string()),
         JobError::InvalidTransition { .. } => ApiError::new(ErrorCode::Conflict, err.to_string()),
         JobError::Store(_) | JobError::Sqlite(_) | JobError::Json(_) | JobError::Poisoned => {
             ApiError::new(ErrorCode::InternalError, err.to_string())

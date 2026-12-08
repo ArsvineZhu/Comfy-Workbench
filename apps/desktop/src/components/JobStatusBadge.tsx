@@ -7,9 +7,9 @@ type JobStatus = JobSummary["status"];
 
 const STATUS_META: Record<JobStatus, { variant: "blue" | "green" | "amber" | "red"; labelKey: MessageKey }> = {
   queued: { variant: "blue", labelKey: "job.status.running" },
-  awaitingApproval: { variant: "amber", labelKey: "job.status.running" },
+  awaitingApproval: { variant: "amber", labelKey: "job.status.awaitingApproval" },
   running: { variant: "blue", labelKey: "job.status.running" },
-  waitingInput: { variant: "amber", labelKey: "job.status.running" },
+  waitingInput: { variant: "amber", labelKey: "job.status.waitingInput" },
   reconciling: { variant: "blue", labelKey: "job.status.running" },
   cancelling: { variant: "amber", labelKey: "job.status.cancelled" },
   succeeded: { variant: "green", labelKey: "job.status.succeeded" },

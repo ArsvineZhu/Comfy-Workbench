@@ -181,6 +181,68 @@ async fn job_scheduler_approval_input_and_completion() {
 }
 
 #[tokio::test]
+async fn job_scheduler_validates_and_resolves_prompt_id() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(64);
+    let scheduler = JobScheduler::new(store, bus);
+
+    let snap = scheduler
+        .enqueue(EnqueueJobRequest {
+            kind: JobKind::ColabUp,
+            label: "Drive auth".to_owned(),
+            origin_principal_id: "owner".to_owned(),
+            resource_ref: None,
+            payload: serde_json::json!({}),
+            requires_approval: false,
+        })
+        .unwrap();
+    let _ = scheduler.mark_running(&snap.id).unwrap();
+
+    let waiter1 = scheduler
+        .request_input(
+            &snap.id,
+            JobInputPrompt {
+                prompt_id: "drive-1".to_owned(),
+                kind: "colab_drivemount_auth".to_owned(),
+                prompt: "Press Enter".to_owned(),
+                url: Some("https://accounts.google.com/o/oauth2/v2/auth".to_owned()),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        scheduler.submit_input(
+            &snap.id,
+            PromptReplyParams {
+                prompt_id: "wrong-id".to_owned(),
+                reply: "\n".to_owned(),
+                cancelled: false,
+            },
+        ),
+        Err(JobError::InvalidPromptId { .. })
+    ));
+    assert_eq!(
+        scheduler.snapshot(&snap.id).unwrap().unwrap().status,
+        JobStatus::WaitingInput
+    );
+
+    let resumed = scheduler
+        .submit_input(
+            &snap.id,
+            PromptReplyParams {
+                prompt_id: String::new(),
+                reply: "\n".to_owned(),
+                cancelled: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(resumed.status, JobStatus::Running);
+    assert!(resumed.pending_prompt.is_none());
+    let reply = waiter1.await.unwrap();
+    assert_eq!(reply.prompt_id, "drive-1");
+    assert!(!reply.cancelled);
+}
+
+#[tokio::test]
 async fn job_scheduler_cancel_and_orphan_reconciliation() {
     let store = StudioStore::open_in_memory().unwrap();
     let bus = EventBus::new(64);

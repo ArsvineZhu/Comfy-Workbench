@@ -9,7 +9,7 @@ import { useJobPoller } from "./useJobPoller";
 type EventHandlers = {
   onStatusChange?: (connected: boolean) => void;
   onJobLog?: (entry: { jobId: string; seq: number; timestamp: string; level: string; message: string }) => void;
-  onJobState?: (ev: { jobId: string; status: JobSnapshot["status"]; error?: string; pendingPrompt?: { promptId: string; prompt: string; kind: string } }) => void;
+  onJobState?: (ev: { jobId: string; status: JobSnapshot["status"]; error?: string; pendingPrompt?: { promptId: string; prompt: string; kind: string; url?: string } }) => void;
 };
 
 const { getJob, subscribeStudioEvents, emit } = vi.hoisted(() => {
@@ -31,12 +31,12 @@ const { getJob, subscribeStudioEvents, emit } = vi.hoisted(() => {
           l.onJobLog?.({ jobId, seq, timestamp: "2026-01-01T00:00:01Z", level: "info", message });
         }
       },
-      state(jobId: string, status: JobSnapshot["status"], extra?: { promptId: string; prompt: string }) {
+      state(jobId: string, status: JobSnapshot["status"], extra?: { promptId: string; prompt: string; url?: string }) {
         for (const l of listeners) {
           l.onJobState?.({
             jobId,
             status,
-            ...(extra ? { pendingPrompt: { promptId: extra.promptId, prompt: extra.prompt, kind: "confirm" } } : {}),
+            ...(extra ? { pendingPrompt: { promptId: extra.promptId, prompt: extra.prompt, kind: "confirm", ...(extra.url ? { url: extra.url } : {}) } } : {}),
           });
         }
       },
@@ -77,7 +77,13 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
     return (
       <>
         <button onClick={() => poller.attachJob(initial)}>Attach</button>
-        <output data-status={poller.activeJob?.status ?? ""}>
+        <output
+          data-status={poller.activeJob?.status ?? ""}
+          data-action-url={poller.activeJob?.actionUrl ?? ""}
+          data-prompt-id={poller.activeJob?.pendingPromptId ?? ""}
+          data-input-prompt={poller.activeJob?.inputPrompt ?? ""}
+          data-waiting={String(Boolean(poller.activeJob?.waitingInput))}
+        >
           {poller.reconnecting ? "reconnecting" : poller.activeJob?.lines.join(",")}
         </output>
       </>
@@ -93,8 +99,19 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
     await act(async () => emit.status(true));
     expect(container.querySelector("output")?.textContent).toBe("checking,hydrated");
 
-    await act(async () => emit.state("job", "waitingInput", { promptId: "p1", prompt: "Mount drive?" }));
-    expect(container.querySelector("output")?.getAttribute("data-status")).toBe("waitingInput");
+    await act(async () => emit.state("job", "waitingInput", { promptId: "p1", prompt: "Mount drive?", url: "https://accounts.google.com/o/oauth2/auth" }));
+    const outEl = container.querySelector("output");
+    expect(outEl?.getAttribute("data-status")).toBe("waitingInput");
+    expect(outEl?.getAttribute("data-action-url")).toBe("https://accounts.google.com/o/oauth2/auth");
+    expect(outEl?.getAttribute("data-prompt-id")).toBe("p1");
+    expect(outEl?.getAttribute("data-input-prompt")).toBe("Mount drive?");
+    expect(outEl?.getAttribute("data-waiting")).toBe("true");
+
+    await act(async () => emit.state("job", "running"));
+    expect(outEl?.getAttribute("data-status")).toBe("running");
+    expect(outEl?.getAttribute("data-action-url")).toBe("");
+    expect(outEl?.getAttribute("data-prompt-id")).toBe("");
+    expect(outEl?.getAttribute("data-waiting")).toBe("false");
 
     await act(async () => emit.log("job", "ready"));
     expect(container.querySelector("output")?.textContent).toBe("checking,hydrated,ready");

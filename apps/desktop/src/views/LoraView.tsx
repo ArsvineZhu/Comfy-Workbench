@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles } from "lucide-react";
 import { hubQueries } from "@/api/hubQueries";
 import type { LoraItem } from "@/api/lora";
-import type { GpuPreset, JobSnapshot, VisionComputeMode } from "@/api/system";
+import { type GpuPreset, isJobActiveStatus, type JobSnapshot, type VisionComputeMode } from "@/api/system";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
 import { LoraCapacityBar } from "@/components/LoraCapacityBar";
@@ -81,10 +81,10 @@ export function LoraView({
     onNotify,
   });
   const { detail, selectedName, effectiveBusy, anyBusy, preset, targetSteps } = lora;
-  const scanningWatermarks = activeJob?.kind === "lora-watermark-scan" && activeJob.status === "running";
+  const scanningWatermarks = activeJob?.kind === "loraWatermarkScan" && isJobActiveStatus(activeJob.status);
 
   useEffect(() => {
-    if (activeJob?.kind !== "lora-watermark-scan" || activeJob.status === "running" || refreshedScan.current === activeJob.id) return;
+    if (activeJob?.kind !== "loraWatermarkScan" || isJobActiveStatus(activeJob.status) || refreshedScan.current === activeJob.id) return;
     refreshedScan.current = activeJob.id;
     void queryClient.invalidateQueries({ queryKey: ["lora", "project"] });
     void queryClient.invalidateQueries({ queryKey: ["vision", "watermarks"] });

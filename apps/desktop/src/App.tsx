@@ -17,6 +17,7 @@ import { type VisionSource, visionApi } from "@/api/vision";
 import {
   type AppSpace,
   type HubTab,
+  isJobActiveStatus,
   type JobSnapshot,
   type VisionComputeMode,
   systemApi,
@@ -284,7 +285,7 @@ function AppShell({
     { value: "hub", label: t("space.hub"), icon: <Layers className="h-3.5 w-3.5" /> },
   ];
 
-  const runningJobs = runtime.jobs.filter((j) => j.status === "running").length;
+  const runningJobs = runtime.jobs.filter((j) => isJobActiveStatus(j.status)).length;
   const terminalLine = terminalMode === "closed" && !jobPoller.missing
     ? jobPoller.activeJob?.lines.at(-1)
     : undefined;
@@ -524,8 +525,8 @@ function AppShell({
             void copyText(text);
             notify(t("common.copied"));
           }}
-          onSubmitInput={(id, text) =>
-            void systemApi.sendJobInput(id, text).catch((e) => {
+          onSubmitInput={(id, text, promptId) =>
+            systemApi.sendJobInput(id, text, promptId).then(() => undefined).catch((e) => {
               const notice = formatErrorNotice(e);
               notify(notice.message, "error", notice.detail);
             })

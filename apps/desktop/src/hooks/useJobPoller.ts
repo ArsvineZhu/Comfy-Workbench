@@ -103,6 +103,7 @@ export function useJobPoller(onJobFinished: () => void) {
             waitingInput: ev.status === "waitingInput" || Boolean(ev.pendingPrompt),
             inputPrompt: ev.pendingPrompt?.prompt ?? (ev.status === "waitingInput" ? prev.inputPrompt : null),
             pendingPromptId: ev.pendingPrompt?.promptId ?? (ev.status === "waitingInput" ? prev.pendingPromptId : null),
+            actionUrl: ev.pendingPrompt?.url ?? (ev.status === "waitingInput" ? prev.actionUrl : null),
           };
         });
         if (TERMINAL_STATUSES.has(ev.status)) {

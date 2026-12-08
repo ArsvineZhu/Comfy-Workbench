@@ -35,6 +35,12 @@ pub enum JobError {
         from: JobStatus,
         to: JobStatus,
     },
+    #[error("prompt id mismatch for job {job_id}: expected '{expected}', got '{found}'")]
+    InvalidPromptId {
+        job_id: String,
+        expected: String,
+        found: String,
+    },
     #[error("job scheduler lock poisoned")]
     Poisoned,
 }
@@ -237,26 +243,12 @@ impl JobScheduler {
     pub fn submit_input(
         &self,
         job_id: &JobId,
-        reply: PromptReplyParams,
+        mut reply: PromptReplyParams,
     ) -> Result<JobSnapshot, JobError> {
         let now_str = Utc::now().to_rfc3339();
-        let (kind, resource_ref) = self.store.with_write(|tx| {
-            let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
-            if current != JobStatus::WaitingInput {
-                return Err(JobError::InvalidTransition {
-                    job_id: job_id.0.clone(),
-                    from: current,
-                    to: JobStatus::Running,
-                });
-            }
-            tx.execute(
-                "UPDATE jobs SET status = 'running', pending_prompt_json = NULL, \
-                 updated_at = ?1 WHERE id = ?2",
-                params![&now_str, job_id.as_str()],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, JobError>((kind, resource_ref))
-        })?;
+        let (kind, resource_ref) = self
+            .store
+            .with_write(|tx| codec::apply_submit_input_tx(tx, job_id, &now_str, &mut reply))?;
 
         let waiter = {
             let mut map = self.controls.lock().map_err(|_| JobError::Poisoned)?;

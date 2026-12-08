@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CloudUpload, Loader2, PackageCheck, Play, Rocket, Wrench } from "lucide-react";
 import type { ComfyInstance } from "@/api/compute";
 import type { LoraColabReadiness, LoraPlan } from "@/api/lora";
-import type { GpuPreset, JobSnapshot } from "@/api/system";
+import { type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
 import { Badge } from "@/components/ui/badge";
@@ -102,7 +102,7 @@ export function LoraColabPanel({
   };
 
   const trimmedSession = session.trim();
-  const jobRunning = activeJob?.status === "running";
+  const jobRunning = isJobActiveStatus(activeJob?.status);
   const remoteTrainRunning = Boolean(readiness?.remote?.trainRunning);
   const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : null;
   const sessionLabel = trimmedSession || readiness?.session || `comfy-${selectedGpu.toLowerCase()}`;
@@ -277,7 +277,7 @@ export function LoraColabPanel({
           </Disclosure>
         </div>
 
-        {activeJob && activeJob.kind.startsWith("lora-") ? (
+        {activeJob && isLoraJobKind(activeJob.kind) ? (
           <ActiveJobBanner job={activeJob} onOpenConsole={onOpenConsole} />
         ) : null}
       </CardContent>

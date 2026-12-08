@@ -13,7 +13,7 @@ import {
   WrapText,
   X,
 } from "lucide-react";
-import type { JobSnapshot, JobSummary } from "@/api/system";
+import { isJobActiveStatus, isJobCancellableStatus, isTrainJobKind, type JobSnapshot, type JobSummary } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ interface TerminalTrayProps {
   onSelectJob: (jobId: string) => void;
   onCancel: (jobId: string) => void;
   onCopy: (text: string) => void;
-  onSubmitInput?: (jobId: string, text?: string) => void;
+  onSubmitInput?: (jobId: string, text?: string, promptId?: string) => void | Promise<void>;
 }
 
 export function TerminalTray({
@@ -67,6 +67,7 @@ export function TerminalTray({
   const [wrapLines, setWrapLines] = useState(true);
   const [floatingHeight, setFloatingHeight] = useState(360);
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [submittingInput, setSubmittingInput] = useState(false);
 
   const jobOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -85,10 +86,14 @@ export function TerminalTray({
   }, [job, jobs]);
 
   useEffect(() => {
-    if (job?.status !== "running") {
+    if (!isJobCancellableStatus(job?.status)) {
       setConfirmStopOpen(false);
     }
   }, [job?.id, job?.status]);
+
+  useEffect(() => {
+    setSubmittingInput(false);
+  }, [job?.id, job?.pendingPromptId, job?.waitingInput]);
 
   useEffect(() => {
     const nextId = job?.id ?? null;
@@ -160,18 +165,18 @@ export function TerminalTray({
     }
   };
 
-  const isTrainJob = job?.kind === "lora-train-attach" || job?.kind === "lora-auto-train" || job?.kind === "lora-train";
+  const isTrainJob = job ? isTrainJobKind(job.kind) : false;
   const trainProgress = isTrainJob ? (job?.trainProgress ?? null) : null;
 
   const stopTitle =
-    job?.kind === "lora-train-attach"
+    job?.kind === "colabAttachTrain"
       ? t("terminal.stopTitle.attach")
       : isTrainJob
         ? t("terminal.stopTitle.train")
         : t("terminal.stopTitle.task");
 
   const stopDescription =
-    job?.kind === "lora-train-attach"
+    job?.kind === "colabAttachTrain"
       ? t("terminal.stopDesc.attach")
       : isTrainJob
         ? t("terminal.stopDesc.train")
@@ -243,7 +248,7 @@ export function TerminalTray({
             </Button>
           ) : null}
 
-          {job?.status === "running" && !missing ? (
+          {isJobCancellableStatus(job?.status) && !missing ? (
             <Button size="sm" variant="destructive" onClick={() => setConfirmStopOpen(true)}>
               <Square className="h-3 w-3" />
               {isTrainJob ? t("terminal.abortTrain") : t("terminal.stopTask")}
@@ -278,7 +283,7 @@ export function TerminalTray({
         ) : null}
       </div>
 
-      {job?.status === "running" && !missing && job.waitingInput ? (
+      {job && !missing && (job.status === "waitingInput" || (isJobActiveStatus(job.status) && job.waitingInput)) ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-2 text-xs shrink-0">
           <div className="flex items-center gap-2 min-w-0 text-[var(--fg-primary)]">
             <KeyRound className="h-3.5 w-3.5 text-[var(--geist-amber)] shrink-0" />
@@ -292,7 +297,17 @@ export function TerminalTray({
               </Button>
             ) : null}
             {onSubmitInput ? (
-              <Button size="sm" variant="primary" onClick={() => onSubmitInput(job.id, "\n")}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={submittingInput}
+                onClick={() => {
+                  setSubmittingInput(true);
+                  void Promise.resolve(onSubmitInput(job.id, "\n", job.pendingPromptId ?? "")).finally(() =>
+                    setSubmittingInput(false),
+                  );
+                }}
+              >
                 {t("terminal.continueAfterAuth")}
               </Button>
             ) : null}

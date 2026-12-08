@@ -94,6 +94,8 @@ export const commonZh = {
   "prefs.preview.tagSamples": "1girl|少女,animal ears|兽耳,backlighting|逆光",
 
   "job.status.running": "运行中",
+  "job.status.waitingInput": "等待确认",
+  "job.status.awaitingApproval": "待审批",
   "job.status.succeeded": "已完成",
   "job.status.cancelled": "已取消",
   "job.status.failed": "失败",
@@ -273,6 +275,8 @@ export const commonEn: Record<keyof typeof commonZh, string> = {
   "prefs.preview.tagSamples": "1girl|1 girl,animal ears|animal ears,backlighting|backlighting",
 
   "job.status.running": "Running",
+  "job.status.waitingInput": "Waiting Input",
+  "job.status.awaitingApproval": "Awaiting Approval",
   "job.status.succeeded": "Done",
   "job.status.cancelled": "Cancelled",
   "job.status.failed": "Failed",

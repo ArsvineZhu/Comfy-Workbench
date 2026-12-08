@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use workbench_contracts::{
-    JobId, JobKind, JobLogEntry, JobSnapshot, JobStatus, ResourceKind, ResourceRef,
+    JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus, PromptReplyParams,
+    ResourceKind, ResourceRef,
 };
 
 use super::JobError;
@@ -73,6 +74,53 @@ pub(super) fn insert_log_tx(
         message: message.to_owned(),
     };
     Ok((entry, resource_ref))
+}
+
+pub(super) fn apply_submit_input_tx(
+    tx: &rusqlite::Transaction<'_>,
+    job_id: &JobId,
+    now_str: &str,
+    reply: &mut PromptReplyParams,
+) -> Result<(JobKind, Option<ResourceRef>), JobError> {
+    let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+    if current != JobStatus::WaitingInput {
+        return Err(JobError::InvalidTransition {
+            job_id: job_id.0.clone(),
+            from: current,
+            to: JobStatus::Running,
+        });
+    }
+    let prompt_json: Option<String> = tx
+        .query_row(
+            "SELECT pending_prompt_json FROM jobs WHERE id = ?1",
+            params![job_id.as_str()],
+            |r| r.get(0),
+        )
+        .map_err(StoreError::from)?;
+    let stored_prompt = prompt_json
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(serde_json::from_str::<JobInputPrompt>)
+        .transpose()?;
+    let trimmed_pid = reply.prompt_id.trim();
+    if let Some(prompt) = stored_prompt {
+        if trimmed_pid.is_empty() || trimmed_pid == prompt.prompt_id {
+            reply.prompt_id = prompt.prompt_id;
+        } else {
+            return Err(JobError::InvalidPromptId {
+                job_id: job_id.0.clone(),
+                expected: prompt.prompt_id,
+                found: reply.prompt_id.clone(),
+            });
+        }
+    }
+    tx.execute(
+        "UPDATE jobs SET status = 'running', pending_prompt_json = NULL, \
+         updated_at = ?1 WHERE id = ?2",
+        params![now_str, job_id.as_str()],
+    )
+    .map_err(StoreError::from)?;
+    Ok((kind, resource_ref))
 }
 
 pub(super) fn fetch_job_meta(

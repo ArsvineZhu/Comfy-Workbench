@@ -46,8 +46,8 @@ export function createJobsEndpoints(client: WorkbenchClient) {
       jobId: string,
       payload: JobInputPayload,
       signal?: AbortSignal,
-    ): Promise<{ ok: boolean }> {
-      return client.post<{ ok: boolean }>(
+    ): Promise<JobSnapshot> {
+      return client.post<JobSnapshot>(
         `/api/jobs/${encodeURIComponent(jobId)}/input`,
         payload,
         { signal },

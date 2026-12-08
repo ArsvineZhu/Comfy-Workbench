@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Cloud, RefreshCw } from "lucide-react";
 import { type ComputeStatus, computeApi } from "@/api/compute";
 import { hubQueries } from "@/api/hubQueries";
-import type { ComputeTarget, GpuPreset, JobSnapshot, StudioSettings } from "@/api/system";
+import { type ComputeTarget, type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot, type StudioSettings } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { ComputeColabCard } from "@/components/ComputeColabCard";
 import { ComputeSidebarCards } from "@/components/ComputeLocalCard";
@@ -80,7 +80,7 @@ export function ComputeView({
   const effectiveSession = sessionName.trim() || `comfy-${gpu.toLowerCase()}`;
   const colabInstances = (status?.instances ?? []).filter((i) => i.kind === "colab");
   const localInstances = (status?.instances ?? []).filter((i) => i.kind === "local");
-  const isJobRunning = activeJob?.status === "running";
+  const isJobRunning = isJobActiveStatus(activeJob?.status);
 
   const runAction = (key: string, fn: () => Promise<void>) =>
     run(key, async () => {
@@ -210,7 +210,7 @@ export function ComputeView({
                 onNotify={(msg) => onNotify(msg)}
               />
 
-              {activeJob && !activeJob.kind.startsWith("lora-") ? (
+              {activeJob && !isLoraJobKind(activeJob.kind) ? (
                 <ActiveJobBanner job={activeJob} onOpenConsole={onOpenConsole} className="bg-[var(--bg-surface)] px-3.5 py-2.5" />
               ) : null}
             </div>

@@ -1,4 +1,5 @@
 import type {
+  JobKind as ProtocolJobKind,
   JobLogEntry,
   JobSnapshot as ProtocolJobSnapshot,
   JobStatus as ProtocolJobStatus,
@@ -48,13 +49,37 @@ export interface LoraRemoteTrainProgress {
   etaSeconds: number | null;
 }
 
-type UiJobStatus = ProtocolJobStatus;
+export type JobKind = ProtocolJobKind;
+export type JobStatus = ProtocolJobStatus;
+
+export function isJobActiveStatus(status: JobStatus | undefined | null): boolean {
+  return status === "queued" || status === "running" || status === "waitingInput" || status === "reconciling";
+}
+
+export function isJobCancellableStatus(status: JobStatus | undefined | null): boolean {
+  return isJobActiveStatus(status) || status === "awaitingApproval";
+}
+
+export function isLoraJobKind(kind: JobKind): boolean {
+  return (
+    kind === "colabTrain"
+    || kind === "colabAttachTrain"
+    || kind === "loraWatermarkScan"
+    || kind === "loraTag"
+    || kind === "loraCalibrate"
+    || kind === "loraPrepare"
+  );
+}
+
+export function isTrainJobKind(kind: JobKind): boolean {
+  return kind === "colabTrain" || kind === "colabAttachTrain";
+}
 
 export interface JobSummary {
   id: string;
-  kind: string;
+  kind: JobKind;
   label: string;
-  status: UiJobStatus;
+  status: JobStatus;
   startedAt: string;
   finishedAt: string | null;
   lineCount: number;
@@ -63,9 +88,9 @@ export interface JobSummary {
 
 export interface JobSnapshot {
   id: string;
-  kind: string;
+  kind: JobKind;
   label: string;
-  status: UiJobStatus;
+  status: JobStatus;
   startedAt: string;
   finishedAt: string | null;
   lines: string[];
@@ -123,7 +148,7 @@ export function adaptProtocolJob(job: ProtocolJobSnapshot, logs: JobLogEntry[] =
     waitingInput: job.status === "waitingInput" || Boolean(job.pendingPrompt),
     inputPrompt: job.pendingPrompt?.prompt ?? null,
     pendingPromptId: job.pendingPrompt?.promptId ?? null,
-    actionUrl: null,
+    actionUrl: job.pendingPrompt?.url ?? null,
     result,
     error: job.error ?? null,
   };
@@ -210,13 +235,12 @@ export const systemApi = {
     return adaptProtocolJob(job);
   },
 
-  sendJobInput: async (jobId: string, text = "\n", promptId?: string): Promise<JobSnapshot> => {
-    await workbenchApi.jobs.submitJobInput(jobId, {
-      promptId: promptId ?? "default",
+  sendJobInput: async (jobId: string, text = "\n", promptId = ""): Promise<JobSnapshot> => {
+    const job = await workbenchApi.jobs.submitJobInput(jobId, {
+      promptId,
       reply: text,
       cancelled: false,
     });
-    const job = await workbenchApi.jobs.getJob(jobId);
     return adaptProtocolJob(job);
   },
 

@@ -204,6 +204,9 @@ impl From<JobError> for ApiResponseError {
     fn from(err: JobError) -> Self {
         let api_err = match err {
             JobError::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg),
+            JobError::InvalidPromptId { .. } => {
+                ApiError::new(ErrorCode::BadRequest, err.to_string())
+            }
             JobError::InvalidTransition { .. } => {
                 ApiError::new(ErrorCode::Conflict, err.to_string())
             }

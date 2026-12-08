@@ -130,11 +130,17 @@ impl ColabTrainingRunner {
                     url: req.url,
                 };
                 match jobs.request_input(&job_id, prompt) {
-                    Ok(rx) => rx.await.unwrap_or(PromptReplyParams {
-                        prompt_id: req.prompt_id,
-                        reply: String::new(),
-                        cancelled: true,
-                    }),
+                    Ok(rx) => {
+                        let mut reply = rx.await.unwrap_or(PromptReplyParams {
+                            prompt_id: req.prompt_id.clone(),
+                            reply: String::new(),
+                            cancelled: true,
+                        });
+                        if reply.prompt_id.trim().is_empty() {
+                            reply.prompt_id = req.prompt_id;
+                        }
+                        reply
+                    }
                     Err(_) => PromptReplyParams {
                         prompt_id: req.prompt_id,
                         reply: String::new(),
