@@ -1,163 +1,151 @@
+import type { DictionaryEntryDto, TagLookupItem } from "@comfy-workbench/protocol";
+import { workbenchApi } from "@/api/http";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
-import { studioApi } from "@/studio/api";
-import type { CustomTagsResponse } from "@/studio/contracts/intelligence";
-import type { KeywordCommand, KeywordReply } from "./keyword.worker";
-import type { CustomTagOverlay, KeywordRequest, SpellcheckHit, TagCandidate } from "./keywordTypes";
+import type { CustomTagsResponse, TagCategory } from "@/studio/contracts/intelligence";
+import type { KeywordRequest, SpellcheckHit, TagCandidate } from "./keywordTypes";
 
-let worker: Worker | undefined;
-let nextId = 0;
-let customTags: CustomTagsResponse | undefined;
-let workerRevision = "";
-let customSyncPromise: Promise<void> | undefined;
+const SEARCH_CACHE_LIMIT = 120;
+const LOOKUP_CACHE_LIMIT = 600;
 
-const pending = new Map<number, (reply: KeywordReply) => void>();
+const searchCache = new Map<string, TagCandidate[]>();
+const lookupCache = new Map<string, SpellcheckHit>();
 
-function canUseWorker(): boolean {
-  return typeof Worker !== "undefined";
+const CATEGORY_ID_MAP: Record<number, TagCategory> = {
+  0: "General",
+  1: "Artist",
+  3: "Copyright",
+  4: "Character",
+  5: "Meta",
+};
+
+function toTagCategory(raw: number): TagCategory {
+  return CATEGORY_ID_MAP[raw] ?? "Unknown";
 }
 
-function keywordWorker(): Worker {
-  if (worker) {
-    return worker;
+function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  const instance = new Worker(new URL("./keyword.worker.ts", import.meta.url), { type: "module" });
-  instance.onmessage = ({ data }: MessageEvent<KeywordReply>) => {
-    pending.get(data.id)?.(data);
-  };
-  instance.onerror = (event) => {
-    if (worker !== instance) {
-      return;
-    }
-    instance.terminate();
-    worker = undefined;
-    workerRevision = "";
-    for (const [id, resolver] of pending) {
-      resolver({ id, error: event.message || "Keyword dictionary failed to load" });
-    }
-  };
-  worker = instance;
-  return worker;
+  cache.set(key, value);
 }
 
-async function requestKeywordWorker(
-  command: KeywordCommand,
-  signal?: AbortSignal,
-): Promise<Exclude<KeywordReply, { error: string }>> {
-  signal?.throwIfAborted();
-  const instance = keywordWorker();
-  const id = ++nextId;
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      signal?.removeEventListener("abort", abort);
-      pending.delete(id);
-    };
-    const abort = () => {
-      cleanup();
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    pending.set(id, (reply) => {
-      cleanup();
-      if ("error" in reply) {
-        reject(new Error(reply.error));
-      } else {
-        resolve(reply);
-      }
-    });
-    try {
-      instance.postMessage({ id, ...command });
-    } catch (error) {
-      cleanup();
-      reject(error);
-    }
-  });
-}
-
-function toPlainOverlay(data: CustomTagsResponse): CustomTagOverlay | null {
-  if (data.entries.length === 0) {
-    return null;
-  }
+function toCandidate(entry: DictionaryEntryDto): TagCandidate {
+  const canonical = entry.tag;
+  const displayText = canonical.replaceAll("_", " ");
   return {
-    directory: data.directory,
-    revision: data.revision,
-    entries: data.entries.map((entry) => ({
-      canonical: entry.canonical,
-      ...(entry.translation ? { translation: entry.translation } : {}),
-      ...(entry.category ? { category: entry.category } : {}),
-      ...(entry.count !== undefined ? { count: entry.count } : {}),
-      ...(entry.aliases ? { aliases: [...entry.aliases] } : {}),
-      ...(entry.wiki ? { wiki: entry.wiki } : {}),
-    })),
+    id: canonical,
+    canonical,
+    displayText,
+    ...(entry.zh ? { translation: entry.zh } : {}),
+    category: toTagCategory(entry.category),
+    count: entry.postCount,
+    aliases: entry.aliases,
   };
 }
 
-async function ensureCustomOverlaySynced(signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  if (customTags && (customTags.entries.length > 0 ? customTags.revision : "") === workerRevision) {
-    return;
-  }
-  customSyncPromise ??= (async () => {
-    if (!customTags) {
-      const fetched = await studioApi.getCustomTags();
-      customTags ??= fetched;
-    }
-    const overlay = toPlainOverlay(customTags);
-    const revision = overlay?.revision ?? "";
-    if (revision !== workerRevision) {
-      await requestKeywordWorker({ kind: "applyCustomTags", overlay });
-      workerRevision = revision;
-    }
-  })().catch(() => {
-    // Searches can use the bundled dictionary while the overlay is unavailable.
-  }).finally(() => {
-    customSyncPromise = undefined;
-  });
-  await customSyncPromise;
-  signal?.throwIfAborted();
+function toSpellcheckHit(item: TagLookupItem): SpellcheckHit {
+  const canonical = item.canonical ?? undefined;
+  return {
+    key: toCanonicalTagKey(item.query),
+    known: item.found || Boolean(canonical),
+    ...(canonical ? { canonical } : {}),
+    translation: item.zh || null,
+    category: toTagCategory(item.category),
+    suggestions: [],
+  };
 }
 
-export async function applyCustomTags(data: CustomTagsResponse): Promise<void> {
-  customTags = data;
-  if (worker) {
-    await customSyncPromise;
-    await ensureCustomOverlaySynced();
-  }
+export function clearKeywordCaches(): void {
+  searchCache.clear();
+  lookupCache.clear();
 }
 
-export async function searchKeywords(request: KeywordRequest, signal?: AbortSignal): Promise<TagCandidate[]> {
-  if (!canUseWorker()) {
+export async function applyCustomTags(_data: CustomTagsResponse): Promise<void> {
+  clearKeywordCaches();
+}
+
+export async function searchKeywords(
+  request: KeywordRequest,
+  signal?: AbortSignal,
+): Promise<TagCandidate[]> {
+  signal?.throwIfAborted();
+  const query = request.query.trim();
+  if (!query) {
     return [];
   }
-  await ensureCustomOverlaySynced(signal);
-  const reply = await requestKeywordWorker(
-    {
-      kind: "search",
-      request: {
-        query: request.query,
-        limit: request.limit,
-        categories: request.categories ? [...request.categories] : undefined,
-      },
-    },
+  const limit = request.limit ?? 20;
+  const singleCategory =
+    request.categories && request.categories.length === 1
+      ? request.categories[0]?.toLowerCase()
+      : undefined;
+  const cacheKey = `${query.toLowerCase()}|${limit}|${request.categories?.join(",") ?? ""}`;
+  const cached = lruGet(searchCache, cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const res = await workbenchApi.dictionary.search(
+    { q: query, limit, category: singleCategory },
     signal,
   );
-  if (reply.kind !== "search") {
-    throw new Error("Invalid keyword search response");
+  signal?.throwIfAborted();
+  let candidates = res.entries.map(toCandidate);
+  if (request.categories && request.categories.length > 1) {
+    const allowed = new Set(request.categories);
+    candidates = candidates.filter((item) => allowed.has(item.category));
   }
-  return reply.candidates;
+  lruSet(searchCache, cacheKey, candidates, SEARCH_CACHE_LIMIT);
+  return candidates;
 }
 
 export async function lookupAndCheckTags(tags: Iterable<string>): Promise<SpellcheckHit[]> {
-  if (!canUseWorker()) {
-    return [];
-  }
   const keys = [...new Set([...tags].map((t) => toCanonicalTagKey(t)).filter(Boolean))];
   if (keys.length === 0) {
     return [];
   }
-  await ensureCustomOverlaySynced();
-  const reply = await requestKeywordWorker({ kind: "lookupMany", keys });
-  if (reply.kind !== "lookupMany") {
-    throw new Error("Invalid keyword spellcheck response");
+  const missing: string[] = [];
+  for (const key of keys) {
+    if (!lruGet(lookupCache, key)) {
+      missing.push(key);
+    }
   }
-  return reply.hits;
+  if (missing.length > 0) {
+    const res = await workbenchApi.dictionary.lookup(missing);
+    const returned = new Map<string, SpellcheckHit>();
+    for (const item of res.items) {
+      const hit = toSpellcheckHit(item);
+      returned.set(hit.key, hit);
+      lruSet(lookupCache, hit.key, hit, LOOKUP_CACHE_LIMIT);
+    }
+    for (const key of missing) {
+      if (!returned.has(key)) {
+        lruSet(
+          lookupCache,
+          key,
+          { key, known: false, translation: null, suggestions: [] },
+          LOOKUP_CACHE_LIMIT,
+        );
+      }
+    }
+  }
+  return keys.map(
+    (key) =>
+      lruGet(lookupCache, key) ?? {
+        key,
+        known: false,
+        translation: null,
+        suggestions: [],
+      },
+  );
 }

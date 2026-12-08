@@ -4,11 +4,14 @@ pub mod error;
 pub mod middleware;
 mod routes_assets_vision;
 mod routes_auth;
+mod routes_compute_ops;
 mod routes_dictionary;
 mod routes_events;
 mod routes_generation;
+mod routes_intelligence;
 mod routes_jobs;
 mod routes_models_compute;
+mod routes_studio_media;
 mod routes_system;
 mod routes_training;
 mod routes_workflows;
@@ -68,8 +71,11 @@ pub fn build_router(services: Arc<AppServices>, config: ApiConfig) -> Router {
         .merge(routes_dictionary::router())
         .merge(routes_workflows::router())
         .merge(routes_generation::router())
+        .merge(routes_intelligence::router())
         .merge(routes_assets_vision::router())
+        .merge(routes_studio_media::router())
         .merge(routes_models_compute::router())
+        .merge(routes_compute_ops::router())
         .merge(routes_training::router())
         .merge(routes_jobs::router())
         .merge(routes_events::router());

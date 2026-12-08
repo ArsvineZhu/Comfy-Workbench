@@ -189,6 +189,89 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
     expect(calls[9]!.headers.get("Content-Type")).toBe("image/png");
   });
 
+  it("covers UI-parity routes for fonts, studio media, vision workspace, compute preflight, and LoRA training", async () => {
+    const { api, calls } = createSpyClient({
+      token: "owner-secret",
+      handler: () => jsonResponse({ ok: true }),
+    });
+    const sha = "b".repeat(64);
+
+    await api.system.listFonts();
+    await api.workflows.exportCollections(["p1"], ["c1"]);
+    await api.workflows.importCollections({ version: 1 }, "copy");
+    await api.generation.listRunsDetail(50);
+    await api.generation.deleteRun("run-9");
+    await api.generation.listBatches();
+    await api.generation.getCurrentBatch();
+    await api.generation.resumeBatch("bat-1");
+    await api.studioMedia.listImages({ scope: "output", limit: 30, refresh: true });
+    await api.studioMedia.getMetadata({ scope: "output", path: "a.png", sha256: sha });
+    await api.studioMedia.listModels({ kind: "lora", q: "hero" });
+    await api.assets.getSignedUrls(sha);
+    await api.vision.listWorkspace();
+    await api.vision.addToWorkspace(sha);
+    await api.vision.removeFromWorkspace(sha);
+    await api.vision.extractCharacterColors(sha, true);
+    await api.vision.detectWatermarks(sha);
+    await api.vision.dismissWatermarkSuggestions(sha);
+    await api.vision.checkNsfw({ shas: [sha] });
+    await api.compute.preflight();
+    await api.compute.createSshKey();
+    await api.compute.syncLocal();
+    await api.compute.colabFetchModels({ verify: true });
+    await api.compute.colabSync({ restart: false });
+    await api.compute.colabShare({});
+    await api.training.listBaseModels();
+    await api.training.patchProject("style_v1", { triggerWord: "style_v1" });
+    await api.training.deleteItems("style_v1", [sha]);
+    await api.training.batchTags("style_v1", { sha256s: [sha], addTags: ["1girl"] });
+    await api.training.tagProject("style_v1", { force: false });
+    await api.training.planProject("style_v1", { preset: "locon", targetSteps: 1600 });
+    await api.training.watermarkScan("style_v1");
+    await api.training.calibrateProject("style_v1");
+    await api.training.getColabReadiness("style_v1");
+    await api.training.colabAction("style_v1", "auto-train", { gpu: "T4" });
+
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      "GET /api/system/fonts",
+      "POST /api/studio/collections/export",
+      "POST /api/studio/collections/import",
+      "GET /api/runs",
+      "DELETE /api/runs/run-9",
+      "GET /api/batches",
+      "GET /api/batches/current",
+      "POST /api/batches/bat-1/resume",
+      "GET /api/studio/media/images",
+      "GET /api/studio/media/metadata",
+      "GET /api/studio/media/models",
+      `GET /api/assets/${sha}/signed-urls`,
+      "GET /api/vision/workspace",
+      "POST /api/vision/workspace",
+      `DELETE /api/vision/workspace/${sha}`,
+      `POST /api/vision/character-colors/${sha}`,
+      `POST /api/vision/watermarks/${sha}/detect`,
+      `DELETE /api/vision/watermarks/${sha}/suggestions`,
+      "POST /api/vision/nsfw/check",
+      "GET /api/compute/preflight",
+      "POST /api/compute/ssh-key",
+      "POST /api/compute/local/sync",
+      "POST /api/compute/colab/fetch-models",
+      "POST /api/compute/colab/sync",
+      "POST /api/compute/colab/share",
+      "GET /api/lora/base-models",
+      "PATCH /api/lora/projects/style_v1",
+      "POST /api/lora/projects/style_v1/delete-items",
+      "POST /api/lora/projects/style_v1/batch-tags",
+      "POST /api/lora/projects/style_v1/tag",
+      "POST /api/lora/projects/style_v1/plan",
+      "POST /api/lora/projects/style_v1/watermark-scan",
+      "POST /api/lora/projects/style_v1/calibration",
+      "GET /api/lora/projects/style_v1/colab/readiness",
+      "POST /api/lora/projects/style_v1/colab/auto-train",
+    ]);
+    expect(new URL(calls[3]!.url).searchParams.get("detail")).toBe("true");
+  });
+
   it("throws structured GrantRequiredError on 403 GRANT_REQUIRED responses", async () => {
     const { api } = createSpyClient({
       token: "cw_ag_ungranted",

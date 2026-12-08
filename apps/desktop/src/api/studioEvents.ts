@@ -1,7 +1,15 @@
+import type { WorkbenchEventStream } from "@comfy-workbench/client";
+import type {
+  AgentProposal,
+  DomainEvent,
+  JobInputPrompt,
+  JobLogEntry,
+  JobStatus,
+  TaggedEvent,
+} from "@comfy-workbench/protocol";
 import type { NsfwVerdict } from "@/lib/nsfw";
-import { getBackendConfig } from "@/lib/platform";
 import type { StudioInstancesResponse } from "./compute";
-import { appendAuthToken } from "./http";
+import { workbenchClient } from "./http";
 
 export type StudioComfyEvent =
   | { type: "instance"; data: StudioInstancesResponse }
@@ -20,17 +28,49 @@ interface BatchStatusSsePayload {
   outputChanged: boolean;
 }
 
+interface JobStateEventPayload {
+  jobId: string;
+  status: JobStatus;
+  error?: string;
+  pendingPrompt?: JobInputPrompt;
+}
+
+interface RunUpdatedEventPayload {
+  submissionId: string;
+  state: string;
+  updatedAt: string;
+}
+
+interface CollectionUpdatedEventPayload {
+  collectionId: string;
+  revision: string;
+  updatedAt: string;
+}
+
+interface AgentGrantEventPayload {
+  tokenId: string;
+  grantId?: string;
+  action: string;
+}
+
 interface EventSubscriber {
   onComfy?: (event: StudioComfyEvent) => void;
   onNsfwVerdict?: (payload: NsfwVerdictSsePayload) => void;
-  onInstanceStatus?: (state: StudioInstancesResponse) => void;
+  onInstanceChanged?: (payload: { activeUrl?: string; online: boolean }) => void;
   onBatchStatus?: (payload: BatchStatusSsePayload) => void;
+  onRunUpdated?: (payload: RunUpdatedEventPayload) => void;
+  onJobState?: (payload: JobStateEventPayload) => void;
+  onJobLog?: (entry: JobLogEntry) => void;
+  onSettingsChanged?: (keys: string[]) => void;
+  onCollectionUpdated?: (payload: CollectionUpdatedEventPayload) => void;
+  onAgentGrantChanged?: (payload: AgentGrantEventPayload) => void;
+  onAgentProposalCreated?: (proposal: AgentProposal) => void;
+  onDomainEvent?: (event: TaggedEvent) => void;
   onStatusChange?: (connected: boolean) => void;
 }
 
 const subscribers = new Set<EventSubscriber>();
-let activeSource: EventSource | null = null;
-let connectionSeq = 0;
+let activeStream: WorkbenchEventStream | null = null;
 let isConnected = false;
 
 function broadcastStatus(connected: boolean): void {
@@ -43,124 +83,139 @@ function broadcastStatus(connected: boolean): void {
   }
 }
 
-function dispatchNsfw(payload: unknown): void {
-  if (typeof payload !== "object" || payload === null) {
-    return;
-  }
-  const rec = payload as Record<string, unknown>;
-  const key = typeof rec.key === "string" ? rec.key : "";
-  const verdict = rec.verdict;
-  if (!key || typeof verdict !== "object" || verdict === null) {
-    return;
-  }
-  const normalized: NsfwVerdictSsePayload = { key, verdict: verdict as NsfwVerdict };
+function dispatchDomainEvent(tagged: TaggedEvent): void {
+  const ev: DomainEvent = tagged.event;
   for (const sub of subscribers) {
-    sub.onNsfwVerdict?.(normalized);
+    sub.onDomainEvent?.(tagged);
   }
-}
 
-function dispatchInstanceStatus(payload: unknown): void {
-  if (typeof payload !== "object" || payload === null) {
-    return;
-  }
-  const rec = payload as Record<string, unknown>;
-  if (typeof rec.active !== "object" || rec.active === null || !Array.isArray(rec.instances)) {
-    return;
-  }
-  const state = payload as StudioInstancesResponse;
-  for (const sub of subscribers) {
-    sub.onInstanceStatus?.(state);
-  }
-}
-
-function dispatchBatchStatus(payload: unknown): void {
-  if (typeof payload !== "object" || payload === null) return;
-  const { id, updatedAt, outputChanged } = payload as Record<string, unknown>;
-  if (typeof id !== "string" || typeof updatedAt !== "string") return;
-  for (const sub of subscribers) {
-    sub.onBatchStatus?.({ id, updatedAt, outputChanged: outputChanged === true });
+  switch (ev.type) {
+    case "comfy_progress": {
+      const comfy: StudioComfyEvent = {
+        type: "progress",
+        data: { prompt_id: ev.promptId, node: ev.nodeId ?? undefined, value: ev.value, max: ev.max },
+      };
+      for (const sub of subscribers) sub.onComfy?.(comfy);
+      break;
+    }
+    case "comfy_preview": {
+      const comfy: StudioComfyEvent = {
+        type: "preview",
+        promptId: ev.promptId,
+        nodeId: ev.nodeId ?? null,
+        dataUrl: ev.dataUrl,
+      };
+      for (const sub of subscribers) sub.onComfy?.(comfy);
+      break;
+    }
+    case "nsfw_verdict_resolved": {
+      const payload: NsfwVerdictSsePayload = {
+        key: ev.cacheKey,
+        verdict: {
+          isNsfw: ev.isNsfw,
+          level: ev.level === "explicit" || ev.level === "questionable" ? ev.level : "safe",
+          score: ev.score,
+          source: ev.source || "server",
+        },
+      };
+      for (const sub of subscribers) sub.onNsfwVerdict?.(payload);
+      break;
+    }
+    case "instance_status_changed": {
+      for (const sub of subscribers) {
+        sub.onInstanceChanged?.({ activeUrl: ev.activeUrl, online: ev.online });
+      }
+      break;
+    }
+    case "batch_status_changed": {
+      const payload: BatchStatusSsePayload = {
+        id: ev.batchId,
+        updatedAt: ev.updatedAt,
+        outputChanged: ev.outputChanged,
+      };
+      for (const sub of subscribers) sub.onBatchStatus?.(payload);
+      break;
+    }
+    case "run_updated": {
+      for (const sub of subscribers) {
+        sub.onRunUpdated?.({
+          submissionId: ev.submissionId,
+          state: ev.state,
+          updatedAt: ev.updatedAt,
+        });
+      }
+      break;
+    }
+    case "job_state_changed": {
+      for (const sub of subscribers) {
+        sub.onJobState?.({
+          jobId: ev.jobId,
+          status: ev.status,
+          error: ev.error,
+          pendingPrompt: ev.pendingPrompt,
+        });
+      }
+      break;
+    }
+    case "job_log_appended": {
+      for (const sub of subscribers) {
+        sub.onJobLog?.(ev.entry);
+      }
+      break;
+    }
+    case "settings_changed": {
+      for (const sub of subscribers) sub.onSettingsChanged?.(ev.keys);
+      break;
+    }
+    case "collection_updated": {
+      for (const sub of subscribers) {
+        sub.onCollectionUpdated?.({
+          collectionId: ev.collectionId,
+          revision: ev.revision,
+          updatedAt: ev.updatedAt,
+        });
+      }
+      break;
+    }
+    case "agent_grant_changed": {
+      for (const sub of subscribers) {
+        sub.onAgentGrantChanged?.({
+          tokenId: ev.tokenId,
+          grantId: ev.grantId,
+          action: ev.action,
+        });
+      }
+      break;
+    }
+    case "agent_proposal_created": {
+      for (const sub of subscribers) {
+        sub.onAgentProposalCreated?.(ev.proposal);
+      }
+      break;
+    }
   }
 }
 
 function ensureConnected(): void {
-  if (activeSource || subscribers.size === 0 || typeof EventSource === "undefined") {
+  if (activeStream || subscribers.size === 0 || typeof window === "undefined") {
     return;
   }
-  const mySeq = ++connectionSeq;
-  void getBackendConfig().then((cfg) => {
-    if (mySeq !== connectionSeq || subscribers.size === 0 || activeSource) {
-      return;
-    }
-    const url = appendAuthToken(`${cfg.baseUrl}/api/studio/events`);
-    const es = new EventSource(url);
-    activeSource = es;
-
-    es.onopen = () => {
-      broadcastStatus(true);
-    };
-    es.onerror = () => {
-      broadcastStatus(false);
-    };
-    es.addEventListener("nsfw_verdict", (ev) => {
-      if (!(ev instanceof MessageEvent) || typeof ev.data !== "string") {
-        return;
-      }
-      try {
-        dispatchNsfw(JSON.parse(ev.data));
-      } catch {
-        // Ignore malformed SSE payload.
-      }
-    });
-    es.addEventListener("instance_status", (ev) => {
-      if (!(ev instanceof MessageEvent) || typeof ev.data !== "string") {
-        return;
-      }
-      try {
-        dispatchInstanceStatus(JSON.parse(ev.data));
-      } catch {
-        // Ignore malformed SSE payload.
-      }
-    });
-    es.addEventListener("comfy", (ev) => {
-      if (!(ev instanceof MessageEvent) || typeof ev.data !== "string") {
-        return;
-      }
-      try {
-        const parsed = JSON.parse(ev.data) as Record<string, unknown>;
-        if (parsed.type === "nsfw_verdict") {
-          dispatchNsfw(parsed.data ?? parsed);
-          return;
-        }
-        if (parsed.type === "instance_status") {
-          dispatchInstanceStatus(parsed.data ?? parsed);
-          return;
-        }
-        if (parsed.type === "batch_status") {
-          dispatchBatchStatus(parsed.data ?? parsed);
-          return;
-        }
-        const comfyEvent = parsed as unknown as StudioComfyEvent;
-        if (comfyEvent.type === "instance") {
-          dispatchInstanceStatus(comfyEvent.data);
-        }
-        for (const sub of subscribers) {
-          sub.onComfy?.(comfyEvent);
-        }
-      } catch {
-        // Ignore malformed SSE frame.
-      }
-    });
+  const stream = workbenchClient.events({
+    path: "/api/events",
+    onEvent: dispatchDomainEvent,
+    onConnectionChange: broadcastStatus,
   });
+  activeStream = stream;
+  stream.start();
 }
 
 function teardownIfIdle(): void {
   if (subscribers.size > 0) {
     return;
   }
-  connectionSeq += 1;
-  if (activeSource) {
-    activeSource.close();
-    activeSource = null;
+  if (activeStream) {
+    activeStream.close();
+    activeStream = null;
   }
   isConnected = false;
 }

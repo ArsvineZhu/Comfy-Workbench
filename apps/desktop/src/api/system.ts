@@ -1,5 +1,11 @@
-import { request } from "./http";
-import type { StudioSettings } from "@/lib/settings";
+import type {
+  JobLogEntry,
+  JobSnapshot as ProtocolJobSnapshot,
+  JobStatus as ProtocolJobStatus,
+  ModelEntry,
+} from "@comfy-workbench/protocol";
+import { DEFAULT_COMPUTE, selectAppearance, type StudioSettings } from "@/lib/settings";
+import { workbenchApi } from "./http";
 
 export type { StudioSettings } from "@/lib/settings";
 
@@ -23,6 +29,9 @@ export interface SystemInfo {
   loraProjectsDir: string;
   blobsDir: string;
   settings: StudioSettings;
+  version?: string;
+  dictionaryRevision?: string;
+  dictionaryEntryCount?: number;
 }
 
 export interface LoraRemoteTrainProgress {
@@ -39,11 +48,13 @@ export interface LoraRemoteTrainProgress {
   etaSeconds: number | null;
 }
 
+type UiJobStatus = ProtocolJobStatus;
+
 export interface JobSummary {
   id: string;
   kind: string;
   label: string;
-  status: "running" | "succeeded" | "failed" | "cancelled";
+  status: UiJobStatus;
   startedAt: string;
   finishedAt: string | null;
   lineCount: number;
@@ -54,7 +65,7 @@ export interface JobSnapshot {
   id: string;
   kind: string;
   label: string;
-  status: "running" | "succeeded" | "failed" | "cancelled";
+  status: UiJobStatus;
   startedAt: string;
   finishedAt: string | null;
   lines: string[];
@@ -62,6 +73,7 @@ export interface JobSnapshot {
   trainProgress?: LoraRemoteTrainProgress | null;
   waitingInput?: boolean;
   inputPrompt?: string | null;
+  pendingPromptId?: string | null;
   actionUrl?: string | null;
   result: Record<string, unknown> | null;
   error: string | null;
@@ -76,30 +88,157 @@ export interface ModelStatus {
   expectedBytes: number | null;
 }
 
+function normalizeSettings(raw: Record<string, string>): StudioSettings {
+  const appearance = selectAppearance(raw);
+  return {
+    ...DEFAULT_COMPUTE,
+    ...appearance,
+    computeTarget: (raw.computeTarget as ComputeTarget | undefined) ?? DEFAULT_COMPUTE.computeTarget,
+    visionCompute: (raw.visionCompute as VisionComputeMode | undefined) ?? DEFAULT_COMPUTE.visionCompute,
+    defaultGpu: (raw.defaultGpu as GpuPreset | undefined) ?? DEFAULT_COMPUTE.defaultGpu,
+    defaultStageProfile:
+      (raw.defaultStageProfile as StudioSettings["defaultStageProfile"] | undefined) ??
+      DEFAULT_COMPUTE.defaultStageProfile,
+  };
+}
+
+function extractTrainProgress(progress: unknown): LoraRemoteTrainProgress | null {
+  if (typeof progress !== "object" || progress === null) return null;
+  const rec = progress as Record<string, unknown>;
+  if (typeof rec.percent === "number" && typeof rec.totalSteps === "number") {
+    return progress as LoraRemoteTrainProgress;
+  }
+  return null;
+}
+
+export function adaptProtocolJob(job: ProtocolJobSnapshot, logs: JobLogEntry[] = []): JobSnapshot {
+  const lines = logs.map((entry) => entry.message);
+  const result =
+    job.result !== null && job.result !== undefined && typeof job.result === "object" && !Array.isArray(job.result)
+      ? (job.result as Record<string, unknown>)
+      : null;
+  return {
+    id: job.id,
+    kind: job.kind,
+    label: job.label,
+    status: job.status,
+    startedAt: job.startedAt ?? job.createdAt,
+    finishedAt: job.finishedAt ?? null,
+    lines,
+    nextOffset: logs.length,
+    trainProgress: extractTrainProgress(job.progress),
+    waitingInput: job.status === "waitingInput" || Boolean(job.pendingPrompt),
+    inputPrompt: job.pendingPrompt?.prompt ?? null,
+    pendingPromptId: job.pendingPrompt?.promptId ?? null,
+    actionUrl: null,
+    result,
+    error: job.error ?? null,
+  };
+}
+
+function adaptJobSummary(job: ProtocolJobSnapshot): JobSummary {
+  return {
+    id: job.id,
+    kind: job.kind,
+    label: job.label,
+    status: job.status,
+    startedAt: job.startedAt ?? job.createdAt,
+    finishedAt: job.finishedAt ?? null,
+    lineCount: 0,
+    error: job.error ?? null,
+  };
+}
+
+function adaptModelEntry(entry: ModelEntry): ModelStatus {
+  return {
+    id: entry.id,
+    name: entry.name,
+    installed: entry.status === "OK",
+    path: `${entry.subDest}/${entry.saveAs}`,
+    sizeBytes: entry.actualBytes ?? 0,
+    expectedBytes: entry.expectedBytes ?? null,
+  };
+}
+
 export const systemApi = {
-  getSystemInfo: () => request<SystemInfo>("/api/system/info"),
-  listSystemFonts: () => request<{ fonts: string[] }>("/api/system/fonts"),
-  updateSettings: (patch: Partial<StudioSettings>) =>
-    request<{ settings: StudioSettings }>("/api/system/settings", {
-      method: "POST",
-      body: JSON.stringify(patch),
-    }),
+  getSystemInfo: async (): Promise<SystemInfo> => {
+    const [info, rawSettings] = await Promise.all([
+      workbenchApi.system.info(),
+      workbenchApi.system.getSettings(),
+    ]);
+    const dataDir = info.dataDir ?? "";
+    const normalizedDir = dataDir.replace(/[\\/]+$/, "");
+    return {
+      dataDir,
+      repoRoot: info.repoRoot ?? "",
+      loraProjectsDir: normalizedDir ? `${normalizedDir}/lora_projects` : "",
+      blobsDir: normalizedDir ? `${normalizedDir}/assets/blobs` : "",
+      settings: normalizeSettings(rawSettings),
+      version: info.version,
+      dictionaryRevision: info.dictionaryRevision,
+      dictionaryEntryCount: info.dictionaryEntryCount,
+    };
+  },
 
-  listJobs: () => request<{ jobs: JobSummary[] }>("/api/jobs"),
-  getJob: (jobId: string, offset = 0, signal?: AbortSignal) =>
-    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}?offset=${offset}`, { signal }),
-  sendJobInput: (jobId: string, text = "\n") =>
-    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/input`, {
-      method: "POST",
-      body: JSON.stringify({ text }),
-    }),
-  cancelJob: (jobId: string) =>
-    request<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: "{}" }),
+  listSystemFonts: () => workbenchApi.system.listFonts(),
 
-  getModelsStatus: () => request<{ models: ModelStatus[] }>("/api/models/status"),
-  downloadModel: (id: string) =>
-    request<{ ok: boolean; model: ModelStatus }>("/api/models/download", {
-      method: "POST",
-      body: JSON.stringify({ id }),
-    }),
+  updateSettings: async (patch: Partial<StudioSettings>): Promise<{ settings: StudioSettings }> => {
+    const cleanPatch: Record<string, string> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (typeof v === "string") cleanPatch[k] = v;
+    }
+    const updated = await workbenchApi.system.updateSettings(cleanPatch);
+    return { settings: normalizeSettings(updated) };
+  },
+
+  listJobs: async (): Promise<{ jobs: JobSummary[] }> => {
+    const items = await workbenchApi.jobs.listJobs(100);
+    return { jobs: items.map(adaptJobSummary) };
+  },
+
+  getJob: async (jobId: string, offset = 0, signal?: AbortSignal): Promise<JobSnapshot> => {
+    const [job, logs] = await Promise.all([
+      workbenchApi.jobs.getJob(jobId, signal),
+      workbenchApi.jobs.getJobLogs(jobId, signal).catch(() => [] as JobLogEntry[]),
+    ]);
+    const adapted = adaptProtocolJob(job, logs);
+    if (offset > 0 && offset <= adapted.lines.length) {
+      return {
+        ...adapted,
+        lines: adapted.lines.slice(offset),
+        nextOffset: adapted.lines.length,
+      };
+    }
+    return adapted;
+  },
+
+  approveJob: async (jobId: string, approved = true): Promise<JobSnapshot> => {
+    const job = await workbenchApi.jobs.approveJob(jobId, approved);
+    return adaptProtocolJob(job);
+  },
+
+  sendJobInput: async (jobId: string, text = "\n", promptId?: string): Promise<JobSnapshot> => {
+    await workbenchApi.jobs.submitJobInput(jobId, {
+      promptId: promptId ?? "default",
+      reply: text,
+      cancelled: false,
+    });
+    const job = await workbenchApi.jobs.getJob(jobId);
+    return adaptProtocolJob(job);
+  },
+
+  cancelJob: async (jobId: string): Promise<JobSnapshot> => {
+    const job = await workbenchApi.jobs.cancelJob(jobId);
+    return adaptProtocolJob(job);
+  },
+
+  getModelsStatus: async (): Promise<{ models: ModelStatus[] }> => {
+    const inv = await workbenchApi.models.listModels();
+    return { models: inv.entries.map(adaptModelEntry) };
+  },
+
+  downloadModel: async (id: string): Promise<{ ok: boolean; job: JobSnapshot }> => {
+    const job = await workbenchApi.models.downloadModel(id);
+    return { ok: true, job: adaptProtocolJob(job) };
+  },
 };

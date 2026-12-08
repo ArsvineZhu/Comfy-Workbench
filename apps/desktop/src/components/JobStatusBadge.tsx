@@ -6,7 +6,12 @@ import type { MessageKey } from "@/i18n";
 type JobStatus = JobSummary["status"];
 
 const STATUS_META: Record<JobStatus, { variant: "blue" | "green" | "amber" | "red"; labelKey: MessageKey }> = {
+  queued: { variant: "blue", labelKey: "job.status.running" },
+  awaitingApproval: { variant: "amber", labelKey: "job.status.running" },
   running: { variant: "blue", labelKey: "job.status.running" },
+  waitingInput: { variant: "amber", labelKey: "job.status.running" },
+  reconciling: { variant: "blue", labelKey: "job.status.running" },
+  cancelling: { variant: "amber", labelKey: "job.status.cancelled" },
   succeeded: { variant: "green", labelKey: "job.status.succeeded" },
   cancelled: { variant: "amber", labelKey: "job.status.cancelled" },
   failed: { variant: "red", labelKey: "job.status.failed" },

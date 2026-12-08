@@ -1,4 +1,4 @@
-import schema from "../../../../src/comfy_studio/settings.json";
+import schema from "../../../../config/settings.json";
 
 type Definitions = Record<string, { default: string; choices?: Record<string, boolean> }>;
 type Values<T extends Definitions> = {

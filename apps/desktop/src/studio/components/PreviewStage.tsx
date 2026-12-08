@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Activity, Eye, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
 import type { ArchivedRunOutput, ControlValue, RunParamsSnapshot } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
-import { resolveBackendUrl } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
 import { SafeImage } from "@/components/SafeImage";
@@ -11,7 +10,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import { outputDimensions, outputImageUrl, outputProtection } from "@/lib/runOutputs";
+import { outputDimensions, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import type { BatchItem } from "@/studio/contracts/batch";
@@ -274,9 +273,7 @@ export function PreviewStage({
       {completedImages.length > 1 ? (
         <div className="flex items-start gap-2 overflow-x-auto border-t border-[var(--border-hairline)] px-3 py-2">
           {completedImages.map((img, index) => {
-            const src = img.localSha256
-              ? resolveBackendUrl(`/api/assets/${encodeURIComponent(img.localSha256)}/thumb?w=160`)
-              : outputImageUrl(img);
+            const src = outputThumbUrl(img);
             const label = t(`prompts.output.${img.stage}`);
             return (
               <button

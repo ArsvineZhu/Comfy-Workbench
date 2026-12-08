@@ -12,8 +12,12 @@ const { getStudioInstance, selectStudioInstance } = vi.hoisted(() => ({
   getStudioInstance: vi.fn(),
   selectStudioInstance: vi.fn(),
 }));
-vi.mock("@/api/compute", () => ({ computeApi: { getStudioInstance, selectStudioInstance } }));
-vi.mock("@/api/http", () => ({ pingBackend: async () => true }));
+vi.mock("@/api/compute", () => ({ computeApi: { getStudioInstance, selectStudioInstance, getStatus: async () => null } }));
+vi.mock("@/api/http", () => ({
+  pingBackend: async () => true,
+  establishBrowserAuthSession: async () => undefined,
+  formatErrorNotice: (err: unknown) => ({ message: err instanceof Error ? err.message : String(err) }),
+}));
 vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents: () => () => undefined }));
 vi.mock("@/api/system", () => ({
   systemApi: {

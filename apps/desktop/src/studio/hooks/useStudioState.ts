@@ -2,9 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/api/http";
 import { useDebouncedKeepaliveSave } from "@/hooks/useDebouncedKeepaliveSave";
-import { readStorage, readStorageJson, writeStorage, writeStorageJson } from "@/lib/storage";
+import { readStorage, writeStorage } from "@/lib/storage";
 import { errorMessage } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
+import {
+  ACTIVE_COLLECTION_KEY,
+  type CollectionDraft,
+  buildInboundScene,
+  readStoredDraft,
+  toCollectionSummary,
+  writeStoredDraft,
+} from "./studioDraftHelpers";
 import type {
   CollectionBundle,
   CollectionSummary,
@@ -24,28 +32,11 @@ import {
   createUuid,
   getActiveScene,
   nowIso,
-  tokensFromRaw,
   updateSceneInCollection,
 } from "@/studio/document/model";
 import { type RestoreRunPayload, buildRestoredRunScene } from "@/studio/lib/workflowState";
 import { studioQueries } from "@/studio/queries";
 import { useI18n } from "@/i18n";
-
-const ACTIVE_COLLECTION_KEY = "comfystudio.activeCollectionId.v1";
-const draftKey = (id: string) => `comfystudio.collectionDraft.${id}`;
-type CollectionDraft = { document: PromptCollection; revision: string };
-
-function toSummary(collection: PromptCollection, revision: string, updatedAt: string): CollectionSummary {
-  return {
-    id: collection.id,
-    title: collection.title,
-    sceneCount: collection.scenes.length,
-    workflowName: collection.workflowName,
-    characterLora: collection.modelBinding?.characterLora?.name ?? null,
-    revision,
-    updatedAt,
-  };
-}
 
 export function useStudioState(onNotify: (msg: string, tone?: "default" | "error") => void) {
   const { t } = useI18n();
@@ -60,6 +51,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const [loadingCollection, setLoadingCollection] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [conflictId, setConflictId] = useState<string | null>(null);
 
   const historyRef = useRef<EditHistory<PromptCollection> | null>(null);
   const collectionRequestRef = useRef(0);
@@ -86,8 +78,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   );
 
   const setLoadedDocument = useCallback((doc: PromptCollection, revision: string) => {
-    const stored = drafts.current.get(doc.id) ?? readStorageJson<CollectionDraft | null>(draftKey(doc.id), null);
-    const draft = stored?.document?.id === doc.id ? stored : null;
+    const draft = drafts.current.get(doc.id) ?? readStoredDraft(doc.id);
     if (draft) drafts.current.set(doc.id, draft);
     const current = historyRef.current;
     recovered.current = draft && draft.revision === revision && current?.present !== draft.document
@@ -100,7 +91,10 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     setDirty(Boolean(draft));
     if (draft && draft.revision !== revision) {
       conflicts.current.add(doc.id);
+      setConflictId(doc.id);
       onNotifyRef.current(tRef.current("studio.revisionChanged"), "error");
+    } else {
+      setConflictId((prev) => (prev === doc.id ? null : prev));
     }
   }, []);
 
@@ -131,7 +125,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         const t = tRef.current;
         const starter = createCollection({ title: t("studio.starterCollection"), sceneTitle: t("studio.starterScene") }, t);
         const created = await studioApi.createCollection(starter);
-        setCollections([toSummary(created.collection, created.revision, created.updatedAt)]);
+        setCollections([toCollectionSummary(created.collection, created.revision, created.updatedAt)]);
         setLoadedDocument(created.collection, created.revision);
         return;
       }
@@ -150,18 +144,19 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (target: PromptCollection, keepalive: boolean) => {
       const draft = drafts.current.get(target.id);
       if (!draft) return;
-      writeStorageJson(draftKey(target.id), draft);
+      writeStoredDraft(target.id, draft);
       setSaving(true);
       try {
         const saved = await studioApi.updateCollection(target.id, target, draft.revision, keepalive);
         conflicts.current.delete(target.id);
+        setConflictId((prev) => (prev === target.id ? null : prev));
         const newer = drafts.current.get(target.id);
         if (newer && newer.document !== target) {
           newer.revision = saved.revision;
-          writeStorageJson(draftKey(target.id), newer);
+          writeStoredDraft(target.id, newer);
         } else {
           drafts.current.delete(target.id);
-          writeStorageJson(draftKey(target.id), null);
+          writeStoredDraft(target.id, null);
         }
         if (historyRef.current?.present.id === target.id) {
           latestRevisionRef.current = saved.revision;
@@ -169,12 +164,13 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
         }
         setCollections((prev) =>
           prev.map((item) =>
-            item.id === saved.collection.id ? toSummary(saved.collection, saved.revision, saved.updatedAt) : item,
+            item.id === saved.collection.id ? toCollectionSummary(saved.collection, saved.revision, saved.updatedAt) : item,
           ),
         );
       } catch (err) {
-        if (err instanceof ApiError && err.code === "REVISION_MISMATCH") {
+        if (err instanceof ApiError && (err.code === "REVISION_MISMATCH" || err.code === "CONFLICT" || err.status === 409)) {
           conflicts.current.add(target.id);
+          setConflictId(target.id);
           onNotifyRef.current(tRef.current("studio.revisionChanged"), "error");
         } else {
           onNotifyRef.current(errorMessage(err), "error");
@@ -200,7 +196,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   }, [debouncedSave]);
   useEffect(() => {
     const preserve = () => {
-      for (const [id, draft] of drafts.current) writeStorageJson(draftKey(id), draft);
+      for (const [id, draft] of drafts.current) writeStoredDraft(id, draft);
     };
     window.addEventListener("pagehide", preserve);
     return () => {
@@ -279,16 +275,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   const importInboundScene = useCallback(
     async (draft: StudioInboundDraft) => {
       const t = tRef.current;
-      const origin = { kind: "import" as const, source: draft.source, field: "positive" };
-      const scene = createScene(draft.title || t("studio.importedScene"), [t("studio.importedTags")], t);
-      scene.sections = scene.sections.map((section, index) => index === 0
-        ? { ...section, tokens: tokensFromRaw(draft.positive, origin) }
-        : section);
-      scene.negative = tokensFromRaw(draft.negative, {
-        kind: "import",
-        source: draft.source,
-        field: "negative",
-      });
+      const scene = buildInboundScene(draft, t);
 
       if (!historyRef.current) {
         const fresh = createCollection({
@@ -338,7 +325,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (title: string, workflowName: string | null = null) => {
       await debouncedSave.flush(false);
       const created = await studioApi.createCollection(createCollection({ title, workflowName }, tRef.current));
-      setCollections((prev) => [toSummary(created.collection, created.revision, created.updatedAt), ...prev]);
+      setCollections((prev) => [toCollectionSummary(created.collection, created.revision, created.updatedAt), ...prev]);
       setLoadedDocument(created.collection, created.revision);
     },
     [debouncedSave, setLoadedDocument],
@@ -348,7 +335,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     async (collection: PromptCollection) => {
       await debouncedSave.flush(false);
       const created = await studioApi.createCollection(collection);
-      setCollections((prev) => [toSummary(created.collection, created.revision, created.updatedAt), ...prev]);
+      setCollections((prev) => [toCollectionSummary(created.collection, created.revision, created.updatedAt), ...prev]);
       setLoadedDocument(created.collection, created.revision);
       return created.collection;
     },
@@ -415,7 +402,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     if (conflicts.current.has(current.id) && drafts.current.get(current.id)?.document === current) {
       conflicts.current.delete(current.id);
       drafts.current.delete(current.id);
-      writeStorageJson(draftKey(current.id), null);
+      writeStoredDraft(current.id, null);
     }
     await refreshCollectionsAndSelect(created.collection.id);
     onNotifyRef.current(tRef.current("studio.duplicatedCollection"));
@@ -426,7 +413,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       debouncedSave.cancel();
       await studioApi.deleteCollection(id);
       drafts.current.delete(id);
-      writeStorageJson(draftKey(id), null);
+      writeStoredDraft(id, null);
       await refreshCollectionsAndSelect();
       onNotifyRef.current(tRef.current("studio.collectionDeleted"));
     },
@@ -534,6 +521,44 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     [refreshCollectionsAndSelect, refreshPresets],
   );
 
+  const reloadFromServer = useCallback(async () => {
+    const id = historyRef.current?.present.id;
+    if (!id) return;
+    debouncedSave.cancel();
+    conflicts.current.delete(id);
+    drafts.current.delete(id);
+    writeStoredDraft(id, null);
+    setConflictId(null);
+    const res = await studioApi.getCollection(id);
+    setLoadedDocument(res.collection, res.revision);
+  }, [debouncedSave, setLoadedDocument]);
+
+  const forceSaveOverwrite = useCallback(async () => {
+    const current = historyRef.current?.present;
+    if (!current) return;
+    debouncedSave.cancel();
+    setSaving(true);
+    try {
+      const remote = await studioApi.getCollection(current.id);
+      const saved = await studioApi.updateCollection(current.id, current, remote.revision, false);
+      conflicts.current.delete(current.id);
+      drafts.current.delete(current.id);
+      writeStoredDraft(current.id, null);
+      latestRevisionRef.current = saved.revision;
+      setConflictId(null);
+      setDirty(false);
+      setCollections((prev) =>
+        prev.map((item) =>
+          item.id === saved.collection.id ? toCollectionSummary(saved.collection, saved.revision, saved.updatedAt) : item,
+        ),
+      );
+    } catch (err) {
+      onNotifyRef.current(errorMessage(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  }, [debouncedSave]);
+
   return {
     collections,
     presetSummaries,
@@ -546,6 +571,9 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     loading,
     saving,
     dirty,
+    revisionConflict: Boolean(activeCollection && conflictId === activeCollection.id),
+    reloadFromServer,
+    forceSaveOverwrite,
     canUndo: Boolean(history && history.past.length > 0),
     canRedo: Boolean(history && history.future.length > 0),
     reload,

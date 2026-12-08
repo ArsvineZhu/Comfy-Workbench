@@ -4,13 +4,13 @@ mod window_transitions;
 
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, RgbaImage};
-use tauri::{async_runtime, Manager, WebviewWindow};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{ExtendedColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
+use tauri::{Manager, WebviewWindow, async_runtime};
 
 use sidecar::{BackendConfig, Sidecar};
 
@@ -83,7 +83,6 @@ async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, Str
         let window = window.clone();
         move || {
             if was_visible {
-                // A hidden window can still be visible in the last composited frame.
                 if window.is_visible().map_err(|error| error.to_string())? {
                     return Err("截图前未能隐藏工作台窗口".to_owned());
                 }
@@ -161,16 +160,22 @@ fn open_local_path(path: String) -> Result<(), String> {
 pub fn run() {
     let window_shown = AtomicBool::new(false);
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .manage(Sidecar::start())
         .on_page_load(move |webview, payload| {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && !window_shown.swap(true, Ordering::SeqCst)
+                && let Err(error) = webview.window().show()
             {
-                if let Err(error) = webview.window().show() {
-                    eprintln!("Failed to show the main window: {error}");
-                    window_shown.store(false, Ordering::SeqCst);
-                }
+                eprintln!("Failed to show the main window: {error}");
+                window_shown.store(false, Ordering::SeqCst);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -181,11 +186,18 @@ pub fn run() {
             open_external_url,
             open_local_path
         ])
-        .build(tauri::generate_context!())
-        .expect("error building Comfy Workbench");
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            handle.state::<Arc<Sidecar>>().stop();
+        .build(tauri::generate_context!());
+
+    match app {
+        Ok(app) => {
+            app.run(|handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    handle.state::<Arc<Sidecar>>().stop();
+                }
+            });
         }
-    });
+        Err(error) => {
+            eprintln!("Failed to build Comfy Workbench: {error}");
+        }
+    }
 }

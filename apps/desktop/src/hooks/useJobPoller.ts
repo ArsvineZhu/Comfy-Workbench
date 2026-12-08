@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/http";
+import { subscribeStudioEvents } from "@/api/studioEvents";
 import { type JobSnapshot, systemApi } from "@/api/system";
 
-const POLL_TIMEOUT_MS = 8_000;
+const HYDRATE_TIMEOUT_MS = 8_000;
+const TERMINAL_STATUSES = new Set<JobSnapshot["status"]>(["succeeded", "failed", "cancelled"]);
 
 export function useJobPoller(onJobFinished: () => void) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -19,61 +21,101 @@ export function useJobPoller(onJobFinished: () => void) {
       return;
     }
     let cancelled = false;
-    let consecutiveErrors = 0;
+    let finishedNotified = false;
     let inFlight: AbortController | undefined;
     const attached = attachedJobRef.current;
     let offset = attached?.id === activeJobId ? attached.nextOffset : 0;
 
-    const poll = async () => {
-      while (!cancelled) {
-        try {
-          const requestedOffset = offset;
-          const controller = new AbortController();
-          inFlight = controller;
-          const timer = window.setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
-          let snap: JobSnapshot;
-          try {
-            snap = await systemApi.getJob(activeJobId, requestedOffset, controller.signal);
-          } finally {
-            window.clearTimeout(timer);
-            if (inFlight === controller) inFlight = undefined;
-          }
-          if (cancelled) {
-            return;
-          }
-          consecutiveErrors = 0;
-          setReconnecting(false);
-          setActiveJob((prev) => {
-            if (!prev || prev.id !== snap.id || requestedOffset === 0) {
-              return snap;
-            }
-            return { ...snap, lines: snap.lines.length ? [...prev.lines, ...snap.lines] : prev.lines };
-          });
-          offset = snap.nextOffset;
-          if (snap.status !== "running") {
-            onJobFinishedRef.current();
-            return;
-          }
-        } catch (error) {
-          if (cancelled) return;
-          if (error instanceof ApiError && error.status === 404) {
-            setReconnecting(false);
-            setMissing(true);
-            onJobFinishedRef.current();
-            return;
-          }
-          consecutiveErrors += 1;
-          setReconnecting(true);
-        }
-        const backoffMs = consecutiveErrors > 0 ? Math.min(4000, 650 * 2 ** (consecutiveErrors - 1)) : 650;
-        await new Promise((r) => setTimeout(r, backoffMs));
+    const notifyFinishedOnce = () => {
+      if (!finishedNotified) {
+        finishedNotified = true;
+        onJobFinishedRef.current();
       }
     };
 
-    void poll();
+    const hydrate = async (requestedOffset: number) => {
+      if (cancelled) return;
+      inFlight?.abort();
+      const controller = new AbortController();
+      inFlight = controller;
+      const timer = window.setTimeout(() => controller.abort(), HYDRATE_TIMEOUT_MS);
+      try {
+        const snap = await systemApi.getJob(activeJobId, requestedOffset, controller.signal);
+        if (cancelled) return;
+        setReconnecting(false);
+        setActiveJob((prev) => {
+          if (!prev || prev.id !== snap.id || requestedOffset === 0) {
+            return snap;
+          }
+          return {
+            ...snap,
+            lines: snap.lines.length ? [...prev.lines, ...snap.lines] : prev.lines,
+          };
+        });
+        offset = snap.nextOffset;
+        if (TERMINAL_STATUSES.has(snap.status)) {
+          notifyFinishedOnce();
+        }
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setReconnecting(false);
+          setMissing(true);
+          notifyFinishedOnce();
+          return;
+        }
+        setReconnecting(true);
+      } finally {
+        window.clearTimeout(timer);
+        if (inFlight === controller) inFlight = undefined;
+      }
+    };
+
+    void hydrate(offset);
+
+    const unsubscribe = subscribeStudioEvents({
+      onStatusChange: (connected) => {
+        if (cancelled) return;
+        if (!connected) {
+          setReconnecting(true);
+        } else if (!finishedNotified) {
+          setReconnecting(false);
+          void hydrate(offset);
+        }
+      },
+      onJobLog: (entry) => {
+        if (cancelled || entry.jobId !== activeJobId) return;
+        setActiveJob((prev) => {
+          if (!prev || prev.id !== activeJobId) return prev;
+          const nextLines = [...prev.lines, entry.message];
+          offset = Math.max(offset, nextLines.length);
+          return { ...prev, lines: nextLines, nextOffset: offset };
+        });
+      },
+      onJobState: (ev) => {
+        if (cancelled || ev.jobId !== activeJobId) return;
+        setActiveJob((prev) => {
+          if (!prev || prev.id !== activeJobId) return prev;
+          return {
+            ...prev,
+            status: ev.status,
+            error: ev.error ?? prev.error,
+            waitingInput: ev.status === "waitingInput" || Boolean(ev.pendingPrompt),
+            inputPrompt: ev.pendingPrompt?.prompt ?? (ev.status === "waitingInput" ? prev.inputPrompt : null),
+            pendingPromptId: ev.pendingPrompt?.promptId ?? (ev.status === "waitingInput" ? prev.pendingPromptId : null),
+          };
+        });
+        if (TERMINAL_STATUSES.has(ev.status)) {
+          void hydrate(offset);
+          notifyFinishedOnce();
+        }
+      },
+    });
+
     return () => {
       cancelled = true;
       inFlight?.abort();
+      unsubscribe();
     };
   }, [activeJobId]);
 

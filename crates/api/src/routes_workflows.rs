@@ -17,9 +17,9 @@ use workbench_contracts::{
 use workbench_core::AppServices;
 use workbench_platform::files::validate_safe_slug;
 use workbench_workflows::{
-    CompileOptions, CompiledScenePrompt, CompiledWorkflow, PresetSummary, PromptBasePreset,
-    PromptCollection, StoredCollection, StoredPreset, WorkflowSchema, build_workflow_schema,
-    compile_workflow, summarize_workflow,
+    CollectionBundle, CompileOptions, CompiledScenePrompt, CompiledWorkflow, ImportBundleResult,
+    ImportCollisionStrategy, PresetSummary, PromptBasePreset, PromptCollection, StoredCollection,
+    StoredPreset, WorkflowSchema, build_workflow_schema, compile_workflow, summarize_workflow,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -29,6 +29,27 @@ use crate::middleware::{ApiState, AuthPrincipal, require_meta_read};
 #[serde(rename_all = "camelCase")]
 struct RevisionQuery {
     expected_revision: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportCollectionsPayload {
+    #[serde(default)]
+    preset_ids: Vec<String>,
+    #[serde(default)]
+    collection_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportCollectionsPayload {
+    bundle: CollectionBundle,
+    #[serde(default = "default_collisions")]
+    collisions: String,
+}
+
+fn default_collisions() -> String {
+    "copy".to_owned()
 }
 
 pub fn router() -> Router<ApiState> {
@@ -43,6 +64,8 @@ pub fn router() -> Router<ApiState> {
             "/api/studio/collections",
             get(list_collections).post(create_collection),
         )
+        .route("/api/studio/collections/export", post(export_collections))
+        .route("/api/studio/collections/import", post(import_collections))
         .route(
             "/api/studio/collections/{id}",
             get(get_collection)
@@ -263,6 +286,39 @@ async fn compile_scene_route(
         &principal,
         &id,
         Some(&scene_id),
+    )?))
+}
+
+async fn export_collections(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(payload): Json<ExportCollectionsPayload>,
+) -> ApiResult<Json<CollectionBundle>> {
+    Ok(Json(state.services.workflows.export_bundle(
+        &principal,
+        &payload.preset_ids,
+        &payload.collection_ids,
+    )?))
+}
+
+async fn import_collections(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(payload): Json<ImportCollectionsPayload>,
+) -> ApiResult<Json<ImportBundleResult>> {
+    let strategy = match payload.collisions.trim().to_ascii_lowercase().as_str() {
+        "copy" => ImportCollisionStrategy::Copy,
+        "skip" => ImportCollisionStrategy::Skip,
+        other => {
+            return Err(ApiResponseError::bad_request(format!(
+                "invalid collisions strategy '{other}': expected 'copy' or 'skip'"
+            )));
+        }
+    };
+    Ok(Json(state.services.workflows.import_bundle(
+        &principal,
+        &payload.bundle,
+        strategy,
     )?))
 }
 

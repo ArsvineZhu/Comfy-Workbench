@@ -1,33 +1,4 @@
-import type { CustomTagEntry, TagCategory } from "@/studio/contracts/intelligence";
-
-export interface KeywordEntry {
-  canonical: string;
-  category: TagCategory;
-  count: number;
-  aliases: string[];
-  translation?: string;
-  wiki?: string;
-}
-
-export interface TagDictionary {
-  revision: string;
-  entries: KeywordEntry[];
-}
-
-type CompactTagRow = readonly (string | number | readonly string[])[];
-
-export interface CompactTagDictionary {
-  format: "compact-v1";
-  revision: string;
-  categories: readonly string[];
-  rows: readonly CompactTagRow[];
-}
-
-export interface CustomTagOverlay {
-  directory: string;
-  revision: string;
-  entries: CustomTagEntry[];
-}
+import type { TagCategory } from "@/studio/contracts/intelligence";
 
 export interface KeywordRequest {
   query: string;

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Copy, History, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ArrowUpRight, Copy, History, RefreshCw, Share2, Sparkles, Trash2 } from "lucide-react";
 import { type ArchivedRun, type ControlValue, historyApi } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { hubQueries } from "@/api/hubQueries";
-import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
+import { formatErrorNotice } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
+import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,7 +15,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SearchInput } from "@/components/ui/search-input";
 import { type MessageKey, useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import { isProductOutput, orderedRunOutputs, outputImageUrl, outputProtection } from "@/lib/runOutputs";
+import { isProductOutput, orderedRunOutputs, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
 import { diffTagLists } from "@/lib/tagNormalize";
 import { cn, formatTime } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
@@ -58,6 +59,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [confirmDeleteRun, setConfirmDeleteRun] = useState<ArchivedRun | null>(null);
+  const [shareRun, setShareRun] = useState<ArchivedRun | null>(null);
 
   const queryError = history.error;
   useEffect(() => {
@@ -135,9 +137,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
             {filtered.map((run) => {
               const active = selectedRun?.submissionId === run.submissionId;
               const thumb = orderedRunOutputs(run.outputs).find((output) => isProductOutput(output) && outputImageUrl(output));
-              const thumbSrc = thumb?.localSha256
-                ? resolveBackendUrl(`/api/assets/${encodeURIComponent(thumb.localSha256)}/thumb?w=160`)
-                : thumb ? outputImageUrl(thumb) : null;
+              const thumbSrc = thumb ? outputThumbUrl(thumb) : null;
               return (
                 <button
                   key={run.submissionId}
@@ -200,6 +200,10 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <Button size="sm" variant="secondary" onClick={() => setShareRun(selectedRun)}>
+                      <Share2 className="h-3.5 w-3.5" />
+                      {t("agent.shareButton")}
+                    </Button>
                     <Button
                       size="sm"
                       variant="primary"
@@ -325,6 +329,17 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
           }
         }}
       />
+
+      {shareRun ? (
+        <ShareWithAgentDialog
+          open={shareRun !== null}
+          onOpenChange={(open) => !open && setShareRun(null)}
+          resourceKind="run"
+          resourceId={shareRun.submissionId}
+          resourceLabel={shareRun.title || shareRun.submissionId}
+          onNotify={onNotify}
+        />
+      ) : null}
     </div>
   );
 }

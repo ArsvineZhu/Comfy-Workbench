@@ -21,6 +21,8 @@ import {
   type VisionComputeMode,
   systemApi,
 } from "@/api/system";
+import { AgentAccessPopover } from "@/components/AgentAccessPopover";
+import type { PreferencesPageId } from "@/components/AppPreferencesDialog";
 import { ErrorDetailDialog } from "@/components/ErrorDetailDialog";
 import { NsfwShieldToggle } from "@/components/SafeImage";
 import { StudioEnvironmentPopover } from "@/components/StudioEnvironmentPopover";
@@ -117,6 +119,7 @@ function AppShell({
   const [studioRailToggleTick, setStudioRailToggleTick] = useState(0);
   const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [prefsInitialPage, setPrefsInitialPage] = useState<PreferencesPageId>("appearance");
   const AppPreferencesDialog = useWorkspaceModule(loadPreferences, prefsOpen)?.AppPreferencesDialog;
   const TerminalTray = useWorkspaceModule(loadTerminal, terminalMode !== "closed")?.TerminalTray;
   const [inboundDraft, setInboundDraft] = useState<StudioInboundDraft | null>(null);
@@ -337,11 +340,22 @@ function AppShell({
               onOpen={() => void runtime.refreshEnvironment()}
               onRefresh={() => void runtime.refreshEnvironment(true)}
             />
+            <AgentAccessPopover
+              online={runtime.backendOnline}
+              onOpenSettings={() => {
+                setPrefsInitialPage("agent");
+                setPrefsOpen(true);
+              }}
+              onNotify={notify}
+            />
             <Button
               size="icon-sm"
               variant="ghost"
               aria-label={t("prefs.title")}
-              onClick={() => setPrefsOpen(true)}
+              onClick={() => {
+                setPrefsInitialPage("appearance");
+                setPrefsOpen(true);
+              }}
             >
               <Settings className="h-3.5 w-3.5" />
             </Button>
@@ -522,7 +536,9 @@ function AppShell({
           open={prefsOpen}
           onOpenChange={setPrefsOpen}
           prefs={prefs}
+          initialPage={prefsInitialPage}
           onChangePrefs={runtime.handlePrefsPatch}
+          onNotify={notify}
         />}
 
         <ErrorDetailDialog

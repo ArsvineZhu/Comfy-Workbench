@@ -1,0 +1,56 @@
+import { readStorageJson, writeStorageJson } from "@/lib/storage";
+import type {
+  CollectionSummary,
+  PromptCollection,
+  PromptScene,
+  StudioInboundDraft,
+} from "@/studio/contracts/document";
+import { createScene, tokensFromRaw } from "@/studio/document/model";
+import type { Translate } from "@/i18n/catalog";
+
+export const ACTIVE_COLLECTION_KEY = "comfystudio.activeCollectionId.v1";
+
+export type CollectionDraft = { document: PromptCollection; revision: string };
+
+function draftKey(id: string): string {
+  return `comfystudio.collectionDraft.${id}`;
+}
+
+export function readStoredDraft(id: string): CollectionDraft | null {
+  const stored = readStorageJson<CollectionDraft | null>(draftKey(id), null);
+  return stored?.document?.id === id ? stored : null;
+}
+
+export function writeStoredDraft(id: string, draft: CollectionDraft | null): void {
+  writeStorageJson(draftKey(id), draft);
+}
+
+export function toCollectionSummary(
+  collection: PromptCollection,
+  revision: string,
+  updatedAt: string,
+): CollectionSummary {
+  return {
+    id: collection.id,
+    title: collection.title,
+    sceneCount: collection.scenes.length,
+    workflowName: collection.workflowName,
+    characterLora: collection.modelBinding?.characterLora?.name ?? null,
+    revision,
+    updatedAt,
+  };
+}
+
+export function buildInboundScene(draft: StudioInboundDraft, t: Translate): PromptScene {
+  const origin = { kind: "import" as const, source: draft.source, field: "positive" };
+  const scene = createScene(draft.title || t("studio.importedScene"), [t("studio.importedTags")], t);
+  scene.sections = scene.sections.map((section, index) =>
+    index === 0 ? { ...section, tokens: tokensFromRaw(draft.positive, origin) } : section,
+  );
+  scene.negative = tokensFromRaw(draft.negative, {
+    kind: "import",
+    source: draft.source,
+    field: "negative",
+  });
+  return scene;
+}

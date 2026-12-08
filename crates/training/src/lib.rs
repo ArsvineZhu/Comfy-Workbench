@@ -12,6 +12,7 @@ pub mod quick_tags;
 pub mod remote_scripts;
 pub mod runner;
 pub mod runner_poll;
+pub mod runner_stages;
 pub mod store_ops;
 pub mod train_builder;
 pub mod train_plan;
@@ -35,11 +36,13 @@ pub use prepare::{
 };
 pub use progress::{ParsedTrainProgress, parse_train_progress};
 pub use project::{CreateProjectRequest, TrainingService, UpdateProjectRequest, UpsertItemRequest};
+pub use project_ops::PatchProjectRequest;
 pub use quick_tags::{
     QuickTagGroup, build_effective_blacklist, default_lighting_vocab, default_tag_blacklist,
     normalize_lora_tag, validate_quick_tag_groups,
 };
 pub use runner::{ColabTrainOutcome, ColabTrainRequest, ColabTrainingRunner};
+pub use runner_stages::{ColabReadinessReport, ColabStageKind};
 pub use store_ops::LoraProjectConfig;
 pub use train_builder::{
     BuiltTrainPlan, TrainPlanRequest, VramTier, build_train_plan_artifacts, classify_vram_tier,

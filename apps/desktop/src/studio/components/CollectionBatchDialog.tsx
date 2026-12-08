@@ -177,8 +177,6 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
     ...options,
     enabled: open,
     refetchOnReconnect: true,
-    refetchInterval: (query) => !query.state.data || query.state.data.batches.some((batch) =>
-      batch.items.some(({ status }) => status !== "needs_review" && !STOPPED_STATUSES.has(status))) ? 3_000 : false,
   });
 
   const saveBatch = async (batch: StudioBatch) => {

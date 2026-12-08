@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Globe, Monitor, Moon, Palette, Search, Sun, Type } from "lucide-react";
+import { Globe, Monitor, Moon, Palette, Search, ShieldCheck, Sun, Type } from "lucide-react";
 import { systemApi, type AppearanceMode, type Locale, type UiFontSize } from "@/api/system";
+import { AgentPreferencesPane } from "@/components/AgentPreferencesPane";
 import { FontCombobox } from "@/components/FontCombobox";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { SearchInput } from "@/components/ui/search-input";
@@ -14,14 +15,18 @@ import { PALETTE_SWATCHES } from "@/lib/appearance";
 import { ACCENT_OPTIONS, FONT_OPTIONS, type AppearanceSettings } from "@/lib/settings";
 import "./AppPreferencesDialog.css";
 
+export type PreferencesPageId = "appearance" | "language" | "typography" | "agent";
+
 interface AppPreferencesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   prefs: AppearanceSettings;
   onChangePrefs: (patch: Partial<AppearanceSettings>) => void;
+  initialPage?: PreferencesPageId;
+  onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
-type PageId = "appearance" | "language" | "typography";
+type PageId = PreferencesPageId;
 type SettingItem = {
   id: string;
   label: string;
@@ -35,6 +40,7 @@ type SettingsPage = {
   icon: ReactNode;
   groups: SettingItem[][];
   preview?: ReactNode;
+  customContent?: ReactNode;
 };
 
 const NO_FONTS: string[] = [];
@@ -83,10 +89,22 @@ function FontSizeSetting<T extends string>({ value, choices, label, onChange }: 
   );
 }
 
-export function AppPreferencesDialog({ open, onOpenChange, prefs, onChangePrefs }: AppPreferencesDialogProps) {
+export function AppPreferencesDialog({
+  open,
+  onOpenChange,
+  prefs,
+  onChangePrefs,
+  initialPage = "appearance",
+  onNotify,
+}: AppPreferencesDialogProps) {
   const { t } = useI18n();
-  const [page, setPage] = useState<PageId>("appearance");
+  const [page, setPage] = useState<PageId>(initialPage);
   const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (open) {
+      setPage(initialPage);
+    }
+  }, [initialPage, open]);
   const { data } = useQuery({
     queryKey: ["runtime", "system-fonts"],
     queryFn: systemApi.listSystemFonts,
@@ -206,6 +224,13 @@ export function AppPreferencesDialog({ open, onOpenChange, prefs, onChangePrefs 
         </div>
       ),
     },
+    {
+      id: "agent",
+      title: t("prefs.section.agent"),
+      icon: <ShieldCheck />,
+      groups: [],
+      customContent: <AgentPreferencesPane onNotify={onNotify} />,
+    },
   ];
 
   const needle = search.trim().toLocaleLowerCase(prefs.locale);
@@ -241,17 +266,23 @@ export function AppPreferencesDialog({ open, onOpenChange, prefs, onChangePrefs 
             <h2>{active?.title ?? t("prefs.search")}</h2>
           </header>
           <div className="app-preferences__content" key={active?.id}>
-            {active ? active.groups.map((group) => (
-              <div key={group[0]?.id} className="app-preferences__group">
-                {group.map((item) => (
-                  <div key={item.id} className="app-preferences__row" data-wide={item.wide || undefined}>
-                    <div className="app-preferences__label">{item.label}{item.details}</div>
-                    {item.control}
-                  </div>
-                ))}
-              </div>
-            )) : <p className="app-preferences__empty"><Search aria-hidden="true" />{t("prefs.searchEmpty")}</p>}
-            {needle ? null : active?.preview}
+            {active ? (
+              active.customContent ?? (
+                <>
+                  {active.groups.map((group) => (
+                    <div key={group[0]?.id} className="app-preferences__group">
+                      {group.map((item) => (
+                        <div key={item.id} className="app-preferences__row" data-wide={item.wide || undefined}>
+                          <div className="app-preferences__label">{item.label}{item.details}</div>
+                          {item.control}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                  {needle ? null : active.preview}
+                </>
+              )
+            ) : <p className="app-preferences__empty"><Search aria-hidden="true" />{t("prefs.searchEmpty")}</p>}
           </div>
         </section>
       </DialogContent>

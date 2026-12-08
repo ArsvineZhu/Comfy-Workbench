@@ -424,6 +424,27 @@ impl AssetService {
         })
     }
 
+    pub fn nsfw_verdict(&self, sha256: &str) -> Result<Option<AssetNsfwVerdict>, AssetError> {
+        let valid_sha = validate_sha256(sha256)?;
+        self.store
+            .with_read(|conn| fetch_nsfw_verdict(conn, valid_sha))
+    }
+
+    pub fn get_summary(
+        &self,
+        principal: &Principal,
+        sha256: &str,
+    ) -> Result<AssetSummary, AssetError> {
+        let valid_sha = validate_sha256(sha256)?;
+        let _scope =
+            self.auth
+                .check_access(principal, ResourceKind::Asset, valid_sha, AccessLevel::Read)?;
+        self.store.with_read(|conn| {
+            fetch_asset_summary(conn, valid_sha)?
+                .ok_or_else(|| AssetError::NotFound(valid_sha.to_owned()))
+        })
+    }
+
     fn read_bytes_under_policy(
         &self,
         valid_sha: &str,

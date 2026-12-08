@@ -381,3 +381,18 @@ pub(crate) fn list_unreconciled_runs(
         Ok(rows)
     })
 }
+
+pub(crate) fn delete_run_row(
+    store: &StudioStore,
+    submission_id: &str,
+) -> Result<bool, GenerationError> {
+    store.with_write(|tx| {
+        let deleted = tx
+            .execute(
+                "DELETE FROM runs WHERE submission_id = ?1",
+                params![submission_id],
+            )
+            .map_err(StoreError::from)?;
+        Ok::<_, GenerationError>(deleted > 0)
+    })
+}

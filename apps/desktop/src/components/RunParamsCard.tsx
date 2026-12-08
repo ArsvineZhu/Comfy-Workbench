@@ -1,12 +1,35 @@
-import { Copy, Pin, RotateCcw, Sparkles } from "lucide-react";
+import { Copy, ImageIcon, Pin, RotateCcw, Sparkles } from "lucide-react";
 import type { RunParamsSnapshot } from "@/api/history";
-import { resolveBackendUrl } from "@/api/http";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
+import { useSignedAssetUrl } from "@/hooks/useSignedAssetUrl";
 import { type MessageKey, useI18n } from "@/i18n";
-import { nsfwCheckForAsset, nsfwCheckForStudioMedia } from "@/lib/nsfw";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { cn, formatDurationMs, shortModelName } from "@/lib/utils";
+
+function RefImageThumb({ sha, label }: { sha: string; label: string }) {
+  const signed = useSignedAssetUrl(sha || null);
+  const check = sha ? nsfwCheckForAsset(sha) : undefined;
+  if (!signed.thumbUrl || !check) {
+    return (
+      <div className="flex h-full w-full items-center justify-center text-[var(--fg-muted)]">
+        <ImageIcon className="h-4 w-4 opacity-60" />
+      </div>
+    );
+  }
+  return (
+    <SafeImage
+      src={signed.thumbUrl}
+      alt={label}
+      nsfwKey={check.id}
+      check={check}
+      showBadge={false}
+      loading="lazy"
+      className="h-full w-full object-cover"
+    />
+  );
+}
 
 interface RunParamsCardProps {
   params?: RunParamsSnapshot | null;
@@ -259,10 +282,6 @@ export function RunParamsCard({
               .map((img) => {
                 const path = cleanInputPath(img.value);
                 const sha = img.sha256?.trim() || "";
-                const thumbSrc = sha
-                  ? resolveBackendUrl(`/api/assets/${encodeURIComponent(sha)}/thumb?w=160`)
-                  : resolveBackendUrl(`/api/studio/media/thumb?scope=input&path=${encodeURIComponent(path)}&w=160`);
-                const check = sha ? nsfwCheckForAsset(sha) : nsfwCheckForStudioMedia("input", path);
                 const disabled = img.enabled === false;
                 return (
                   <div
@@ -274,15 +293,7 @@ export function RunParamsCard({
                     )}
                   >
                     <div className="h-10 w-10 shrink-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-stage)]">
-                      <SafeImage
-                        src={thumbSrc}
-                        alt={labelFor(img)}
-                        nsfwKey={check.id}
-                        check={check}
-                        showBadge={false}
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                      />
+                      <RefImageThumb sha={sha} label={labelFor(img)} />
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--fg-primary)]">

@@ -16,6 +16,10 @@ export function createSystemEndpoints(client: WorkbenchClient) {
       return client.get<SystemInfoResponse>("/api/system/info", { signal });
     },
 
+    listFonts(signal?: AbortSignal): Promise<{ fonts: string[] }> {
+      return client.get<{ fonts: string[] }>("/api/system/fonts", { signal });
+    },
+
     getSettingsSchema(signal?: AbortSignal): Promise<SettingsSchema> {
       return client.get<SettingsSchema>("/api/settings/schema", { signal });
     },

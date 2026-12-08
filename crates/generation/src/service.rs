@@ -446,7 +446,7 @@ impl GenerationService {
         Ok(())
     }
 
-    fn enqueue_batch_job(
+    pub(crate) fn enqueue_batch_job(
         &self,
         principal: &Principal,
         batch_id: &str,

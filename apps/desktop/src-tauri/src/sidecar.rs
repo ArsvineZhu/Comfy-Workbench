@@ -4,15 +4,21 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rand::{rngs::OsRng, RngCore};
+use rand::TryRng;
+use rand::rngs::SysRng;
 use serde::{Deserialize, Serialize};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[cfg(windows)]
+const SERVER_BINARY_NAME: &str = "comfy-workbench-server.exe";
+#[cfg(not(windows))]
+const SERVER_BINARY_NAME: &str = "comfy-workbench-server";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,27 +68,25 @@ impl Sidecar {
     }
 
     fn launch(&self) {
-        let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
-        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let startup_log = env::temp_dir().join(format!(
             "comfy-workbench-startup-{}.log",
             std::process::id()
         ));
-        let result = (|| {
+        let backend_log = env::temp_dir().join(format!(
+            "comfy-workbench-backend-{}.log",
+            std::process::id()
+        ));
+
+        let result = (|| -> Result<ReadyMessage, String> {
+            let token = generate_owner_token()?;
             let mut command = backend_command()?;
+            command.args(["--desktop-sidecar", "--attach-or-spawn", "--backend-log"]);
+            command.arg(&backend_log);
             if let Some(data_dir) = data_dir_argument(env::args_os().skip(1))? {
-                command.env("COMFY_STUDIO_DATA_DIR", data_dir);
+                command.arg("--data-dir").arg(&data_dir);
             }
             command
-                .args([
-                    "-m",
-                    "comfy_studio.cli",
-                    "serve",
-                    "--desktop-sidecar",
-                    "--backend-log",
-                ])
-                .env("COMFY_STUDIO_TOKEN", &token)
+                .env("COMFY_WORKBENCH_TOKEN", &token)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(
@@ -93,18 +97,24 @@ impl Sidecar {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
+                command.creation_flags(0x0800_0000);
             }
 
             let stdout = {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| "工作台内部状态锁异常".to_owned())?;
                 if state.stopping {
                     return Err("工作台正在退出".to_owned());
                 }
                 let mut child = command
                     .spawn()
-                    .map_err(|err| format!("启动后端进程失败：{err}"))?;
-                let stdout = child.stdout.take().expect("stdout is piped");
+                    .map_err(|err| format!("启动后端服务失败：{err}"))?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| "后端 stdout 管道不可用".to_owned())?;
                 state.child = Some(child);
                 stdout
             };
@@ -112,33 +122,54 @@ impl Sidecar {
                 .map_err(|error| format!("{error}\n启动日志：{}", startup_log.display()))
         })();
 
-        let mut state = self.state.lock().unwrap();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
         if state.stopping {
             return;
         }
-        let child = match result {
-            Ok(port) => {
-                state.config = Some(BackendConfig::ready(port, token));
-                None
+        let child_to_cleanup = match result {
+            Ok(msg) => {
+                state.config = Some(BackendConfig::ready(msg.port, msg.token));
+                if msg.attached {
+                    // Attached to an existing standalone server: reap the short-lived helper
+                    // process without terminating the external daemon on Tauri exit.
+                    state.child.take()
+                } else {
+                    None
+                }
             }
             Err(error) => {
                 state.config = Some(BackendConfig::failed(error));
                 state.child.take()
             }
         };
+        let attached_reap = state
+            .config
+            .as_ref()
+            .is_some_and(|cfg| cfg.spawn_error.is_none());
         self.endpoint.notify_all();
         drop(state);
-        if let Some(child) = child {
-            shutdown_child(child);
+
+        if let Some(mut child) = child_to_cleanup {
+            if attached_reap {
+                let _ = child.wait();
+            } else {
+                shutdown_child(child);
+            }
         }
     }
 
     pub fn config(&self) -> BackendConfig {
-        let state = self.state.lock().unwrap();
-        let state = self
+        let Ok(state) = self.state.lock() else {
+            return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+        };
+        let Ok(state) = self
             .endpoint
             .wait_while(state, |state| state.config.is_none() && !state.stopping)
-            .unwrap();
+        else {
+            return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+        };
         state
             .config
             .clone()
@@ -147,7 +178,9 @@ impl Sidecar {
 
     pub fn stop(&self) {
         let child = {
-            let mut state = self.state.lock().unwrap();
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
             state.stopping = true;
             self.endpoint.notify_all();
             state.child.take()
@@ -158,8 +191,21 @@ impl Sidecar {
     }
 }
 
+fn generate_owner_token() -> Result<String, String> {
+    let mut bytes = [0_u8; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|err| format!("生成会话令牌失败：{err}"))?;
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
 fn data_dir_argument(mut args: impl Iterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
-    if args.find(|argument| argument == "--data-dir").is_none() {
+    if !args.any(|argument| argument == "--data-dir") {
         return Ok(None);
     }
     let data_dir = args.next().map(PathBuf::from);
@@ -169,31 +215,35 @@ fn data_dir_argument(mut args: impl Iterator<Item = OsString>) -> Result<Option<
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct ReadyMessage {
     event: String,
     port: u16,
+    token: String,
+    #[serde(default)]
+    attached: bool,
 }
 
-fn read_ready(stdout: ChildStdout) -> Result<u16, String> {
+fn read_ready(stdout: ChildStdout) -> Result<ReadyMessage, String> {
     let (sender, ready) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut sender = Some(sender);
         for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
-            if let Ok(message) = serde_json::from_slice::<ReadyMessage>(&line) {
-                if message.event == "ready" && message.port != 0 {
-                    if let Some(sender) = sender.take() {
-                        let _ = sender.send(message.port);
-                    }
-                }
+            if let Ok(message) = serde_json::from_slice::<ReadyMessage>(&line)
+                && message.event == "ready"
+                && message.port != 0
+                && !message.token.is_empty()
+                && let Some(tx) = sender.take()
+            {
+                let _ = tx.send(message);
             }
         }
     });
     ready
         .recv_timeout(STARTUP_TIMEOUT)
         .map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => "等待后端就绪超时".to_owned(),
-            mpsc::RecvTimeoutError::Disconnected => "后端在就绪前退出".to_owned(),
+            mpsc::RecvTimeoutError::Timeout => "等待后端服务就绪超时".to_owned(),
+            mpsc::RecvTimeoutError::Disconnected => "后端服务在就绪前退出".to_owned(),
         })
 }
 
@@ -212,46 +262,70 @@ fn shutdown_child(mut child: Child) {
     }
 }
 
-fn find_checkout() -> Option<PathBuf> {
+fn find_checkout_root() -> Option<PathBuf> {
     [env::current_exe().ok(), env::current_dir().ok()]
         .into_iter()
         .flatten()
         .find_map(|path| {
             path.ancestors()
                 .find(|parent| {
-                    parent.join("pyproject.toml").is_file()
-                        && parent.join("src/comfy_studio").is_dir()
+                    parent.join("Cargo.toml").is_file() && parent.join("manifest.toml").is_file()
                 })
                 .map(Path::to_path_buf)
         })
 }
 
 fn backend_command() -> Result<Command, String> {
-    let exe = env::current_exe().map_err(|err| format!("无法定位工作台目录：{err}"))?;
-    if let Some(home) = exe.parent() {
-        let embedded = home.join("runtime/python/python.exe");
-        if embedded.is_file() && home.join("manifest.toml").is_file() {
-            let mut command = Command::new(&embedded);
-            command.current_dir(home).env("COMFY_KIT_HOME", home);
-            return Ok(command);
+    let checkout_root = find_checkout_root();
+    let exe_parent = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+
+    let server_bin = resolve_server_binary(exe_parent.as_deref(), checkout_root.as_deref())?;
+    let home = checkout_root
+        .or(exe_parent)
+        .or_else(|| env::current_dir().ok())
+        .ok_or_else(|| "无法确定 Comfy Workbench 运行目录".to_owned())?;
+
+    let mut command = Command::new(server_bin);
+    command
+        .current_dir(&home)
+        .env("COMFY_WORKBENCH_HOME", &home);
+    Ok(command)
+}
+
+fn resolve_server_binary(
+    exe_parent: Option<&Path>,
+    checkout_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(configured) = env::var_os("COMFY_WORKBENCH_SERVER").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "环境变量 COMFY_WORKBENCH_SERVER 指向的文件不存在：{}",
+            path.display()
+        ));
+    }
+
+    if let Some(dir) = exe_parent {
+        let sibling = dir.join(SERVER_BINARY_NAME);
+        if sibling.is_file() {
+            return Ok(sibling);
         }
     }
 
-    let root = find_checkout().ok_or_else(|| "请从解压后的完整便携包启动工作台".to_owned())?;
-    let configured = env::var_os("COMFY_STUDIO_PYTHON").filter(|value| !value.is_empty());
-    let python = configured.map(PathBuf::from).or_else(|| {
-        [".venv/Scripts/python.exe", ".venv/bin/python"]
-            .iter()
-            .map(|path| root.join(path))
-            .find(|path| path.is_file())
-    });
-    let python = python.ok_or_else(|| {
-        "请先运行 uv sync --locked --extra studio --extra cloud 安装开发环境".to_owned()
-    })?;
-    let mut command = Command::new(python);
-    command
-        .current_dir(&root)
-        .env("COMFY_KIT_HOME", &root)
-        .env("PYTHONPATH", root.join("src"));
-    Ok(command)
+    if let Some(root) = checkout_root {
+        for profile in ["debug", "release"] {
+            let candidate = root.join("target").join(profile).join(SERVER_BINARY_NAME);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(format!(
+        "未找到后端可执行文件 {SERVER_BINARY_NAME}，请先构建 comfy-workbench-server 或从完整便携包启动"
+    ))
 }

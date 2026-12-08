@@ -48,24 +48,24 @@ pub struct ColabTrainOutcome {
     pub deployed_checkpoint: Option<String>,
 }
 
-struct StageCtx<'a> {
-    job_id: &'a JobId,
-    session: &'a str,
-    project: &'a str,
-    drive_root: &'a str,
-    lora_root: &'a str,
-    req: &'a ColabTrainRequest,
-    cancel: &'a CancellationToken,
-    opts: &'a ColabCallOptions,
+pub(crate) struct StageCtx<'a> {
+    pub job_id: &'a JobId,
+    pub session: &'a str,
+    pub project: &'a str,
+    pub drive_root: &'a str,
+    pub lora_root: &'a str,
+    pub req: &'a ColabTrainRequest,
+    pub cancel: &'a CancellationToken,
+    pub opts: &'a ColabCallOptions,
 }
 
 #[derive(Clone)]
 pub struct ColabTrainingRunner {
-    training: TrainingService,
-    jobs: JobScheduler,
-    colab: Arc<dyn ColabRemoteOps>,
-    staging_base_dir: PathBuf,
-    poll_interval: Duration,
+    pub(crate) training: TrainingService,
+    pub(crate) jobs: JobScheduler,
+    pub(crate) colab: Arc<dyn ColabRemoteOps>,
+    pub(crate) staging_base_dir: PathBuf,
+    pub(crate) poll_interval: Duration,
 }
 
 impl ColabTrainingRunner {
@@ -117,7 +117,7 @@ impl ColabTrainingRunner {
         })?)
     }
 
-    fn build_prompt_bridge(&self, job_id: JobId) -> PromptCallback {
+    pub(crate) fn build_prompt_bridge(&self, job_id: JobId) -> PromptCallback {
         let jobs = self.jobs.clone();
         Arc::new(move |req| {
             let jobs = jobs.clone();
@@ -145,7 +145,7 @@ impl ColabTrainingRunner {
         })
     }
 
-    async fn ensure_session(
+    pub(crate) async fn ensure_session(
         &self,
         req: &ColabTrainRequest,
         cancel: &CancellationToken,
@@ -172,7 +172,10 @@ impl ColabTrainingRunner {
         Ok(created.session.name)
     }
 
-    async fn ensure_drive_mounted(&self, ctx: &StageCtx<'_>) -> Result<(), TrainingError> {
+    pub(crate) async fn ensure_drive_mounted(
+        &self,
+        ctx: &StageCtx<'_>,
+    ) -> Result<(), TrainingError> {
         let _ = self
             .jobs
             .update_progress(ctx.job_id, &json!({"stage": "mount_drive"}));
@@ -201,7 +204,10 @@ impl ColabTrainingRunner {
         Ok(())
     }
 
-    async fn prepare_and_upload_dataset(&self, ctx: &StageCtx<'_>) -> Result<usize, TrainingError> {
+    pub(crate) async fn prepare_and_upload_dataset(
+        &self,
+        ctx: &StageCtx<'_>,
+    ) -> Result<usize, TrainingError> {
         let _ = self
             .jobs
             .update_progress(ctx.job_id, &json!({"stage": "prepare"}));

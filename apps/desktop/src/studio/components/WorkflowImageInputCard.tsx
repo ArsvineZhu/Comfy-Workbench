@@ -8,6 +8,7 @@ import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useSignedAssetUrl } from "@/hooks/useSignedAssetUrl";
 import { nsfwCheckForAsset, nsfwCheckForStudioMedia } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
@@ -21,11 +22,6 @@ import { useI18n } from "@/i18n";
 
 function normalizeInputWidgetPath(raw: string): string {
   return raw.trim().replace(/\s*\[(?:input|output)\]$/i, "");
-}
-
-function buildInputThumbUrl(rawPath: string, seq: number): string {
-  const clean = normalizeInputWidgetPath(rawPath);
-  return resolveBackendUrl(`/api/studio/media/thumb?scope=input&path=${encodeURIComponent(clean)}&w=160&v=${seq}`);
 }
 
 interface GalleryPickerPopoverProps {
@@ -168,15 +164,12 @@ function ImageSlotControl({
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [imgError, setImgError] = useState(false);
-  const [uploadSeq, setUploadSeq] = useState(0);
+  const [stagedThumbUrl, setStagedThumbUrl] = useState("");
 
   const cleanPath = normalizeInputWidgetPath(value);
   const hasImage = Boolean(assetSha256 || cleanPath);
-  const thumbSrc = assetSha256
-    ? resolveBackendUrl(`/api/assets/${encodeURIComponent(assetSha256)}/thumb?w=160`)
-    : cleanPath
-      ? buildInputThumbUrl(cleanPath, uploadSeq)
-      : "";
+  const signedAsset = useSignedAssetUrl(assetSha256);
+  const thumbSrc = signedAsset.thumbUrl ?? signedAsset.blobUrl ?? stagedThumbUrl;
   const inputCheck = assetSha256
     ? nsfwCheckForAsset(assetSha256)
     : cleanPath
@@ -185,7 +178,10 @@ function ImageSlotControl({
 
   useEffect(() => {
     setImgError(false);
-  }, [assetSha256, cleanPath, uploadSeq]);
+    if (!assetSha256 && !cleanPath) {
+      setStagedThumbUrl("");
+    }
+  }, [assetSha256, cleanPath]);
 
   const handleUpload = async (file: File) => {
     if (!file.type.startsWith("image/")) {
@@ -196,7 +192,8 @@ function ImageSlotControl({
     try {
       const staged = await studioApi.uploadInputImage(file, activeInstanceUrl);
       void invalidateStudioMedia(queryClient, "input");
-      setUploadSeq((s) => s + 1);
+      const preview = staged.assetThumbUrl || staged.thumbUrl || staged.imageUrl;
+      setStagedThumbUrl(preview ? resolveBackendUrl(preview) : "");
       onChange(staged.widgetValue, staged.sha256 ?? null);
       onNotify?.(t("studio.uploadedToInput", { field: field.label, name: staged.filename }));
     } catch (err) {

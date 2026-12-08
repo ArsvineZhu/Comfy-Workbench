@@ -1,4 +1,14 @@
-import { getBackendConfig, getCachedBackendConfigSync } from "@/lib/platform";
+import {
+  GrantRequiredError,
+  WorkbenchClient,
+  WorkbenchHttpError,
+  createWorkbenchApi,
+  formatErrorNotice as formatClientErrorNotice,
+  type ErrorNotice as ClientErrorNotice,
+} from "@comfy-workbench/client";
+import { getBackendConfig, getCachedBackendConfigSync, isTauriRuntime, readBrowserBootstrapToken } from "@/lib/platform";
+
+export { GrantRequiredError };
 
 export class ApiError extends Error {
   readonly code: string;
@@ -19,9 +29,59 @@ export class ApiError extends Error {
   }
 }
 
-export interface ErrorNotice {
+export interface ErrorNotice extends ClientErrorNotice {
   message: string;
   detail?: string;
+}
+
+export const workbenchClient = new WorkbenchClient({
+  baseUrl: async () => (await getBackendConfig()).baseUrl,
+  getToken: async () => (await getBackendConfig()).token || null,
+  fetch: (...args) => globalThis.fetch(...args),
+});
+
+export const workbenchApi = createWorkbenchApi(workbenchClient);
+
+let browserSessionToken = "";
+
+/** Exchange a `#token=` bootstrap token for an `HttpOnly; SameSite=Strict` cookie in browser mode. */
+export async function establishBrowserAuthSession(): Promise<void> {
+  if (isTauriRuntime()) {
+    return;
+  }
+  const token = readBrowserBootstrapToken();
+  if (!token || token === browserSessionToken) {
+    return;
+  }
+  browserSessionToken = token;
+  try {
+    await workbenchClient.request("/api/auth/session", {
+      method: "POST",
+      json: { token },
+      credentials: "include",
+    });
+  } catch {
+    // Bearer headers remain active even if cookie exchange is unavailable (e.g. unit tests).
+  }
+}
+
+function toApiError(err: unknown): unknown {
+  if (err instanceof GrantRequiredError) {
+    return err;
+  }
+  if (err instanceof WorkbenchHttpError) {
+    const details =
+      err.details !== null && typeof err.details === "object" && !Array.isArray(err.details)
+        ? (err.details as Record<string, unknown>)
+        : {};
+    return new ApiError(err.message, {
+      code: err.code,
+      status: err.status,
+      retryable: err.retryable,
+      details,
+    });
+  }
+  return err;
 }
 
 function prettyFormatUnknown(value: unknown): string {
@@ -83,12 +143,8 @@ function formatNodeErrorEntry(entry: unknown): string {
   if (Array.isArray(rec.errors) && rec.errors.length > 0) {
     const nested = rec.errors
       .map((item) => {
-        if (typeof item === "string") {
-          return item.trim();
-        }
-        if (typeof item !== "object" || item === null) {
-          return "";
-        }
+        if (typeof item === "string") return item.trim();
+        if (typeof item !== "object" || item === null) return "";
         const sub = item as Record<string, unknown>;
         const msg = readStringField(sub, ["message", "type", "error"]);
         const det = readStringField(sub, ["details", "detail"]);
@@ -109,129 +165,77 @@ function formatNodeErrorEntry(entry: unknown): string {
       ? readStringField(rec.extraInfo as Record<string, unknown>, ["input_name", "received_value"])
       : "";
   const bodyParts: string[] = [];
-  if (msg) {
-    bodyParts.push(msg);
-  }
+  if (msg) bodyParts.push(msg);
   const detailText =
     inputName && details
       ? details.startsWith(`${inputName}:`)
         ? details
         : `${inputName}: ${details}`
       : details || inputName;
-  if (detailText && detailText !== msg) {
-    bodyParts.push(detailText);
-  }
-  if (extra && !bodyParts.some((p) => p.includes(extra))) {
-    bodyParts.push(extra);
-  }
+  if (detailText && detailText !== msg) bodyParts.push(detailText);
+  if (extra && !bodyParts.some((p) => p.includes(extra))) bodyParts.push(extra);
   const body = bodyParts.join(" — ");
-  if (header && body) {
-    return `${header}: ${body}`;
-  }
+  if (header && body) return `${header}: ${body}`;
   return body || header || prettyFormatUnknown(rec);
 }
 
-export function formatErrorNotice(err: unknown): ErrorNotice {
-  if (err instanceof ApiError) {
-    const sections: string[] = [];
-    const details = err.details;
-
-    if (Array.isArray(details.nodeErrors) && details.nodeErrors.length > 0) {
-      const lines = details.nodeErrors.map(formatNodeErrorEntry).filter(Boolean);
-      if (lines.length > 0) {
-        sections.push(lines.join("\n"));
-      }
-    }
-
-    if (details.comfyError !== undefined && details.comfyError !== null) {
-      const comfyText = prettyFormatUnknown(details.comfyError);
-      if (comfyText && comfyText !== err.message.trim()) {
-        sections.push(`ComfyUI 错误:\n${comfyText}`);
-      }
-    }
-
-    if (details.rawDetail !== undefined && details.rawDetail !== null) {
-      const rawText = prettyFormatUnknown(details.rawDetail);
-      if (rawText && rawText !== err.message.trim() && !sections.some((s) => s.includes(rawText))) {
-        sections.push(`原始响应:\n${rawText}`);
-      }
-    }
-
-    if (sections.length === 0 && Object.keys(details).length > 0) {
-      const extraText = prettyFormatUnknown(details);
-      if (extraText && extraText !== "{}") {
-        sections.push(extraText);
-      }
-    }
-
-    const detail = sections.length > 0 ? sections.join("\n\n") : err.message.length > 80 ? err.message : undefined;
-    return {
-      message: err.message,
-      ...(detail ? { detail } : {}),
-    };
+function formatRichDetails(message: string, details: Record<string, unknown>): ErrorNotice {
+  const sections: string[] = [];
+  if (Array.isArray(details.nodeErrors) && details.nodeErrors.length > 0) {
+    const lines = details.nodeErrors.map(formatNodeErrorEntry).filter(Boolean);
+    if (lines.length > 0) sections.push(lines.join("\n"));
   }
+  if (details.comfyError !== undefined && details.comfyError !== null) {
+    const comfyText = prettyFormatUnknown(details.comfyError);
+    if (comfyText && comfyText !== message.trim()) sections.push(`ComfyUI 错误:\n${comfyText}`);
+  }
+  if (details.rawDetail !== undefined && details.rawDetail !== null) {
+    const rawText = prettyFormatUnknown(details.rawDetail);
+    if (rawText && rawText !== message.trim() && !sections.some((s) => s.includes(rawText))) {
+      sections.push(`原始响应:\n${rawText}`);
+    }
+  }
+  if (sections.length === 0 && Object.keys(details).length > 0) {
+    const extraText = prettyFormatUnknown(details);
+    if (extraText && extraText !== "{}") sections.push(extraText);
+  }
+  const detail = sections.length > 0 ? sections.join("\n\n") : message.length > 80 ? message : undefined;
+  return { message, ...(detail ? { detail } : {}) };
+}
 
-  const message = err instanceof Error ? err.message : String(err);
-  return message.length > 80 ? { message, detail: message } : { message };
+export function formatErrorNotice(err: unknown): ErrorNotice {
+  if (err instanceof GrantRequiredError) {
+    return formatClientErrorNotice(err);
+  }
+  if (err instanceof ApiError) {
+    return formatRichDetails(err.message, err.details);
+  }
+  if (err instanceof WorkbenchHttpError) {
+    if (err.details !== null && typeof err.details === "object" && !Array.isArray(err.details)) {
+      const rich = formatRichDetails(err.message, err.details as Record<string, unknown>);
+      return { ...rich, code: err.code };
+    }
+    return formatClientErrorNotice(err);
+  }
+  return formatClientErrorNotice(err);
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const cfg = await getBackendConfig();
-  const headers = new Headers(init?.headers);
-  if (cfg.token) {
-    headers.set("Authorization", `Bearer ${cfg.token}`);
-  }
-  if (init?.body !== undefined && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(`${cfg.baseUrl}${path}`, {
-    ...init,
-    headers,
-    credentials: "same-origin",
-  });
-  const text = await response.text();
-  let parsed: Record<string, unknown> = {};
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      if (!response.ok) {
-        throw new ApiError(text || `Request failed (${response.status})`, { status: response.status });
-      }
-      throw new ApiError(`Invalid JSON response: ${path}`, { status: response.status });
+  try {
+    const headers = new Headers(init?.headers);
+    if (init?.body !== undefined && !(init.body instanceof FormData) && !(init.body instanceof Blob) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
     }
-  }
-  if (!response.ok) {
-    const message =
-      typeof parsed.message === "string"
-        ? parsed.message
-        : typeof parsed.error === "string"
-          ? parsed.error
-          : typeof parsed.detail === "string"
-            ? parsed.detail
-            : `Request failed (${response.status})`;
-    throw new ApiError(message, {
-      code: typeof parsed.code === "string" ? parsed.code : "HTTP_ERROR",
-      status: response.status,
-      retryable: Boolean(parsed.retryable),
-      details:
-        typeof parsed.details === "object" && parsed.details !== null
-          ? (parsed.details as Record<string, unknown>)
-          : {},
+    return await workbenchClient.request<T>(path, {
+      ...init,
+      headers,
     });
+  } catch (err) {
+    throw toApiError(err);
   }
-  return parsed as T;
 }
 
-export function appendAuthToken(url: string): string {
-  const cfg = getCachedBackendConfigSync();
-  if (!cfg?.token || !url.includes("/api/") || /[?&]token=/.test(url)) {
-    return url;
-  }
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}token=${encodeURIComponent(cfg.token)}`;
-}
-
+/** Prepend the Tauri backend origin for relative `/api/...` paths. Never appends `?token=`. */
 export function resolveBackendUrl(path: string): string {
   if (
     !path ||
@@ -243,15 +247,13 @@ export function resolveBackendUrl(path: string): string {
     return path;
   }
   const cfg = getCachedBackendConfigSync();
-  const full = path.startsWith("/") && cfg ? `${cfg.baseUrl}${path}` : path;
-  return appendAuthToken(full);
+  return path.startsWith("/") && cfg?.baseUrl ? `${cfg.baseUrl}${path}` : path;
 }
 
 export function uploadImage<T>(path: string, image: Blob): Promise<T> {
-  return request<T>(path, {
-    method: "POST",
-    body: image,
-    headers: { "Content-Type": image.type.startsWith("image/") ? image.type : "application/octet-stream" },
+  const contentType = image.type.startsWith("image/") ? image.type : "application/octet-stream";
+  return workbenchClient.uploadBinary<T>(path, image, contentType).catch((err) => {
+    throw toApiError(err);
   });
 }
 
@@ -263,19 +265,6 @@ export async function fetchBlob(url: string, init?: RequestInit): Promise<Blob> 
   return response.blob();
 }
 
-export async function fetchStaticJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new ApiError(`HTTP ${response.status}: ${url}`, { status: response.status });
-  }
-  return (await response.json()) as T;
-}
-
-export async function pingBackend(): Promise<boolean> {
-  try {
-    const resp = await fetch("/health", { cache: "no-store" });
-    return resp.ok;
-  } catch {
-    return false;
-  }
+export function pingBackend(signal?: AbortSignal): Promise<boolean> {
+  return workbenchClient.ping(signal);
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, appendAuthToken, formatErrorNotice, request, resolveBackendUrl } from "./http";
+import { ApiError, GrantRequiredError, formatErrorNotice, request, resolveBackendUrl } from "./http";
 
 describe("http transport", () => {
   beforeEach(() => {
@@ -29,27 +29,53 @@ describe("http transport", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("extracts message, error, or detail into ApiError on HTTP failure", async () => {
+  it("parses v2 ApiError envelopes and GrantRequiredError cleanly", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ detail: "not found", code: "MISSING" }), { status: 404 })),
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ code: "NOT_FOUND", message: "missing asset", retryable: false }),
+          { status: 404 },
+        ),
+      ),
     );
 
     await expect(request("/api/missing")).rejects.toMatchObject({
       name: "ApiError",
-      message: "not found",
-      code: "MISSING",
+      message: "missing asset",
+      code: "NOT_FOUND",
       status: 404,
     });
     await expect(request("/api/missing")).rejects.toBeInstanceOf(ApiError);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            code: "GRANT_REQUIRED",
+            message: "Explicit grant required",
+            retryable: false,
+            details: {
+              resourceKind: "collection",
+              resourceId: "col-1",
+              suggestedAccess: "read",
+            },
+          }),
+          { status: 403 },
+        ),
+      ),
+    );
+
+    await expect(request("/api/studio/collections/col-1")).rejects.toBeInstanceOf(GrantRequiredError);
   });
 
-  it("appends auth token only to /api/ URLs once", () => {
-    expect(appendAuthToken("/api/assets/abc/image")).toBe("/api/assets/abc/image?token=secret-tok");
-    expect(appendAuthToken("/api/assets/abc/thumb?w=160")).toBe("/api/assets/abc/thumb?w=160&token=secret-tok");
-    expect(appendAuthToken("/api/assets/abc/image?token=existing")).toBe("/api/assets/abc/image?token=existing");
+  it("resolves backend URLs without ever appending ?token= query parameters", () => {
     expect(resolveBackendUrl("https://example.com/a.png")).toBe("https://example.com/a.png");
-    expect(resolveBackendUrl("/api/studio/events")).toBe("/api/studio/events?token=secret-tok");
+    expect(resolveBackendUrl("/api/media/blob/abc?exp=1&sig=xyz")).toBe(
+      "/api/media/blob/abc?exp=1&sig=xyz",
+    );
+    expect(resolveBackendUrl("/api/events")).not.toContain("token=");
   });
 
   it("formats ApiError nodeErrors and rawDetail into readable ErrorNotice", () => {

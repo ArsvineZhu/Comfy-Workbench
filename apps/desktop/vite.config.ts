@@ -17,12 +17,13 @@ export default defineConfig({
     fs: {
       allow: [
         searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
-        fileURLToPath(new URL("../../src/comfy_studio/settings.json", import.meta.url)),
+        fileURLToPath(new URL("../../config/settings.json", import.meta.url)),
       ],
     },
     proxy: {
       "/api": "http://127.0.0.1:8765",
       "/health": "http://127.0.0.1:8765",
+      "/mcp": "http://127.0.0.1:8765",
     },
   },
   build: {

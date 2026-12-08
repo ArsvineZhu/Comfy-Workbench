@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Boxes, FileText, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import type { ControlValue } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
+import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Sidebar } from "@/components/ui/sidebar";
-import "./StudioLayout.css";
-import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
+import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/utils";
 import type { StudioInboundDraft, TagToken } from "@/studio/contracts/document";
 import type { SceneToTagsResponse } from "@/studio/contracts/intelligence";
@@ -22,10 +22,7 @@ import {
   findStyleLoraControl,
   findWorkflowControl,
 } from "@/studio/lib/workflowControls";
-import {
-  type RestoreRunPayload,
-  buildSwappedCharacterCollection,
-} from "@/studio/lib/workflowState";
+import { type RestoreRunPayload, buildSwappedCharacterCollection } from "@/studio/lib/workflowState";
 import { BundleModal } from "./BundleModal";
 import { CollectionBaseEditor } from "./CollectionBaseEditor";
 import { CollectionBatchDialog } from "./CollectionBatchDialog";
@@ -34,7 +31,7 @@ import { PresetLibraryModal } from "./PresetLibraryModal";
 import { PreviewStage } from "./PreviewStage";
 import { SceneWorkspace } from "./SceneWorkspace";
 import { SwapCharacterModal } from "./SwapCharacterModal";
-import { useI18n } from "@/i18n";
+import "./StudioLayout.css";
 
 const loadNativeGalleryView = () => import("./NativeGalleryView");
 const loadNativeModelLibrary = () => import("./NativeModelLibrary");
@@ -72,9 +69,7 @@ export function StudioWorkspace({
     { value: "models", label: t("studio.modelLibrary"), icon: <Boxes className="h-3.5 w-3.5" /> },
   ];
   const [subView, setSubView] = useState<StudioSubView>("compose");
-  const [railOpen, setRailOpen] = useState(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 1024,
-  );
+  const [railOpen, setRailOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const NativeGalleryView = useWorkspaceModule(loadNativeGalleryView, subView === "gallery")?.NativeGalleryView;
   const NativeModelLibrary = useWorkspaceModule(loadNativeModelLibrary, subView === "models")?.NativeModelLibrary;
@@ -88,9 +83,7 @@ export function StudioWorkspace({
   onConsumeRef.current = onConsumeInboundDraft;
 
   useEffect(() => {
-    if (railToggleTick > 0) {
-      setRailOpen((v) => !v);
-    }
+    if (railToggleTick > 0) setRailOpen((v) => !v);
   }, [railToggleTick]);
 
   const studio = useStudioState(onNotify);
@@ -122,16 +115,14 @@ export function StudioWorkspace({
   );
 
   useEffect(() => {
-    if (!inboundDraft || studio.loading || consumedDraftIdRef.current === inboundDraft.id) {
-      return;
-    }
+    if (!inboundDraft || studio.loading || consumedDraftIdRef.current === inboundDraft.id) return;
     consumedDraftIdRef.current = inboundDraft.id;
     setSubView("compose");
     const shouldRestoreRun =
-      inboundDraft.source === "history" ||
-      Boolean(inboundDraft.overrides) ||
-      Boolean(inboundDraft.inputAssets) ||
-      inboundDraft.seedUsed !== undefined;
+      inboundDraft.source === "history"
+      || Boolean(inboundDraft.overrides)
+      || Boolean(inboundDraft.inputAssets)
+      || inboundDraft.seedUsed !== undefined;
     const task = shouldRestoreRun
       ? studio.restoreRunAsScene(
           {
@@ -147,9 +138,7 @@ export function StudioWorkspace({
           runner.getControlsForWorkflow,
         )
       : studio.importInboundScene(inboundDraft);
-    void task
-      .then(() => onConsumeRef.current())
-      .catch((err) => onNotify(errorMessage(err), "error"));
+    void task.then(() => onConsumeRef.current()).catch((err) => onNotify(errorMessage(err), "error"));
   }, [
     inboundDraft,
     onNotify,
@@ -160,10 +149,8 @@ export function StudioWorkspace({
   ]);
 
   const insertTagsIntoActiveScene = (rawTags: string[], targetTitle?: string) => {
-    const cleanTags = rawTags.map((t) => t.trim()).filter(Boolean);
-    if (cleanTags.length === 0) {
-      return;
-    }
+    const cleanTags = rawTags.map((tag) => tag.trim()).filter(Boolean);
+    if (cleanTags.length === 0) return;
     studio.updateActiveScene((scene) => {
       const additions = cleanTags.map((raw) => createToken(raw, { kind: "search", provider: "studio" }));
       if (targetTitle) {
@@ -171,55 +158,34 @@ export function StudioWorkspace({
         if (matchIdx >= 0) {
           return {
             ...scene,
-            sections: scene.sections.map((s, idx) =>
-              idx === matchIdx ? { ...s, tokens: [...s.tokens, ...additions] } : s,
-            ),
+            sections: scene.sections.map((s, idx) => (idx === matchIdx ? { ...s, tokens: [...s.tokens, ...additions] } : s)),
           };
         }
         return { ...scene, sections: [...scene.sections, createSection(targetTitle, additions)] };
       }
       const first = scene.sections[0];
-      if (!first) {
-        return { ...scene, sections: [createSection(t("studio.baseTags"), additions)] };
-      }
-      return {
-        ...scene,
-        sections: [{ ...first, tokens: [...first.tokens, ...additions] }, ...scene.sections.slice(1)],
-      };
+      if (!first) return { ...scene, sections: [createSection(t("studio.baseTags"), additions)] };
+      return { ...scene, sections: [{ ...first, tokens: [...first.tokens, ...additions] }, ...scene.sections.slice(1)] };
     });
     onNotify(t("studio.tagsInserted", { count: cleanTags.length }));
   };
 
   const insertTriggerWordsToCollection = (rawTags: string[]) => {
-    const cleanTags = rawTags.map((t) => t.trim()).filter(Boolean);
-    if (cleanTags.length === 0 || !studio.activeCollection) {
-      return;
-    }
-    const existingKeys = new Set(
-      studio.activeCollection.shared.triggers.map((t) => normalizeTokenKey(t.raw)).filter(Boolean),
-    );
+    const cleanTags = rawTags.map((tag) => tag.trim()).filter(Boolean);
+    if (cleanTags.length === 0 || !studio.activeCollection) return;
+    const existingKeys = new Set(studio.activeCollection.shared.triggers.map((tok) => normalizeTokenKey(tok.raw)).filter(Boolean));
     const additions: TagToken[] = [];
     for (const raw of cleanTags) {
       const key = normalizeTokenKey(raw);
-      if (key && existingKeys.has(key)) {
-        continue;
-      }
-      if (key) {
-        existingKeys.add(key);
-      }
+      if (key && existingKeys.has(key)) continue;
+      if (key) existingKeys.add(key);
       additions.push(createToken(raw, { kind: "model-trigger", modelName: "studio" }));
     }
     if (additions.length === 0) {
       onNotify(t("studio.triggersExist"));
       return;
     }
-    studio.updateCollection((cur) => ({
-      ...cur,
-      shared: {
-        ...cur.shared,
-        triggers: [...cur.shared.triggers, ...additions],
-      },
-    }));
+    studio.updateCollection((cur) => ({ ...cur, shared: { ...cur.shared, triggers: [...cur.shared.triggers, ...additions] } }));
     onNotify(t("studio.triggersAdded", { count: additions.length }));
   };
 
@@ -227,25 +193,17 @@ export function StudioWorkspace({
     studio.updateActiveScene((scene) => {
       const nextSections = scene.sections.slice();
       for (const grp of res.groups) {
-        const tokens = grp.items.map((item) =>
-          createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }),
-        );
-        if (tokens.length === 0) {
-          continue;
-        }
+        const tokens = grp.items.map((item) => createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }));
+        if (tokens.length === 0) continue;
         const existingIdx = nextSections.findIndex((s) => s.title === grp.groupTitle);
-        if (existingIdx >= 0) {
+        if (existingIdx >= 0 && nextSections[existingIdx]) {
           const cur = nextSections[existingIdx];
-          if (cur) {
-            nextSections[existingIdx] = { ...cur, tokens: [...cur.tokens, ...tokens] };
-          }
+          nextSections[existingIdx] = { ...cur, tokens: [...cur.tokens, ...tokens] };
         } else {
           nextSections.push(createSection(grp.groupTitle, tokens));
         }
       }
-      const negAdditions = res.negative.map((item) =>
-        createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }),
-      );
+      const negAdditions = res.negative.map((item) => createToken(item.canonical.replaceAll("_", " "), { kind: "search", provider: "scene-to-tags" }));
       return { ...scene, sections: nextSections, negative: [...scene.negative, ...negAdditions] };
     });
     setSubView("compose");
@@ -256,25 +214,17 @@ export function StudioWorkspace({
     const patch: Record<string, ControlValue> = {};
     for (const name of QUICK_PARAM_KEYS) {
       const ctrl = findWorkflowControl(runner.controls, name);
-      if (!ctrl) {
-        continue;
-      }
+      if (!ctrl) continue;
       const val = runner.values[ctrl.key];
-      if (val !== undefined) {
-        patch[ctrl.key] = val;
-      }
+      if (val !== undefined) patch[ctrl.key] = val;
     }
-    if (Object.keys(patch).length === 0) {
-      return;
-    }
+    if (Object.keys(patch).length === 0) return;
     runner.patchValues(patch, { targetScope: "collection" });
     onNotify(t("studio.samplingDefaultsSaved"));
   };
 
   const handleRun = () => {
-    if (!studio.compiled || studio.loadingCollection) {
-      return;
-    }
+    if (!studio.compiled || studio.loadingCollection) return;
     void runner.runPrompt({
       positive: studio.compiled.positive,
       negative: studio.compiled.negative,
@@ -288,17 +238,10 @@ export function StudioWorkspace({
 
   const charLoraCtrl = findCharacterLoraControl(runner.controls);
   const charStrCtrl = findCharacterStrengthControl(runner.controls);
-  const currentCharacterLora =
-    (charLoraCtrl ? String(runner.values[charLoraCtrl.key] ?? "") : "") ||
-    studio.activeCollection?.modelBinding?.characterLora?.name ||
-    "";
-  const currentCharacterStrengthRaw = charStrCtrl
-    ? runner.values[charStrCtrl.key]
-    : studio.activeCollection?.modelBinding?.characterLora?.strength;
-  const currentCharacterStrength =
-    typeof currentCharacterStrengthRaw === "number" && Number.isFinite(currentCharacterStrengthRaw)
-      ? currentCharacterStrengthRaw
-      : 1;
+  const currentCharacterLora = (charLoraCtrl ? String(runner.values[charLoraCtrl.key] ?? "") : "")
+    || studio.activeCollection?.modelBinding?.characterLora?.name || "";
+  const charStrengthRaw = charStrCtrl ? runner.values[charStrCtrl.key] : studio.activeCollection?.modelBinding?.characterLora?.strength;
+  const currentCharacterStrength = typeof charStrengthRaw === "number" && Number.isFinite(charStrengthRaw) ? charStrengthRaw : 1;
 
   if (studio.loading && !studio.activeCollection) {
     return (
@@ -311,10 +254,7 @@ export function StudioWorkspace({
 
   return (
     <div className="flex flex-1 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-h-0">
-      <Sidebar
-        open={railOpen}
-        className="w-full lg:w-[236px] max-h-72 lg:max-h-none border-r-0 lg:border-r border-b lg:border-b-0"
-      >
+      <Sidebar open={railOpen} className="w-full lg:w-[236px] max-h-72 lg:max-h-none border-r-0 lg:border-r border-b lg:border-b-0">
         <CollectionRail
           collections={studio.collections}
           activeCollection={studio.activeCollection}
@@ -331,16 +271,10 @@ export function StudioWorkspace({
             />
           ) : null}
           onSelectCollection={(id) => void studio.selectCollection(id)}
-          onCreateCollection={() =>
-            void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))
-          }
-          onDuplicateCollection={() =>
-            void studio.duplicateCollection().catch((e) => onNotify(errorMessage(e), "error"))
-          }
+          onCreateCollection={() => void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))}
+          onDuplicateCollection={() => void studio.duplicateCollection().catch((e) => onNotify(errorMessage(e), "error"))}
           onOpenSwapCharacter={() => setSwapModalOpen(true)}
-          onDeleteCollection={(id) =>
-            void studio.removeCollection(id).catch((e) => onNotify(errorMessage(e), "error"))
-          }
+          onDeleteCollection={(id) => void studio.removeCollection(id).catch((e) => onNotify(errorMessage(e), "error"))}
           onChangeCollection={studio.updateCollection}
           onSelectScene={(sceneId) => studio.updateCollection((cur) => ({ ...cur, activeSceneId: sceneId }))}
           onAddScene={(folderId) => studio.addScene("", folderId)}
@@ -353,18 +287,10 @@ export function StudioWorkspace({
 
       <div className="flex flex-1 flex-col min-w-0 min-h-[480px] lg:min-h-0">
         <div className="studio-navigation-row studio-views-row">
-          <SegmentedControl
-            size="sm"
-            value={subView}
-            onValueChange={setSubView}
-            options={subviewOptions}
-            aria-label={t("studio.subViews")}
-          />
+          <SegmentedControl size="sm" value={subView} onValueChange={setSubView} options={subviewOptions} aria-label={t("studio.subViews")} />
           <div className="flex min-w-0 items-center gap-2">
             {studio.activeCollection ? (
-              <span className="hidden truncate text-xs font-medium text-[var(--fg-muted)] sm:inline">
-                {studio.activeCollection.title}
-              </span>
+              <span className="hidden truncate text-xs font-medium text-[var(--fg-muted)] sm:inline">{studio.activeCollection.title}</span>
             ) : null}
             <CollectionBatchDialog
               collection={studio.activeCollection}
@@ -390,8 +316,11 @@ export function StudioWorkspace({
                 lintRules={intel.lintRules}
                 canUndo={studio.canUndo}
                 canRedo={studio.canRedo}
+                revisionConflict={studio.revisionConflict}
                 onUndo={studio.undo}
                 onRedo={studio.redo}
+                onReloadFromServer={() => void studio.reloadFromServer()}
+                onForceSaveOverwrite={() => void studio.forceSaveOverwrite()}
                 onChangeCollection={studio.updateCollection}
                 onUpdateScene={studio.updateActiveScene}
                 onWhitelistTag={intel.whitelistTag}
@@ -411,13 +340,7 @@ export function StudioWorkspace({
                     <RefreshCw className="h-3.5 w-3.5" />
                     {t("studio.retry")}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() =>
-                      void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))
-                    }
-                  >
+                  <Button size="sm" variant="secondary" onClick={() => void studio.createNewCollection(t("studio.newCollection")).catch((e) => onNotify(errorMessage(e), "error"))}>
                     <FolderPlus className="h-3.5 w-3.5" />
                     {t("studio.newCollection")}
                   </Button>
@@ -446,10 +369,7 @@ export function StudioWorkspace({
               onSendPromptToScene={(pos, neg) => {
                 studio.updateActiveScene((scene) => ({
                   ...scene,
-                  sections: [
-                    ...scene.sections,
-                    createSection(t("studio.galleryExtracted"), tokensFromRaw(pos, { kind: "import", source: "gallery" })),
-                  ],
+                  sections: [...scene.sections, createSection(t("studio.galleryExtracted"), tokensFromRaw(pos, { kind: "import", source: "gallery" }))],
                   negative: [...scene.negative, ...tokensFromRaw(neg, { kind: "import", source: "gallery" })],
                 }));
                 setSubView("compose");
@@ -457,21 +377,13 @@ export function StudioWorkspace({
               }}
               onRestoreRunParams={handleRestoreRun}
               onUseAsWorkflowInput={(val, sha256) => {
-                const imgField =
-                  runner.controls.find(
-                    (c) =>
-                      c.kind === "image" &&
-                      !runner.inputAssets[c.key] &&
-                      !String(runner.values[c.key] ?? "").trim(),
-                  ) ?? runner.controls.find((c) => c.kind === "image");
+                const imgField = runner.controls.find((c) => c.kind === "image" && !runner.inputAssets[c.key] && !String(runner.values[c.key] ?? "").trim())
+                  ?? runner.controls.find((c) => c.kind === "image");
                 if (imgField) {
                   runner.patchImageInput(imgField.key, val, sha256);
                   onNotify(t("studio.fieldFilled", { field: imgField.label }));
                 } else {
-                  runner.setBindingValue("reference", val, {
-                    targetScope: "scene",
-                    inputAssetPatch: sha256 ? { reference: sha256 } : undefined,
-                  });
+                  runner.setBindingValue("reference", val, { targetScope: "scene", inputAssetPatch: sha256 ? { reference: sha256 } : undefined });
                 }
               }}
               onNotify={onNotify}
@@ -487,19 +399,13 @@ export function StudioWorkspace({
                   runner.setBindingValue("checkpoint", relPath, { targetScope: "collection" });
                   return;
                 }
-                if (target === "characterLora") {
-                  const ctrl = findCharacterLoraControl(runner.controls);
-                  runner.patchValues({ [ctrl ? ctrl.key : "characterLora"]: relPath }, { targetScope: "collection" });
-                  return;
-                }
-                const ctrl = findStyleLoraControl(runner.controls);
-                runner.patchValues({ [ctrl ? ctrl.key : "styleLora"]: relPath }, { targetScope: "collection" });
+                const ctrl = target === "characterLora" ? findCharacterLoraControl(runner.controls) : findStyleLoraControl(runner.controls);
+                runner.patchValues({ [ctrl ? ctrl.key : target]: relPath }, { targetScope: "collection" });
               }}
               onNotify={onNotify}
             />
           ) : null}
-          {((subView === "discover" && !TagDiscoveryPanel) || (subView === "gallery" && !NativeGalleryView) ||
-            (subView === "models" && !NativeModelLibrary)) ? <WorkspaceLoading /> : null}
+          {((subView === "discover" && !TagDiscoveryPanel) || (subView === "gallery" && !NativeGalleryView) || (subView === "models" && !NativeModelLibrary)) ? <WorkspaceLoading /> : null}
         </div>
       </div>
 
@@ -534,18 +440,16 @@ export function StudioWorkspace({
             runner.setRandomSeed(false);
             runner.setBindingValue("seed", seed, { targetScope: "scene" });
           }}
-          onRestoreRun={(params) =>
-            handleRestoreRun({
-              title: runner.lastRunTrace?.title || params.sceneTitle || t("studio.runRecord"),
-              positive: runner.lastRunTrace?.positive ?? studio.compiled?.positive ?? "",
-              negative: runner.lastRunTrace?.negative ?? studio.compiled?.negative ?? "",
-              workflowName: params.workflowName || null,
-              overrides: params.overrides,
-              inputAssets: params.inputAssets,
-              seedUsed: typeof params.seedUsed === "number" ? params.seedUsed : undefined,
-              batchSize: params.batchSize,
-            })
-          }
+          onRestoreRun={(params) => handleRestoreRun({
+            title: runner.lastRunTrace?.title || params.sceneTitle || t("studio.runRecord"),
+            positive: runner.lastRunTrace?.positive ?? studio.compiled?.positive ?? "",
+            negative: runner.lastRunTrace?.negative ?? studio.compiled?.negative ?? "",
+            workflowName: params.workflowName || null,
+            overrides: params.overrides,
+            inputAssets: params.inputAssets,
+            seedUsed: typeof params.seedUsed === "number" ? params.seedUsed : undefined,
+            batchSize: params.batchSize,
+          })}
           onNotify={onNotify}
         />
       </div>
@@ -606,9 +510,7 @@ export function StudioWorkspace({
           currentCharacterStrength={currentCharacterStrength}
           activeInstanceUrl={activeInstanceUrl}
           onConfirm={async (opts) => {
-            if (!studio.activeCollection) {
-              return;
-            }
+            if (!studio.activeCollection) return;
             const swapped = buildSwappedCharacterCollection(studio.activeCollection, runner.controls, opts);
             await studio.createCustomCollection(swapped);
             onNotify(t("studio.swappedCreated", { name: swapped.title }));

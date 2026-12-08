@@ -1,11 +1,13 @@
 import type { Locale } from "@/api/system";
 import type { HubMessageKey } from "./hubCatalog";
+import { agentEn, agentZh } from "./messages/agent";
 import { commonEn, commonZh } from "./messages/common";
 import { environmentEn, environmentZh } from "./messages/environment";
 import { promptsEn, promptsZh } from "./messages/prompts";
 import { studioEn, studioZh } from "./messages/studio";
 
 const zhCatalog = {
+  ...agentZh,
   ...commonZh,
   ...environmentZh,
   ...promptsZh,
@@ -17,6 +19,7 @@ export type MessageKey = BaseMessageKey | HubMessageKey;
 export type LocalizedMessages = Record<Locale, Partial<Record<MessageKey, string>>>;
 
 const enCatalog: Record<BaseMessageKey, string> = {
+  ...agentEn,
   ...commonEn,
   ...environmentEn,
   ...promptsEn,

@@ -1,5 +1,6 @@
-import { request } from "./http";
-import type { ComputeTarget, GpuPreset, JobSnapshot } from "./system";
+import type { ComputeStatusSummary, InstanceDescriptor } from "@comfy-workbench/protocol";
+import { workbenchApi } from "./http";
+import { adaptProtocolJob, type ComputeTarget, type GpuPreset, type JobSnapshot } from "./system";
 
 export interface ComfyInstance {
   id: string;
@@ -61,50 +62,163 @@ export interface ComputePreflight {
   manifestReady: boolean;
 }
 
+function adaptInstance(desc: InstanceDescriptor): ComfyInstance {
+  return {
+    id: desc.id,
+    kind: desc.kind === "colab" ? "colab" : "local",
+    name: desc.name,
+    url: desc.url,
+    online: desc.online,
+    checkpoints: [],
+    loras: [],
+    hardware: desc.hardware ?? null,
+  };
+}
+
+function adaptInstancesResponse(
+  instances: InstanceDescriptor[],
+  active?: InstanceDescriptor | null,
+): StudioInstancesResponse {
+  const adapted = instances.map(adaptInstance);
+  const chosen = active
+    ? adaptInstance(active)
+    : (adapted.find((item) => item.online) ?? adapted[0] ?? {
+        id: "local",
+        kind: "local" as const,
+        name: "Local ComfyUI",
+        url: "",
+        online: false,
+        checkpoints: [],
+        loras: [],
+        hardware: null,
+      });
+  return {
+    active: {
+      url: chosen.url,
+      kind: chosen.kind,
+      name: chosen.name,
+      online: chosen.online,
+      hardware: chosen.hardware,
+    },
+    instances: adapted,
+  };
+}
+
+function adaptComputeStatus(summary: ComputeStatusSummary): ComputeStatus {
+  return {
+    defaultTarget: "local",
+    defaultGpu: "T4",
+    defaultStageProfile: "balanced",
+    colabAvailable: summary.colabAuth.authenticated,
+    usage: null,
+    usageError: "",
+    instances: summary.instances.map(adaptInstance),
+    activeComfyUrl: summary.active?.url ?? "",
+    localConfig: null,
+  };
+}
+
+function adaptPreflight(raw: unknown): ComputePreflight {
+  const rec = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const sshClient = (rec.sshClient ?? {}) as Record<string, unknown>;
+  const sshKey = (rec.sshKey ?? {}) as Record<string, unknown>;
+  const googleAuth = (rec.googleAuth ?? {}) as Record<string, unknown>;
+  const colabCli = (rec.colabCli ?? {}) as Record<string, unknown>;
+  return {
+    colabCli: {
+      ready: Boolean(colabCli.ready ?? rec.workerReady),
+      path: typeof colabCli.path === "string" ? colabCli.path : "",
+      error: typeof colabCli.error === "string" ? colabCli.error : "",
+    },
+    sshClient: {
+      ready: Boolean(sshClient.ready),
+      path: typeof sshClient.path === "string" ? sshClient.path : "",
+    },
+    sshKey: {
+      ready: Boolean(sshKey.ready),
+      path: typeof sshKey.path === "string" ? sshKey.path : "",
+    },
+    googleAuth: {
+      authenticated: Boolean(googleAuth.authenticated),
+      source: typeof googleAuth.source === "string" ? googleAuth.source : "",
+      detail: typeof googleAuth.detail === "string" ? googleAuth.detail : "",
+    },
+    hfTokenConfigured: Boolean(rec.hfTokenConfigured),
+    manifestReady: Boolean(rec.manifestReady),
+  };
+}
+
 export const computeApi = {
-  getStatus: () => request<ComputeStatus>("/api/compute/status"),
-  getPreflight: () => request<ComputePreflight>("/api/compute/preflight"),
-  getStudioInstance: (refresh = false, signal?: AbortSignal) =>
-    request<StudioInstancesResponse>(`/api/studio/instance${refresh ? "?refresh=1" : ""}`, { signal }),
-  selectStudioInstance: (url: string | null) =>
-    request<StudioInstancesResponse>("/api/studio/instance", {
-      method: "POST",
-      body: JSON.stringify({ url }),
-    }),
-  authStart: () => request<{ flowId: string; authUrl: string }>("/api/compute/auth/start", { method: "POST", body: "{}" }),
-  authComplete: (flowId: string, code: string) =>
-    request<{ ok: boolean }>("/api/compute/auth/complete", {
-      method: "POST",
-      body: JSON.stringify({ flowId, code }),
-    }),
-  authLogout: () => request<{ ok: boolean }>("/api/compute/auth/logout", { method: "POST", body: "{}" }),
-  createSshKey: () =>
-    request<{ ok: boolean; path: string; ready: boolean }>("/api/compute/ssh-key", { method: "POST", body: "{}" }),
-  colabFetchModels: (payload: { session?: string; verify?: boolean } = {}) =>
-    request<{ job: JobSnapshot }>("/api/compute/colab/fetch-models", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  colabUp: (payload: { gpu?: string; session?: string; profile?: string; ephemeral?: boolean }) =>
-    request<{ job: JobSnapshot }>("/api/compute/colab/up", { method: "POST", body: JSON.stringify(payload) }),
-  colabTunnel: (payload: { session?: string; port?: number } = {}) =>
-    request<{ ok: boolean; url: string; online: boolean }>("/api/compute/colab/tunnel", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  colabSync: (payload: { session?: string; workflowsOnly?: boolean; pluginsOnly?: boolean; restart?: boolean } = {}) =>
-    request<{ job: JobSnapshot }>("/api/compute/colab/sync", { method: "POST", body: JSON.stringify(payload) }),
+  getStatus: async (): Promise<ComputeStatus> =>
+    adaptComputeStatus(await workbenchApi.compute.status()),
+
+  getPreflight: async (): Promise<ComputePreflight> =>
+    adaptPreflight(await workbenchApi.compute.preflight()),
+
+  getStudioInstance: async (refresh = false, signal?: AbortSignal): Promise<StudioInstancesResponse> => {
+    const [status, instances] = await Promise.all([
+      workbenchApi.compute.status(signal),
+      refresh ? workbenchApi.compute.listInstances(true, signal) : Promise.resolve(null),
+    ]);
+    return adaptInstancesResponse(instances ?? status.instances, status.active);
+  },
+
+  selectStudioInstance: async (url: string | null): Promise<StudioInstancesResponse> => {
+    const summary = await workbenchApi.compute.setActiveInstance(url ?? "");
+    return adaptInstancesResponse(summary.instances, summary.active);
+  },
+
+  authStart: async () => {
+    const res = await workbenchApi.compute.colabAuthStart();
+    return { flowId: res.flowId, authUrl: res.authUrl };
+  },
+
+  authComplete: async (flowId: string, code: string) => {
+    const res = await workbenchApi.compute.colabAuthComplete({ flowId, code });
+    return { ok: res.authenticated };
+  },
+
+  authLogout: async () => {
+    await workbenchApi.compute.colabAuthLogout();
+    return { ok: true };
+  },
+
+  createSshKey: async () => {
+    const res = await workbenchApi.compute.createSshKey();
+    return { ok: res.ok, path: res.path ?? "", ready: res.ready };
+  },
+
+  colabFetchModels: async (payload: { session?: string; verify?: boolean } = {}): Promise<{ job: JobSnapshot }> => ({
+    job: adaptProtocolJob(await workbenchApi.compute.colabFetchModels(payload)),
+  }),
+
+  colabUp: async (payload: { gpu?: string; session?: string; profile?: string; ephemeral?: boolean }): Promise<{ job: JobSnapshot }> => ({
+    job: adaptProtocolJob(await workbenchApi.compute.colabUp(payload)),
+  }),
+
+  colabTunnel: async (payload: { session?: string; port?: number } = {}) => {
+    const status = await workbenchApi.compute.colabTunnel(payload);
+    return { ok: status.active, url: status.url ?? "", online: status.active };
+  },
+
+  colabSync: async (payload: { session?: string; workflowsOnly?: boolean; pluginsOnly?: boolean; restart?: boolean } = {}): Promise<{ job: JobSnapshot }> => ({
+    job: adaptProtocolJob(await workbenchApi.compute.colabSync(payload)),
+  }),
+
   colabShare: (payload: { session?: string; remotePort?: number } = {}) =>
-    request<{ url: string }>("/api/compute/colab/share", { method: "POST", body: JSON.stringify(payload) }),
-  colabDown: (payload: { session?: string; all?: boolean } = {}) =>
-    request<{ stopped: string[]; sessions: unknown[] }>("/api/compute/colab/down", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  localStart: () =>
-    request<{ ok: boolean; url: string; online: boolean; alreadyRunning?: boolean }>("/api/compute/local/start", {
-      method: "POST",
-      body: "{}",
-    }),
-  localSync: () => request<{ job: JobSnapshot }>("/api/compute/local/sync", { method: "POST", body: "{}" }),
+    workbenchApi.compute.colabShare(payload),
+
+  colabDown: async (payload: { session?: string; all?: boolean } = {}) => {
+    await workbenchApi.compute.colabStop(payload);
+    return { stopped: payload.session ? [payload.session] : ["active"], sessions: [] };
+  },
+
+  localStart: async (): Promise<{ ok: boolean; url: string; online: boolean; alreadyRunning?: boolean }> => {
+    const inst = await workbenchApi.compute.startLocal();
+    return { ok: inst.online, url: inst.url, online: inst.online, alreadyRunning: false };
+  },
+
+  localSync: async (): Promise<{ job: JobSnapshot }> => ({
+    job: adaptProtocolJob(await workbenchApi.compute.syncLocal()),
+  }),
 };

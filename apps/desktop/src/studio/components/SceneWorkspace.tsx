@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Redo2, Undo2 } from "lucide-react";
+import { AlertTriangle, Plus, Redo2, Share2, Undo2 } from "lucide-react";
+import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Button } from "@/components/ui/button";
 import { ExpandableField } from "@/components/ui/expandable-field";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/i18n";
 import type {
   PromptCollection,
   PromptScene,
@@ -19,12 +21,13 @@ import { CompiledPreviewDrawer } from "./CompiledPreviewDrawer";
 import { DiagnosticsPopoverButton } from "./DiagnosticsDrawer";
 import { InheritedContextStrip } from "./InheritedContextStrip";
 import { LintRulesModal } from "./LintRulesModal";
+import { ProposalDiffBanner } from "./ProposalDiffBanner";
 import { QuickAddInput } from "./QuickAddInput";
+import { SceneTokenDrag, SceneTokenDropZone, type MoveSceneToken, type SceneTokenDestination } from "./SceneTokenDrag";
 import { TagSectionCard } from "./TagSectionCard";
 import { TokenPopover } from "./TokenPopover";
-import { SceneTokenDrag, SceneTokenDropZone, type MoveSceneToken, type SceneTokenDestination } from "./SceneTokenDrag";
 import { WardrobeOverrideBar } from "./WardrobeOverrideBar";
-import { useI18n } from "@/i18n";
+import "./SceneWorkspace.css";
 
 interface SceneWorkspaceProps {
   collection: PromptCollection;
@@ -35,8 +38,11 @@ interface SceneWorkspaceProps {
   lintRules: LintRulesDocument | null;
   canUndo: boolean;
   canRedo: boolean;
+  revisionConflict?: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  onReloadFromServer?: () => void;
+  onForceSaveOverwrite?: () => void;
   onChangeCollection: (updater: (cur: PromptCollection) => PromptCollection) => void;
   onUpdateScene: (updater: (scene: PromptScene) => PromptScene) => void;
   onWhitelistTag: (tag: string) => Promise<void>;
@@ -53,8 +59,11 @@ export function SceneWorkspace({
   lintRules,
   canUndo,
   canRedo,
+  revisionConflict = false,
   onUndo,
   onRedo,
+  onReloadFromServer,
+  onForceSaveOverwrite,
   onChangeCollection,
   onUpdateScene,
   onWhitelistTag,
@@ -63,6 +72,7 @@ export function SceneWorkspace({
 }: SceneWorkspaceProps) {
   const { t } = useI18n();
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [inheritedOpen, setInheritedOpen] = useState(false);
   const [highlightedTokenId, setHighlightedTokenId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -121,13 +131,13 @@ export function SceneWorkspace({
       ...cur,
       sections: cur.sections.map((sec) => ({
         ...sec,
-        tokens: sec.tokens.map((t) => (t.id === tokenId ? { ...t, raw: nextRaw } : t)),
+        tokens: sec.tokens.map((tok) => (tok.id === tokenId ? { ...tok, raw: nextRaw } : tok)),
       })),
       override: {
         ...cur.override,
-        wardrobeTokens: cur.override.wardrobeTokens.map((t) => (t.id === tokenId ? { ...t, raw: nextRaw } : t)),
+        wardrobeTokens: cur.override.wardrobeTokens.map((tok) => (tok.id === tokenId ? { ...tok, raw: nextRaw } : tok)),
       },
-      negative: cur.negative.map((t) => t.id === tokenId ? { ...t, raw: nextRaw } : t),
+      negative: cur.negative.map((tok) => (tok.id === tokenId ? { ...tok, raw: nextRaw } : tok)),
     }));
   };
 
@@ -196,15 +206,15 @@ export function SceneWorkspace({
       ...cur,
       sections: cur.sections.map((sec) => ({
         ...sec,
-        tokens: sec.tokens.map((t) => (t.id === entry.token.id ? { ...t, enabled: false } : t)),
+        tokens: sec.tokens.map((tok) => (tok.id === entry.token.id ? { ...tok, enabled: false } : tok)),
       })),
       override: {
         ...cur.override,
-        wardrobeTokens: cur.override.wardrobeTokens.map((t) =>
-          t.id === entry.token.id ? { ...t, enabled: false } : t,
+        wardrobeTokens: cur.override.wardrobeTokens.map((tok) =>
+          tok.id === entry.token.id ? { ...tok, enabled: false } : tok,
         ),
       },
-      negative: cur.negative.map((t) => (t.id === entry.token.id ? { ...t, enabled: false } : t)),
+      negative: cur.negative.map((tok) => (tok.id === entry.token.id ? { ...tok, enabled: false } : tok)),
     }));
     onNotify(t("studio.tagDisabled"));
   };
@@ -236,6 +246,15 @@ export function SceneWorkspace({
 
         <div className="flex items-center gap-1 shrink-0">
           <DiagnosticsPopoverButton {...diagnosticsPanelProps} />
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setShareOpen(true)}
+            title={t("agent.shareButton")}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">{t("agent.shareButton")}</span>
+          </Button>
           <span className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
           <Button size="icon-sm" variant="ghost" disabled={!canUndo} onClick={onUndo} title={t("studio.undo")}>
             <Undo2 className="h-3.5 w-3.5" />
@@ -258,6 +277,34 @@ export function SceneWorkspace({
           </Button>
         </div>
       </div>
+
+      {revisionConflict ? (
+        <div className="scene-conflict-banner" role="alert">
+          <span className="scene-conflict-banner__msg">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--geist-amber)]" />
+            <span>{t("studio.conflictBanner")}</span>
+          </span>
+          <div className="scene-conflict-banner__actions">
+            {onReloadFromServer ? (
+              <Button size="sm" variant="secondary" onClick={onReloadFromServer}>
+                {t("studio.conflictReload")}
+              </Button>
+            ) : null}
+            {onForceSaveOverwrite ? (
+              <Button size="sm" variant="primary" onClick={onForceSaveOverwrite}>
+                {t("studio.conflictOverwrite")}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      <ProposalDiffBanner
+        collection={collection}
+        scene={scene}
+        onChangeCollection={onChangeCollection}
+        onNotify={onNotify}
+      />
 
       <SceneTokenDrag key={scene.id} scroller={scrollContainerRef} onMoveToken={moveToken}>
         <InheritedContextStrip
@@ -331,7 +378,7 @@ export function SceneWorkspace({
                   highlighted={highlightedTokenId === token.id}
                   onUpdate={(patch) => onUpdateScene((cur) => ({
                     ...cur,
-                    negative: cur.negative.map((item) => item.id === token.id ? { ...item, ...patch } : item),
+                    negative: cur.negative.map((item) => (item.id === token.id ? { ...item, ...patch } : item)),
                   }))}
                   onDelete={() => onUpdateScene((cur) => ({
                     ...cur,
@@ -345,7 +392,6 @@ export function SceneWorkspace({
             <QuickAddInput placeholder={t("studio.addSceneNegativePrompt")} onAddRaw={addSceneNegative} />
           </ExpandableField>
         </SceneTokenDropZone>
-
       </SceneTokenDrag>
 
       <footer className="studio-compiled-footer shrink-0">
@@ -357,6 +403,15 @@ export function SceneWorkspace({
         onOpenChange={setRulesOpen}
         rulesDoc={lintRules}
         onSave={onSaveLintRules}
+        onNotify={onNotify}
+      />
+
+      <ShareWithAgentDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        resourceKind="collection"
+        resourceId={collection.id}
+        resourceLabel={collection.title}
         onNotify={onNotify}
       />
     </div>

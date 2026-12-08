@@ -173,10 +173,10 @@ export function LoraAuditDashboard({
                         key={member.relPath}
                         className="flex items-center gap-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2"
                       >
-                        {loraItem ? (
+                        {loraItem?.imageUrl ? (
                           <div className="h-12 w-12 shrink-0 overflow-hidden rounded border border-[var(--border-hairline)]">
                             <SafeImage
-                              src={resolveBackendUrl(`/api/assets/${encodeURIComponent(loraItem.sha256)}/thumb?w=160`)}
+                              src={resolveBackendUrl(loraItem.imageUrl)}
                               nsfwKey={loraCheck?.id}
                               check={loraCheck}
                               explicitHint={isExplicitRating(loraItem.rating)}

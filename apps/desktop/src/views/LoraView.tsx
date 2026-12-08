@@ -71,7 +71,6 @@ export function LoraView({
   const compute = useQuery({
     ...hubQueries.computeStatus(),
     enabled: trainingActive,
-    refetchInterval: trainingActive ? 15_000 : false,
   });
   const lora = useLoraProject({
     active: isActive,
@@ -394,6 +393,7 @@ export function LoraView({
                   onTargetStepsChange={lora.setTargetSteps}
                   onPlan={() => void lora.planProject()}
                   onPatchConfig={(patch) => void lora.patchConfig(patch)}
+                  onNotify={onNotify}
                 />
 
                 <LoraCapacityBar

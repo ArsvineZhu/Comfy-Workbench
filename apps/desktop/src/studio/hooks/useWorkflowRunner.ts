@@ -149,15 +149,22 @@ export function useWorkflowRunner(options: {
   useEffect(() => {
     if (!activeRun) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let lastArchived = -1;
+    let syncing = false;
+    let pendingSync = false;
     const finish = () => {
       activeRunRef.current = null;
       setActiveRun(null);
       setTask(null);
       resetPreview();
     };
-    const poll = async () => {
+    const syncOnce = async () => {
+      if (controller.signal.aborted) return;
+      if (syncing) {
+        pendingSync = true;
+        return;
+      }
+      syncing = true;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
         const batch = await studioApi.getBatch(activeRun.submissionId, signal);
@@ -234,13 +241,36 @@ export function useWorkflowRunner(options: {
           onNotifyRef.current(err.message, "error");
           return;
         }
+      } finally {
+        syncing = false;
+        if (pendingSync && !controller.signal.aborted && activeRunRef.current?.submissionId === activeRun.submissionId) {
+          pendingSync = false;
+          void syncOnce();
+        }
       }
-      timer = setTimeout(() => void poll(), 1500);
     };
-    void poll();
+
+    void syncOnce();
+    const unsubscribe = subscribeStudioEvents({
+      onBatchStatus: ({ id }) => {
+        if (id === activeRun.submissionId) {
+          void syncOnce();
+        }
+      },
+      onRunUpdated: ({ submissionId }) => {
+        if (submissionId === activeRun.submissionId) {
+          void syncOnce();
+        }
+      },
+      onStatusChange: (connected) => {
+        if (connected) {
+          void syncOnce();
+        }
+      },
+    });
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      unsubscribe();
     };
   }, [activeRun, queryClient, resetPreview]);
 

@@ -1,8 +1,8 @@
 use tauri::WebviewWindow;
-use windows::core::BOOL;
 use windows::Win32::Graphics::Dwm::{
-    DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DwmFlush, DwmSetWindowAttribute,
 };
+use windows::core::BOOL;
 
 pub(crate) struct Suspended<'a>(&'a WebviewWindow);
 

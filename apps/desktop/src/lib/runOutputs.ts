@@ -14,9 +14,13 @@ export function isProductOutput(output: ArchivedRunOutput) {
 }
 
 export function outputImageUrl(output: ArchivedRunOutput) {
-  if (output.localImageUrl === null) return null;
-  return output.localImageUrl ? resolveBackendUrl(output.localImageUrl) :
-    output.localSha256 ? resolveBackendUrl(`/api/assets/${encodeURIComponent(output.localSha256)}/image`) : null;
+  const url = output.localImageUrl ?? output.localThumbUrl ?? null;
+  return url ? resolveBackendUrl(url) : null;
+}
+
+export function outputThumbUrl(output: ArchivedRunOutput) {
+  const url = output.localThumbUrl ?? output.localImageUrl ?? null;
+  return url ? resolveBackendUrl(url) : null;
 }
 
 export function outputProtection(output: ArchivedRunOutput, prompt: string | undefined) {

@@ -325,9 +325,9 @@ export function LoraColorCalibrationPanel({
                         className="flex flex-col overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]"
                       >
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-[var(--bg-surface)]">
-                          {loraItem ? (
+                          {loraItem?.imageUrl ? (
                             <SafeImage
-                              src={resolveBackendUrl(`/api/assets/${encodeURIComponent(loraItem.sha256)}/thumb?w=320`)}
+                              src={resolveBackendUrl(loraItem.imageUrl)}
                               nsfwKey={loraCheck?.id}
                               check={loraCheck}
                               explicitHint={explicit}

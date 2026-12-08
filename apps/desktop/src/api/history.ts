@@ -1,5 +1,6 @@
+import type { RunDetail, RunOutputDto } from "@comfy-workbench/protocol";
 import type { NsfwVerdict } from "@/lib/nsfw";
-import { request } from "./http";
+import { workbenchApi } from "./http";
 
 export type ControlValue = string | number | boolean;
 
@@ -13,13 +14,13 @@ export interface ArchivedRunOutput {
   cached: boolean;
   localSha256: string | null;
   localImageUrl?: string | null;
+  localThumbUrl?: string | null;
   stage: RunOutputStage;
   width?: number;
   height?: number;
   sizeBytes?: number;
   nsfw?: NsfwVerdict | null;
 }
-
 
 interface RunControlSnapshot {
   key: string;
@@ -95,10 +96,65 @@ export interface ArchivedRun {
   params?: RunParamsSnapshot | null;
 }
 
+const VALID_STAGES = new Set<RunOutputStage>([
+  "final",
+  "base",
+  "saved",
+  "pose",
+  "wash",
+  "refined",
+  "preview",
+]);
+
+function adaptRunOutput(output: RunOutputDto): ArchivedRunOutput {
+  const stage: RunOutputStage = VALID_STAGES.has(output.stage as RunOutputStage)
+    ? (output.stage as RunOutputStage)
+    : "saved";
+  return {
+    filename: output.filename,
+    subfolder: output.subfolder,
+    type: output.imageType,
+    nodeExecutionId: output.nodeExecutionId,
+    cached: Boolean(output.assetSha256),
+    localSha256: output.assetSha256 ?? null,
+    localImageUrl: output.mediaUrl ?? output.thumbUrl ?? null,
+    localThumbUrl: output.thumbUrl ?? null,
+    stage,
+    nsfw: null,
+  };
+}
+
+function adaptRunDetail(detail: RunDetail): ArchivedRun {
+  const params =
+    detail.params !== null && typeof detail.params === "object" && !Array.isArray(detail.params)
+      ? (detail.params as unknown as RunParamsSnapshot)
+      : null;
+  return {
+    submissionId: detail.summary.submissionId,
+    instanceKind: detail.summary.instanceKind,
+    instanceName: detail.summary.instanceName,
+    workflowId: detail.summary.workflowId,
+    state: detail.summary.state,
+    createdAt: detail.summary.createdAt,
+    updatedAt: detail.summary.updatedAt,
+    title: detail.summary.title,
+    positive: detail.positive,
+    negative: detail.negative,
+    outputs: detail.outputs.map(adaptRunOutput),
+    params,
+  };
+}
+
 export const historyApi = {
-  listRuns: (limit = 100) => request<{ runs: ArchivedRun[] }>(`/api/history/runs?limit=${limit}`),
-  getRun: (submissionId: string, signal: AbortSignal) =>
-    request<ArchivedRun>(`/api/history/runs/${encodeURIComponent(submissionId)}`, { signal, cache: "no-store" }),
-  deleteRun: (submissionId: string) =>
-    request<{ ok: boolean }>(`/api/history/runs/${encodeURIComponent(submissionId)}`, { method: "DELETE" }),
+  listRuns: async (limit = 100): Promise<{ runs: ArchivedRun[] }> => {
+    const details = await workbenchApi.generation.listRunsDetail(limit);
+    return { runs: details.map(adaptRunDetail) };
+  },
+
+  getRun: async (submissionId: string, signal: AbortSignal): Promise<ArchivedRun> => {
+    const detail = await workbenchApi.generation.getRun(submissionId, signal);
+    return adaptRunDetail(detail);
+  },
+
+  deleteRun: (submissionId: string) => workbenchApi.generation.deleteRun(submissionId),
 };

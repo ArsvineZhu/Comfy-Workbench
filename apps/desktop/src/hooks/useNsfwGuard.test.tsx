@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { NsfwGuardProvider, NsfwVerdictStore, useNsfwGuard } from "./useNsfwGuard";
+
+vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents: () => () => undefined }));
 import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
 
 describe("NsfwVerdictStore", () => {

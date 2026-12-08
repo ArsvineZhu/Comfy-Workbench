@@ -3,14 +3,16 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use workbench_auth::{AuthError, EffectiveScope};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, BatchSummary, Principal, ResourceKind, RunDetail, RunOutputDto,
-    RunSummary,
+    AccessLevel, AgentCapability, BatchSummary, JobSnapshot, Principal, ResourceKind, ResourceRef,
+    RunDetail, RunOutputDto, RunSummary,
 };
 
 use crate::error::GenerationError;
 use crate::service::GenerationService;
-use crate::store_batches::fetch_batch_summary;
-use crate::store_runs::{fetch_run_row, list_run_summaries};
+use crate::store_batches::{
+    fetch_batch_summary, list_recent_batch_ids, reset_batch_items_for_resume,
+};
+use crate::store_runs::{delete_run_row, fetch_run_row, list_run_summaries};
 
 const MEDIA_URL_TTL: Duration = Duration::from_mins(15);
 
@@ -178,5 +180,144 @@ impl GenerationService {
             outputs: dto_outputs,
             redacted: any_redacted,
         })
+    }
+
+    pub fn list_run_details(
+        &self,
+        principal: &Principal,
+        limit: usize,
+    ) -> Result<Vec<RunDetail>, GenerationError> {
+        let summaries = self.list_runs(principal, limit)?;
+        let mut details = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let scope = self.auth().check_access(
+                principal,
+                ResourceKind::Run,
+                &summary.submission_id,
+                AccessLevel::Read,
+            )?;
+            details.push(self.build_run_detail(&summary.submission_id, &scope)?);
+        }
+        Ok(details)
+    }
+
+    pub fn delete_run(
+        &self,
+        principal: &Principal,
+        submission_id: &str,
+    ) -> Result<bool, GenerationError> {
+        if !principal.is_owner() {
+            return Err(GenerationError::Auth(AuthError::Forbidden(
+                "Only Owner may delete run history records".to_owned(),
+            )));
+        }
+        delete_run_row(self.store(), submission_id)
+    }
+
+    pub fn list_batches(
+        &self,
+        principal: &Principal,
+        limit: usize,
+    ) -> Result<Vec<BatchSummary>, GenerationError> {
+        if !principal.is_owner()
+            && !principal.has_capability(AgentCapability::RunRead)
+            && !principal.has_capability(AgentCapability::RunSubmit)
+        {
+            return Err(GenerationError::Auth(AuthError::Forbidden(
+                "Agent lacks RunRead capability".to_owned(),
+            )));
+        }
+        let ids = list_recent_batch_ids(self.store(), limit)?;
+        let mut out = Vec::new();
+        for (batch_id, collection_id) in ids {
+            if !principal.is_owner() {
+                let allowed = if collection_id.is_empty() {
+                    self.auth()
+                        .check_access(principal, ResourceKind::Run, &batch_id, AccessLevel::Read)
+                        .is_ok()
+                } else {
+                    self.auth()
+                        .check_access(
+                            principal,
+                            ResourceKind::Collection,
+                            &collection_id,
+                            AccessLevel::Read,
+                        )
+                        .is_ok()
+                };
+                if !allowed {
+                    continue;
+                }
+            }
+            if let Some((summary, _)) = fetch_batch_summary(self.store(), &batch_id)? {
+                out.push(summary);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn current_batch(
+        &self,
+        principal: &Principal,
+    ) -> Result<Option<BatchSummary>, GenerationError> {
+        let recent = self.list_batches(principal, 20)?;
+        if let Some(active) = recent.iter().find(|b| {
+            b.items
+                .iter()
+                .any(|i| matches!(i.status.as_str(), "queued" | "submitting" | "running"))
+        }) {
+            return Ok(Some(active.clone()));
+        }
+        Ok(recent.into_iter().next())
+    }
+
+    pub fn resume_batch(
+        &self,
+        principal: &Principal,
+        batch_id: &str,
+    ) -> Result<(BatchSummary, JobSnapshot), GenerationError> {
+        let (summary, _) = fetch_batch_summary(self.store(), batch_id)?
+            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
+
+        let resource_ref = if summary.collection_id.is_empty() {
+            if !principal.is_owner() {
+                self.auth().check_access(
+                    principal,
+                    ResourceKind::Run,
+                    &summary.id,
+                    AccessLevel::Run,
+                )?;
+            }
+            ResourceRef {
+                kind: ResourceKind::Run,
+                id: summary.id.clone(),
+            }
+        } else {
+            if !principal.is_owner() {
+                self.auth().check_access(
+                    principal,
+                    ResourceKind::Collection,
+                    &summary.collection_id,
+                    AccessLevel::Run,
+                )?;
+            }
+            ResourceRef {
+                kind: ResourceKind::Collection,
+                id: summary.collection_id.clone(),
+            }
+        };
+
+        let reset_count = reset_batch_items_for_resume(self.store(), batch_id)?;
+        let requires_approval = !principal.is_owner() && reset_count > 1;
+        let job = self.enqueue_batch_job(
+            principal,
+            batch_id,
+            &summary.title,
+            requires_approval,
+            Some(resource_ref),
+        )?;
+        let (updated, _) = fetch_batch_summary(self.store(), batch_id)?
+            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
+        Ok((updated, job))
     }
 }

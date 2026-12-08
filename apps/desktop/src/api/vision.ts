@@ -1,5 +1,13 @@
+import type { SignedAssetSummary } from "@comfy-workbench/client";
+import type {
+  AssetDetail as ProtocolAssetDetail,
+  AssetNsfwVerdict,
+  AssetPalette as ProtocolAssetPalette,
+  JsonValue,
+  VisionAnalysisResult,
+} from "@comfy-workbench/protocol";
 import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
-import { request, uploadImage } from "./http";
+import { request, workbenchApi } from "./http";
 
 export interface AssetSummary {
   sha256: string;
@@ -90,37 +98,189 @@ export interface TagTranslationEntry {
   group?: TagGroupId;
 }
 
-export const visionApi = {
-  getCharacterColors: (sha: string) => request<{ colors: string[] | null }>(`/api/vision/character-colors/${sha}`),
-  extractCharacterColors: (sha: string, reuseCached = false) => request<{ colors: string[] }>(
-    `/api/vision/character-colors/${sha}`, { method: "POST", body: JSON.stringify({ reuseCached }) },
-  ),
-  getWatermarkRegions: (sha: string) => request<WatermarkState>(`/api/vision/watermarks/${sha}`),
-  saveWatermarkRegions: (sha: string, maskRects: ImageRegion[]) => request<{ maskRects: ImageRegion[] }>(
-    `/api/vision/watermarks/${sha}`, { method: "PUT", body: JSON.stringify({ maskRects }) },
-  ),
-  detectWatermarks: (sha: string) => request<{ candidates: WatermarkCandidate[] }>(
-    `/api/vision/watermarks/${sha}/detect`, { method: "POST", body: "{}" },
-  ),
-  dismissWatermarkSuggestions: (sha: string) => request<{ ok: boolean }>(
-    `/api/vision/watermarks/${sha}/suggestions`, { method: "DELETE" },
-  ),
-  listAssets: () => request<{ assets: AssetSummary[] }>("/api/vision/workspace"),
-  listStoredAssets: () => request<{ assets: AssetSummary[] }>("/api/assets"),
-  addToWorkspace: (source: VisionSource) => request<{ asset: AssetSummary }>(
-    "sha256" in source ? "/api/vision/workspace" : "/api/studio/media/vision",
-    { method: "POST", body: JSON.stringify(source) },
-  ),
-  checkMediaNsfw: (items: NsfwCheckItem[]) =>
-    request<{ results: Record<string, NsfwVerdict> }>("/api/media/nsfw/check", {
-      method: "POST",
-      body: JSON.stringify({ items }),
+const VALID_GROUPS = new Set<TagGroupId>([
+  "nsfw",
+  "subject",
+  "appearance",
+  "wardrobe",
+  "pose",
+  "composition",
+  "scene",
+  "other",
+]);
+
+function adaptNsfw(verdict?: AssetNsfwVerdict | null): NsfwVerdict | null {
+  if (!verdict) return null;
+  return {
+    isNsfw: verdict.isNsfw,
+    level: verdict.level === "explicit" || verdict.level === "questionable" ? verdict.level : "safe",
+    score: verdict.score,
+    source: verdict.source,
+  };
+}
+
+function adaptSignedSummary(item: SignedAssetSummary): AssetSummary {
+  return {
+    sha256: item.sha256,
+    sourcePath: item.sha256,
+    width: item.width,
+    height: item.height,
+    mimeType: item.mimeType,
+    sizeBytes: item.sizeBytes,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    imageUrl: item.imageUrl ?? "",
+    thumbUrl: item.thumbUrl,
+    maskUrl: item.maskUrl ?? null,
+    nsfw: adaptNsfw(item.nsfw),
+  };
+}
+
+function pickPalette(palettes: ProtocolAssetPalette[]): AssetPalette | null {
+  const chosen = palettes.find((p) => p.isSubject) ?? palettes[0];
+  if (!chosen) return null;
+  return {
+    isSubject: chosen.isSubject,
+    coverage: chosen.coverage,
+    averageHex: chosen.averageHex,
+    selectedAverageHex: chosen.selectedAverageHex,
+    swatches: chosen.swatches,
+  };
+}
+
+async function adaptAssetDetail(detail: ProtocolAssetDetail, maskUrl: string | null = null): Promise<AssetDetail> {
+  const rawTags = detail.tags;
+  const tagNames = rawTags.map((item) => item.tag);
+  const lookup = tagNames.length
+    ? await workbenchApi.dictionary.lookup(tagNames).catch(() => null)
+    : null;
+  const infoMap = new Map(lookup?.items.map((item) => [item.query, item]) ?? []);
+
+  return {
+    asset: {
+      sha256: detail.summary.sha256,
+      sourcePath: detail.summary.sha256,
+      width: detail.summary.width,
+      height: detail.summary.height,
+      mimeType: detail.summary.mimeType,
+      sizeBytes: detail.summary.sizeBytes,
+      createdAt: detail.summary.createdAt,
+      updatedAt: detail.summary.updatedAt,
+      imageUrl: detail.mediaUrl ?? "",
+      thumbUrl: detail.thumbUrl,
+      maskUrl,
+      nsfw: adaptNsfw(detail.summary.nsfw),
+    },
+    tags: rawTags.map((t) => {
+      const info = infoMap.get(t.tag);
+      return {
+        category: t.category,
+        tag: t.tag,
+        score: t.score,
+        chinese: info?.zh ?? "",
+        isNsfw: Boolean(info?.isNsfw),
+      };
     }),
-  importImage: (image: Blob) => uploadImage<{ asset: AssetSummary }>("/api/assets/import", image),
-  importToWorkspace: (image: Blob) => uploadImage<{ asset: AssetSummary }>("/api/vision/workspace", image),
-  getAssetDetail: (sha: string) => request<AssetDetail>(`/api/assets/${sha}`),
-  removeFromWorkspace: (sha: string) => request<{ ok: boolean }>(`/api/vision/workspace/${sha}`, { method: "DELETE" }),
-  analyzeAsset: (
+    palette: pickPalette(detail.palettes),
+  };
+}
+
+async function adaptAnalysisResult(
+  sha: string,
+  result: VisionAnalysisResult,
+): Promise<AssetDetail> {
+  const [detail, signed] = await Promise.all([
+    workbenchApi.assets.getAsset(sha),
+    workbenchApi.assets.getSignedUrls(sha).catch(() => null),
+  ]);
+  const adapted = await adaptAssetDetail(detail, signed?.maskUrl ?? null);
+  return {
+    ...adapted,
+    palette: pickPalette(result.palettes) ?? adapted.palette,
+    compute: {
+      backend: result.usedCloud ? "cloud" : "local",
+      session: null,
+      fallbackReason: null,
+    },
+  };
+}
+
+export const visionApi = {
+  getCharacterColors: (sha: string) => workbenchApi.vision.getCharacterColors(sha),
+
+  extractCharacterColors: (sha: string, reuseCached = false) =>
+    workbenchApi.vision.extractCharacterColors(sha, reuseCached),
+
+  getWatermarkRegions: (sha: string): Promise<WatermarkState> =>
+    workbenchApi.vision.getWatermarks(sha),
+
+  saveWatermarkRegions: async (sha: string, maskRects: ImageRegion[]) => {
+    const saved = await workbenchApi.vision.saveWatermarkRegions(sha, maskRects);
+    return { maskRects: saved };
+  },
+
+  detectWatermarks: (sha: string) => workbenchApi.vision.detectWatermarks(sha),
+
+  dismissWatermarkSuggestions: (sha: string) =>
+    workbenchApi.vision.dismissWatermarkSuggestions(sha),
+
+  listAssets: async (): Promise<{ assets: AssetSummary[] }> => {
+    const items = await workbenchApi.vision.listWorkspace();
+    return { assets: items.map(adaptSignedSummary) };
+  },
+
+  listStoredAssets: async (): Promise<{ assets: AssetSummary[] }> => {
+    const items = await workbenchApi.assets.listAssets(500);
+    return { assets: items.map(adaptSignedSummary) };
+  },
+
+  addToWorkspace: async (source: VisionSource): Promise<{ asset: AssetSummary }> => {
+    if ("sha256" in source) {
+      const added = await workbenchApi.vision.addToWorkspace(source.sha256);
+      return { asset: adaptSignedSummary(added) };
+    }
+    const res = await request<{ asset: SignedAssetSummary }>("/api/studio/media/vision", {
+      method: "POST",
+      body: JSON.stringify(source),
+    });
+    return { asset: adaptSignedSummary(res.asset) };
+  },
+
+  checkMediaNsfw: async (items: NsfwCheckItem[]): Promise<{ results: Record<string, NsfwVerdict> }> => {
+    const shas = items.map((item) => item.sha256).filter((s): s is string => Boolean(s));
+    const res = await workbenchApi.vision.checkNsfw({
+      shas,
+      items: items as unknown as JsonValue[],
+    });
+    const normalized: Record<string, NsfwVerdict> = {};
+    for (const [key, val] of Object.entries(res.results)) {
+      const verdict = adaptNsfw(val);
+      if (verdict) normalized[key] = verdict;
+    }
+    return { results: normalized };
+  },
+
+  importImage: async (image: Blob): Promise<{ asset: AssetSummary }> => {
+    const imported = await workbenchApi.assets.importAsset(image);
+    return { asset: adaptSignedSummary(imported) };
+  },
+
+  importToWorkspace: async (image: Blob): Promise<{ asset: AssetSummary }> => {
+    const imported = await workbenchApi.vision.importToWorkspace(image);
+    return { asset: adaptSignedSummary(imported) };
+  },
+
+  getAssetDetail: async (sha: string): Promise<AssetDetail> => {
+    const [detail, signed] = await Promise.all([
+      workbenchApi.assets.getAsset(sha),
+      workbenchApi.assets.getSignedUrls(sha).catch(() => null),
+    ]);
+    return adaptAssetDetail(detail, signed?.maskUrl ?? null);
+  },
+
+  removeFromWorkspace: (sha: string) => workbenchApi.vision.removeFromWorkspace(sha),
+
+  analyzeAsset: async (
     sha: string,
     params: {
       threshold: number;
@@ -130,14 +290,56 @@ export const visionApi = {
       paletteOnly?: boolean;
       force?: boolean;
     },
-  ) =>
-    request<AssetDetail>(`/api/vision/analyze/${sha}`, {
-      method: "POST",
-      body: JSON.stringify(params),
-    }),
-  translateTags: (tags: string[]) =>
-    request<{ translations: Record<string, TagTranslationEntry> }>("/api/vision/tags/translate", {
-      method: "POST",
-      body: JSON.stringify({ tags }),
-    }),
+  ): Promise<AssetDetail> => {
+    if (params.paletteOnly) {
+      const palette = await workbenchApi.vision.recomputePalette({
+        sha256: sha,
+        useSubjectMask: params.useSubjectMask,
+        threshold: params.threshold,
+        colorCount: params.colorCount,
+      });
+      const detail = await visionApi.getAssetDetail(sha);
+      return {
+        ...detail,
+        palette: {
+          isSubject: palette.isSubject,
+          coverage: palette.coverage,
+          averageHex: palette.averageHex,
+          selectedAverageHex: palette.selectedAverageHex,
+          swatches: palette.swatches,
+        },
+        compute: { backend: "local", session: null, fallbackReason: null },
+      };
+    }
+    const result = await workbenchApi.vision.analyze({
+      sha256: sha,
+      tag: true,
+      palette: true,
+      characterColors: false,
+      watermarks: false,
+      useSubjectMask: params.useSubjectMask,
+      preferCloud: params.visionCompute === "cloud",
+      rawThreshold: params.threshold,
+      colorCount: params.colorCount,
+    });
+    return adaptAnalysisResult(sha, result);
+  },
+
+  translateTags: async (
+    tags: string[],
+  ): Promise<{ translations: Record<string, TagTranslationEntry> }> => {
+    const res = await workbenchApi.dictionary.lookup(tags);
+    const translations: Record<string, TagTranslationEntry> = {};
+    for (const item of res.items) {
+      const group = VALID_GROUPS.has(item.group as TagGroupId)
+        ? (item.group as TagGroupId)
+        : "other";
+      translations[item.query] = {
+        chinese: item.zh,
+        isNsfw: item.isNsfw,
+        group,
+      };
+    }
+    return { translations };
+  },
 };

@@ -6,19 +6,27 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use workbench_contracts::{
-    BatchSummary, JobId, JobStatus, RunDetail, RunSummary, SubmitBatchRequest,
+    BatchSummary, ErrorCode, JobId, JobStatus, RunDetail, SubmitBatchRequest,
     SubmitGenerationRequest,
 };
 use workbench_generation::ComfyTarget;
 use workbench_platform::store::{OptionalExtension, StoreError, params};
 
-use crate::error::ApiResult;
+use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal};
 use crate::routes_workflows::load_workflow_json;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RunsQuery {
+    limit: Option<usize>,
+    #[serde(default)]
+    detail: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchesQuery {
     limit: Option<usize>,
 }
 
@@ -27,12 +35,15 @@ pub fn router() -> Router<ApiState> {
         .route("/api/studio/generation/submit", post(submit_generation))
         .route("/api/studio/batches/submit", post(submit_batch))
         .route("/api/runs", get(list_runs))
-        .route("/api/runs/{id}", get(get_run))
+        .route("/api/runs/{id}", get(get_run).delete(delete_run))
+        .route("/api/batches", get(list_batches))
+        .route("/api/batches/current", get(current_batch))
         .route("/api/batches/{id}", get(get_batch))
         .route("/api/batches/{id}/cancel", post(cancel_batch))
+        .route("/api/batches/{id}/resume", post(resume_batch))
 }
 
-async fn resolve_target(
+pub(crate) async fn resolve_target(
     state: &ApiState,
     principal: &workbench_contracts::Principal,
     requested_url: Option<&str>,
@@ -128,11 +139,20 @@ async fn list_runs(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<RunsQuery>,
-) -> ApiResult<Json<Vec<RunSummary>>> {
+) -> ApiResult<Json<serde_json::Value>> {
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    Ok(Json(
-        state.services.generation.list_runs(&principal, limit)?,
-    ))
+    let value = if query.detail {
+        let details = state
+            .services
+            .generation
+            .list_run_details(&principal, limit)?;
+        serde_json::to_value(details)
+    } else {
+        let summaries = state.services.generation.list_runs(&principal, limit)?;
+        serde_json::to_value(summaries)
+    }
+    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))?;
+    Ok(Json(value))
 }
 
 async fn get_run(
@@ -141,6 +161,37 @@ async fn get_run(
     Path(id): Path<String>,
 ) -> ApiResult<Json<RunDetail>> {
     Ok(Json(state.services.generation.get_run(&principal, &id)?))
+}
+
+async fn delete_run(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let deleted = state.services.generation.delete_run(&principal, &id)?;
+    Ok(Json(serde_json::json!({
+        "ok": deleted,
+        "deleted": deleted,
+        "id": id,
+    })))
+}
+
+async fn list_batches(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Query(query): Query<BatchesQuery>,
+) -> ApiResult<Json<Vec<BatchSummary>>> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    Ok(Json(
+        state.services.generation.list_batches(&principal, limit)?,
+    ))
+}
+
+async fn current_batch(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<Option<BatchSummary>>> {
+    Ok(Json(state.services.generation.current_batch(&principal)?))
 }
 
 async fn get_batch(
@@ -177,9 +228,51 @@ async fn cancel_batch(
         None
     };
 
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let updated_items: usize = state.services.store.with_write(|tx| {
+        let rows = tx
+            .execute(
+                "UPDATE batch_items SET status = 'cancelled', error = 'Cancelled' \
+                 WHERE batch_id = ?1 AND status IN ('queued', 'submitting', 'running')",
+                params![&id],
+            )
+            .map_err(StoreError::from)?;
+        if rows > 0 {
+            tx.execute(
+                "UPDATE batches SET updated_at = ?1 WHERE id = ?2",
+                params![&now_str, &id],
+            )
+            .map_err(StoreError::from)?;
+        }
+        Ok::<_, StoreError>(rows)
+    })?;
+
+    let updated_batch = state.services.generation.get_batch(&principal, &id)?;
+
     Ok(Json(serde_json::json!({
         "batchId": id,
-        "cancelled": cancelled_job.is_some(),
+        "cancelled": cancelled_job.is_some() || updated_items > 0,
         "job": cancelled_job,
+        "batch": updated_batch,
+    })))
+}
+
+async fn resume_batch(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (batch, job) = state.services.generation.resume_batch(&principal, &id)?;
+    if job.status == JobStatus::Queued {
+        let generation = state.services.generation.clone();
+        let job_id = job.id.clone();
+        let batch_id = batch.id.clone();
+        tokio::spawn(async move {
+            let _ = generation.execute_batch_job(&job_id, &batch_id).await;
+        });
+    }
+    Ok(Json(serde_json::json!({
+        "batch": batch,
+        "job": job,
     })))
 }

@@ -315,3 +315,48 @@ pub(crate) fn load_batch_execution_state(
         items,
     })
 }
+
+pub(crate) fn list_recent_batch_ids(
+    store: &StudioStore,
+    limit: usize,
+) -> Result<Vec<(String, String)>, GenerationError> {
+    let cap = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
+    store.with_read(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, collection_id FROM batches \
+                 ORDER BY updated_at DESC, created_at DESC LIMIT ?1",
+            )
+            .map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map(params![cap], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(StoreError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)?;
+        Ok(rows)
+    })
+}
+
+pub(crate) fn reset_batch_items_for_resume(
+    store: &StudioStore,
+    batch_id: &str,
+) -> Result<usize, GenerationError> {
+    let now_str = Utc::now().to_rfc3339();
+    store.with_write(|tx| {
+        let updated = tx
+            .execute(
+                "UPDATE batch_items SET status = 'queued', error = '', armed = 0 \
+                 WHERE batch_id = ?1 AND status != 'succeeded'",
+                params![batch_id],
+            )
+            .map_err(StoreError::from)?;
+        tx.execute(
+            "UPDATE batches SET updated_at = ?1 WHERE id = ?2",
+            params![&now_str, batch_id],
+        )
+        .map_err(StoreError::from)?;
+        Ok::<_, GenerationError>(updated)
+    })
+}

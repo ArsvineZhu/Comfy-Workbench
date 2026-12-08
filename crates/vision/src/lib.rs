@@ -4,6 +4,7 @@ mod cloud;
 pub mod error;
 pub mod nsfw_eval;
 pub mod nsfw_queue;
+mod queries;
 pub mod service;
 pub mod store_ops;
 mod tags;

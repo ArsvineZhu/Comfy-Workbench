@@ -296,14 +296,14 @@ export function LoraRawGallery({
                   )}
                 >
                   <div className="relative h-28 w-full overflow-hidden bg-[var(--bg-surface)]">
-                    {imgFailed ? (
+                    {imgFailed || !item.imageUrl ? (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[10px] text-[var(--fg-muted)]">
                         <ImageOff className="h-5 w-5" />
                         <span>{t("lora.gallery.missingImg")}</span>
                       </div>
                     ) : (
                       <SafeImage
-                        src={resolveBackendUrl(`/api/assets/${encodeURIComponent(item.sha256)}/thumb?w=320`)}
+                        src={resolveBackendUrl(item.imageUrl)}
                         nsfwKey={itemCheck.id}
                         check={itemCheck}
                         explicitHint={isExplicitRating(item.rating)}

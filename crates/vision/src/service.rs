@@ -103,7 +103,7 @@ impl VisionService {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    fn authorize_asset<'a>(
+    pub(crate) fn authorize_asset<'a>(
         &self,
         principal: &Principal,
         sha256: &'a str,

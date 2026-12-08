@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { computeApi, type ComputeStatus, type StudioInstancesResponse } from "@/api/compute";
-import { formatErrorNotice, pingBackend } from "@/api/http";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { agentKeys } from "@/api/agentQueries";
+import { computeApi, type StudioInstancesResponse } from "@/api/compute";
+import { establishBrowserAuthSession, formatErrorNotice, pingBackend } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
 import { subscribeStudioEvents } from "@/api/studioEvents";
 import {
@@ -35,6 +36,10 @@ interface UseBackendRuntimeOptions {
 
 const SYSTEM_QUERY = ["runtime", "system"] as const;
 const INSTANCE_QUERY = ["runtime", "instances"] as const;
+const JOBS_QUERY = ["runtime", "jobs"] as const;
+const MODELS_QUERY = ["runtime", "local-models"] as const;
+const NO_MODELS: ModelStatus[] = [];
+const NO_JOBS: JobSummary[] = [];
 
 export function useBackendRuntime({
   space,
@@ -48,20 +53,64 @@ export function useBackendRuntime({
 }: UseBackendRuntimeOptions) {
   const queryClient = useQueryClient();
   const needsComputeStatus = space === "hub" && hubTab === "compute";
-  const [backendOnline, setBackendOnline] = useState(false);
+  const [bootReady, setBootReady] = useState(false);
   const [connecting, setConnecting] = useState(true);
   const [spawnError, setSpawnError] = useState<string | null>(null);
-  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const [computeStatus, setComputeStatus] = useState<ComputeStatus | null>(null);
-  const { data: instancesState = null } = useQuery<StudioInstancesResponse>({ queryKey: INSTANCE_QUERY, enabled: false });
-  const [models, setModels] = useState<ModelStatus[]>([]);
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const settingsWrites = useRef({ revision: 0, pending: 0 });
   const confirmedSettings = useRef<StudioSettings | null>(null);
+  const onDiscoverRef = useRef(onDiscoverRunningJob);
+  onDiscoverRef.current = onDiscoverRunningJob;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  const systemQuery = useQuery<SystemInfo>({
+    queryKey: SYSTEM_QUERY,
+    queryFn: systemApi.getSystemInfo,
+    enabled: bootReady && !spawnError,
+    staleTime: 30_000,
+  });
+
+  const instancesQuery = useQuery<StudioInstancesResponse>({
+    queryKey: INSTANCE_QUERY,
+    queryFn: ({ signal }) => computeApi.getStudioInstance(false, signal),
+    enabled: bootReady && !spawnError,
+    staleTime: 10_000,
+  });
+
+  const jobsQuery = useQuery<{ jobs: JobSummary[] }>({
+    queryKey: JOBS_QUERY,
+    queryFn: systemApi.listJobs,
+    enabled: bootReady && !spawnError,
+    staleTime: 10_000,
+  });
+
+  const modelsQuery = useQuery<{ models: ModelStatus[] }>({
+    queryKey: MODELS_QUERY,
+    queryFn: systemApi.getModelsStatus,
+    enabled: bootReady && !spawnError,
+    staleTime: 30_000,
+  });
+
+  const computeQuery = useQuery({
+    ...hubQueries.computeStatus(),
+    enabled: bootReady && !spawnError && needsComputeStatus,
+  });
+
+  const backendOnline = bootReady && !spawnError && !systemQuery.isError && Boolean(systemQuery.data);
+  const systemInfo = systemQuery.data
+    ? { ...systemQuery.data, settings: confirmedSettings.current ?? systemQuery.data.settings }
+    : null;
+  const instancesState = instancesQuery.data ?? null;
+  const models = modelsQuery.data?.models ?? NO_MODELS;
+  const jobs = jobsQuery.data?.jobs ?? NO_JOBS;
+  const computeStatus = computeQuery.data ?? null;
+
   const { mutateAsync: saveSettings } = useMutation({
     mutationFn: systemApi.updateSettings,
     scope: { id: "workbench-settings" },
@@ -70,12 +119,6 @@ export function useBackendRuntime({
     mutationFn: computeApi.selectStudioInstance,
     scope: { id: "workbench-instance" },
   });
-  const onDiscoverRef = useRef(onDiscoverRunningJob);
-  onDiscoverRef.current = onDiscoverRunningJob;
-  const onNotifyRef = useRef(onNotify);
-  onNotifyRef.current = onNotify;
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
 
   const applyPrefs = useCallback((next: AppearanceSettings) => {
     if (appearanceEquals(prefsRef.current, next)) return;
@@ -83,6 +126,29 @@ export function useBackendRuntime({
     saveCachedAppearance(next);
     onPrefsChange(next);
   }, [onPrefsChange]);
+
+  useEffect(() => {
+    const serverSettings = systemQuery.data?.settings;
+    if (!serverSettings) return;
+    setConnecting(false);
+    if (settingsWrites.current.pending === 0) {
+      confirmedSettings.current = serverSettings;
+      applyPrefs(selectAppearance(serverSettings));
+    }
+  }, [applyPrefs, systemQuery.data]);
+
+  useEffect(() => {
+    if (systemQuery.isError) {
+      setConnecting(false);
+    }
+  }, [systemQuery.isError]);
+
+  useEffect(() => {
+    const running = jobs.find((job) => job.status === "running" || job.status === "waitingInput");
+    if (running && !activeJobIdRef.current) {
+      onDiscoverRef.current(running.id);
+    }
+  }, [activeJobIdRef, jobs]);
 
   const publishInstances = useCallback((state: StudioInstancesResponse) => {
     void queryClient.cancelQueries({ queryKey: INSTANCE_QUERY });
@@ -104,64 +170,41 @@ export function useBackendRuntime({
 
   const refreshSystem = useCallback(async () => {
     if (settingsWrites.current.pending > 0) return;
-    const revision = settingsWrites.current.revision;
-    try {
-      const info = await queryClient.fetchQuery({
-        queryKey: SYSTEM_QUERY,
-        queryFn: systemApi.getSystemInfo,
-        staleTime: 0,
-      });
-      setBackendOnline(true);
-      if (settingsWrites.current.pending === 0 && revision === settingsWrites.current.revision) {
-        confirmedSettings.current = info.settings;
-        applyPrefs(selectAppearance(info.settings));
-      }
-      setSystemInfo({ ...info, settings: confirmedSettings.current ?? info.settings });
-    } catch (err) {
-      if (!isCancelledError(err)) setBackendOnline(false);
-    } finally {
-      setConnecting(false);
-    }
-  }, [applyPrefs, queryClient]);
+    await queryClient.invalidateQueries({ queryKey: SYSTEM_QUERY });
+  }, [queryClient]);
 
   const refreshJobsList = useCallback(async (force = true) => {
     try {
-      const { jobs } = await queryClient.fetchQuery({
-        queryKey: ["runtime", "jobs"],
+      await queryClient.fetchQuery({
+        queryKey: JOBS_QUERY,
         queryFn: systemApi.listJobs,
         staleTime: force ? 0 : 2_000,
       });
-      setJobs(jobs);
-      const running = jobs.find((job) => job.status === "running");
-      if (running && !activeJobIdRef.current) {
-        onDiscoverRef.current(running.id);
-      }
+      void queryClient.invalidateQueries({ queryKey: agentKeys.rawJobs });
     } catch {
       // A failed job list must not take the workbench offline.
     }
-  }, [activeJobIdRef, queryClient]);
+  }, [queryClient]);
 
   const refreshModels = useCallback(async (force = false) => {
     try {
-      const { models } = await queryClient.fetchQuery({
-        queryKey: ["runtime", "local-models"],
+      await queryClient.fetchQuery({
+        queryKey: MODELS_QUERY,
         queryFn: systemApi.getModelsStatus,
         staleTime: force ? 0 : 30_000,
       });
-      setModels(models);
     } catch {
-      // The last successful scan remains useful when a model directory is unavailable.
+      // Keep last successful scan visible when directory is unavailable.
     }
   }, [queryClient]);
 
   const refreshCompute = useCallback(async (force = true) => {
     try {
       const options = hubQueries.computeStatus();
-      const status = await queryClient.fetchQuery({
+      await queryClient.fetchQuery({
         ...options,
         staleTime: force ? 0 : options.staleTime,
       });
-      setComputeStatus(status);
     } catch {
       // Studio stays available when compute status cannot be refreshed.
     }
@@ -169,7 +212,10 @@ export function useBackendRuntime({
 
   const refreshEnvironment = useCallback(async (force = false) => {
     await Promise.all([
-      refreshSystem(), refreshModels(force), refreshInstances(force), refreshJobsList(force),
+      refreshSystem(),
+      refreshModels(force),
+      refreshInstances(force),
+      refreshJobsList(force),
     ]);
   }, [refreshInstances, refreshJobsList, refreshModels, refreshSystem]);
 
@@ -190,10 +236,10 @@ export function useBackendRuntime({
           }
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
+        if (cancelled) return;
+        await establishBrowserAuthSession();
         if (!cancelled) {
-          void refreshSystem();
-          void refreshInstances();
-          void refreshJobsList(false);
+          setBootReady(true);
         }
       } catch (err) {
         if (!cancelled) {
@@ -206,34 +252,33 @@ export function useBackendRuntime({
     return () => {
       cancelled = true;
     };
-  }, [refreshInstances, refreshJobsList, refreshSystem]);
+  }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.hidden || connecting || spawnError) {
-        return;
-      }
-      void refreshSystem();
-      void refreshInstances();
-      if (needsComputeStatus) {
-        void refreshCompute();
-      }
-      if (activeJobIdRef.current || needsComputeStatus) {
-        void refreshJobsList(false);
-      }
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [activeJobIdRef, connecting, needsComputeStatus, refreshCompute, refreshInstances, refreshJobsList, refreshSystem, spawnError]);
-
-  useEffect(() => {
-    if (needsComputeStatus && backendOnline) {
-      void refreshCompute(false);
-    }
-  }, [backendOnline, needsComputeStatus, refreshCompute]);
-
-  useEffect(() => {
+    if (!bootReady || spawnError) return;
     return subscribeStudioEvents({
-      onInstanceStatus: publishInstances,
+      onStatusChange: (connected) => {
+        if (connected) {
+          void queryClient.invalidateQueries({ queryKey: INSTANCE_QUERY });
+          void queryClient.invalidateQueries({ queryKey: JOBS_QUERY });
+        }
+      },
+      onInstanceChanged: () => {
+        void queryClient.invalidateQueries({ queryKey: INSTANCE_QUERY });
+        void queryClient.invalidateQueries({ queryKey: hubQueries.computeStatus().queryKey });
+      },
+      onSettingsChanged: () => {
+        if (settingsWrites.current.pending === 0) {
+          void queryClient.invalidateQueries({ queryKey: SYSTEM_QUERY });
+        }
+      },
+      onJobState: (ev) => {
+        void queryClient.invalidateQueries({ queryKey: JOBS_QUERY });
+        void queryClient.invalidateQueries({ queryKey: agentKeys.rawJobs });
+        if (ev.status === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: MODELS_QUERY });
+        }
+      },
       onBatchStatus: ({ outputChanged }) => {
         void queryClient.invalidateQueries({ queryKey: studioKeys.batches }, { cancelRefetch: false });
         if (outputChanged) {
@@ -241,8 +286,24 @@ export function useBackendRuntime({
           void invalidateStudioMedia(queryClient, "output");
         }
       },
+      onRunUpdated: () => {
+        void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
+      },
+      onCollectionUpdated: ({ collectionId }) => {
+        void queryClient.invalidateQueries({ queryKey: ["studio", "collections"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio", "collection", collectionId] });
+      },
+      onAgentGrantChanged: () => {
+        void queryClient.invalidateQueries({ queryKey: agentKeys.grants() });
+        void queryClient.invalidateQueries({ queryKey: agentKeys.tokens });
+        void queryClient.invalidateQueries({ queryKey: agentKeys.audit() });
+      },
+      onAgentProposalCreated: () => {
+        void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
+        void queryClient.invalidateQueries({ queryKey: agentKeys.proposals("pending") });
+      },
     });
-  }, [publishInstances, queryClient]);
+  }, [bootReady, queryClient, spawnError]);
 
   const handleSelectInstance = useCallback(async (url: string | null) => {
     try {
@@ -264,7 +325,7 @@ export function useBackendRuntime({
     try {
       const { settings } = await saveSettings(patch);
       confirmedSettings.current = settings;
-      setSystemInfo((prev) => (prev ? { ...prev, settings } : prev));
+      queryClient.setQueryData<SystemInfo>(SYSTEM_QUERY, (prev) => (prev ? { ...prev, settings } : prev));
     } catch (err) {
       const notice = formatErrorNotice(err);
       onNotifyRef.current(notice.message, "error", notice.detail);

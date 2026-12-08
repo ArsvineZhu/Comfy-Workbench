@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
+const MAX_KEEPALIVE_BYTES = 48 * 1024;
+
+function canUseKeepalive(payload: unknown): boolean {
+  try {
+    return JSON.stringify(payload).length <= MAX_KEEPALIVE_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 export function useDebouncedKeepaliveSave<T>(
   delayMs: number,
   onSave: (payload: T, keepalive: boolean) => Promise<void> | void,
@@ -31,7 +41,8 @@ export function useDebouncedKeepaliveSave<T>(
       return;
     }
     pendingRef.current = null;
-    const saving = Promise.resolve().then(() => onSaveRef.current(payload, keepalive));
+    const safeKeepalive = keepalive && canUseKeepalive(payload);
+    const saving = Promise.resolve().then(() => onSaveRef.current(payload, safeKeepalive));
     savingRef.current = saving;
     try {
       await saving;

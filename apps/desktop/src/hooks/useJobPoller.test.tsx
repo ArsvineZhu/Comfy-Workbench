@@ -6,26 +6,70 @@ import { ApiError } from "@/api/http";
 import type { JobSnapshot } from "@/api/system";
 import { useJobPoller } from "./useJobPoller";
 
-const { getJob } = vi.hoisted(() => ({ getJob: vi.fn() }));
+type EventHandlers = {
+  onStatusChange?: (connected: boolean) => void;
+  onJobLog?: (entry: { jobId: string; seq: number; timestamp: string; level: string; message: string }) => void;
+  onJobState?: (ev: { jobId: string; status: JobSnapshot["status"]; error?: string; pendingPrompt?: { promptId: string; prompt: string; kind: string } }) => void;
+};
+
+const { getJob, subscribeStudioEvents, emit } = vi.hoisted(() => {
+  const listeners = new Set<EventHandlers>();
+  return {
+    getJob: vi.fn(),
+    subscribeStudioEvents: vi.fn((handlers: EventHandlers) => {
+      listeners.add(handlers);
+      return () => {
+        listeners.delete(handlers);
+      };
+    }),
+    emit: {
+      status(connected: boolean) {
+        for (const l of listeners) l.onStatusChange?.(connected);
+      },
+      log(jobId: string, message: string, seq = 2) {
+        for (const l of listeners) {
+          l.onJobLog?.({ jobId, seq, timestamp: "2026-01-01T00:00:01Z", level: "info", message });
+        }
+      },
+      state(jobId: string, status: JobSnapshot["status"], extra?: { promptId: string; prompt: string }) {
+        for (const l of listeners) {
+          l.onJobState?.({
+            jobId,
+            status,
+            ...(extra ? { pendingPrompt: { promptId: extra.promptId, prompt: extra.prompt, kind: "confirm" } } : {}),
+          });
+        }
+      },
+    },
+  };
+});
+
 vi.mock("@/api/system", () => ({ systemApi: { getJob } }));
+vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents }));
 
 const initial: JobSnapshot = {
-  id: "job", kind: "colab-up", label: "Cloud", status: "running",
-  startedAt: "2026-01-01T00:00:00Z", finishedAt: null,
-  lines: ["checking"], nextOffset: 1, result: null, error: null,
+  id: "job",
+  kind: "colabUp",
+  label: "Cloud",
+  status: "running",
+  startedAt: "2026-01-01T00:00:00Z",
+  finishedAt: null,
+  lines: ["checking"],
+  nextOffset: 1,
+  result: null,
+  error: null,
 };
 
 afterEach(() => {
   getJob.mockReset();
-  vi.useRealTimers();
+  subscribeStudioEvents.mockClear();
   vi.unstubAllGlobals();
 });
 
-it("keeps retrying after a temporary connection failure and resumes the task log", async () => {
-  vi.useFakeTimers();
+it("streams live job logs and state transitions over SSE and resyncs on reconnect", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (let count = 0; count < 6; count += 1) getJob.mockRejectedValueOnce(new Error("offline"));
-  getJob.mockResolvedValue({ ...initial, status: "succeeded", lines: ["ready"], nextOffset: 2 });
+  getJob.mockRejectedValueOnce(new Error("offline"));
+  getJob.mockResolvedValue({ ...initial, status: "running", lines: ["hydrated"], nextOffset: 2 });
   const finished = vi.fn();
 
   function Harness() {
@@ -33,7 +77,9 @@ it("keeps retrying after a temporary connection failure and resumes the task log
     return (
       <>
         <button onClick={() => poller.attachJob(initial)}>Attach</button>
-        <output>{poller.reconnecting ? "reconnecting" : poller.activeJob?.lines.join(",")}</output>
+        <output data-status={poller.activeJob?.status ?? ""}>
+          {poller.reconnecting ? "reconnecting" : poller.activeJob?.lines.join(",")}
+        </output>
       </>
     );
   }
@@ -43,8 +89,18 @@ it("keeps retrying after a temporary connection failure and resumes the task log
     await act(async () => root.render(<Harness />));
     await act(async () => { container.querySelector("button")?.click(); });
     expect(container.querySelector("output")?.textContent).toBe("reconnecting");
-    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
-    expect(container.querySelector("output")?.textContent).toBe("checking,ready");
+
+    await act(async () => emit.status(true));
+    expect(container.querySelector("output")?.textContent).toBe("checking,hydrated");
+
+    await act(async () => emit.state("job", "waitingInput", { promptId: "p1", prompt: "Mount drive?" }));
+    expect(container.querySelector("output")?.getAttribute("data-status")).toBe("waitingInput");
+
+    await act(async () => emit.log("job", "ready"));
+    expect(container.querySelector("output")?.textContent).toBe("checking,hydrated,ready");
+
+    getJob.mockResolvedValue({ ...initial, status: "succeeded", lines: [], nextOffset: 3 });
+    await act(async () => emit.state("job", "succeeded"));
     expect(finished).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
@@ -52,7 +108,6 @@ it("keeps retrying after a temporary connection failure and resumes the task log
 });
 
 it("reports a missing local task instead of retrying forever", async () => {
-  vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   getJob.mockRejectedValue(new ApiError("not found", { status: 404 }));
   const finished = vi.fn();
@@ -72,7 +127,6 @@ it("reports a missing local task instead of retrying forever", async () => {
     await act(async () => root.render(<Harness />));
     await act(async () => { container.querySelector("button")?.click(); });
     expect(container.querySelector("output")?.textContent).toBe("missing");
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(getJob).toHaveBeenCalledTimes(1);
     expect(finished).toHaveBeenCalledTimes(1);
   } finally {

@@ -454,7 +454,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
                   )}
                 >
                   <SafeImage
-                    src={resolveBackendUrl(asset.thumbUrl ?? `/api/assets/${encodeURIComponent(asset.sha256)}/thumb?w=160`)}
+                    src={resolveBackendUrl(asset.thumbUrl || asset.imageUrl)}
                     crossOrigin="anonymous"
                     nsfwKey={check.id}
                     check={check}

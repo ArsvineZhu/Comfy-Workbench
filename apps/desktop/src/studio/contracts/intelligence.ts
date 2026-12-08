@@ -31,7 +31,7 @@ export interface LintRulesDocument {
   rules: LintRule[];
 }
 
-export interface CustomTagEntry {
+interface CustomTagEntry {
   canonical: string;
   translation?: string;
   category?: TagCategory;
