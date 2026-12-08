@@ -352,7 +352,7 @@ export function StudioWorkspace({
       </Sidebar>
 
       <div className="flex flex-1 flex-col min-w-0 min-h-[480px] lg:min-h-0">
-        <div className="studio-navigation-row flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-app)] px-4 py-1 shrink-0 overflow-x-auto">
+        <div className="studio-navigation-row studio-views-row">
           <SegmentedControl
             size="sm"
             value={subView}

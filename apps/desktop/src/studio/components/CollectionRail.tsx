@@ -56,7 +56,7 @@ export function CollectionRail({
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-sidebar)] backdrop-blur-md">
-      <div className="studio-collection-actions" role="group" aria-label={t("studio.collectionsScenes")}>
+      <div className="studio-navigation-row studio-collection-actions" role="group" aria-label={t("studio.collectionsScenes")}>
         <Button size="sm" variant="secondary" className="studio-collection-actions__create"
           aria-label={t("studio.newCollection")} title={t("studio.newCollection")} onClick={onCreateCollection}>
           <FolderPlus aria-hidden="true" />

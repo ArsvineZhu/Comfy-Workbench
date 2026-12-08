@@ -1,17 +1,27 @@
 @layer components {
-  .studio-navigation-row { min-height: 3rem; }
+  .studio-navigation-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    block-size: 3rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .studio-views-row {
+    justify-content: space-between;
+    padding-inline: 1rem;
+    overflow-x: auto;
+    background: var(--bg-app);
+  }
+
   .studio-heading-row { min-height: 3.25rem; }
   .studio-footer-row { min-height: 3.375rem; }
   .studio-compiled-footer { container: studio-compiled / inline-size; }
 
   .studio-collection-actions {
-    display: flex;
-    align-items: center;
-    flex: none;
     gap: 0.25rem;
-    min-height: 3rem;
-    padding: 0.25rem 0.625rem;
-    border-bottom: 1px solid var(--border-hairline);
+    padding-inline: 0.625rem;
   }
 
   .studio-collection-actions > :where(.studio-collection-actions__search, .ui-button--icon-sm) { flex: none; }

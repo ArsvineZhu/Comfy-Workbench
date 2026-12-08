@@ -17,7 +17,7 @@ import websocket
 
 from .comfy_http import ComfyHttp
 from .comfy_protocol import decode_preview, multipart_image
-from .types import JsonObject, StudioApiError, is_json_dict
+from .types import JsonObject, StudioApiError, is_json_dict, is_object_list
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _INSTANCES_TTL_S = 15.0
@@ -275,14 +275,18 @@ class ComfyEventBridge:
         return self._read_snapshot(url, "/object_info", ttl=15.0, timeout=15.0, refresh=refresh)
 
     def submit_prompt(
-        self, url: str, prompt_id: str, prompt_graph: Mapping[str, object], extra_data: JsonObject
+        self, instance: JsonObject, prompt_id: str, prompt_graph: Mapping[str, object], extra_data: JsonObject
     ) -> JsonObject:
+        url = str(instance["url"])
+        devices = instance.get("hardware")
+        primary = devices[0] if is_object_list(devices) and devices else None
+        preview_method = "latent2rgb" if is_json_dict(primary) and primary.get("type") == "cpu" else "taesd"
         self.watch_run(prompt_id, url)
         body: JsonObject = {
             "prompt": prompt_graph,
             "prompt_id": prompt_id,
             "client_id": self.client_id,
-            "extra_data": {**extra_data, "preview_method": "latent2rgb"},
+            "extra_data": {**extra_data, "preview_method": preview_method},
         }
         try:
             response = self._http.json(f"{url}/prompt", body, method="POST", timeout=30.0)

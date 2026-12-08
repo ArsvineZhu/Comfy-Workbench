@@ -134,7 +134,7 @@ export function PreviewStage({
   const [flowA, flowB = flowA, flowC = flowA, flowD = flowB] = previewColors;
 
   const activeCompleted = selectedOutput && completedImages.includes(selectedOutput) ? selectedOutput : completedImages[0];
-  const completedItem = livePreviewUrl ? undefined : activeCompleted;
+  const completedItem = running ? undefined : activeCompleted;
   const displaySrc = livePreviewUrl ?? (completedItem ? outputImageUrl(completedItem) : null);
   const displayImage = displaySrc ? {
     src: displaySrc,
@@ -153,7 +153,7 @@ export function PreviewStage({
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] border-l border-[var(--border-hairline)] min-h-0">
       {lastRunTrace?.params ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2 text-[10px] text-[var(--fg-muted)]">
+        <div className="studio-navigation-row preview-stage__record-row">
           <span className="truncate tabular-mono">
             {t("studio.lastRun")}{formatCompactParamsSummary(lastRunTrace.params) || `#${lastRunTrace.submissionId.slice(0, 8)}`}
           </span>
@@ -198,9 +198,10 @@ export function PreviewStage({
         {displayImage ? (
           <>
             <div className="preview-stage__image-slot">
-              <div className="preview-stage__image">
+              <div className="preview-stage__image" data-live={liveFlow}>
                 <SafeImage
                   {...displayImage}
+                  decoded={liveFlow}
                   fetchPriority="high"
                   allowReveal
                   presentation="featured"
@@ -231,12 +232,12 @@ export function PreviewStage({
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
           </>
-        ) : (
+        ) : !running ? (
           <div className="flex flex-col items-center gap-2 text-xs text-[var(--fg-muted)]">
             <ImageIcon className="h-8 w-8 opacity-40" strokeWidth={1.3} />
-            {running ? null : <span>{t("studio.readyGenerate")}</span>}
+            <span>{t("studio.readyGenerate")}</span>
           </div>
-        )}
+        ) : null}
 
         {running ? (
           <div className="absolute left-3 right-3 bottom-3 rounded-xl bg-black/75 px-3 py-2 backdrop-blur-md border border-white/10">

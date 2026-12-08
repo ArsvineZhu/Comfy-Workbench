@@ -203,9 +203,9 @@ class UnifiedStudioTests(StudioTestCase):
             prompt_id = run_res["id"]
             _ = self.wait_for_batch_state(prompt_id, "reconnecting", "downloading")
             self.assertEqual(prompt_id, FakeComfyServer.last_prompt_id)
-            self.assertEqual(FakeComfyServer.preview_method, "latent2rgb")
+            self.assertEqual(FakeComfyServer.preview_method, "taesd")
             bridge = self.server.context.comfy_bridge
-            metadata = json.dumps({"prompt_id": prompt_id, "image_type": "image/png"}).encode()
+            metadata = json.dumps({"prompt_id": prompt_id, "node_id": "sampler", "image_type": "image/png"}).encode()
             preview_frame = struct.pack(">II", 4, len(metadata)) + metadata + sample_png_bytes((16, 16), (10, 200, 100))
             bridge.handle_ws_message(preview_frame)
             bridge.handle_ws_message(
@@ -214,6 +214,7 @@ class UnifiedStudioTests(StudioTestCase):
                         "type": "progress",
                         "data": {
                             "prompt_id": prompt_id,
+                            "node": "sampler",
                             "value": 10,
                             "max": 20,
                         },
@@ -244,6 +245,7 @@ class UnifiedStudioTests(StudioTestCase):
         decoded_events = [json.loads(line) for line in sse_lines]
         preview = next(item for item in decoded_events if item["type"] == "preview")
         self.assertEqual(preview["promptId"], prompt_id)
+        self.assertEqual(preview["nodeId"], "sampler")
         self.assertTrue(preview["dataUrl"].startswith("data:image/png;base64,"))
         progress = next(item for item in decoded_events if item["type"] == "progress")
         self.assertEqual(progress["data"]["value"], 10)

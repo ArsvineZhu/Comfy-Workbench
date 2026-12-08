@@ -184,15 +184,17 @@ export function SafeImage({
   alt,
   onLoad,
   onError,
+  decoded,
   ...imgProps
 }: SafeMediaBaseProps &
   React.ImgHTMLAttributes<HTMLImageElement> & {
     wrapperClassName?: string;
+    decoded?: boolean;
   }) {
   const [loadedSource, setLoadedSource] = useState<string>();
   const [failedSource, setFailedSource] = useState<string>();
   const imageSource = imgProps.src ?? imgProps.srcSet;
-  const imageReady = !imageSource || loadedSource === imageSource || failedSource === imageSource;
+  const imageReady = decoded || !imageSource || loadedSource === imageSource || failedSource === imageSource;
   const waitForImage = imgProps.loading === "lazy" && loadedSource !== imageSource;
   const state = useResolvedNsfwBlur({
     nsfwKey,

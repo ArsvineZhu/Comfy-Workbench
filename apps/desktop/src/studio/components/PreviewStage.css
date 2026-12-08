@@ -23,6 +23,13 @@
 }
 
 @layer components {
+  .preview-stage__record-row {
+    justify-content: space-between;
+    padding-inline: 0.75rem;
+    color: var(--fg-muted);
+    font-size: 10px;
+  }
+
   .preview-stage__viewport {
     position: relative;
     display: flex;
@@ -103,6 +110,10 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .preview-stage__image[data-live="true"] {
+      animation: motion-fade-in var(--motion-quick) ease-out;
+    }
+
     .preview-stage__flow {
       transition:
         --preview-flow-a 520ms ease-out,

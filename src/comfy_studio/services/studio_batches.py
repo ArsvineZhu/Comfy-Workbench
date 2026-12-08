@@ -311,7 +311,7 @@ class StudioBatchService:
         if self._stop.is_set():
             return
         response = self._ctx.comfy_bridge.submit_prompt(
-            str(endpoint["url"]),
+            endpoint,
             item.submission_id,
             prompt,
             extra,

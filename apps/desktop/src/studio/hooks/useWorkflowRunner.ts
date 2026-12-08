@@ -11,6 +11,7 @@ import type { PromptCollection, PromptScene } from "@/studio/contracts/document"
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import type { BatchItem } from "@/studio/contracts/batch";
 import { studioQueries } from "@/studio/queries";
+import { useSamplingPreview } from "@/studio/hooks/useSamplingPreview";
 import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { findWorkflowControl } from "@/studio/lib/workflowControls";
 import { buildWorkflowRunRequest, resolveWorkflowName, type WorkflowRunPrompt } from "@/studio/lib/workflowRun";
@@ -60,8 +61,7 @@ export function useWorkflowRunner(options: {
   const activeRunRef = useRef(activeRun);
   const submittingRef = useRef(false);
   const [sseConnected, setSseConnected] = useState(false);
-  const [progress, setProgress] = useState<{ value: number; max: number } | null>(null);
-  const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+  const { progress, livePreviewUrl, onSamplingEvent, resetPreview } = useSamplingPreview();
   const [completedImages, setCompletedImages] = useState<ArchivedRunOutput[]>([]);
   const [lastRunTrace, setLastRunTrace] = useState<RunTraceState | null>(null);
 
@@ -128,19 +128,10 @@ export function useWorkflowRunner(options: {
         if (!activeRunRef.current || promptId !== activeRunRef.current.promptId) {
           return;
         }
-        if (event.type === "preview") {
-          setLivePreviewUrl(event.dataUrl);
-        } else if (event.type === "progress") {
-          const { value, max } = event.data;
-          if (typeof value === "number" && typeof max === "number" && max > 0) {
-            setProgress({ value, max });
-          }
-        } else if (event.type === "executing") {
-          setProgress(null);
-        }
+        onSamplingEvent(event);
       },
     });
-  }, [queryClient]);
+  }, [onSamplingEvent, queryClient]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,8 +155,7 @@ export function useWorkflowRunner(options: {
       activeRunRef.current = null;
       setActiveRun(null);
       setTask(null);
-      setProgress(null);
-      setLivePreviewUrl(null);
+      resetPreview();
     };
     const poll = async () => {
       try {
@@ -252,7 +242,7 @@ export function useWorkflowRunner(options: {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [activeRun, queryClient]);
+  }, [activeRun, queryClient, resetPreview]);
 
   const patchValues = useCallback((patch: Record<string, ControlValue>, patchOptions?: ApplyWorkflowPatchOptions) => {
     const sceneId = activeSceneRef.current?.id ?? null;
@@ -341,7 +331,7 @@ export function useWorkflowRunner(options: {
 
       submittingRef.current = true;
       setSubmitting(true);
-      setLivePreviewUrl(null);
+      resetPreview();
       try {
         const runControls = await getControlsForWorkflow(wfName);
         const res = await studioApi.runWorkflow(wfName, {
@@ -364,7 +354,7 @@ export function useWorkflowRunner(options: {
         setSubmitting(false);
       }
     },
-    [activeInstanceUrl, getControlsForWorkflow],
+    [activeInstanceUrl, getControlsForWorkflow, resetPreview],
   );
 
   const updateTask = useCallback(async (action: "cancel" | "resume") => {

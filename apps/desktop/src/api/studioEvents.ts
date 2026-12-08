@@ -3,9 +3,9 @@ import { getBackendConfig } from "@/lib/platform";
 import type { StudioInstancesResponse } from "./compute";
 import { appendAuthToken } from "./http";
 
-type StudioComfyEvent =
+export type StudioComfyEvent =
   | { type: "instance"; data: StudioInstancesResponse }
-  | { type: "preview"; promptId: string; dataUrl: string }
+  | { type: "preview"; promptId: string; nodeId: string | null; dataUrl: string }
   | { type: "progress"; data: { value?: number; max?: number; prompt_id?: string; node?: string } }
   | { type: "executing"; data: { node?: string | null; prompt_id?: string } };
 

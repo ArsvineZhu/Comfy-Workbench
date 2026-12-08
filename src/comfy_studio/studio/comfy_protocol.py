@@ -102,5 +102,11 @@ def decode_preview(message: bytes) -> JsonObject | None:
     prompt_id, mime = meta.get("prompt_id"), meta.get("image_type")
     if not isinstance(prompt_id, str) or mime not in ("image/png", "image/jpeg"):
         return None
+    node_id = meta.get("node_id")
     b64 = base64.b64encode(message[image_start:]).decode("ascii")
-    return {"type": "preview", "promptId": prompt_id, "dataUrl": f"data:{mime};base64,{b64}"}
+    return {
+        "type": "preview",
+        "promptId": prompt_id,
+        "nodeId": node_id if isinstance(node_id, str) else None,
+        "dataUrl": f"data:{mime};base64,{b64}",
+    }
