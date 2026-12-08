@@ -11,10 +11,10 @@ use workbench_workflows::{CompileOptions, compile_workflow, output_stage};
 use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
 use crate::error::GenerationError;
 use crate::service::GenerationService;
-use crate::store_batches::StoredBatchItem;
+use crate::store_batches::{StoredBatchItem, reconcile_stale_batch_items};
 use crate::store_runs::{
-    NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, replace_run_outputs,
-    update_run_and_item_state,
+    NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, list_unreconciled_runs,
+    replace_run_outputs, update_run_and_item_state,
 };
 use crate::ws_bridge::{ComfyWsEvent, RunWatchGuard};
 
@@ -280,10 +280,61 @@ impl GenerationService {
                 subfolder: item.subfolder,
                 stage,
                 asset_sha256: Some(summary.sha256),
+                width: Some(summary.width),
+                height: Some(summary.height),
+                size_bytes: Some(summary.size_bytes),
             });
         }
         replace_run_outputs(self.store(), submission_id, base_url, &stored)?;
         Ok(stored)
+    }
+
+    /// Reconciles non-terminal / armed runs on server boot against ComfyUI `/history` & `/queue`.
+    pub async fn reconcile_on_startup(&self) -> Result<Vec<String>, GenerationError> {
+        let pending = list_unreconciled_runs(self.store())?;
+        let mut reconciled = Vec::new();
+        for (submission_id, instance_url, batch_id) in pending {
+            if let Ok(Some(history_entry)) = self
+                .comfy_client()
+                .history(&instance_url, &submission_id)
+                .await
+            {
+                let outputs = extract_history_outputs(&history_entry);
+                let archived = self
+                    .archive_outputs(&instance_url, &submission_id, None, &outputs)
+                    .await?;
+                let updated_at = update_run_and_item_state(
+                    self.store(),
+                    &submission_id,
+                    batch_id.as_deref(),
+                    batch_id.as_ref().map(|_| submission_id.as_str()),
+                    "succeeded",
+                    "",
+                    !archived.is_empty(),
+                )?;
+                self.emit_run_updated(&submission_id, "succeeded", updated_at);
+                reconciled.push(submission_id);
+                continue;
+            }
+            if let Ok(queue) = self.comfy_client().queue(&instance_url).await
+                && queue.contains(&submission_id)
+            {
+                continue;
+            }
+            let updated_at = update_run_and_item_state(
+                self.store(),
+                &submission_id,
+                batch_id.as_deref(),
+                batch_id.as_ref().map(|_| submission_id.as_str()),
+                "failed",
+                "Interrupted before ComfyUI completion",
+                false,
+            )?;
+            self.emit_run_updated(&submission_id, "failed", updated_at);
+            reconciled.push(submission_id);
+        }
+        let _ = reconcile_stale_batch_items(self.store())?;
+        Ok(reconciled)
     }
 }
 

@@ -1,4 +1,4 @@
-import type { RunDetail, RunOutputDto } from "@comfy-workbench/protocol";
+import type { AssetNsfwVerdict, RunDetail, RunOutputDto } from "@comfy-workbench/protocol";
 import type { NsfwVerdict } from "@/lib/nsfw";
 import { workbenchApi } from "./http";
 
@@ -106,6 +106,16 @@ const VALID_STAGES = new Set<RunOutputStage>([
   "preview",
 ]);
 
+function adaptOutputNsfw(verdict?: AssetNsfwVerdict | null): NsfwVerdict | null {
+  if (!verdict) return null;
+  return {
+    isNsfw: verdict.isNsfw,
+    level: verdict.level === "explicit" || verdict.level === "questionable" ? verdict.level : "safe",
+    score: verdict.score,
+    source: verdict.source,
+  };
+}
+
 function adaptRunOutput(output: RunOutputDto): ArchivedRunOutput {
   const stage: RunOutputStage = VALID_STAGES.has(output.stage as RunOutputStage)
     ? (output.stage as RunOutputStage)
@@ -120,7 +130,10 @@ function adaptRunOutput(output: RunOutputDto): ArchivedRunOutput {
     localImageUrl: output.mediaUrl ?? output.thumbUrl ?? null,
     localThumbUrl: output.thumbUrl ?? null,
     stage,
-    nsfw: null,
+    width: output.width,
+    height: output.height,
+    sizeBytes: output.sizeBytes,
+    nsfw: adaptOutputNsfw(output.nsfw),
   };
 }
 

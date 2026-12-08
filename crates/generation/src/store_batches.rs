@@ -360,3 +360,26 @@ pub(crate) fn reset_batch_items_for_resume(
         Ok::<_, GenerationError>(updated)
     })
 }
+
+/// Marks orphaned non-terminal `batch_items` with no active `studioBatch` job as `cancelled`
+/// so restarts after an interrupted session never revive stale `"waiting sampling..."` UI banners.
+pub(crate) fn reconcile_stale_batch_items(store: &StudioStore) -> Result<usize, GenerationError> {
+    store.with_write(|tx| {
+        let updated = tx
+            .execute(
+                "UPDATE batch_items \
+                 SET status = 'cancelled', \
+                     error = CASE WHEN error = '' THEN 'Interrupted by restart' ELSE error END \
+                 WHERE status IN ('queued', 'preparing', 'submitting', 'running', 'downloading', 'reconnecting', 'needs_review') \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM jobs j \
+                       WHERE j.kind = 'studioBatch' \
+                         AND j.status IN ('queued', 'running', 'awaitingApproval', 'waitingInput') \
+                         AND json_extract(j.payload_json, '$.batchId') = batch_items.batch_id \
+                   )",
+                [],
+            )
+            .map_err(StoreError::from)?;
+        Ok::<_, GenerationError>(updated)
+    })
+}

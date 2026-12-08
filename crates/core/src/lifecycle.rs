@@ -52,7 +52,8 @@ impl AppServices {
             infra.events.clone(),
             infra.signer.clone(),
             infra.network.clone(),
-        );
+        )
+        .with_workflows_dir(env.repo_root.as_ref().map(|r| r.join("workflows")));
 
         let comfy_python =
             resolve_comfy_python_exe(&config, &env.local_overrides, env.repo_root.as_deref());

@@ -30,6 +30,9 @@ pub(crate) struct StoredRunOutputRow {
     pub subfolder: String,
     pub stage: String,
     pub asset_sha256: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,22 +244,40 @@ fn fetch_run_outputs(
     conn: &Connection,
     run_id: &str,
 ) -> Result<Vec<StoredRunOutputRow>, GenerationError> {
+    type RawOutput = (
+        i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
     let mut stmt = conn
         .prepare(
-            "SELECT position, node_execution_id, image_type, filename, subfolder, stage, asset_sha256 \
-             FROM run_outputs WHERE run_id = ?1 ORDER BY position ASC",
+            "SELECT o.position, o.node_execution_id, o.image_type, o.filename, o.subfolder, o.stage, \
+             o.asset_sha256, a.width, a.height, a.size_bytes \
+             FROM run_outputs o \
+             LEFT JOIN assets a ON a.sha256 = o.asset_sha256 \
+             WHERE o.run_id = ?1 ORDER BY o.position ASC",
         )
         .map_err(StoreError::from)?;
-    let rows = stmt
+    let rows: Vec<RawOutput> = stmt
         .query_map(params![run_id], |r| {
             Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, Option<String>>(6)?,
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
             ))
         })
         .map_err(StoreError::from)?
@@ -274,6 +295,9 @@ fn fetch_run_outputs(
                 subfolder,
                 stage,
                 asset_sha256,
+                width,
+                height,
+                size_bytes,
             )| {
                 StoredRunOutputRow {
                     position: u32::try_from(position.max(0)).unwrap_or(0),
@@ -283,6 +307,9 @@ fn fetch_run_outputs(
                     subfolder,
                     stage,
                     asset_sha256,
+                    width: width.and_then(|v| u32::try_from(v.max(0)).ok()),
+                    height: height.and_then(|v| u32::try_from(v.max(0)).ok()),
+                    size_bytes: size_bytes.and_then(|v| u64::try_from(v.max(0)).ok()),
                 }
             },
         )

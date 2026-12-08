@@ -65,6 +65,12 @@ function adaptCollectionSummary(item: ProtocolCollectionSummary): CollectionSumm
   };
 }
 
+function normalizeBatchItemStatus(raw: string): BatchItemStatus {
+  if (raw === "succeeded") return "completed";
+  if (raw === "interrupted") return "cancelled";
+  return raw as BatchItemStatus;
+}
+
 function adaptBatch(batch: BatchSummary): StudioBatch {
   return {
     id: batch.id,
@@ -74,18 +80,21 @@ function adaptBatch(batch: BatchSummary): StudioBatch {
     instanceName: batch.instanceName,
     createdAt: batch.createdAt,
     updatedAt: batch.updatedAt,
-    items: batch.items.map((item) => ({
-      sceneId: item.sceneId,
-      title: item.title,
-      submissionId: item.id,
-      promptId: item.id,
-      status: item.status as BatchItemStatus,
-      expectedOutputs: 0,
-      archivedOutputs: item.archived ? 1 : 0,
-      error: item.error || null,
-      canCancel: !["completed", "failed", "cancelled"].includes(item.status),
-      cancelRequested: false,
-    })),
+    items: batch.items.map((item) => {
+      const status = normalizeBatchItemStatus(item.status);
+      return {
+        sceneId: item.sceneId,
+        title: item.title,
+        submissionId: item.id,
+        promptId: item.id,
+        status,
+        expectedOutputs: 0,
+        archivedOutputs: item.archived ? 1 : 0,
+        error: item.error || null,
+        canCancel: !["completed", "failed", "cancelled"].includes(status),
+        cancelRequested: false,
+      };
+    }),
   };
 }
 

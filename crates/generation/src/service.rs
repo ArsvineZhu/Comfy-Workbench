@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -15,16 +16,14 @@ use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
 use workbench_platform::network::NetworkHub;
 use workbench_platform::store::StudioStore;
 
-use crate::comfy_client::{
-    ComfyClient, ComfyTarget, extract_history_outputs, validate_loopback_url,
-};
+use crate::comfy_client::{ComfyClient, ComfyTarget, validate_loopback_url};
 use crate::error::GenerationError;
 use crate::runner::StoredSceneRequest;
 use crate::store_batches::{
     BatchExecutionState, NewBatchInput, NewBatchItemInput, fetch_batch_summary, insert_batch,
     load_batch_execution_state,
 };
-use crate::store_runs::{list_unreconciled_runs, update_run_and_item_state};
+use crate::store_runs::update_run_and_item_state;
 use crate::ws_bridge::ComfyWsBridge;
 
 const DEFAULT_RUN_WAIT_TIMEOUT: Duration = Duration::from_mins(10);
@@ -40,6 +39,7 @@ pub struct GenerationService {
     comfy: ComfyClient,
     ws: ComfyWsBridge,
     run_wait_timeout: Duration,
+    workflows_dir: Option<PathBuf>,
 }
 
 impl GenerationService {
@@ -65,7 +65,17 @@ impl GenerationService {
             comfy,
             ws,
             run_wait_timeout: DEFAULT_RUN_WAIT_TIMEOUT,
+            workflows_dir: None,
         }
+    }
+
+    pub fn with_workflows_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.workflows_dir = dir;
+        self
+    }
+
+    pub(crate) fn workflows_dir(&self) -> Option<&Path> {
+        self.workflows_dir.as_deref()
     }
 
     pub fn with_run_wait_timeout(mut self, timeout: Duration) -> Self {
@@ -377,50 +387,6 @@ impl GenerationService {
             Some(&serde_json::json!({ "batchId": batch_id, "runIds": run_ids })),
         );
         Ok(completed_runs)
-    }
-
-    /// Reconciles non-terminal / armed runs on server boot against ComfyUI `/history` & `/queue`.
-    pub async fn reconcile_on_startup(&self) -> Result<Vec<String>, GenerationError> {
-        let pending = list_unreconciled_runs(&self.store)?;
-        let mut reconciled = Vec::new();
-        for (submission_id, instance_url, batch_id) in pending {
-            if let Ok(Some(history_entry)) = self.comfy.history(&instance_url, &submission_id).await
-            {
-                let outputs = extract_history_outputs(&history_entry);
-                let archived = self
-                    .archive_outputs(&instance_url, &submission_id, None, &outputs)
-                    .await?;
-                let updated_at = update_run_and_item_state(
-                    &self.store,
-                    &submission_id,
-                    batch_id.as_deref(),
-                    batch_id.as_ref().map(|_| submission_id.as_str()),
-                    "succeeded",
-                    "",
-                    !archived.is_empty(),
-                )?;
-                self.emit_run_updated(&submission_id, "succeeded", updated_at);
-                reconciled.push(submission_id);
-                continue;
-            }
-            if let Ok(queue) = self.comfy.queue(&instance_url).await
-                && queue.contains(&submission_id)
-            {
-                continue;
-            }
-            let updated_at = update_run_and_item_state(
-                &self.store,
-                &submission_id,
-                batch_id.as_deref(),
-                batch_id.as_ref().map(|_| submission_id.as_str()),
-                "failed",
-                "Interrupted before ComfyUI completion",
-                false,
-            )?;
-            self.emit_run_updated(&submission_id, "failed", updated_at);
-            reconciled.push(submission_id);
-        }
-        Ok(reconciled)
     }
 
     fn authorize_single_submit(
