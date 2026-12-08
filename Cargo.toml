@@ -117,3 +117,18 @@ futures-util = "0.3.34"
 
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package.zstd-sys]
+opt-level = 2
+
+[profile.dev.package.zstd-safe]
+opt-level = 2
+
+[profile.dev.package.zstd]
+opt-level = 2
+
+[profile.dev.package.postcard]
+opt-level = 2
+
+[profile.dev.package.workbench-dictionary]
+opt-level = 2

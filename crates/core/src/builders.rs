@@ -76,7 +76,7 @@ pub(crate) fn build_platform_infra(
     let store = if in_memory_db {
         StudioStore::open_in_memory()?
     } else {
-        StudioStore::open(env.data_dir.join("studio.db"))?
+        StudioStore::open(env.data_dir.join("studio.sqlite3"))?
     };
     let secrets: Arc<dyn SecretStore> = if in_memory_db {
         Arc::new(MemorySecretStore::new())
@@ -254,22 +254,6 @@ pub(crate) fn load_single_dictionary(
         snapshot,
         overlay.as_ref(),
     ))
-}
-
-pub(crate) fn load_dictionary_pair(
-    repo_root: Option<&Path>,
-    data_dir: &Path,
-) -> Result<(DictionaryIndex, DictionaryIndex), CoreError> {
-    let snapshot = load_dictionary_snapshot(repo_root)?;
-    let tags_dir = data_dir.join("tags");
-    let overlay = if tags_dir.is_dir() {
-        Some(load_custom_tags(&tags_dir)?)
-    } else {
-        None
-    };
-    let primary = DictionaryIndex::from_snapshot_with_overlay(snapshot.clone(), overlay.as_ref());
-    let vision = DictionaryIndex::from_snapshot_with_overlay(snapshot, overlay.as_ref());
-    Ok((primary, vision))
 }
 
 fn resolve_repo_root(config: &CoreBootstrapConfig) -> Option<PathBuf> {

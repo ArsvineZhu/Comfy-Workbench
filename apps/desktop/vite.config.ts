@@ -3,7 +3,10 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
 
+const apiTarget = process.env.WORKBENCH_API_TARGET || "http://127.0.0.1:8199";
+
 export default defineConfig({
+  clearScreen: false,
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -14,6 +17,10 @@ export default defineConfig({
     format: "es",
   },
   server: {
+    strictPort: true,
+    watch: {
+      ignored: ["**/src-tauri/**"],
+    },
     fs: {
       allow: [
         searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
@@ -21,9 +28,9 @@ export default defineConfig({
       ],
     },
     proxy: {
-      "/api": "http://127.0.0.1:8765",
-      "/health": "http://127.0.0.1:8765",
-      "/mcp": "http://127.0.0.1:8765",
+      "/api": apiTarget,
+      "/health": apiTarget,
+      "/mcp": apiTarget,
     },
   },
   build: {

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { readStorage, writeStorage } from "@/lib/storage";
 
 export interface BackendConfig {
@@ -13,7 +13,7 @@ let pendingTauriConfig: Promise<BackendConfig> | null = null;
 let cachedBrowserToken = "";
 
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return typeof window !== "undefined" && (isTauri() || "__TAURI_INTERNALS__" in window);
 }
 
 export function canCaptureScreen(): boolean {

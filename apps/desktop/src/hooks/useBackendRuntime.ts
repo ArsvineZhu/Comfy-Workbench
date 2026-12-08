@@ -27,12 +27,15 @@ interface UseBackendRuntimeOptions {
   activeJobIdRef: React.RefObject<string | null>;
   onDiscoverRunningJob: (jobId: string) => void;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  pingDelaysMs?: readonly number[];
   messages: {
     modelsDone: string;
     instanceSwitched: (name: string) => string;
     instanceOffline: string;
   };
 }
+
+const DEFAULT_PING_DELAYS_MS = [300, 300, 300, 500, 500, 500, 1000, 1000, 1000, 1000, 1000, 1000] as const;
 
 const SYSTEM_QUERY = ["runtime", "system"] as const;
 const INSTANCE_QUERY = ["runtime", "instances"] as const;
@@ -49,6 +52,7 @@ export function useBackendRuntime({
   activeJobIdRef,
   onDiscoverRunningJob,
   onNotify,
+  pingDelaysMs = DEFAULT_PING_DELAYS_MS,
   messages,
 }: UseBackendRuntimeOptions) {
   const queryClient = useQueryClient();
@@ -230,12 +234,27 @@ export function useBackendRuntime({
           setConnecting(false);
           return;
         }
-        for (let attempt = 0; !cfg.baseUrl && attempt < 40; attempt += 1) {
-          if (cancelled) return;
-          if (await pingBackend().catch(() => false)) {
-            break;
+        if (!cfg.baseUrl) {
+          let reachable = false;
+          for (const delayMs of pingDelaysMs) {
+            if (cancelled) return;
+            if (await pingBackend().catch(() => false)) {
+              reachable = true;
+              break;
+            }
+            if (delayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+            }
           }
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          if (!cancelled && !reachable) {
+            reachable = await pingBackend().catch(() => false);
+          }
+          if (cancelled) return;
+          if (!reachable) {
+            setSpawnError("无法连接到本地后端服务，请先启动 comfy-workbench-server 或通过桌面端启动");
+            setConnecting(false);
+            return;
+          }
         }
         if (cancelled) return;
         await establishBrowserAuthSession();
@@ -253,7 +272,7 @@ export function useBackendRuntime({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pingDelaysMs]);
 
   useEffect(() => {
     if (!bootReady || spawnError) return;

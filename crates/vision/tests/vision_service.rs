@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -183,54 +183,32 @@ fn repo_manifest() -> Result<Manifest, Box<dyn Error>> {
     Ok(Manifest::from_file(root.join("manifest.toml"))?)
 }
 
-fn sample_dictionary() -> Arc<DictionaryIndex> {
-    Arc::new(DictionaryIndex::from_snapshot(DictionarySnapshot {
-        version: SNAPSHOT_FORMAT_VERSION,
-        revision: "test".to_owned(),
-        sources: Vec::new(),
-        entries: vec![
-            DictionaryEntry {
-                canonical: "1girl".to_owned(),
-                category: TagCategory::General,
-                post_count: 5_000_000,
-                aliases: Vec::new(),
-                translation: "1女孩".to_owned(),
-                wiki: String::new(),
-            },
-            DictionaryEntry {
-                canonical: "long_hair".to_owned(),
-                category: TagCategory::General,
-                post_count: 3_000_000,
-                aliases: Vec::new(),
-                translation: "长发".to_owned(),
-                wiki: String::new(),
-            },
-            DictionaryEntry {
-                canonical: "nude".to_owned(),
-                category: TagCategory::General,
-                post_count: 1_000_000,
-                aliases: Vec::new(),
-                translation: "裸体".to_owned(),
-                wiki: String::new(),
-            },
-            DictionaryEntry {
-                canonical: "school_uniform".to_owned(),
-                category: TagCategory::General,
-                post_count: 900_000,
-                aliases: Vec::new(),
-                translation: "校服".to_owned(),
-                wiki: String::new(),
-            },
-            DictionaryEntry {
-                canonical: "twintails".to_owned(),
-                category: TagCategory::General,
-                post_count: 800_000,
-                aliases: Vec::new(),
-                translation: "双马尾".to_owned(),
-                wiki: String::new(),
-            },
-        ],
-    }))
+fn sample_dictionary() -> Arc<RwLock<DictionaryIndex>> {
+    let entries = [
+        ("1girl", "1女孩", 5_000_000),
+        ("long_hair", "长发", 3_000_000),
+        ("nude", "裸体", 1_000_000),
+        ("school_uniform", "校服", 900_000),
+        ("twintails", "双马尾", 800_000),
+    ]
+    .into_iter()
+    .map(|(canonical, translation, post_count)| DictionaryEntry {
+        canonical: canonical.to_owned(),
+        category: TagCategory::General,
+        post_count,
+        aliases: Vec::new(),
+        translation: translation.to_owned(),
+        wiki: String::new(),
+    })
+    .collect();
+    Arc::new(RwLock::new(DictionaryIndex::from_snapshot(
+        DictionarySnapshot {
+            version: SNAPSHOT_FORMAT_VERSION,
+            revision: "test".to_owned(),
+            sources: Vec::new(),
+            entries,
+        },
+    )))
 }
 
 fn seed_dummy_vision_models(vision_root: &Path, manifest: &Manifest) -> TestResult {

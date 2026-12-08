@@ -290,7 +290,7 @@ function AppShell({
     : undefined;
 
   return (
-    <NsfwGuardProvider>
+    <NsfwGuardProvider enabled={backendReady}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--fg-primary)]">
         <header className="surface-glass app-toolbar">
           <div className="app-toolbar__navigation">

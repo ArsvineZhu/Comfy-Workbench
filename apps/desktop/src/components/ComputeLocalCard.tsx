@@ -22,7 +22,7 @@ function resolveWebShortcutUrl(): string {
     return window.location.origin;
   }
   const baseUrl = getCachedBackendConfigSync()?.baseUrl?.trim();
-  return baseUrl ? `${baseUrl.replace(/\/+$/, "")}/` : "http://127.0.0.1:8765/";
+  return baseUrl ? `${baseUrl.replace(/\/+$/, "")}/` : "http://127.0.0.1:8199/";
 }
 
 export function ComputeSidebarCards({

@@ -182,7 +182,13 @@ const NsfwGuardContext = createContext<NsfwGuardContextValue>({
   store: fallbackStore,
 });
 
-export function NsfwGuardProvider({ children }: { children: React.ReactNode }) {
+export function NsfwGuardProvider({
+  children,
+  enabled = true,
+}: {
+  children: React.ReactNode;
+  enabled?: boolean;
+}) {
   const [blurEnabled, setBlurEnabled] = useState(true);
 
   const storeRef = useRef<NsfwVerdictStore | null>(null);
@@ -192,6 +198,9 @@ export function NsfwGuardProvider({ children }: { children: React.ReactNode }) {
   const store = storeRef.current;
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     store.activate();
     const unsubscribe = subscribeStudioEvents({
       onNsfwVerdict: ({ key, verdict }) => {
@@ -202,7 +211,7 @@ export function NsfwGuardProvider({ children }: { children: React.ReactNode }) {
       unsubscribe();
       store.pause();
     };
-  }, [store]);
+  }, [enabled, store]);
 
   const toggleBlur = useCallback(() => {
     setBlurEnabled((prev) => !prev);

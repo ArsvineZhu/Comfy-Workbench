@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tokio_util::sync::CancellationToken;
 use workbench_assets::AssetService;
@@ -8,9 +8,9 @@ use workbench_auth::AuthService;
 use workbench_compute::ColabRemoteOps;
 use workbench_contracts::{
     AccessLevel, AssetNsfwVerdict, AssetPalette, CharacterColorDto, CvExtractCharacterColorsParams,
-    EffectiveAssetTags, MediaPolicy, Principal, ResourceKind, VisionAnalysisResult,
-    VisionAnalyzeRequest, VisionDetectWatermarksParams, VisionOklabParams, VisionSubjectMaskParams,
-    VisionTagParams, WatermarkCandidateDto, WatermarkRegionRect,
+    MediaPolicy, Principal, ResourceKind, VisionAnalysisResult, VisionAnalyzeRequest,
+    VisionDetectWatermarksParams, VisionOklabParams, VisionSubjectMaskParams, VisionTagParams,
+    WatermarkCandidateDto, WatermarkRegionRect,
 };
 use workbench_dictionary::DictionaryIndex;
 use workbench_models::ModelService;
@@ -21,12 +21,10 @@ use crate::cloud::run_cloud_vision_batch;
 use crate::error::VisionError;
 use crate::nsfw_eval::evaluate_tags_nsfw;
 use crate::store_ops::{
-    dismiss_watermark_candidates, ensure_asset_exists, load_asset_tags, load_character_colors,
-    load_nsfw_verdict, load_palettes, load_user_tags, load_watermark_candidates,
-    load_watermark_regions, replace_asset_tags, save_character_colors, save_watermark_candidates,
-    save_watermark_regions, upsert_asset_palette, validate_watermark_regions,
+    dismiss_watermark_candidates, ensure_asset_exists, load_character_colors, replace_asset_tags,
+    save_character_colors, save_watermark_candidates, save_watermark_regions, upsert_asset_palette,
+    validate_watermark_regions,
 };
-use crate::tags::{build_analysis_result, build_effective_tags};
 use crate::workers::VisionWorkerOps;
 
 pub const MODEL_PIXAI_ONNX: &str = "pixai_onnx";
@@ -42,7 +40,7 @@ pub struct VisionService {
     auth: AuthService,
     assets: AssetService,
     models: ModelService,
-    dictionary: Arc<DictionaryIndex>,
+    dictionary: Arc<RwLock<DictionaryIndex>>,
     workers: Arc<dyn VisionWorkerOps>,
     colab: Option<Arc<dyn ColabRemoteOps>>,
 }
@@ -55,7 +53,7 @@ impl VisionService {
         auth: AuthService,
         assets: AssetService,
         models: ModelService,
-        dictionary: Arc<DictionaryIndex>,
+        dictionary: Arc<RwLock<DictionaryIndex>>,
         workers: Arc<dyn VisionWorkerOps>,
     ) -> Self {
         Self {
@@ -78,21 +76,25 @@ impl VisionService {
     pub(crate) fn store(&self) -> &StudioStore {
         &self.store
     }
-
     pub(crate) fn auth(&self) -> &AuthService {
         &self.auth
     }
-
     pub(crate) fn assets(&self) -> &AssetService {
         &self.assets
     }
-
     pub(crate) fn models(&self) -> &ModelService {
         &self.models
     }
-
     pub(crate) fn workers(&self) -> &Arc<dyn VisionWorkerOps> {
         &self.workers
+    }
+
+    pub(crate) fn read_dictionary(
+        &self,
+    ) -> Result<std::sync::RwLockReadGuard<'_, DictionaryIndex>, VisionError> {
+        self.dictionary
+            .read()
+            .map_err(|_| VisionError::Internal("dictionary lock poisoned".to_owned()))
     }
 
     fn require_local_model(&self, model_id: &str) -> Result<String, VisionError> {
@@ -452,48 +454,5 @@ impl VisionService {
     ) -> Result<(), VisionError> {
         let (valid_sha, _, _) = self.authorize_asset(principal, sha256, AccessLevel::Propose)?;
         dismiss_watermark_candidates(&self.store, valid_sha)
-    }
-
-    /// Merge raw model `asset_tags` with `asset_user_tags` (`added` / `removed`),
-    /// enrich with `DictionaryIndex`, and apply `&Principal` + `MediaPolicy` NSFW redaction.
-    pub fn effective_tags(
-        &self,
-        principal: &Principal,
-        sha256: &str,
-    ) -> Result<EffectiveAssetTags, VisionError> {
-        let (valid_sha, is_owner, media_policy) =
-            self.authorize_asset(principal, sha256, AccessLevel::Read)?;
-
-        Ok(build_effective_tags(
-            valid_sha,
-            load_asset_tags(&self.store, valid_sha)?,
-            load_user_tags(&self.store, valid_sha)?,
-            load_nsfw_verdict(&self.store, valid_sha)?,
-            &self.dictionary,
-            is_owner,
-            media_policy,
-        ))
-    }
-
-    fn load_analysis_result(
-        &self,
-        valid_sha: &str,
-        is_owner: bool,
-        media_policy: MediaPolicy,
-        used_cloud: bool,
-    ) -> Result<VisionAnalysisResult, VisionError> {
-        Ok(build_analysis_result(
-            valid_sha,
-            load_asset_tags(&self.store, valid_sha)?,
-            load_palettes(&self.store, valid_sha)?,
-            load_character_colors(&self.store, valid_sha)?.unwrap_or_default(),
-            load_watermark_candidates(&self.store, valid_sha)?,
-            load_watermark_regions(&self.store, valid_sha)?,
-            load_nsfw_verdict(&self.store, valid_sha)?,
-            &self.dictionary,
-            is_owner,
-            media_policy,
-            used_cloud,
-        ))
     }
 }

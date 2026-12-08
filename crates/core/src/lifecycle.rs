@@ -14,7 +14,7 @@ use workbench_workflows::WorkflowDocumentStore;
 
 use crate::builders::{
     build_compute_stack, build_model_service, build_platform_infra, build_vision_pool,
-    load_dictionary_pair, load_single_dictionary, resolve_bootstrap_env, resolve_python_exe,
+    load_single_dictionary, resolve_bootstrap_env, resolve_python_exe,
 };
 use crate::settings::SettingsService;
 use crate::{AppServices, CoreBootstrapConfig, CoreError};
@@ -29,9 +29,10 @@ impl AppServices {
         let env = resolve_bootstrap_env(&config)?;
         let infra = build_platform_infra(&env, config.in_memory_db)?;
 
-        let (dict_primary, dict_vision) =
-            load_dictionary_pair(env.repo_root.as_deref(), &env.data_dir)?;
-        let dictionary = Arc::new(RwLock::new(dict_primary));
+        let dictionary = Arc::new(RwLock::new(load_single_dictionary(
+            env.repo_root.as_deref(),
+            &env.data_dir,
+        )?));
 
         let assets = AssetService::new(
             &env.data_dir,
@@ -64,7 +65,7 @@ impl AppServices {
             infra.auth.clone(),
             assets.clone(),
             models.clone(),
-            Arc::new(dict_vision),
+            Arc::clone(&dictionary),
             Arc::clone(&vision_pool) as Arc<dyn VisionWorkerOps>,
         )
         .with_colab(compute.colab_ops());
