@@ -1,0 +1,499 @@
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+use workbench_assets::AssetService;
+use workbench_auth::{AuthError, AuthService, CreateGrantRequest, MediaUrlSigner};
+use workbench_contracts::{
+    AccessLevel, AgentCapability, AssetUserTagState, CvExtractCharacterColorsParams,
+    CvExtractCharacterColorsResult, JobStatus, MediaPolicy, PaletteSwatchDto, Principal,
+    ResourceKind, VisionAnalyzeRequest, VisionDetectWatermarksParams, VisionDetectWatermarksResult,
+    VisionOklabParams, VisionOklabResult, VisionSubjectMaskParams, VisionSubjectMaskResult,
+    VisionTagParams, VisionTagResult, VisionUnloadParams, VisionUnloadResult, WatermarkBox,
+    WatermarkRegionRect,
+};
+use workbench_dictionary::{
+    DictionaryEntry, DictionaryIndex, DictionarySnapshot, SNAPSHOT_FORMAT_VERSION, TagCategory,
+};
+use workbench_models::ModelService;
+use workbench_platform::config::Manifest;
+use workbench_platform::events::EventBus;
+use workbench_platform::files::mask_path;
+use workbench_platform::jobs::JobScheduler;
+use workbench_platform::network::NetworkHub;
+use workbench_platform::secrets::MemorySecretStore;
+use workbench_platform::store::StudioStore;
+use workbench_platform::transfer::TransferEngine;
+use workbench_vision::workers::BoxFuture;
+use workbench_vision::{NsfwScanQueue, VisionError, VisionService, VisionWorkerOps};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+const TINY_PNG_B: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x60, 0xF8, 0xCF, 0x00,
+    0x00, 0x03, 0x02, 0x01, 0x00, 0x4D, 0xCE, 0x26, 0xA9, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+struct MockVisionWorker {
+    nsfw_sha_hint: String,
+    mask_calls: AtomicUsize,
+}
+
+impl VisionWorkerOps for MockVisionWorker {
+    fn tag(
+        &self,
+        params: VisionTagParams,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<VisionTagResult, VisionError>> {
+        let is_nsfw_target = params.image_path.contains(&self.nsfw_sha_hint);
+        Box::pin(async move {
+            let mut categories = BTreeMap::new();
+            let mut general = BTreeMap::new();
+            let mut rating = BTreeMap::new();
+            general.insert("1girl".to_owned(), 0.96);
+            general.insert("long_hair".to_owned(), 0.91);
+            if is_nsfw_target {
+                general.insert("nude".to_owned(), 0.88);
+                rating.insert("explicit".to_owned(), 0.86);
+            } else {
+                general.insert("school_uniform".to_owned(), 0.89);
+                rating.insert("general".to_owned(), 0.95);
+            }
+            categories.insert("general".to_owned(), general);
+            categories.insert("rating".to_owned(), rating);
+            Ok(VisionTagResult {
+                categories,
+                providers_used: vec!["CPUExecutionProvider".to_owned()],
+            })
+        })
+    }
+
+    fn subject_mask(
+        &self,
+        params: VisionSubjectMaskParams,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<VisionSubjectMaskResult, VisionError>> {
+        self.mask_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let out = PathBuf::from(&params.output_mask_path);
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&out, TINY_PNG)?;
+            Ok(VisionSubjectMaskResult {
+                output_mask_path: params.output_mask_path,
+                width: 1,
+                height: 1,
+            })
+        })
+    }
+
+    fn detect_watermarks(
+        &self,
+        _params: VisionDetectWatermarksParams,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<VisionDetectWatermarksResult, VisionError>> {
+        Box::pin(async move {
+            Ok(VisionDetectWatermarksResult {
+                boxes: vec![WatermarkBox {
+                    x: 0.75,
+                    y: 0.85,
+                    w: 0.2,
+                    h: 0.1,
+                    confidence: 0.82,
+                }],
+                providers_used: vec!["CPUExecutionProvider".to_owned()],
+            })
+        })
+    }
+
+    fn oklab(
+        &self,
+        params: VisionOklabParams,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<VisionOklabResult, VisionError>> {
+        Box::pin(async move {
+            Ok(VisionOklabResult {
+                is_subject: params.mask_path.is_some(),
+                coverage: if params.mask_path.is_some() {
+                    0.42
+                } else {
+                    1.0
+                },
+                width: 1,
+                height: 1,
+                average_hex: "#4466aa".to_owned(),
+                selected_average_hex: "#4466aa".to_owned(),
+                swatches: vec![PaletteSwatchDto {
+                    hex: "#4466aa".to_owned(),
+                    r: 68,
+                    g: 102,
+                    b: 170,
+                    fraction: 1.0,
+                }],
+            })
+        })
+    }
+
+    fn unload(
+        &self,
+        _params: VisionUnloadParams,
+    ) -> BoxFuture<'_, Result<VisionUnloadResult, VisionError>> {
+        Box::pin(async move {
+            Ok(VisionUnloadResult {
+                unloaded: vec!["pixai".to_owned()],
+            })
+        })
+    }
+
+    fn extract_character_colors(
+        &self,
+        _params: CvExtractCharacterColorsParams,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<CvExtractCharacterColorsResult, VisionError>> {
+        Box::pin(async move {
+            Ok(CvExtractCharacterColorsResult {
+                colors: vec!["#2255cc".to_owned(), "#ee5577".to_owned()],
+            })
+        })
+    }
+}
+
+fn repo_manifest() -> Result<Manifest, Box<dyn Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing repo root")?;
+    Ok(Manifest::from_file(root.join("manifest.toml"))?)
+}
+
+fn sample_dictionary() -> Arc<DictionaryIndex> {
+    Arc::new(DictionaryIndex::from_snapshot(DictionarySnapshot {
+        version: SNAPSHOT_FORMAT_VERSION,
+        revision: "test".to_owned(),
+        sources: Vec::new(),
+        entries: vec![
+            DictionaryEntry {
+                canonical: "1girl".to_owned(),
+                category: TagCategory::General,
+                post_count: 5_000_000,
+                aliases: Vec::new(),
+                translation: "1女孩".to_owned(),
+                wiki: String::new(),
+            },
+            DictionaryEntry {
+                canonical: "long_hair".to_owned(),
+                category: TagCategory::General,
+                post_count: 3_000_000,
+                aliases: Vec::new(),
+                translation: "长发".to_owned(),
+                wiki: String::new(),
+            },
+            DictionaryEntry {
+                canonical: "nude".to_owned(),
+                category: TagCategory::General,
+                post_count: 1_000_000,
+                aliases: Vec::new(),
+                translation: "裸体".to_owned(),
+                wiki: String::new(),
+            },
+            DictionaryEntry {
+                canonical: "school_uniform".to_owned(),
+                category: TagCategory::General,
+                post_count: 900_000,
+                aliases: Vec::new(),
+                translation: "校服".to_owned(),
+                wiki: String::new(),
+            },
+            DictionaryEntry {
+                canonical: "twintails".to_owned(),
+                category: TagCategory::General,
+                post_count: 800_000,
+                aliases: Vec::new(),
+                translation: "双马尾".to_owned(),
+                wiki: String::new(),
+            },
+        ],
+    }))
+}
+
+fn seed_dummy_vision_models(vision_root: &Path, manifest: &Manifest) -> TestResult {
+    for spec in manifest.all_vision_models().values() {
+        let dest = vision_root.join(&spec.path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, b"dummy-model")?;
+    }
+    Ok(())
+}
+
+struct TestHarness {
+    _tmp: TempDir,
+    data_dir: PathBuf,
+    auth: AuthService,
+    assets: AssetService,
+    jobs: JobScheduler,
+    mock_worker: Arc<MockVisionWorker>,
+    vision: VisionService,
+    nsfw_sha: String,
+    safe_sha: String,
+}
+
+impl TestHarness {
+    fn new(seed_models: bool) -> Result<Self, Box<dyn Error>> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join("data");
+        let models_dir = tmp.path().join("models");
+        let vision_models_dir = data_dir.join("models");
+        let manifest = repo_manifest()?;
+        if seed_models {
+            seed_dummy_vision_models(&vision_models_dir, &manifest)?;
+        }
+
+        let store = StudioStore::open(data_dir.join("studio.sqlite3"))?;
+        let events = EventBus::new(128);
+        let auth = AuthService::new(store.clone(), events.clone());
+        let signer = MediaUrlSigner::from_secret_bytes(b"test-signing-key-32-bytes-long!!");
+        let assets = AssetService::new(
+            &data_dir,
+            store.clone(),
+            auth.clone(),
+            events.clone(),
+            signer,
+        );
+        let jobs = JobScheduler::new(store.clone(), events);
+        let transfer = TransferEngine::new(NetworkHub::new()?);
+        let models = ModelService::new(
+            manifest,
+            &models_dir,
+            &vision_models_dir,
+            store.clone(),
+            jobs.clone(),
+            transfer,
+            Arc::new(MemorySecretStore::new()),
+        );
+
+        let nsfw_asset = assets.import_bytes(TINY_PNG)?;
+        let safe_asset = assets.import_bytes(TINY_PNG_B)?;
+        let mock_worker = Arc::new(MockVisionWorker {
+            nsfw_sha_hint: nsfw_asset.sha256.clone(),
+            mask_calls: AtomicUsize::new(0),
+        });
+        let vision = VisionService::new(
+            &data_dir,
+            store,
+            auth.clone(),
+            assets.clone(),
+            models,
+            sample_dictionary(),
+            mock_worker.clone(),
+        );
+        Ok(Self {
+            _tmp: tmp,
+            data_dir,
+            auth,
+            assets,
+            jobs,
+            mock_worker,
+            vision,
+            nsfw_sha: nsfw_asset.sha256,
+            safe_sha: safe_asset.sha256,
+        })
+    }
+}
+
+fn assert_agent_redaction_policies(h: &TestHarness) -> TestResult {
+    let minted = h
+        .auth
+        .mint_token("vision-agent", vec![AgentCapability::AssetRead], None)?;
+    let agent = h.auth.verify_token(&minted.token)?;
+
+    let ungranted = h.vision.effective_tags(&agent, &h.nsfw_sha);
+    assert!(matches!(
+        ungranted,
+        Err(VisionError::Auth(AuthError::GrantRequired(_)))
+    ));
+
+    let _ = h.auth.grant_resource(CreateGrantRequest {
+        token_id: agent.id().to_owned(),
+        resource_kind: ResourceKind::Asset,
+        resource_id: h.nsfw_sha.clone(),
+        access_level: AccessLevel::Read,
+        media_policy: MediaPolicy::SafeImagesOnly,
+        expires_at: None,
+    })?;
+
+    let agent_tags = h.vision.effective_tags(&agent, &h.nsfw_sha)?;
+    assert!(agent_tags.redacted);
+    assert!(!agent_tags.tags.iter().any(|t| t.is_nsfw));
+    assert!(!agent_tags.tags.iter().any(|t| t.tag == "explicit"));
+    assert!(agent_tags.tags.iter().any(|t| t.tag == "1girl"));
+
+    let nsfw_minted =
+        h.auth
+            .mint_token("vision-nsfw-agent", vec![AgentCapability::AssetRead], None)?;
+    let nsfw_agent = h.auth.verify_token(&nsfw_minted.token)?;
+    let _ = h.auth.grant_resource(CreateGrantRequest {
+        token_id: nsfw_agent.id().to_owned(),
+        resource_kind: ResourceKind::Asset,
+        resource_id: h.nsfw_sha.clone(),
+        access_level: AccessLevel::Read,
+        media_policy: MediaPolicy::IncludeNsfw,
+        expires_at: None,
+    })?;
+    let nsfw_agent_tags = h.vision.effective_tags(&nsfw_agent, &h.nsfw_sha)?;
+    assert!(!nsfw_agent_tags.redacted);
+    assert!(nsfw_agent_tags.tags.iter().any(|t| t.tag == "nude"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn analyze_effective_tags_redaction_and_nsfw_queue_end_to_end() -> TestResult {
+    let h = TestHarness::new(true)?;
+
+    // 1. Owner runs full analysis (tag + subject mask + palette + character colors + watermarks).
+    let analysis = h
+        .vision
+        .analyze_asset(
+            &Principal::Owner,
+            &h.nsfw_sha,
+            &VisionAnalyzeRequest {
+                tag: true,
+                palette: true,
+                character_colors: true,
+                watermarks: true,
+                use_subject_mask: true,
+                ..VisionAnalyzeRequest::default()
+            },
+            CancellationToken::new(),
+        )
+        .await?;
+
+    assert!(!analysis.redacted);
+    assert!(
+        analysis
+            .nsfw
+            .as_ref()
+            .is_some_and(|v| v.is_nsfw && v.level == "explicit")
+    );
+    assert_eq!(analysis.character_colors.len(), 2);
+    assert_eq!(analysis.watermark_candidates.len(), 1);
+    assert!(mask_path(&h.data_dir, &h.nsfw_sha)?.is_file());
+    assert_eq!(h.mock_worker.mask_calls.load(Ordering::SeqCst), 1);
+
+    // 2. recompute_palette reuses cached mask without calling subject_mask again.
+    let recomputed = h
+        .vision
+        .recompute_palette(
+            &Principal::Owner,
+            &h.nsfw_sha,
+            true,
+            Some(0.5),
+            Some(4),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(recomputed.is_subject);
+    assert_eq!(h.mock_worker.mask_calls.load(Ordering::SeqCst), 1);
+
+    // 3. User tag revisions merge cleanly with model tags + dictionary enrichment.
+    let _ = h
+        .assets
+        .set_user_tag(&h.nsfw_sha, "long_hair", AssetUserTagState::Removed)?;
+    let _ = h
+        .assets
+        .set_user_tag(&h.nsfw_sha, "twintails", AssetUserTagState::Added)?;
+    let owner_tags = h.vision.effective_tags(&Principal::Owner, &h.nsfw_sha)?;
+    assert!(!owner_tags.redacted);
+    assert!(
+        owner_tags
+            .tags
+            .iter()
+            .any(|t| t.tag == "twintails" && t.zh == "双马尾" && t.source == "user")
+    );
+    assert!(owner_tags.tags.iter().any(|t| t.tag == "nude" && t.is_nsfw));
+    assert!(!owner_tags.tags.iter().any(|t| t.tag == "long_hair"));
+    assert_eq!(owner_tags.removed_tags, vec!["long_hair".to_owned()]);
+
+    // 4. Ungranted Agent gets GRANT_REQUIRED; SafeImagesOnly redacts; IncludeNsfw allows.
+    assert_agent_redaction_policies(&h)?;
+
+    // 5. Watermark region validation & persistence.
+    let saved_rects = h.vision.save_watermark_regions(
+        &Principal::Owner,
+        &h.nsfw_sha,
+        &[WatermarkRegionRect {
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.2,
+        }],
+    )?;
+    assert_eq!(saved_rects.len(), 1);
+    assert!(
+        h.vision
+            .save_watermark_regions(
+                &Principal::Owner,
+                &h.nsfw_sha,
+                &[WatermarkRegionRect {
+                    x: 0.1,
+                    y: 0.2,
+                    w: -0.1,
+                    h: 0.2,
+                }],
+            )
+            .is_err()
+    );
+
+    // 6. JobScheduler-backed NsfwScanQueue scans both assets (1 cached NSFW, 1 newly scanned safe).
+    let queue = NsfwScanQueue::new(h.vision, h.jobs.clone());
+    let scan_shas = vec![h.nsfw_sha, h.safe_sha];
+    let job = queue.enqueue_scan(&Principal::Owner, &scan_shas)?;
+    let summary = queue.run_scan_job(&job.id, &scan_shas).await?;
+
+    assert_eq!(summary.total, 2);
+    assert_eq!(summary.scanned, 2);
+    assert_eq!(summary.nsfw_count, 1);
+    assert_eq!(summary.safe_count, 1);
+    assert_eq!(summary.failed, 0);
+
+    let final_job = h.jobs.snapshot(&job.id)?.ok_or("missing job snapshot")?;
+    assert_eq!(final_job.status, JobStatus::Succeeded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn analyze_returns_model_missing_without_downloading() -> TestResult {
+    let h = TestHarness::new(false)?;
+    let err = h
+        .vision
+        .analyze_asset(
+            &Principal::Owner,
+            &h.nsfw_sha,
+            &VisionAnalyzeRequest {
+                tag: true,
+                ..VisionAnalyzeRequest::default()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(err, Err(VisionError::ModelMissing(_))));
+    Ok(())
+}

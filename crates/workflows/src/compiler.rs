@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+#[path = "compiler_seed.rs"]
+mod compiler_seed;
 
 use crate::error::WorkflowError;
 use crate::graph::{
@@ -436,36 +438,6 @@ fn compile_level(
     endpoint_map
 }
 
-fn find_primary_seed_node_id(
-    prompt: &Map<String, Value>,
-    bindings: &BTreeMap<String, String>,
-) -> Option<String> {
-    let is_ksampler = |n: &Value| {
-        n.get("class_type").and_then(Value::as_str) == Some("KSampler")
-            && n.get("inputs")
-                .and_then(Value::as_object)
-                .is_some_and(|i| i.contains_key("seed"))
-    };
-    if let Some(seed_node) = bindings
-        .get("seed")
-        .and_then(|s| s.split(':').next())
-        .filter(|s| !s.is_empty())
-    {
-        let prefix = format!("{seed_node}:");
-        if let Some((id, _)) = prompt
-            .iter()
-            .find(|(id, n)| is_ksampler(n) && (*id == seed_node || id.starts_with(&prefix)))
-        {
-            return Some(id.clone());
-        }
-    }
-    prompt
-        .iter()
-        .find(|(id, n)| is_ksampler(n) && !id.contains(':'))
-        .or_else(|| prompt.iter().find(|(_, n)| is_ksampler(n)))
-        .map(|(id, _)| id.clone())
-}
-
 pub fn compile_workflow(
     workflow: &Value,
     options: &CompileOptions,
@@ -480,11 +452,7 @@ pub fn compile_workflow(
     let specs = node_specs()?;
     let subgraphs = extract_subgraphs(workflow);
     let bindings = trace_binding_map(workflow);
-    let mut resolved_overrides = BTreeMap::new();
-    for (key, val) in &options.overrides {
-        let target = bindings.get(key).cloned().unwrap_or_else(|| key.clone());
-        resolved_overrides.insert(target, val.clone());
-    }
+    let resolved_overrides = compiler_seed::resolve_overrides(&options.overrides, &bindings);
 
     let ctx = CompileContext {
         subgraphs: &subgraphs,
@@ -506,24 +474,12 @@ pub fn compile_workflow(
         &mut compiled,
     );
 
-    let mut seed_used = None;
-    if let Some(seed_node_id) = find_primary_seed_node_id(&compiled, &bindings)
-        && let Some(seed_inputs) = compiled
-            .get_mut(&seed_node_id)
-            .and_then(|n| n.get_mut("inputs"))
-            .and_then(Value::as_object_mut)
-    {
-        if options.random_seed {
-            let chosen = options.random_seed_value.unwrap_or_else(|| {
-                let mut rng = rand::rng();
-                rng.random_range(1..=(1_u64 << 48) - 1)
-            });
-            seed_inputs.insert("seed".to_owned(), Value::from(chosen));
-            seed_used = Some(chosen);
-        } else if let Some(existing) = seed_inputs.get("seed").and_then(Value::as_u64) {
-            seed_used = Some(existing);
-        }
-    }
+    let seed_used = compiler_seed::apply_primary_seed(
+        &mut compiled,
+        &bindings,
+        options.random_seed,
+        options.random_seed_value,
+    );
 
     let final_prompt = if options.normalize {
         evaluate_workflow_modes(compiled, object_info)?

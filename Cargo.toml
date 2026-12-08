@@ -9,6 +9,9 @@ members = [
     "crates/models",
     "crates/workflows",
     "crates/generation",
+    "crates/compute",
+    "crates/vision",
+    "crates/training",
 ]
 exclude = [
     "apps/desktop/src-tauri",
@@ -52,15 +55,20 @@ workbench-dictionary = { path = "crates/dictionary" }
 workbench-assets = { path = "crates/assets" }
 workbench-models = { path = "crates/models" }
 workbench-workflows = { path = "crates/workflows" }
-base64 = "0.23.1"
+workbench-compute = { path = "crates/compute" }
+workbench-vision = { path = "crates/vision" }
+workbench-training = { path = "crates/training" }
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
 csv = "1.4.0"
+flate2 = "1.1.11"
 hmac = "0.13.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 petgraph = "0.8.3"
 postcard = { version = "1.2.0", features = ["use-std"] }
 rand = "0.10.4"
 subtle = "2.6.1"
+tar = "0.4.46"
 zstd = "0.14.5"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }

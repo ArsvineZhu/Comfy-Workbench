@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use workbench_contracts::{
     AccessLevel, AgentCapability, ApiError, AssetDetail, AssetNsfwVerdict, AssetSummary,
-    AssetUserTag, AssetUserTagState, CancelParams, DictionaryEntryDto, DomainEvent, ErrorCode,
-    GrantRequiredDetails, JobId, JobKind, JobStatus, LintDiagnostic, LintSeverity, ModelEntry,
-    ModelVerifyStatus, OutputStageInfo, Principal, PromptReplyParams, ResourceKind, RpcError,
-    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, Sensitivity,
-    SubmitGenerationRequest, TaggedEvent, VisionDetectWatermarksResult, WatermarkBox,
-    WorkerErrorCode, WorkflowSummary,
+    AssetUserTag, AssetUserTagState, CancelParams, ColabAuthState, ComputeStatusSummary,
+    DictionaryEntryDto, DomainEvent, ErrorCode, GrantRequiredDetails, InstanceDescriptor,
+    InstanceKind, JobId, JobKind, JobStatus, LintDiagnostic, LintSeverity, LoraPreset, ModelEntry,
+    ModelVerifyStatus, OutputStageInfo, PredictionType, Principal, PromptReplyParams, ResourceKind,
+    RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, Sensitivity,
+    SubmitGenerationRequest, TaggedEvent, TunnelStatus, VisionAnalyzeRequest,
+    VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode, WorkflowSummary,
 };
 
 #[test]
@@ -233,5 +234,39 @@ fn dictionary_workflow_and_generation_dtos_round_trip() {
     assert_eq!(
         serde_json::to_value(&submit).unwrap()["workflowName"],
         "NoobAI-VPred-V1.json"
+    );
+}
+
+#[test]
+fn compute_vision_and_training_dtos_round_trip() {
+    let summary = ComputeStatusSummary {
+        active: Some(InstanceDescriptor {
+            id: "local:8188".to_owned(),
+            kind: InstanceKind::Local,
+            name: "Local ComfyUI".to_owned(),
+            url: "http://127.0.0.1:8188".to_owned(),
+            online: true,
+            managed: false,
+            session_name: None,
+            hardware: vec![],
+        }),
+        instances: vec![],
+        tunnel: TunnelStatus::default(),
+        colab_auth: ColabAuthState::default(),
+        local_managed_running: false,
+    };
+    let s_json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(s_json["active"]["kind"], "local");
+    assert_eq!(s_json["localManagedRunning"], false);
+
+    let vision_req = VisionAnalyzeRequest::default();
+    let v_json = serde_json::to_value(&vision_req).unwrap();
+    assert_eq!(v_json["useSubjectMask"], true);
+    assert_eq!(v_json["preferCloud"], false);
+
+    assert_eq!(serde_json::to_value(LoraPreset::Locon).unwrap(), "locon");
+    assert_eq!(
+        serde_json::to_value(PredictionType::Vpred).unwrap(),
+        "vpred"
     );
 }

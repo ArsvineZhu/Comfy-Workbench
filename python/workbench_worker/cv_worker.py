@@ -22,9 +22,17 @@ from .rpc import (
 )
 
 
-def _configure_cv_threads() -> None:
+def _preload_native_libs() -> None:
+    """Import OpenCV/SciPy/scikit-image on the main thread before worker threads block on stdio."""
+    import importlib
+
     import cv2
 
+    for mod_name in ("scipy.cluster.hierarchy", "scipy.ndimage", "skimage.color"):
+        importlib.import_module(mod_name)
+    from .vision import character_colors
+
+    _ = character_colors
     cv2.setNumThreads(1)
 
 
@@ -41,7 +49,7 @@ def build_cv_server(
             raise WorkerRpcError(f"Image not found: {image_path}", error_code="INVALID_INPUT", code=INVALID_PARAMS)
         max_colors = optional_int(params, "maxColors", 3)
         ctx.check_cancelled()
-        _configure_cv_threads()
+        _preload_native_libs()
         from .vision.character_colors import extract_character_colors
 
         colors = extract_character_colors(image_path, max_colors=max_colors)
@@ -52,7 +60,7 @@ def build_cv_server(
 
 
 def main() -> int:
-    _configure_cv_threads()
+    _preload_native_libs()
     return build_cv_server().serve_forever(protect_stdio=True)
 
 

@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod auth;
+pub mod compute;
 pub mod dictionary;
 pub mod error;
 pub mod events;
@@ -7,6 +8,8 @@ pub mod generation;
 pub mod jobs;
 pub mod models;
 pub mod system;
+pub mod training;
+pub mod vision;
 pub mod worker_colab;
 pub mod worker_rpc;
 pub mod worker_vision;
@@ -19,6 +22,10 @@ pub use assets::{
 pub use auth::{
     AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal,
     AgentProposalStatus, AgentTokenSummary, MediaPolicy, Principal, ResourceKind,
+};
+pub use compute::{
+    ColabAuthState, ComputeStatusSummary, InstanceDescriptor, InstanceHardware, InstanceKind,
+    SavedColabTunnel, TunnelStatus,
 };
 pub use dictionary::{
     DictionaryEntryDto, DictionarySearchResult, LintDiagnostic, LintSeverity, TagLookupItem,
@@ -33,6 +40,15 @@ pub use generation::{
 pub use jobs::{JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus};
 pub use models::{ModelEntry, ModelInventorySummary, ModelVerifyStatus};
 pub use system::{HealthResponse, RuntimeFileInfo, RuntimeMode};
+pub use training::{
+    ColorCalibrationProfile, DatasetAuditIssue, DatasetAuditSummary, LoraPreset, LoraProjectDetail,
+    LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
+    TrainingProgressSnapshot,
+};
+pub use vision::{
+    CharacterColorDto, EffectiveAssetTagItem, EffectiveAssetTags, NsfwScanSummary,
+    VisionAnalysisResult, VisionAnalyzeRequest, WatermarkCandidateDto, WatermarkRegionRect,
+};
 pub use worker_colab::*;
 pub use worker_rpc::*;
 pub use worker_vision::*;

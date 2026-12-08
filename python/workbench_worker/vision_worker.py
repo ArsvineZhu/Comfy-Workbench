@@ -217,7 +217,17 @@ def build_vision_server(
     return server
 
 
+def _preload_native_libs() -> None:
+    """Import ONNX Runtime on the main thread before RPC worker threads run."""
+    import contextlib
+    import importlib
+
+    with contextlib.suppress(ImportError, OSError):
+        importlib.import_module("onnxruntime")
+
+
 def main() -> int:
+    _preload_native_libs()
     return build_vision_server().serve_forever(protect_stdio=True)
 
 

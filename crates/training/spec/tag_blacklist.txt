@@ -1,0 +1,69 @@
+# Style, rendering, quality, border, watermark, and meta tags removed from captions
+# so stylistic/line/shading traits are learned inside LoRA/LoCon weights.
+
+# Rendering & coloring style
+anime coloring
+cel shading
+flat color
+painterly
+soft shading
+hard shading
+lineart
+colored lineart
+thin lineart
+sketch
+monochrome
+greyscale
+grayscale
+gradient
+watercolor (medium)
+traditional media
+chromatic aberration
+film grain
+blurry
+jpeg artifacts
+pixelated
+
+# Quality & rating artifacts
+masterpiece
+best quality
+highres
+absurdres
+lowres
+bad anatomy
+official art
+official style
+ai-generated
+ai-assisted
+ai generated
+ai assisted
+ai-generated art (topic)
+content rating
+
+# Attribution, borders, & comics
+signature
+watermark
+artist name
+web address
+twitter username
+dated
+border
+white border
+black border
+letterboxed
+pillarboxed
+framed
+comic
+4koma
+speech bubble
+text
+english text
+japanese text
+chinese text
+sample watermark
+
+# Character / concept sheets
+character sheet
+reference sheet
+model sheet
+turnaround

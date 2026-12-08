@@ -1,0 +1,49 @@
+# SDXL LyCORIS LoCon baseline aligned to waiIllustriousSDXL_v170 (Epsilon-prediction)
+
+[model_arguments]
+v_parameterization = false
+zero_terminal_snr = false
+no_half_vae = true
+
+[dataset_arguments]
+cache_latents = true
+cache_latents_to_disk = true
+cache_text_encoder_outputs = false
+shuffle_caption = true
+caption_tag_dropout_rate = 0.1
+caption_dropout_rate = 0.05
+enable_bucket = true
+min_bucket_reso = 512
+max_bucket_reso = 1536
+bucket_reso_steps = 64
+bucket_no_upscale = true
+resolution = "1024,1024"
+
+[network_arguments]
+network_module = "lycoris.kohya"
+network_dim = 32
+network_alpha = 16
+network_args = ["algo=locon", "conv_dim=16", "conv_alpha=8"]
+network_train_unet_only = true
+
+[optimizer_arguments]
+optimizer_type = "AdamW8bit"
+learning_rate = 2e-4
+unet_lr = 2e-4
+lr_scheduler = "cosine"
+
+[training_arguments]
+mixed_precision = "bf16"
+save_precision = "bf16"
+gradient_checkpointing = true
+sdpa = true
+min_snr_gamma = 5.0
+noise_offset = 0.0
+max_data_loader_n_workers = 4
+persistent_data_loader_workers = true
+seed = 42
+
+[saving_arguments]
+save_model_as = "safetensors"
+save_state = true
+save_last_n_epochs_state = 2
