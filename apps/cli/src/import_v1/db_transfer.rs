@@ -22,15 +22,16 @@ pub(crate) fn transfer_database(
     src: &Connection,
     dst: Option<&StudioStore>,
     imported_assets: &mut HashSet<String>,
+    asset_sources: &mut Vec<(String, String)>,
     report: &mut ImportV1Report,
 ) -> Result<(), CliError> {
     if let Some(store) = dst {
         store.with_write(|tx| {
-            transfer_all_tables(src, Some(tx), imported_assets, report)
+            transfer_all_tables(src, Some(tx), imported_assets, asset_sources, report)
                 .map_err(|err| StoreError::InvalidData(err.to_string()))
         })?;
     } else {
-        transfer_all_tables(src, None, imported_assets, report)?;
+        transfer_all_tables(src, None, imported_assets, asset_sources, report)?;
     }
     Ok(())
 }
@@ -39,9 +40,10 @@ fn transfer_all_tables(
     src: &Connection,
     tx: Option<&Transaction<'_>>,
     imported_assets: &mut HashSet<String>,
+    asset_sources: &mut Vec<(String, String)>,
     report: &mut ImportV1Report,
 ) -> Result<(), CliError> {
-    transfer_assets(src, tx, imported_assets, report)?;
+    transfer_assets(src, tx, imported_assets, asset_sources, report)?;
     transfer_vision_tables(src, tx, imported_assets, report)?;
     transfer_studio_tables(src, tx, report)?;
     transfer_runs_and_batches(src, tx, imported_assets, report)?;
@@ -53,27 +55,29 @@ fn transfer_assets(
     src: &Connection,
     tx: Option<&Transaction<'_>>,
     imported_assets: &mut HashSet<String>,
+    asset_sources: &mut Vec<(String, String)>,
     report: &mut ImportV1Report,
 ) -> Result<(), CliError> {
     if !table_exists(src, "assets")? {
         return Ok(());
     }
     let mut stmt = src.prepare(
-        "SELECT sha256, width, height, mime_type, size_bytes, created_at, updated_at FROM assets",
+        "SELECT sha256, source_path, width, height, mime_type, size_bytes, created_at, updated_at FROM assets",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
             r.get::<_, i64>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, String>(5)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?,
             r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
         ))
     })?;
     for row in rows {
-        let (sha, w, h, mime, size, created, updated) = row?;
+        let (sha, source_path, w, h, mime, size, created, updated) = row?;
         let Ok(valid_sha) = validate_sha256(&sha) else {
             report
                 .warnings
@@ -82,6 +86,7 @@ fn transfer_assets(
         };
         let rel = blob_rel_path(valid_sha)?;
         imported_assets.insert(valid_sha.to_owned());
+        asset_sources.push((valid_sha.to_owned(), source_path));
         if let Some(t) = tx {
             t.execute(
                 "INSERT OR REPLACE INTO assets (sha256, rel_path, width, height, mime_type, size_bytes, created_at, updated_at) \

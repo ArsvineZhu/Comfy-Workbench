@@ -264,6 +264,12 @@ fn seed_v1_files(root: &Path) -> TestResult {
         fs::create_dir_all(parent)?;
     }
     fs::write(&blob_a, b"synthetic-blob-a")?;
+    // Flat extension-suffixed v1 blob (<sha256>.png).
+    let blob_b = root
+        .join("assets")
+        .join("blobs")
+        .join(format!("{SHA_B}.png"));
+    fs::write(&blob_b, b"synthetic-blob-b")?;
     let mask_a = root
         .join("assets")
         .join("masks")
@@ -272,6 +278,19 @@ fn seed_v1_files(root: &Path) -> TestResult {
         fs::create_dir_all(parent)?;
     }
     fs::write(&mask_a, b"synthetic-mask-a")?;
+
+    // Vision model weights + transient download file + auxiliary dirs.
+    let u2net_dir = root.join("models").join("u2net");
+    fs::create_dir_all(&u2net_dir)?;
+    fs::write(u2net_dir.join("u2net.onnx"), b"synthetic-onnx")?;
+    fs::write(u2net_dir.join("u2net.onnx.part"), b"transient-part")?;
+    fs::create_dir_all(root.join("tags"))?;
+    fs::write(
+        root.join("tags").join("custom_whitelist.csv"),
+        "tag,zh\nsynthetic_tag,测试\n",
+    )?;
+    fs::create_dir_all(root.join("color_profiles"))?;
+    fs::write(root.join("color_profiles").join("studio_lab.json"), "{}")?;
 
     // Portable settings.json on disk.
     fs::write(
@@ -317,8 +336,10 @@ fn import_v1_dry_run_and_full_conversion_strip_secrets_and_normalize_schema() ->
     assert!(dry.dry_run);
     assert!(!target_dir.exists(), "dry-run must not create target_dir");
     assert_eq!(dry.assets, 2);
-    assert_eq!(dry.blobs_copied, 1);
+    assert_eq!(dry.blobs_copied, 2);
     assert_eq!(dry.masks_copied, 1);
+    assert_eq!(dry.vision_model_files_copied, 1);
+    assert_eq!(dry.auxiliary_files_copied, 2);
     assert_eq!(dry.collections, 1);
     assert_eq!(dry.runs, 1);
     assert_eq!(dry.run_outputs, 1);
@@ -337,14 +358,52 @@ fn import_v1_dry_run_and_full_conversion_strip_secrets_and_normalize_schema() ->
     let report = run_import_v1(&legacy_dir, &target_dir, false)?;
     assert!(!report.dry_run);
     assert_eq!(report.assets, 2);
-    assert_eq!(report.blobs_copied, 1);
+    assert_eq!(report.blobs_copied, 2);
     assert_eq!(report.masks_copied, 1);
+    assert_eq!(report.vision_model_files_copied, 1);
+    assert_eq!(report.auxiliary_files_copied, 2);
     assert_eq!(report.run_outputs, 1);
     assert_eq!(report.lora_masks_merged, 1);
     assert_eq!(report.lora_exclusions_merged, 1);
-    assert!(blob_path(&target_dir, SHA_A)?.is_file());
-    assert!(mask_path(&target_dir, SHA_A)?.is_file());
+    verify_imported_files(&target_dir)?;
+    verify_imported_db(&target_dir)?;
+    Ok(())
+}
 
+fn verify_imported_files(target_dir: &Path) -> TestResult {
+    assert!(blob_path(target_dir, SHA_A)?.is_file());
+    assert!(blob_path(target_dir, SHA_B)?.is_file());
+    assert!(mask_path(target_dir, SHA_A)?.is_file());
+    assert!(
+        target_dir
+            .join("vision_models")
+            .join("u2net")
+            .join("u2net.onnx")
+            .is_file()
+    );
+    assert!(
+        !target_dir
+            .join("vision_models")
+            .join("u2net")
+            .join("u2net.onnx.part")
+            .exists()
+    );
+    assert!(
+        target_dir
+            .join("tags")
+            .join("custom_whitelist.csv")
+            .is_file()
+    );
+    assert!(
+        target_dir
+            .join("color_profiles")
+            .join("studio_lab.json")
+            .is_file()
+    );
+    Ok(())
+}
+
+fn verify_imported_db(target_dir: &Path) -> TestResult {
     let store = StudioStore::open(target_dir.join("studio.sqlite3"))?;
     store.with_read(|conn| {
         // Verify llm_settings apiKey was stripped.

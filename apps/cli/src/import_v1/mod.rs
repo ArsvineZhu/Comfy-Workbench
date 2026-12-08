@@ -1,3 +1,4 @@
+mod assets_transfer;
 mod db_runs_lora;
 mod db_transfer;
 mod files_transfer;
@@ -17,7 +18,10 @@ pub struct ImportV1Report {
     pub dry_run: bool,
     pub assets: usize,
     pub blobs_copied: usize,
+    pub missing_asset_blobs: usize,
     pub masks_copied: usize,
+    pub vision_model_files_copied: usize,
+    pub auxiliary_files_copied: usize,
     pub vision_workspace: usize,
     pub asset_tags: usize,
     pub asset_palettes: usize,
@@ -95,16 +99,25 @@ pub fn run_import_v1(
     };
 
     let mut imported_assets = HashSet::new();
+    let mut asset_sources = Vec::new();
     if let Some(ref conn) = legacy_conn {
         db_transfer::transfer_database(
             conn,
             target_store.as_ref(),
             &mut imported_assets,
+            &mut asset_sources,
             &mut report,
         )?;
     }
 
-    files_transfer::transfer_blobs_and_masks(legacy_dir, target_dir, dry_run, &mut report)?;
+    assets_transfer::transfer_blobs_and_masks(
+        legacy_dir,
+        target_dir,
+        &asset_sources,
+        dry_run,
+        &mut report,
+    )?;
+    assets_transfer::transfer_auxiliary_dirs(legacy_dir, target_dir, dry_run, &mut report)?;
     files_transfer::transfer_settings_json(legacy_dir, target_store.as_ref(), &mut report)?;
     files_transfer::unify_lora_projects_from_disk(
         legacy_dir,
@@ -123,10 +136,13 @@ pub fn format_report_human(report: &ImportV1Report) -> String {
         "COMPLETED"
     };
     let mut out = format!(
-        "v1 -> v2 import {mode}\n  Assets: {} (blobs: {}, masks: {})\n  Vision: {} tags, {} palettes, {} char-colors, {} wm-regions, {} wm-candidates, {} nsfw-cache\n  Studio: {} collections, {} presets, lint_rules={}\n  Runs/Batches: {} runs ({} outputs), {} batches ({} items)\n  LoRA: {} projects, {} items (masks merged: {}, exclusions merged: {})\n  Config: {} settings, {} runtime_state, {} remote_catalogs",
+        "v1 -> v2 import {mode}\n  Assets: {} (blobs: {}, missing: {}, masks: {}, vision_models: {}, aux_files: {})\n  Vision: {} tags, {} palettes, {} char-colors, {} wm-regions, {} wm-candidates, {} nsfw-cache\n  Studio: {} collections, {} presets, lint_rules={}\n  Runs/Batches: {} runs ({} outputs), {} batches ({} items)\n  LoRA: {} projects, {} items (masks merged: {}, exclusions merged: {})\n  Config: {} settings, {} runtime_state, {} remote_catalogs",
         report.assets,
         report.blobs_copied,
+        report.missing_asset_blobs,
         report.masks_copied,
+        report.vision_model_files_copied,
+        report.auxiliary_files_copied,
         report.asset_tags,
         report.asset_palettes,
         report.asset_character_colors,

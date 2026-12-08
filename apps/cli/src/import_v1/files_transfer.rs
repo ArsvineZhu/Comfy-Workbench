@@ -5,75 +5,11 @@ use std::path::Path;
 use chrono::Utc;
 use rusqlite::params;
 use serde_json::{Map, Value};
-use walkdir::WalkDir;
-use workbench_platform::files::{blob_path, mask_path, validate_safe_slug, validate_sha256};
+use workbench_platform::files::{validate_safe_slug, validate_sha256};
 use workbench_platform::store::{StoreError, StudioStore};
 
 use crate::error::CliError;
 use crate::import_v1::ImportV1Report;
-
-pub(crate) fn transfer_blobs_and_masks(
-    legacy_dir: &Path,
-    target_dir: &Path,
-    dry_run: bool,
-    report: &mut ImportV1Report,
-) -> Result<(), CliError> {
-    let blobs_root = legacy_dir.join("assets").join("blobs");
-    if blobs_root.is_dir() {
-        for entry in WalkDir::new(&blobs_root).follow_links(false) {
-            let entry = entry.map_err(|err| CliError::Io(std::io::Error::other(err)))?;
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str() else {
-                continue;
-            };
-            let Ok(valid_sha) = validate_sha256(name) else {
-                continue;
-            };
-            if !dry_run {
-                let dest = blob_path(target_dir, valid_sha)?;
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if !dest.exists() {
-                    fs::copy(entry.path(), &dest)?;
-                }
-            }
-            report.blobs_copied += 1;
-        }
-    }
-
-    let masks_root = legacy_dir.join("assets").join("masks");
-    if masks_root.is_dir() {
-        for entry in WalkDir::new(&masks_root).max_depth(1).follow_links(false) {
-            let entry = entry.map_err(|err| CliError::Io(std::io::Error::other(err)))?;
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str() else {
-                continue;
-            };
-            let Some(stem) = name.strip_suffix(".png") else {
-                continue;
-            };
-            let Ok(valid_sha) = validate_sha256(stem) else {
-                continue;
-            };
-            if !dry_run {
-                let dest = mask_path(target_dir, valid_sha)?;
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if !dest.exists() {
-                    fs::copy(entry.path(), &dest)?;
-                }
-            }
-            report.masks_copied += 1;
-        }
-    }
-    Ok(())
-}
 
 pub(crate) fn transfer_settings_json(
     legacy_dir: &Path,
@@ -175,7 +111,7 @@ fn unify_single_lora_project(
 ) -> Result<(), CliError> {
     let toml_path = proj_dir.join("project.toml");
     let parsed_toml = if toml_path.is_file() {
-        parse_flat_toml(&fs::read_to_string(&toml_path)?)
+        parse_project_toml(&fs::read_to_string(&toml_path)?)
     } else {
         BTreeMap::new()
     };
@@ -200,7 +136,16 @@ fn unify_single_lora_project(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let config_map: Map<String, Value> = parsed_toml.into_iter().collect();
+    let config_map: Map<String, Value> = parsed_toml
+        .into_iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "name" | "preset" | "base_model" | "prediction_type" | "trigger_word"
+            )
+        })
+        .map(|(k, v)| (snake_to_camel(&k), v))
+        .collect();
     let config_json = serde_json::to_string(&Value::Object(config_map))?;
 
     let masks =
@@ -343,65 +288,29 @@ fn load_exclude_file(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Minimal flat TOML parser for legacy `project.toml` key/value pairs (strings, numbers, bools, string arrays).
-fn parse_flat_toml(raw: &str) -> BTreeMap<String, Value> {
-    let mut out = BTreeMap::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim().trim_matches('"');
-        let val_str = strip_inline_comment(raw_val).trim();
-        if key.is_empty() || val_str.is_empty() {
-            continue;
-        }
-        let parsed =
-            if let Some(inner) = val_str.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                Value::String(inner.replace("\\\"", "\"").replace("\\\\", "\\"))
-            } else if let Some(inner) = val_str
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-            {
-                Value::String(inner.to_owned())
-            } else if val_str == "true" {
-                Value::Bool(true)
-            } else if val_str == "false" {
-                Value::Bool(false)
-            } else if let Ok(i) = val_str.parse::<i64>() {
-                Value::from(i)
-            } else if let Ok(f) = val_str.parse::<f64>() {
-                Value::from(f)
-            } else if val_str.starts_with('[') && val_str.ends_with(']') {
-                serde_json::from_str::<Value>(val_str)
-                    .unwrap_or_else(|_| Value::String(val_str.to_owned()))
-            } else {
-                Value::String(val_str.to_owned())
-            };
-        out.insert(key.to_owned(), parsed);
-    }
-    out
+/// Parse legacy `project.toml` into JSON values, supporting multi-line arrays and `[[quick_tag_groups]]`.
+fn parse_project_toml(raw: &str) -> BTreeMap<String, Value> {
+    let Ok(table) = toml::from_str::<toml::Table>(raw) else {
+        return BTreeMap::new();
+    };
+    table
+        .into_iter()
+        .filter_map(|(key, val)| serde_json::to_value(val).ok().map(|json| (key, json)))
+        .collect()
 }
 
-fn strip_inline_comment(raw: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in raw.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return &raw[..idx],
-            _ => {}
+fn snake_to_camel(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper_next = false;
+    for ch in key.chars() {
+        if ch == '_' {
+            upper_next = !out.is_empty();
+        } else if upper_next {
+            out.extend(ch.to_uppercase());
+            upper_next = false;
+        } else {
+            out.push(ch);
         }
     }
-    raw
+    out
 }
