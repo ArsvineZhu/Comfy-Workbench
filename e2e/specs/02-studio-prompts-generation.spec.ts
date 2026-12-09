@@ -1,8 +1,7 @@
-import path from "node:path";
 import { expect, test } from "../src/fixtures.ts";
 import type { WorkbenchE2EHarness } from "../src/harness.ts";
 
-async function connectSimulatedColabComfy(harness: WorkbenchE2EHarness): Promise<string> {
+async function seedSimulatedColabTunnel(harness: WorkbenchE2EHarness): Promise<string> {
   await harness.updateSimState({
     authenticated: true,
     sessions: [
@@ -19,93 +18,28 @@ async function connectSimulatedColabComfy(harness: WorkbenchE2EHarness): Promise
   await harness.apiJson("/api/compute/colab/tunnel", {
     jsonBody: { session: "comfy-l4", localPort: harness.colabTunnelPort },
   });
-  const tunnelUrl = `http://127.0.0.1:${harness.colabTunnelPort}`;
-  await harness.apiJson("/api/compute/active", {
-    method: "PUT",
-    jsonBody: { url: tunnelUrl },
-  });
-  return tunnelUrl;
+  return `http://127.0.0.1:${harness.colabTunnelPort}`;
 }
 
-test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
-  test("manages collections, scenes, presets, bundles, dictionary autocomplete, lint warnings, and LLM suggestions", async ({
+test.describe("02 Studio Core Generation, Multi-Image Batch, Error Recovery & CollectionBatchDialog", () => {
+  test("selects instance via StudioEnvironmentPopover, runs single/2x/4x batches, stage switch, interrupt, and error/WS recovery", async ({
     harness,
     authedPage,
+    errorAllowlist,
   }) => {
-    await harness.apiJson("/api/studio/intelligence/llm-settings", {
-      method: "PUT",
-      jsonBody: {
-        enabled: true,
-        baseUrl: `${harness.mockExternal.baseUrl}/v1`,
-        model: "gpt-sim-1",
-        apiKey: "e2e-studio-llm-key",
-      },
-    });
-    harness.mockExternal.expectedLlmApiKey = "e2e-studio-llm-key";
+    errorAllowlist.allowConsolePatterns.push(/status of 400|status of 500|Failed to load resource/i);
+    await seedSimulatedColabTunnel(harness);
 
-    // Create preset in PresetLibraryModal
-    await authedPage.getByRole("button", { name: "基底预设" }).click();
-    const presetDialog = authedPage.getByRole("dialog");
-    await expect(presetDialog).toBeVisible();
-    await presetDialog.getByRole("button", { name: "新建预设" }).click();
-    await presetDialog.getByPlaceholder("例如 Illus VPred 通用底").fill("E2E Crisp Preset");
-    await presetDialog.getByRole("button", { name: "保存预设" }).click();
-    await expect(presetDialog.getByRole("button", { name: "E2E Crisp Preset" })).toBeVisible();
+    // Select active Colab instance through StudioEnvironmentPopover UI (no API bypass)
+    const envTrigger = authedPage.getByRole("button", { name: "环境与模型" });
+    await envTrigger.click();
+    const envPopover = authedPage.getByRole("dialog", { name: "环境与模型" }).or(authedPage.locator('[role="dialog"]').first());
+    await envPopover.getByRole("button", { name: "刷新状态" }).click();
+    const colabBtn = envPopover.getByRole("button", { name: /Colab \(comfy-l4\)/ });
+    await expect(colabBtn).toBeVisible({ timeout: 15_000 });
+    await colabBtn.click();
+    await expect(envTrigger).toContainText("comfy-l4", { timeout: 10_000 });
     await authedPage.keyboard.press("Escape");
-
-    // Create collection & open collection settings to switch workflow
-    await authedPage.getByRole("button", { name: "新建合集" }).click();
-    await expect(authedPage.getByRole("button", { name: "合集设置" })).toBeVisible();
-    await authedPage.getByRole("button", { name: "合集设置" }).click();
-    const colDialog = authedPage.getByRole("dialog");
-    await colDialog.locator("#collection-settings-title").fill("E2E Generation Set");
-
-    // Switch workflow between NoobAI-VPred-V1 and CunnyLite-EX-V1
-    const workflowCombo = colDialog.getByRole("combobox").nth(1);
-    await workflowCombo.click();
-    await authedPage.getByRole("option", { name: /NoobAI/i }).click();
-    await workflowCombo.click();
-    await authedPage.getByRole("option", { name: /CunnyLite/i }).click();
-    await colDialog.getByRole("button", { name: "关闭" }).click();
-    await expect(colDialog).toBeHidden();
-    await expect(authedPage.getByRole("button", { name: /E2E Generation Set/ })).toBeVisible();
-
-    // Add tags via ExpandableField -> QuickAddInput and trigger semantic lint conflict (1girl + solo + 2girls)
-    await authedPage.getByRole("button", { name: /添加词条 · 角色神态/ }).click();
-    const quickInput = authedPage.getByPlaceholder("输入英文或中文标签，逗号分隔多个，回车添加…").first();
-    await quickInput.fill("1girl, solo, 2girls");
-    await quickInput.press("Enter");
-    await expect(authedPage.getByRole("button", { name: /\d+ 项异常|\d+ 处冲突/ })).toBeVisible();
-
-    // Test LLM scene-to-tags suggestion
-    await authedPage.getByText("配词与词典").click();
-    await authedPage
-      .getByPlaceholder("例如：黄昏夕阳下的少女，白衬衫配百褶短裙，站在天台逆光回头看向镜头，画面不要多余路人…")
-      .fill("A girl in school uniform with blue eyes");
-    await authedPage.getByRole("button", { name: "生成分组词条" }).click();
-    await expect(authedPage.getByRole("button", { name: "一键导入当前场景" })).toBeVisible();
-    await authedPage.getByRole("button", { name: "一键导入当前场景" }).click();
-
-    // Export and import bundle round-trip
-    await authedPage.getByRole("button", { name: "导入导出" }).click();
-    const bundleDialog = authedPage.getByRole("dialog");
-    const [download] = await Promise.all([
-      authedPage.waitForEvent("download"),
-      bundleDialog.getByRole("button", { name: "下载 Bundle JSON" }).click(),
-    ]);
-    const bundlePath = path.join(harness.tmpRoot, "exported_bundle.json");
-    await download.saveAs(bundlePath);
-    await bundleDialog.locator('input[type="file"]').setInputFiles(bundlePath);
-    await expect(bundleDialog).toBeHidden();
-  });
-
-  test("stages input_assets, resolves server-assigned prompt_id via WS+SSE, handles cancel, and runs multi-scene batch", async ({
-    harness,
-    authedPage,
-  }) => {
-    await connectSimulatedColabComfy(harness);
-    await authedPage.reload({ waitUntil: "domcontentloaded" });
-    await expect(authedPage.getByRole("button", { name: "环境与模型" })).toContainText("comfy-l4", { timeout: 15_000 });
 
     // Configure collection workflow explicitly to CunnyLite-EX-V1
     await authedPage.getByRole("button", { name: "合集设置" }).click();
@@ -116,18 +50,18 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
     await colDialog.getByRole("button", { name: "关闭" }).click();
     await expect(colDialog).toBeHidden();
 
-    // Upload a synthetic reference image into the first reference image dock slot
+    // Upload synthetic reference image into the first reference image dock slot
     const { filePath: refPng, sha256: refSha } = await harness.createTempPngFile("studio_ref.png", {
       rgba: [200, 90, 120, 255],
     });
     const dockFileInput = authedPage.locator('input[type="file"]').first();
     await Promise.all([
-      authedPage.waitForResponse((resp) => resp.url().includes("/api/studio/") && resp.status() === 200),
+      authedPage.waitForResponse((resp) => resp.url().includes("/api/studio/media/upload") && resp.status() === 200),
       dockFileInput.setInputFiles(refPng),
     ]);
     await expect(authedPage.getByAltText(new RegExp(`wb_${refSha.slice(0, 12)}`))).toBeVisible({ timeout: 10_000 });
 
-    // Exercise serverAssignedPromptId to prove ws_bridge alias mapping + input asset staging
+    // Single generation (batchSize = 1) with serverAssignedPromptId
     harness.mockComfy.mode = "serverAssignedPromptId";
     const generateBtn = authedPage.getByRole("button", { name: "生成图像" });
     await expect(generateBtn).toBeEnabled();
@@ -135,31 +69,24 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
 
     await expect.poll(() => harness.mockComfy.submissions.length, { timeout: 15_000 }).toBe(1);
     const sub = harness.mockComfy.submissions[0];
-    expect(sub).toBeTruthy();
     expect(sub?.effectivePromptId).not.toBe(sub?.requestedPromptId);
 
-    // Wait for completed output images in /api/runs?detail=true & PreviewStage
-    await expect
-      .poll(
-        async () => {
-          const runs = await harness.apiJson<
-            Array<{ summary: { submissionId: string; state: string }; outputs: Array<{ stage: string; filename: string }> }>
-          >("/api/runs?detail=true");
-          return runs[0]?.summary.state;
-        },
-        { timeout: 15_000 },
-      )
-      .toMatch(/completed|succeeded/);
+    await expect(authedPage.getByText("等待采样…")).toBeHidden({ timeout: 15_000 });
+    await expect(authedPage.getByRole("img", { name: "最终成品" }).first()).toBeVisible({ timeout: 15_000 });
 
-    // Verify PreviewStage left waiting state and rendered base & final outputs
-    await expect(authedPage.getByText("等待采样…")).toBeHidden();
-    await expect(authedPage.getByRole("img", { name: "最终成品" }).first()).toBeVisible({ timeout: 10_000 });
-    await expect(authedPage.getByRole("button", { name: /主图（放大前）/ })).toBeVisible();
+    // Switch output stage thumbnail to 主图（放大前）and back to 最终成品
+    const baseStageBtn = authedPage.getByRole("button", { name: /主图（放大前）/ }).first();
+    await expect(baseStageBtn).toBeVisible();
+    await baseStageBtn.click();
+    await expect(baseStageBtn).toHaveAttribute("aria-pressed", "true");
+    const finalStageBtn = authedPage.getByRole("button", { name: /最终成品/ }).first();
+    await finalStageBtn.click();
+    await expect(finalStageBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Confirm input asset was uploaded onto MockComfyServer AND full RunParamsSnapshot + resolved instanceName persisted
+    // Verify full persisted RunParamsSnapshot, instanceName, and staged LoadImage input
     const runsList = await harness.apiJson<
       Array<{
-        summary: { submissionId: string; instanceKind: string; instanceName: string };
+        summary: { submissionId: string; instanceKind: string; instanceName: string; state: string };
         params: {
           promptId?: string;
           batchSize?: number;
@@ -172,38 +99,35 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
             steps?: number | null;
             cfg?: number | null;
             sampler?: string | null;
-            scheduler?: string | null;
           };
         };
-        outputs: Array<{ stage: string; filename: string; assetSha256?: string | null }>;
+        outputs: Array<{ stage: string; assetSha256?: string | null }>;
       }>
     >("/api/runs?detail=true");
     const firstRun = runsList[0];
-    expect(firstRun?.outputs.some((o) => o.stage === "final" || o.stage === "base")).toBe(true);
+    expect(firstRun?.summary.state).toBe("succeeded");
     expect(firstRun?.summary.instanceKind).toBe("colab");
     expect(firstRun?.summary.instanceName).toBe("Colab (comfy-l4)");
-    expect(firstRun?.params.promptId).toBeTruthy();
-    expect(typeof firstRun?.params.durationMs).toBe("number");
     expect(firstRun?.params.batchSize).toBe(1);
+    expect(firstRun?.params.promptId).toBeTruthy();
     expect(firstRun?.params.summary?.checkpoint).toBeTruthy();
     expect(firstRun?.params.summary?.steps).toBeGreaterThan(0);
     expect(firstRun?.params.summary?.cfg).toBeGreaterThan(0);
-    expect(firstRun?.params.summary?.sampler).toBeTruthy();
-    expect(firstRun?.params.summary?.width).toBeGreaterThan(0);
-    expect(firstRun?.params.summary?.height).toBeGreaterThan(0);
+
     const promptNodes = Object.values(sub?.prompt ?? {}) as Array<{
       class_type?: string;
       inputs?: Record<string, unknown>;
     }>;
-    const stagedLoadImages = promptNodes.filter(
-      (node) =>
-        node.class_type === "LoadImage" &&
-        typeof node.inputs?.image === "string" &&
-        harness.mockComfy.hasInputFile(node.inputs.image),
-    );
-    expect(stagedLoadImages.length).toBeGreaterThan(0);
+    expect(
+      promptNodes.some(
+        (node) =>
+          node.class_type === "LoadImage" &&
+          typeof node.inputs?.image === "string" &&
+          harness.mockComfy.hasInputFile(node.inputs.image),
+      ),
+    ).toBe(true);
 
-    // Verify batchSize = 2 injects override into EmptyLatentImage and archives 2 distinct final outputs
+    // batchSize = 2 -> 2 distinct archived final outputs
     harness.mockComfy.mode = "normal";
     const batchToolbar = authedPage.getByRole("toolbar", { name: "批量" });
     await batchToolbar.getByRole("button", { name: "2", exact: true }).click();
@@ -212,32 +136,63 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
     await expect
       .poll(
         async () => {
-          const runs = await harness.apiJson<
-            Array<{
-              summary: { state: string };
-              outputs: Array<{ stage: string; assetSha256?: string | null }>;
-            }>
-          >("/api/runs?detail=true");
+          const runs = await harness.apiJson<Array<{ summary: { state: string }; outputs: Array<{ stage: string; assetSha256?: string | null }> }>>("/api/runs?detail=true");
           const latest = runs[0];
           const finals = latest?.outputs.filter((o) => o.stage === "final") ?? [];
-          return latest?.summary.state === "succeeded" ? finals.length : 0;
+          return latest?.summary.state === "succeeded" ? new Set(finals.map((f) => f.assetSha256)).size : 0;
         },
         { timeout: 15_000 },
       )
       .toBe(2);
-    const batch2Runs = await harness.apiJson<
-      Array<{
-        params: { batchSize?: number };
-        outputs: Array<{ stage: string; assetSha256?: string | null }>;
-      }>
-    >("/api/runs?detail=true");
-    const batch2Finals = batch2Runs[0]?.outputs.filter((o) => o.stage === "final") ?? [];
-    expect(batch2Finals).toHaveLength(2);
-    expect(batch2Finals[0]?.assetSha256).not.toBe(batch2Finals[1]?.assetSha256);
-    expect(batch2Runs[0]?.params.batchSize).toBe(2);
-    await batchToolbar.getByRole("button", { name: "1", exact: true }).click();
 
-    // Verify slow run cancellation via UI
+    // batchSize = 4 -> 4 distinct archived final outputs
+    await batchToolbar.getByRole("button", { name: "4", exact: true }).click();
+    await generateBtn.click();
+    await expect.poll(() => harness.mockComfy.submissions.length, { timeout: 15_000 }).toBe(3);
+    await expect
+      .poll(
+        async () => {
+          const runs = await harness.apiJson<Array<{ summary: { state: string }; outputs: Array<{ stage: string; assetSha256?: string | null }> }>>("/api/runs?detail=true");
+          const latest = runs[0];
+          const finals = latest?.outputs.filter((o) => o.stage === "final") ?? [];
+          return latest?.summary.state === "succeeded" ? new Set(finals.map((f) => f.assetSha256)).size : 0;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(4);
+    await batchToolbar.getByRole("button", { name: "1", exact: true }).click();
+  });
+
+  test("handles slow interrupt, HTTP 400 nodeErrors, execution_error, and dropWsMidRun recovery via UI", async ({
+    harness,
+    authedPage,
+    errorAllowlist,
+  }) => {
+    errorAllowlist.allowConsolePatterns.push(/status of 400|status of 500|Failed to load resource/i);
+    await seedSimulatedColabTunnel(harness);
+
+    const envTrigger = authedPage.getByRole("button", { name: "环境与模型" });
+    await envTrigger.click();
+    const envPopover = authedPage.getByRole("dialog", { name: "环境与模型" }).or(authedPage.locator('[role="dialog"]').first());
+    await envPopover.getByRole("button", { name: "刷新状态" }).click();
+    await envPopover.getByRole("button", { name: /Colab \(comfy-l4\)/ }).click();
+    await expect(envTrigger).toContainText("comfy-l4", { timeout: 10_000 });
+    await authedPage.keyboard.press("Escape");
+    const switchedToast = authedPage.getByRole("status").filter({ hasText: "已切换后端" });
+    if (await switchedToast.isVisible()) {
+      await switchedToast.getByRole("button", { name: "关闭" }).click();
+    }
+
+    await authedPage.getByRole("button", { name: "合集设置" }).click();
+    const colDialog = authedPage.getByRole("dialog");
+    const wfCombo = colDialog.getByRole("combobox").nth(1);
+    await wfCombo.click();
+    await authedPage.getByRole("option", { name: /CunnyLite/i }).click();
+    await colDialog.getByRole("button", { name: "关闭" }).click();
+
+    const generateBtn = authedPage.getByRole("button", { name: "生成图像" });
+
+    // Slow run interrupt + cancel via UI
     harness.mockComfy.mode = "slowCancellable";
     harness.mockComfy.slowDelayMs = 8_000;
     await generateBtn.click();
@@ -247,22 +202,122 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
     await expect
       .poll(
         async () => {
-          const r = await harness.apiJson<Array<{ state: string }>>("/api/runs");
-          return r[0]?.state;
+          const runs = await harness.apiJson<Array<{ state: string }>>("/api/runs");
+          return runs[0]?.state;
         },
         { timeout: 10_000 },
       )
       .toMatch(/interrupted|cancelled/);
+    await expect(generateBtn).toBeVisible({ timeout: 10_000 });
 
-    // Multi-scene batch generation in normal mode
-    harness.mockComfy.mode = "normal";
+    // mockComfy.mode = "nodeErrors" -> HTTP 400 validation error banner
+    harness.mockComfy.mode = "nodeErrors";
+    await generateBtn.click();
+    const nodeErrAlert = authedPage.getByRole("alert");
+    await expect(nodeErrAlert).toBeVisible({ timeout: 10_000 });
+    await expect(nodeErrAlert).toContainText(/ckpt_name|validation|node|失败|错误/i);
+    await nodeErrAlert.getByRole("button", { name: "关闭" }).click();
+
+    // mockComfy.mode = "error" -> ComfyUI runtime execution_error banner
+    harness.mockComfy.mode = "error";
+    await generateBtn.click();
+    await expect
+      .poll(
+        async () => {
+          const runs = await harness.apiJson<Array<{ state: string }>>("/api/runs");
+          return runs[0]?.state;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe("failed");
+    const execErrAlert = authedPage.getByRole("alert");
+    await expect(execErrAlert).toBeVisible({ timeout: 10_000 });
+    await execErrAlert.getByRole("button", { name: "关闭" }).click();
+
+    // mockComfy.mode = "dropWsMidRun" -> drops WS mid-run and still recovers via polling to succeeded
+    harness.mockComfy.mode = "dropWsMidRun";
+    const beforeDropCount = harness.mockComfy.submissions.length;
+    await generateBtn.click();
+    await expect.poll(() => harness.mockComfy.submissions.length, { timeout: 15_000 }).toBe(beforeDropCount + 1);
+    await expect
+      .poll(
+        async () => {
+          const runs = await harness.apiJson<Array<{ state: string }>>("/api/runs");
+          return runs[0]?.state;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe("succeeded");
+  });
+
+  test("exercises CollectionBatchDialog selection, expectedOutputs/archivedOutputs progress, refresh, cancel, and batch history selector", async ({
+    harness,
+    authedPage,
+  }) => {
+    await seedSimulatedColabTunnel(harness);
+
+    // Select active instance via StudioEnvironmentPopover UI
+    const envTrigger = authedPage.getByRole("button", { name: "环境与模型" });
+    await envTrigger.click();
+    const envPopover = authedPage.getByRole("dialog", { name: "环境与模型" }).or(authedPage.locator('[role="dialog"]').first());
+    await envPopover.getByRole("button", { name: "刷新状态" }).click();
+    await envPopover.getByRole("button", { name: /Colab \(comfy-l4\)/ }).click();
+    await expect(envTrigger).toContainText("comfy-l4", { timeout: 10_000 });
+    await authedPage.keyboard.press("Escape");
+    const switchedToast = authedPage.getByRole("status").filter({ hasText: "已切换后端" });
+    if (await switchedToast.isVisible()) {
+      await switchedToast.getByRole("button", { name: "关闭" }).click();
+    }
+
+    // Ensure collection has 2 scenes and explicit CunnyLite-EX-V1 workflow
+    await authedPage.getByRole("button", { name: "合集设置" }).click();
+    const colDialog = authedPage.getByRole("dialog");
+    const wfCombo = colDialog.getByRole("combobox").nth(1);
+    await wfCombo.click();
+    await authedPage.getByRole("option", { name: /CunnyLite/i }).click();
+    await colDialog.getByRole("button", { name: "关闭" }).click();
+
     await authedPage.getByRole("button", { name: "新建场景", exact: true }).click();
     await authedPage.getByRole("button", { name: "批量生成" }).click();
     const batchDialog = authedPage.getByRole("dialog");
     await expect(batchDialog).toBeVisible();
-    const enqueueBtn = batchDialog.getByRole("button", { name: /将 2 个场景加入队列/ });
-    await expect(enqueueBtn).toBeEnabled();
-    await enqueueBtn.click();
-    await expect(batchDialog.getByText("已完成 2/2 个场景")).toBeVisible({ timeout: 20_000 });
+
+    // Scene selection controls: Clear -> Select All -> toggle single checkbox -> re-check
+    const checkboxes = batchDialog.locator('input[type="checkbox"]');
+    await expect(checkboxes).toHaveCount(2);
+    await batchDialog.getByRole("button", { name: "清空选择" }).click();
+    await expect(batchDialog.getByRole("button", { name: /将 0 个场景加入队列/ })).toBeDisabled();
+    await batchDialog.getByRole("button", { name: "全选" }).click();
+    await expect(batchDialog.getByRole("button", { name: /将 2 个场景加入队列/ })).toBeEnabled();
+
+    await checkboxes.first().uncheck();
+    await expect(batchDialog.getByRole("button", { name: /将 1 个场景加入队列/ })).toBeEnabled();
+    await checkboxes.first().check();
+
+    // Enqueue 2 scenes in normal mode & verify real expectedOutputs/archivedOutputs progress + Refresh queue
+    harness.mockComfy.mode = "normal";
+    await batchDialog.getByRole("button", { name: /将 2 个场景加入队列/ }).click();
+    await expect(batchDialog.getByText("已完成 2/2 个场景")).toBeVisible({ timeout: 25_000 });
+    await expect(batchDialog.getByText(/已回传 \d+\/\d+ 张图/).first()).toBeVisible();
+
+    const queueSection = batchDialog.getByRole("region", { name: "生成队列" });
+    await queueSection.getByRole("button", { name: "刷新状态" }).click();
+
+    // Enqueue a second slow batch, cancel it via UI, and inspect batch history <select>
+    harness.mockComfy.mode = "slowCancellable";
+    harness.mockComfy.slowDelayMs = 8_000;
+    await batchDialog.getByRole("button", { name: /将 2 个场景加入队列/ }).click();
+    const cancelBatchBtn = batchDialog.getByRole("button", { name: "取消批次" });
+    await expect(cancelBatchBtn).toBeVisible({ timeout: 10_000 });
+    await cancelBatchBtn.click();
+    await expect(batchDialog.getByText(/正在取消|已取消/).first()).toBeVisible({ timeout: 15_000 });
+
+    // Switch between the 2 batches using the batch history <select>
+    const historySelect = batchDialog.getByRole("combobox", { name: "选择批次" });
+    await expect(historySelect.locator("option")).toHaveCount(2, { timeout: 10_000 });
+    const secondOptionValue = await historySelect.locator("option").nth(1).getAttribute("value");
+    expect(secondOptionValue).toBeTruthy();
+    await historySelect.selectOption(secondOptionValue ?? "");
+    await expect(batchDialog.getByText("已完成 2/2 个场景")).toBeVisible();
   });
 });

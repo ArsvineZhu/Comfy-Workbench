@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { AgentProposal, AgentProposalPatch, ProposalTagSection } from "@comfy-workbench/protocol";
+import type { AgentProposal, AgentProposalPatch, ProposalTagSection, StoredCollection } from "@comfy-workbench/protocol";
 import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
 import { formatErrorNotice, workbenchApi } from "@/api/http";
@@ -15,6 +15,7 @@ interface ProposalDiffBannerProps {
   collection: PromptCollection;
   scene: PromptScene;
   onChangeCollection: (updater: (cur: PromptCollection) => PromptCollection) => void;
+  onApplyServerCollection?: (stored: StoredCollection) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
 
@@ -152,6 +153,7 @@ export function ProposalDiffBanner({
   collection,
   scene,
   onChangeCollection,
+  onApplyServerCollection,
   onNotify,
 }: ProposalDiffBannerProps) {
   const { t } = useI18n();
@@ -169,7 +171,11 @@ export function ProposalDiffBanner({
   const applyMutation = useMutation({
     mutationFn: (proposal: AgentProposal) => workbenchApi.auth.applyProposal(proposal.id),
     onSuccess: (res, proposal) => {
-      onChangeCollection((cur) => res.collection?.collection ?? applyProposalPatch(cur, scene.id, proposal));
+      if (res.collection && onApplyServerCollection) {
+        onApplyServerCollection(res.collection);
+      } else {
+        onChangeCollection((cur) => res.collection?.collection ?? applyProposalPatch(cur, scene.id, proposal));
+      }
       void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
       onNotify(t("agent.proposalApplied"));
     },

@@ -89,19 +89,35 @@ export function LoraCaptionEditorDialog({
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  const itemSha = item?.sha256 ?? null;
   const savedMasks = useMemo(() => item?.maskRects ?? [], [item?.maskRects]);
-  const savedCaptionList = useMemo(
-    () => (item ? splitTags(item.effectiveCaption) : []),
-    [item],
+  const savedMasksKey = useMemo(
+    () => savedMasks.map((r) => `${r.x},${r.y},${r.w},${r.h}`).join(";"),
+    [savedMasks],
   );
+  const savedCaptionList = useMemo(
+    () => (item?.effectiveCaption ? splitTags(item.effectiveCaption) : []),
+    [item?.effectiveCaption],
+  );
+  const savedCaptionKey = savedCaptionList.join(", ");
+  const latestSavedMasksRef = useRef<ImageRegion[]>(savedMasks);
 
   useEffect(() => {
-    if (open && item) {
-      setDraftText(savedCaptionList.join(", "));
-      setDraftMasks(savedMasks);
+    latestSavedMasksRef.current = savedMasks;
+  }, [savedMasks]);
+
+  useEffect(() => {
+    if (open && itemSha) {
+      setDraftText(savedCaptionKey);
       setNewTagInput("");
     }
-  }, [open, item, savedCaptionList, savedMasks]);
+  }, [open, itemSha, savedCaptionKey]);
+
+  useEffect(() => {
+    if (open && itemSha) {
+      setDraftMasks(latestSavedMasksRef.current);
+    }
+  }, [open, itemSha, savedMasksKey]);
 
   const draftTags = useMemo(() => splitTags(draftText), [draftText]);
   const tagSet = useMemo(() => new Set(draftTags.map((tag) => tag.toLowerCase())), [draftTags]);

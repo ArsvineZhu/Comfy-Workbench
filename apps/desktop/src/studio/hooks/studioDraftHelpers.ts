@@ -1,3 +1,4 @@
+import type { StoredCollection } from "@comfy-workbench/protocol";
 import { readStorageJson, writeStorageJson } from "@/lib/storage";
 import type {
   CollectionSummary,
@@ -49,6 +50,15 @@ export function toCollectionSummary(
       updatedAt: scene.updatedAt,
     })),
   };
+}
+
+export function replaceCollectionSummary(
+  prev: CollectionSummary[],
+  stored: StoredCollection,
+): CollectionSummary[] {
+  return prev.map((item) =>
+    item.id === stored.collection.id ? toCollectionSummary(stored.collection, stored.revision, stored.updatedAt) : item,
+  );
 }
 
 export function buildInboundScene(draft: StudioInboundDraft, t: Translate): PromptScene {

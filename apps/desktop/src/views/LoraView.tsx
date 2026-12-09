@@ -286,7 +286,7 @@ export function LoraView({
 
               <div className="grid gap-4 lg:grid-cols-2 items-start">
                 <LoraTagFilterBar
-                  key={detail.summary.name}
+                  key={`filter:${detail.summary.name}`}
                   generalThreshold={detail.config.generalThreshold}
                   extraBlacklist={detail.config.extraBlacklist}
                   keepTags={detail.config.keepTags}
@@ -295,10 +295,10 @@ export function LoraView({
                 />
 
                 <LoraQuickTagEditor
-                  key={detail.summary.name}
+                  key={`quick:${detail.summary.name}`}
                   groups={quickTagGroups}
                   busy={anyBusy}
-                  onSave={(next) => lora.patchConfig({ quickTagGroups: next ?? undefined })}
+                  onSave={(next) => lora.patchConfig({ quickTagGroups: next })}
                 />
               </div>
 
@@ -421,7 +421,7 @@ export function LoraView({
         onNavigate={navigateInspector}
         onSaveCaption={lora.saveCaption}
         onSaveMasks={lora.saveMasks}
-        onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next ?? undefined })}
+        onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next })}
         onToggleExclude={(sha256, excluded, label) => lora.toggleExclude(sha256, excluded, label, true)}
         onDeleteItem={(target) => handleDeleteItems([target])}
         onAddToBlacklist={lora.addToBlacklist}

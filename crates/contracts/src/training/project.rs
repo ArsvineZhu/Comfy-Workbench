@@ -274,9 +274,10 @@ pub struct LoraConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unet_lr: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub quick_tag_groups: Option<Vec<QuickTagGroup>>,
+    #[serde(default, skip_serializing_if = "NullablePatch::is_keep")]
+    #[ts(optional = nullable, as = "Option<Vec<QuickTagGroup>>")]
+    #[schemars(with = "Option<Vec<QuickTagGroup>>")]
+    pub quick_tag_groups: NullablePatch<Vec<QuickTagGroup>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

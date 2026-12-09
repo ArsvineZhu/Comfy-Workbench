@@ -84,6 +84,17 @@ pub(super) fn normalize_scope(raw: &str) -> ApiResult<&'static str> {
     }
 }
 
+pub(super) fn normalize_remote_view_scope(raw: &str) -> ApiResult<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "output" => Ok("output"),
+        "input" => Ok("input"),
+        "temp" => Ok("temp"),
+        other => Err(ApiResponseError::bad_request(format!(
+            "invalid remote view scope '{other}': expected 'output', 'input', or 'temp'"
+        ))),
+    }
+}
+
 pub(super) fn validate_safe_rel_path(raw: &str) -> ApiResult<PathBuf> {
     let trimmed = raw.trim().replace('\\', "/");
     if trimmed.is_empty() {

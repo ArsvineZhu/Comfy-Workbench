@@ -81,6 +81,10 @@ def handle_req(req):
                 emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "cancelled", "data": {"errorCode": "CANCELLED"}}})
                 return
         emit({"jsonrpc": "2.0", "id": rid, "result": {"done": True}})
+    elif method == "unknown_error_code":
+        emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "google auth failed", "data": {"errorCode": "AUTH_FAILED"}}})
+    elif method == "ping":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"pong": True}})
 
 for line in sys.stdin:
     line = line.strip()
@@ -187,6 +191,50 @@ async fn jsonrpc_process_handles_progress_prompt_noise_and_cancel() {
         ),
         "expected remote CANCELLED error, got: {err:?}"
     );
+
+    worker.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+#[tokio::test]
+async fn jsonrpc_process_rejects_pending_call_immediately_on_unknown_error_code() {
+    let config = SpawnConfig::new(find_python())
+        .args(["-u", "-c", MOCK_WORKER_PY])
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONUNBUFFERED", "1");
+
+    let worker = JsonRpcProcess::spawn(&config, JsonRpcCallbacks::default()).unwrap();
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(3),
+        worker.call::<_, serde_json::Value>(
+            "unknown_error_code",
+            &serde_json::json!({}),
+            CancellationToken::new(),
+            Duration::from_secs(1),
+        ),
+    )
+    .await
+    .expect("unknown errorCode frame must reject immediately instead of hanging");
+
+    assert!(
+        matches!(
+            &res,
+            Err(RpcClientError::Protocol(msg)) if msg.contains("AUTH_FAILED")
+        ),
+        "expected RpcClientError::Protocol containing AUTH_FAILED, got: {res:?}"
+    );
+
+    // Subsequent valid RPC call on the same process must continue working cleanly.
+    let ping: serde_json::Value = worker
+        .call(
+            "ping",
+            &serde_json::json!({}),
+            CancellationToken::new(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ping["pong"], true);
 
     worker.shutdown(Duration::from_secs(2)).await.unwrap();
 }

@@ -74,6 +74,9 @@ impl ComputeError {
             Self::Cancelled | Self::Rpc(RpcClientError::Cancelled) => {
                 ApiError::new(ErrorCode::Cancelled, "Compute operation cancelled")
             }
+            Self::Rpc(rpc) if rpc.worker_error_code() == Some(WorkerErrorCode::InvalidInput) => {
+                ApiError::new(ErrorCode::BadRequest, rpc.to_string())
+            }
             Self::Rpc(err) => {
                 ApiError::new(ErrorCode::UpstreamError, err.to_string()).retryable(true)
             }
@@ -272,4 +275,51 @@ pub fn parse_model_counts_from_object_info(info: &Value) -> (Option<u32>, Option
     let checkpoints = count_choices(&["CheckpointLoaderSimple", "CheckpointLoader"], "ckpt_name");
     let loras = count_choices(&["LoraLoader", "LoraLoaderModelOnly"], "lora_name");
     (checkpoints, loras)
+}
+
+#[cfg(test)]
+mod tests {
+    use workbench_contracts::{ErrorCode, RpcError, RpcErrorData, WorkerErrorCode};
+    use workbench_platform::process::RpcClientError;
+
+    use super::ComputeError;
+
+    #[test]
+    fn rpc_invalid_input_maps_to_non_retryable_bad_request() {
+        let err = ComputeError::Rpc(RpcClientError::Remote {
+            code: -32602,
+            message: "Unknown session id".to_owned(),
+            error: RpcError {
+                code: -32602,
+                message: "Unknown session id".to_owned(),
+                data: Some(RpcErrorData {
+                    error_code: WorkerErrorCode::InvalidInput,
+                    details: None,
+                }),
+            },
+        });
+        let api_err = err.to_api_error();
+        assert_eq!(api_err.code, ErrorCode::BadRequest);
+        assert!(!api_err.retryable);
+        assert!(api_err.message.contains("Unknown session id"));
+    }
+
+    #[test]
+    fn rpc_transient_network_remains_retryable_upstream_error() {
+        let err = ComputeError::Rpc(RpcClientError::Remote {
+            code: -32000,
+            message: "Colab proxy reset".to_owned(),
+            error: RpcError {
+                code: -32000,
+                message: "Colab proxy reset".to_owned(),
+                data: Some(RpcErrorData {
+                    error_code: WorkerErrorCode::TransientNetwork,
+                    details: None,
+                }),
+            },
+        });
+        let api_err = err.to_api_error();
+        assert_eq!(api_err.code, ErrorCode::UpstreamError);
+        assert!(api_err.retryable);
+    }
 }

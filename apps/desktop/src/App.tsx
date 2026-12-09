@@ -373,7 +373,7 @@ function AppShell({
             onMouseEnter={() => setBannerHovered(true)}
             onMouseLeave={() => setBannerHovered(false)}
             className={cn(
-              "motion-view fixed bottom-10 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
+              "motion-view fixed top-14 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
               banner.tone === "error"
                 ? "border-[var(--geist-red)]/40 bg-[var(--bg-surface)]/95 text-[var(--geist-red)]"
                 : "border-[var(--geist-blue)]/35 bg-[var(--bg-surface)]/95 text-[var(--fg-primary)]",

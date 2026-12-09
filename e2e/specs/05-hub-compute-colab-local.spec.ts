@@ -1,38 +1,137 @@
+import * as fs from "node:fs";
 import { expect, test } from "../src/fixtures.ts";
 
-test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recovery & Cancellation", () => {
-  test("manages Local ComfyUI, Google OAuth, Colab 503 retry, interactive Drive mount prompt, SSH 429 recovery, sync, fetch, share, and stop", async ({
+test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/Share & Cancellation", () => {
+  test("exercises Compute target toggle, Local start/badges/sync/generate/UI-stop, SSH key gen, OAuth error/switch, Colab 503/DrivePrompt/429/usageError/reconnect/share/release", async ({
     harness,
     authedPage,
+    errorAllowlist,
   }) => {
+    errorAllowlist.allowConsolePatterns.push(/status of 400/i);
     await authedPage.getByRole("tab", { name: "Hub" }).click();
     await authedPage.getByRole("button", { name: "云端算力" }).click();
     const main = authedPage.getByRole("main");
 
-    // 1. Local ComfyUI fallback: start fake_local_comfy.py and stop cleanly
+    // 1. Compute target segmented control & Refresh button
+    await main.getByRole("button", { name: "优先本机" }).click();
+    await expect(main.getByRole("button", { name: "优先本机" })).toHaveAttribute("aria-pressed", "true");
+    await main.getByRole("button", { name: "优先云端" }).click();
+    await expect(main.getByRole("button", { name: "优先云端" })).toHaveAttribute("aria-pressed", "true");
+    await main.getByRole("button", { name: "刷新状态" }).click();
+
+    // 2. Local ComfyUI full lifecycle via REAL UI: start -> real Checkpoint/LoRA badges -> sync -> generate -> UI stop
     await main.getByRole("button", { name: /本机 ComfyUI 备用节点/ }).click();
     await main.getByRole("button", { name: "启动本机" }).click();
     await expect(main.getByText("Local ComfyUI")).toBeVisible({ timeout: 15_000 });
     await expect(main.getByText("在线").first()).toBeVisible();
+    await expect(main.getByText("Checkpoint 3")).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("LoRA 3")).toBeVisible({ timeout: 10_000 });
 
-    const stopLocalResp = await harness.apiJson<{ ok: boolean }>("/api/compute/local/stop", { method: "POST" });
-    expect(stopLocalResp.ok).toBe(true);
+    await main.getByRole("button", { name: "同步本地节点与工作流" }).click();
+    await expect
+      .poll(
+        async () => {
+          const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
+          return jobs.find((j) => j.kind === "localSync")?.status;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe("succeeded");
+    const dismissTray = async () => {
+      const btn = authedPage.getByRole("button", { name: "收起终端" });
+      await expect(btn).toBeVisible({ timeout: 10_000 });
+      await btn.click();
+      await expect(btn).toBeHidden({ timeout: 5_000 });
+    };
+    await dismissTray();
 
-    // 2. Google OAuth login flow via GoogleAuthDialog
-    await harness.updateSimState({ authenticated: false, account: null });
+    // Exercise real generation in Studio against Local ComfyUI (fake_local_comfy.py)
+    await authedPage.getByRole("tab", { name: "Studio" }).click();
+    await expect(authedPage.getByRole("button", { name: "环境与模型" })).toContainText("Local ComfyUI", {
+      timeout: 15_000,
+    });
+    await authedPage.getByRole("button", { name: "生成图像" }).click();
+    await expect
+      .poll(
+        async () => {
+          const runs = await harness.apiJson<Array<{ state: string; instanceKind?: string }>>("/api/runs");
+          return runs[0]?.state;
+        },
+        { timeout: 15_000 },
+      )
+      .toMatch(/completed|succeeded/);
+
+    // Return to Compute and click NEW "停止本机" button (ZERO API bypass)
+    await authedPage.getByRole("tab", { name: "Hub" }).click();
+    await authedPage.getByRole("button", { name: "云端算力" }).click();
+    const localDisclosure = main.getByRole("button", { name: /本机 ComfyUI 备用节点/ });
+    if ((await localDisclosure.getAttribute("aria-expanded")) !== "true") {
+      await localDisclosure.click();
+    }
+    const stopLocalBtn = main.getByRole("button", { name: "停止本机" });
+    await expect(stopLocalBtn).toBeVisible({ timeout: 10_000 });
+    await stopLocalBtn.click();
+    await expect(authedPage.getByText("已停止本机实例")).toBeVisible({ timeout: 10_000 });
+    await expect(stopLocalBtn).toBeHidden({ timeout: 10_000 });
+
+    // 3. SSH Key missing -> generate via REAL UI "生成密钥" button
+    if (fs.existsSync(harness.sshKeyPath)) {
+      fs.unlinkSync(harness.sshKeyPath);
+    }
+    await main.getByRole("button", { name: "刷新状态" }).click();
+    await expect(main.getByText("未生成")).toBeVisible({ timeout: 10_000 });
+    await main.getByRole("button", { name: "生成密钥" }).click();
+    await expect(main.getByText("Ed25519 已就绪")).toBeVisible({ timeout: 10_000 });
+    expect(fs.existsSync(harness.sshKeyPath)).toBe(true);
+
+    // 4. Google OAuth: invalid code rejection -> Copy Link -> Cancel -> valid login -> Switch Account -> re-login
+    await harness.updateSimState({ authenticated: false, account: null, invalidOauthCode: "bad-oauth-code" });
     await main.getByRole("button", { name: "刷新状态" }).click();
     await expect(main.getByText("未登录")).toBeVisible({ timeout: 10_000 });
     await main.getByRole("button", { name: "登录" }).click();
 
     const authDialog = authedPage.getByRole("dialog");
     await expect(authDialog.getByText("连接 Google Colab 账号")).toBeVisible();
-    const authCodeInput = authDialog.locator("input").last();
-    await authCodeInput.fill("e2e-mock-oauth-code");
+    await authDialog.getByRole("button", { name: "复制链接" }).click();
+    await expect(authedPage.getByText("授权链接已复制")).toBeVisible({ timeout: 5_000 });
+
+    await authDialog.locator("input").last().fill("bad-oauth-code");
+    await authDialog.getByRole("button", { name: "提交授权码" }).click();
+    await expect(authedPage.locator('[role="alert"]').filter({ hasText: /Invalid OAuth/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(authDialog).toBeVisible();
+    await authDialog.getByRole("button", { name: "取消" }).click();
+    await expect(authDialog).toBeHidden({ timeout: 5_000 });
+
+    await main.getByRole("button", { name: "登录" }).click();
+    await expect(authDialog).toBeVisible();
+    await expect(authDialog.getByRole("button", { name: "复制链接" })).toBeEnabled({ timeout: 10_000 });
+    await authDialog.locator("input").last().fill("e2e-mock-oauth-code");
     await authDialog.getByRole("button", { name: "提交授权码" }).click();
     await expect(authDialog).toBeHidden({ timeout: 10_000 });
     await expect(main.getByText("已授权")).toBeVisible({ timeout: 10_000 });
 
-    // 3. Colab up with 503 GPU retry (x2) + interactive Drive mount prompt + SSH 429 stale slot recovery
+    // Switch Account (logout confirm) -> re-login
+    await main.getByRole("button", { name: "切换", exact: true }).click();
+    const logoutConfirm = authedPage.getByRole("dialog");
+    await expect(logoutConfirm.getByText("确认切换 Google 账号？")).toBeVisible();
+    await logoutConfirm.getByRole("button", { name: "确认切换" }).click();
+    await expect(authDialog.getByText("连接 Google Colab 账号")).toBeVisible({ timeout: 10_000 });
+    await authDialog.locator("input").last().fill("e2e-mock-oauth-code-2");
+    await authDialog.getByRole("button", { name: "提交授权码" }).click();
+    await expect(authDialog).toBeHidden({ timeout: 10_000 });
+    await expect(main.getByText("已授权")).toBeVisible({ timeout: 10_000 });
+
+    // 5. Usage error banner check, then clear usageError
+    await harness.updateSimState({ invalidOauthCode: null, usageError: "Simulated Colab quota API timeout" });
+    await main.getByRole("button", { name: "刷新状态" }).click();
+    await expect(main.getByText("Simulated Colab quota API timeout")).toBeVisible({ timeout: 10_000 });
+    await harness.updateSimState({ usageError: null });
+    await main.getByRole("button", { name: "刷新状态" }).click();
+    await expect(main.getByText("Simulated Colab quota API timeout")).toBeHidden({ timeout: 10_000 });
+
+    // 6. Colab controls: GPU Select, Stage Profile, Session Name, Up with 503 + Drive prompt + SSH 429 recovery
     await harness.updateSimState({
       authenticated: true,
       sessions: [],
@@ -42,23 +141,33 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
       mountPromptReplies: [],
       fail429Once: true,
       clearedSshCount: 0,
+      tunnelInvocations: [],
     });
 
-    await main.getByRole("button", { name: "启动或部署云端" }).click();
+    const gpuSelect = main.getByRole("combobox").first();
+    await gpuSelect.click();
+    await authedPage.getByRole("option", { name: /NVIDIA L4/ }).click();
+    const profileInput = main.getByPlaceholder("cunnylite");
+    await profileInput.fill("cunnylite");
+    await profileInput.blur();
+    const sessionInput = main.getByPlaceholder("comfy-l4");
+    await sessionInput.fill("comfy-l4");
 
-    // `handleStartJob` opens TerminalTray automatically; wait for it instead of racing the footer toggle
+    await main.getByRole("button", { name: "启动或部署云端" }).click();
     await expect(authedPage.getByRole("region", { name: "任务终端" })).toBeVisible({ timeout: 15_000 });
     const continueAuthBtn = authedPage.getByRole("button", { name: "我已完成授权，继续" });
     await expect(continueAuthBtn).toBeVisible({ timeout: 20_000 });
     await continueAuthBtn.click();
 
-    // Wait for Colab session creation + tunnel online
     await expect(main.getByText("comfy-l4").first()).toBeVisible({ timeout: 25_000 });
     await expect
-      .poll(async () => {
-        const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
-        return jobs.find((j) => j.kind === "colabUp")?.status;
-      }, { timeout: 20_000 })
+      .poll(
+        async () => {
+          const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
+          return jobs.find((j) => j.kind === "colabUp")?.status;
+        },
+        { timeout: 20_000 },
+      )
       .toBe("succeeded");
 
     const simAfterUp = await harness.readSimState();
@@ -66,32 +175,42 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
     expect(simAfterUp.driveMounted).toBe(true);
     expect(simAfterUp.mountPromptReplies.length).toBeGreaterThanOrEqual(1);
     expect(simAfterUp.clearedSshCount).toBeGreaterThanOrEqual(1);
+    expect(simAfterUp.tunnelInvocations.length).toBeGreaterThanOrEqual(1);
 
-    // Close TerminalTray if covering controls
-    const minTrayBtn = authedPage.getByRole("button", { name: "收起终端" });
-    if (await minTrayBtn.isVisible()) {
-      await minTrayBtn.click();
-    }
+    await dismissTray();
 
-    // 4. Hot-sync bundled Prompt-IDE & workflows, Fetch models, Share URL, Release session
+    // 7. Reconnect Tunnel UI button, Hot-Sync, Fetch Models, Share Link + Copy, Release Session
+    await main.getByRole("button", { name: "重连隧道" }).click();
+    await expect(authedPage.getByText(/隧道已连接|隧道已建立/).first()).toBeVisible({ timeout: 15_000 });
+
     await main.getByRole("button", { name: "同步推理节点" }).click();
     await expect
-      .poll(async () => {
-        const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
-        return jobs.find((j) => j.kind === "colabSync")?.status;
-      }, { timeout: 15_000 })
+      .poll(
+        async () => {
+          const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
+          return jobs.find((j) => j.kind === "colabSync")?.status;
+        },
+        { timeout: 15_000 },
+      )
       .toBe("succeeded");
+    await dismissTray();
 
     await main.getByRole("button", { name: "拉取底模" }).click();
     await expect
-      .poll(async () => {
-        const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
-        return jobs.find((j) => j.kind === "colabFetchModels")?.status;
-      }, { timeout: 15_000 })
+      .poll(
+        async () => {
+          const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
+          return jobs.find((j) => j.kind === "colabFetchModels")?.status;
+        },
+        { timeout: 15_000 },
+      )
       .toBe("succeeded");
+    await dismissTray();
 
     await main.getByRole("button", { name: "分享链接" }).click();
     await expect(main.getByText("https://e2e-mock-comfy.trycloudflare.com")).toBeVisible({ timeout: 15_000 });
+    await main.getByRole("button", { name: "复制", exact: true }).click();
+    await expect(authedPage.getByText("链接已复制")).toBeVisible({ timeout: 5_000 });
 
     await main.getByRole("button", { name: "释放会话" }).click();
     await authedPage.getByRole("button", { name: "确认释放" }).click();
@@ -118,7 +237,6 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
 
     await main.getByRole("button", { name: "启动或部署云端" }).click();
 
-    // `handleStartJob` opens TerminalTray automatically; wait for the tray region without racing the footer toggle
     const tray = authedPage.getByRole("region", { name: "任务终端" });
     await expect(tray).toBeVisible({ timeout: 10_000 });
 
@@ -128,10 +246,13 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
     await authedPage.getByRole("button", { name: "确认停止" }).click();
 
     await expect
-      .poll(async () => {
-        const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
-        return jobs.find((j) => j.kind === "colabUp")?.status;
-      }, { timeout: 15_000 })
+      .poll(
+        async () => {
+          const jobs = await harness.apiJson<Array<{ kind: string; status: string }>>("/api/jobs?limit=5");
+          return jobs.find((j) => j.kind === "colabUp")?.status;
+        },
+        { timeout: 15_000 },
+      )
       .toBe("cancelled");
 
     await expect(authedPage.getByText("已取消").first()).toBeVisible({ timeout: 10_000 });

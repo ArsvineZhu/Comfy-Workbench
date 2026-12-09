@@ -27,7 +27,7 @@ use crate::middleware::{ApiState, AuthPrincipal, require_meta_read, require_owne
 use crate::routes_generation::resolve_target;
 use crate::routes_studio_media::helpers::{
     build_remote_view_url, ext_for_mime, extract_comfy_model_names, extract_png_text_chunks,
-    normalize_scope, split_rel_media_path, validate_safe_rel_path,
+    normalize_remote_view_scope, normalize_scope, split_rel_media_path, validate_safe_rel_path,
 };
 
 pub(crate) const SIGNED_TTL: Duration = Duration::from_mins(15);
@@ -182,7 +182,7 @@ async fn remote_media_view(
     Query(query): Query<RemoteViewQuery>,
 ) -> ApiResult<Response> {
     require_owner(&principal)?;
-    let scope = normalize_scope(&query.scope)?;
+    let scope = normalize_remote_view_scope(&query.scope)?;
     let (subfolder, filename) = split_rel_media_path(&query.path)?;
     let target = resolve_target(&state, &principal, query.instance.as_deref()).await;
     let (bytes, mime) = state

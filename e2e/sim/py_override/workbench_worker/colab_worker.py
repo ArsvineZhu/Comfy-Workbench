@@ -99,22 +99,20 @@ def _session_record(session: str, gpu: str | None) -> dict[str, object]:
 
 def _require_authenticated_session(state: dict[str, object], session_name: str | None) -> str:
     if not bool(state.get("authenticated", False)):
-        raise WorkerRpcError("Not authenticated with Google Colab.", error_code="AUTH_REQUIRED")
+        raise WorkerRpcError("Not authenticated with Google Colab.", error_code="INVALID_INPUT")
     raw_sessions = state.get("sessions")
     sessions = (
         [s for s in cast(list[object], raw_sessions) if isinstance(s, dict)] if isinstance(raw_sessions, list) else []
     )
     if not sessions:
         target = session_name or "<default>"
-        raise WorkerRpcError(
-            f"Colab session '{target}' not found (no active sessions).", error_code="SESSION_NOT_FOUND"
-        )
+        raise WorkerRpcError(f"Colab session '{target}' not found (no active sessions).", error_code="INVALID_INPUT")
     if session_name is None:
         return sim_state.as_str(sessions[0].get("name"), "comfy-l4")
     for entry in sessions:
         if entry.get("name") == session_name or entry.get("endpoint") == session_name:
             return sim_state.as_str(entry.get("name"), session_name)
-    raise WorkerRpcError(f"Colab session '{session_name}' not found.", error_code="SESSION_NOT_FOUND")
+    raise WorkerRpcError(f"Colab session '{session_name}' not found.", error_code="INVALID_INPUT")
 
 
 def _parse_optional_str_dict(raw: object, field: str) -> dict[str, str] | None:
@@ -162,7 +160,7 @@ def build_colab_server(
         state = sim_state.load_state()
         invalid_code = sim_state.as_str(state.get("invalidOauthCode"), "").strip()
         if invalid_code and (invalid_code == "*" or code == invalid_code):
-            raise WorkerRpcError("Invalid OAuth authorization code", error_code="AUTH_FAILED", code=INVALID_PARAMS)
+            raise WorkerRpcError("Invalid OAuth authorization code", error_code="INVALID_INPUT", code=INVALID_PARAMS)
         pending_flows.pop(flow_id, None)
 
         def _set_auth(s: dict[str, object]) -> None:
@@ -252,7 +250,7 @@ def build_colab_server(
         state = sim_state.load_state()
         usage_error = sim_state.as_str(state.get("usageError"), "").strip()
         if usage_error:
-            raise WorkerRpcError(usage_error, error_code="COLAB_USAGE_ERROR")
+            raise WorkerRpcError(usage_error, error_code="INTERNAL")
         cur = state.get("sessions")
         count = len(cast(list[object], cur)) if isinstance(cur, list) else 0
         return {"balance": 99.5, "rateHourly": 1.96, "activeAssignments": count}

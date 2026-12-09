@@ -10,14 +10,14 @@ use workbench_contracts::{
     ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload, DictionaryEntryDto,
     DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode, GrantRequiredDetails,
     InstanceDescriptor, InstanceKind, JobApprovePayload, JobId, JobInputPayload, JobKind,
-    JobProgressSnapshot, JobResultPayload, JobStatus, LintDiagnostic, LintSeverity, LoraPreset,
-    MediaPolicy, MediaSignedUrls, MintTokenRequest, ModelEntry, ModelVerifyStatus, NullablePatch,
-    OutputStageInfo, PredictionType, Principal, PromptReplyParams, ResourceKind, RpcError,
-    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RunParamsSnapshot, Sensitivity,
-    SettingsChoiceSpec, SettingsMap, SettingsSchema, SubmitGenerationRequest, SystemInfoResponse,
-    TaggedEvent, TunnelStatus, UpdateLoraProjectItemPayload, VisionAnalyzeRequest,
-    VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode, WorkflowCompileRequest,
-    WorkflowSummary,
+    JobProgressSnapshot, JobResultPayload, JobStatus, LintDiagnostic, LintSeverity,
+    LoraConfigPatch, LoraPreset, MediaPolicy, MediaSignedUrls, MintTokenRequest, ModelEntry,
+    ModelVerifyStatus, NullablePatch, OutputStageInfo, PredictionType, Principal,
+    PromptReplyParams, QuickTagGroup, ResourceKind, RpcError, RpcErrorData, RpcId, RpcNotification,
+    RpcRequest, RpcResponse, RunParamsSnapshot, Sensitivity, SettingsChoiceSpec, SettingsMap,
+    SettingsSchema, SubmitGenerationRequest, SystemInfoResponse, TaggedEvent, TunnelStatus,
+    UpdateLoraProjectItemPayload, VisionAnalyzeRequest, VisionDetectWatermarksResult, WatermarkBox,
+    WorkerErrorCode, WorkflowCompileRequest, WorkflowSummary,
 };
 
 #[test]
@@ -409,6 +409,22 @@ fn typed_error_job_run_and_nullable_patch_round_trip() {
     assert_eq!(
         set_patch.caption_override,
         NullablePatch::Set("1girl".to_owned())
+    );
+
+    let clear_qtg: LoraConfigPatch = serde_json::from_str(r#"{"quickTagGroups": null}"#).unwrap();
+    assert_eq!(clear_qtg.quick_tag_groups, NullablePatch::Clear);
+    let keep_qtg: LoraConfigPatch = serde_json::from_str("{}").unwrap();
+    assert_eq!(keep_qtg.quick_tag_groups, NullablePatch::Keep);
+    let set_qtg: LoraConfigPatch = serde_json::from_str(
+        r#"{"quickTagGroups": [{"name": "Outfit", "tags": ["school uniform"]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        set_qtg.quick_tag_groups,
+        NullablePatch::Set(vec![QuickTagGroup {
+            name: "Outfit".to_owned(),
+            tags: vec!["school uniform".to_owned()],
+        }])
     );
 }
 

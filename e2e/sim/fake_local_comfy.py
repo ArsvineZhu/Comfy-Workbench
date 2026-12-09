@@ -86,24 +86,29 @@ def _parse_multipart_image(content_type: str, body: bytes) -> tuple[str, bytes] 
     return None
 
 
+_PRIMARY_LATENT_TYPES = {"EmptyLatentImage", "EmptySD3LatentImage", "EmptyFlux2LatentImage"}
+
+
 def _extract_prompt_dims(prompt: dict[str, object]) -> tuple[int, int, int]:
-    width, height, batch_size = 64, 64, 1
+    pri_w = pri_h = pri_b = fb_w = fb_h = fb_b = None
     for raw_node in prompt.values():
         if not isinstance(raw_node, dict):
             continue
         inputs = raw_node.get("inputs")
         if not isinstance(inputs, dict):
             continue
-        w = inputs.get("width")
-        h = inputs.get("height")
-        b = inputs.get("batch_size")
+        is_primary = raw_node.get("class_type") in _PRIMARY_LATENT_TYPES
+        w, h, b = inputs.get("width"), inputs.get("height"), inputs.get("batch_size")
         if isinstance(w, (int, float)) and not isinstance(w, bool) and w >= 16:
-            width = max(32, min(256, int(w)))
+            cw = max(32, min(256, int(w)))
+            pri_w, fb_w = (cw, fb_w) if is_primary else (pri_w, fb_w if fb_w is not None else cw)
         if isinstance(h, (int, float)) and not isinstance(h, bool) and h >= 16:
-            height = max(32, min(256, int(h)))
+            ch = max(32, min(256, int(h)))
+            pri_h, fb_h = (ch, fb_h) if is_primary else (pri_h, fb_h if fb_h is not None else ch)
         if isinstance(b, int) and not isinstance(b, bool) and b >= 1:
-            batch_size = min(16, b)
-    return width, height, batch_size
+            cb = min(16, b)
+            pri_b, fb_b = (cb, fb_b) if is_primary else (pri_b, fb_b if fb_b is not None else cb)
+    return pri_w or fb_w or 64, pri_h or fb_h or 64, pri_b or fb_b or 1
 
 
 def _read_deployed_loras() -> list[str]:
@@ -321,42 +326,30 @@ def _make_handler(state: _LocalComfyState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if pathname == "/system_stats":
-                self._send_json(
-                    200,
-                    {
-                        "system": {"os": "nt", "python_version": "3.12.0", "comfyui_version": "0.18.2"},
-                        "devices": [
-                            {
-                                "name": "E2E Simulated Local GPU",
-                                "type": "cuda",
-                                "index": 0,
-                                "vram_total": 12_884_901_888,
-                                "vram_free": 10_737_418_240,
-                            }
-                        ],
-                    },
-                )
+                device = {
+                    "name": "E2E Simulated Local GPU",
+                    "type": "cuda",
+                    "index": 0,
+                    "vram_total": 12_884_901_888,
+                    "vram_free": 10_737_418_240,
+                }
+                sys_info = {"os": "nt", "python_version": "3.12.0", "comfyui_version": "0.18.2"}
+                self._send_json(200, {"system": sys_info, "devices": [device]})
                 return
 
             if pathname == "/object_info":
-                loras = list(_DEFAULT_LORAS)
-                for deployed in _read_deployed_loras():
-                    if deployed not in loras:
-                        loras.append(deployed)
+                loras = list(dict.fromkeys([*_DEFAULT_LORAS, *_read_deployed_loras()]))
+                samplers = {
+                    "sampler_name": [["euler", "euler_ancestral", "dpmpp_2m"]],
+                    "scheduler": [["normal", "karras", "sgm_uniform"]],
+                }
                 self._send_json(
                     200,
                     {
                         "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [list(_DEFAULT_CHECKPOINTS)]}}},
                         "LoraLoader": {"input": {"required": {"lora_name": [loras]}}},
                         "LoraLoaderModelOnly": {"input": {"required": {"lora_name": [loras]}}},
-                        "KSampler": {
-                            "input": {
-                                "required": {
-                                    "sampler_name": [["euler", "euler_ancestral", "dpmpp_2m"]],
-                                    "scheduler": [["normal", "karras", "sgm_uniform"]],
-                                }
-                            }
-                        },
+                        "KSampler": {"input": {"required": samplers}},
                     },
                 )
                 return

@@ -2,8 +2,8 @@ use chrono::Utc;
 use workbench_auth::{AuthError, CreateProposalRequest};
 use workbench_contracts::{
     AccessLevel, AgentProposal, AgentProposalPatch, AgentProposalStatus, AssetUserTagState,
-    DatasetAuditReport, LoraConfigPatch, LoraPreset, LoraProjectDetail, Principal, ResourceKind,
-    TrainingPlanConfig,
+    DatasetAuditReport, LoraConfigPatch, LoraPreset, LoraProjectDetail, NullablePatch, Principal,
+    ResourceKind, TrainingPlanConfig,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
 use workbench_platform::store::{StoreError, params};
@@ -259,8 +259,10 @@ impl TrainingService {
         if let Some(v) = patch.unet_lr {
             cfg.unet_lr = Some(v);
         }
-        if let Some(v) = &patch.quick_tag_groups {
-            cfg.quick_tag_groups = Some(v.clone());
+        match &patch.quick_tag_groups {
+            NullablePatch::Keep => {}
+            NullablePatch::Clear => cfg.quick_tag_groups = None,
+            NullablePatch::Set(v) => cfg.quick_tag_groups = Some(v.clone()),
         }
 
         let _ = self.update_project_config(

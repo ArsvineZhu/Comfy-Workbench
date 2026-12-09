@@ -181,29 +181,54 @@ export function validatePromptGraph(
   };
 }
 
+const PRIMARY_LATENT_CLASS_TYPES = new Set([
+  "EmptyLatentImage",
+  "EmptySD3LatentImage",
+  "EmptyFlux2LatentImage",
+]);
+
 export function extractPromptExecutionMeta(prompt: Record<string, unknown>): PromptExecutionMeta {
-  let batchSize = 1;
-  let width = 64;
-  let height = 64;
+  let primaryBatchSize: number | null = null;
+  let fallbackBatchSize: number | null = null;
+  let primaryWidth: number | null = null;
+  let fallbackWidth: number | null = null;
+  let primaryHeight: number | null = null;
+  let fallbackHeight: number | null = null;
   const outputNodes: OutputNodeSpec[] = [];
 
   for (const [nodeId, rawNode] of Object.entries(prompt)) {
     if (!isRecord(rawNode)) continue;
     const classType = typeof rawNode.class_type === "string" ? rawNode.class_type : "";
+    const isPrimaryLatent = PRIMARY_LATENT_CLASS_TYPES.has(classType);
     const inputs = isRecord(rawNode.inputs) ? rawNode.inputs : null;
 
     if (inputs) {
       const rawBatch = inputs.batch_size;
       if (typeof rawBatch === "number" && Number.isFinite(rawBatch) && rawBatch >= 1) {
-        batchSize = Math.min(16, Math.floor(rawBatch));
+        const clamped = Math.min(16, Math.floor(rawBatch));
+        if (isPrimaryLatent) {
+          primaryBatchSize = clamped;
+        } else if (fallbackBatchSize === null) {
+          fallbackBatchSize = clamped;
+        }
       }
       const rawWidth = inputs.width;
       if (typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 16) {
-        width = Math.max(32, Math.min(256, Math.floor(rawWidth)));
+        const clamped = Math.max(32, Math.min(256, Math.floor(rawWidth)));
+        if (isPrimaryLatent) {
+          primaryWidth = clamped;
+        } else if (fallbackWidth === null) {
+          fallbackWidth = clamped;
+        }
       }
       const rawHeight = inputs.height;
       if (typeof rawHeight === "number" && Number.isFinite(rawHeight) && rawHeight >= 16) {
-        height = Math.max(32, Math.min(256, Math.floor(rawHeight)));
+        const clamped = Math.max(32, Math.min(256, Math.floor(rawHeight)));
+        if (isPrimaryLatent) {
+          primaryHeight = clamped;
+        } else if (fallbackHeight === null) {
+          fallbackHeight = clamped;
+        }
       }
     }
 
@@ -225,7 +250,12 @@ export function extractPromptExecutionMeta(prompt: Record<string, unknown>): Pro
     );
   }
 
-  return { batchSize, width, height, outputNodes };
+  return {
+    batchSize: primaryBatchSize ?? fallbackBatchSize ?? 1,
+    width: primaryWidth ?? fallbackWidth ?? 64,
+    height: primaryHeight ?? fallbackHeight ?? 64,
+    outputNodes,
+  };
 }
 
 export function parseMultipartImage(

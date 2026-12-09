@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Plus, Redo2, Share2, Undo2 } from "lucide-react";
+import type { StoredCollection } from "@comfy-workbench/protocol";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Button } from "@/components/ui/button";
 import { ExpandableField } from "@/components/ui/expandable-field";
@@ -44,6 +45,7 @@ interface SceneWorkspaceProps {
   onReloadFromServer?: () => void;
   onForceSaveOverwrite?: () => void;
   onChangeCollection: (updater: (cur: PromptCollection) => PromptCollection) => void;
+  onApplyServerCollection?: (stored: StoredCollection) => void;
   onUpdateScene: (updater: (scene: PromptScene) => PromptScene) => void;
   onWhitelistTag: (tag: string) => Promise<void>;
   onSaveLintRules: (doc: LintRulesDocument) => Promise<LintRulesDocument>;
@@ -65,6 +67,7 @@ export function SceneWorkspace({
   onReloadFromServer,
   onForceSaveOverwrite,
   onChangeCollection,
+  onApplyServerCollection,
   onUpdateScene,
   onWhitelistTag,
   onSaveLintRules,
@@ -303,6 +306,7 @@ export function SceneWorkspace({
         collection={collection}
         scene={scene}
         onChangeCollection={onChangeCollection}
+        onApplyServerCollection={onApplyServerCollection}
         onNotify={onNotify}
       />
 

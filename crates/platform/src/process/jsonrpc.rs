@@ -55,6 +55,8 @@ pub enum RpcClientError {
     },
     #[error("rpc response missing result and error fields")]
     MalformedResponse,
+    #[error("rpc protocol error: {0}")]
+    Protocol(String),
 }
 
 impl RpcClientError {
@@ -71,10 +73,12 @@ impl RpcClientError {
     }
 }
 
+type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<RpcResponse, RpcClientError>>>>>;
+
 pub struct JsonRpcProcess {
     child: AsyncMutex<SupervisedChild>,
     stdin_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    pending: Arc<Mutex<HashMap<RpcId, oneshot::Sender<RpcResponse>>>>,
+    pending: PendingMap,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     last_activity: Arc<Mutex<Instant>>,
     next_id: AtomicI64,
@@ -102,8 +106,7 @@ impl JsonRpcProcess {
             .ok_or(ProcessError::MissingPipe("stderr"))?;
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<RpcId, oneshot::Sender<RpcResponse>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let stderr_ring: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
@@ -203,7 +206,7 @@ impl JsonRpcProcess {
         let response = tokio::select! {
             biased;
             res = &mut resp_rx => {
-                res.map_err(|_| RpcClientError::WorkerExited)?
+                res.map_err(|_| RpcClientError::WorkerExited)??
             }
             () = cancel.cancelled() => {
                 let cancel_notif = serde_json::json!({
@@ -215,7 +218,7 @@ impl JsonRpcProcess {
                     let _ = self.send_line(line);
                 }
                 if let Ok(Ok(resp)) = tokio::time::timeout(cancel_grace, &mut resp_rx).await {
-                    resp
+                    resp?
                 } else {
                     self.remove_pending(&id);
                     return Err(RpcClientError::Cancelled);
@@ -291,7 +294,7 @@ impl JsonRpcProcess {
 
 fn handle_stdout_line(
     trimmed: &str,
-    pending: &Arc<Mutex<HashMap<RpcId, oneshot::Sender<RpcResponse>>>>,
+    pending: &PendingMap,
     stdin_tx: &mpsc::UnboundedSender<String>,
     callbacks: &JsonRpcCallbacks,
 ) {
@@ -310,16 +313,28 @@ fn handle_stdout_line(
     let Some(obj) = value.as_object() else {
         return;
     };
-    if obj.contains_key("id") && (obj.contains_key("result") || obj.contains_key("error")) {
+    if let Some(raw_id) = obj.get("id")
+        && !obj.contains_key("method")
+    {
+        let parsed_id = serde_json::from_value::<RpcId>(raw_id.clone()).ok();
         match serde_json::from_value::<RpcResponse>(value) {
             Ok(resp) => {
                 if let Ok(mut map) = pending.lock()
                     && let Some(tx) = map.remove(&resp.id)
                 {
-                    let _ = tx.send(resp);
+                    let _ = tx.send(Ok(resp));
                 }
             }
-            Err(err) => tracing::warn!("failed to decode RpcResponse: {err}"),
+            Err(err) => {
+                let detail = format!("failed to decode RpcResponse ({err}): {trimmed}");
+                tracing::warn!("{detail}");
+                if let Some(id) = parsed_id
+                    && let Ok(mut map) = pending.lock()
+                    && let Some(tx) = map.remove(&id)
+                {
+                    let _ = tx.send(Err(RpcClientError::Protocol(detail)));
+                }
+            }
         }
         return;
     }

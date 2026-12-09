@@ -304,6 +304,7 @@ export function StudioWorkspace({
                 onReloadFromServer={() => void studio.reloadFromServer()}
                 onForceSaveOverwrite={() => void studio.forceSaveOverwrite()}
                 onChangeCollection={studio.updateCollection}
+                onApplyServerCollection={studio.applyServerCollection}
                 onUpdateScene={studio.updateActiveScene}
                 onWhitelistTag={intel.whitelistTag}
                 onSaveLintRules={intel.saveLintRules}

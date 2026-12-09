@@ -52,7 +52,7 @@ custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/color_profiles/*.json
 # Local CodeGraph & Playwright caches
 .codegraph/
 .playwright-cli/
-e2e/test-results/
+e2e/test-results*/
 e2e/playwright-report/
 
 # Rust / Desktop / Node / Tauri build artifacts

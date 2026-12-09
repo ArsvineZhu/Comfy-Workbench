@@ -2,6 +2,7 @@
 
 mod comfy_client;
 mod error;
+mod history_status;
 mod queries;
 mod runner;
 mod service;

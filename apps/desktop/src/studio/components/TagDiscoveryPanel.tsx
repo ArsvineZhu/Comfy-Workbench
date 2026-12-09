@@ -26,7 +26,7 @@ interface TagDiscoveryPanelProps {
   onSceneToTags: (description: string, includeSensitive: boolean, useLlm: boolean) => Promise<SceneToTagsResponse>;
   onInsertTags: (tags: string[], targetTitle?: string) => void;
   onApplySceneGroups: (res: SceneToTagsResponse) => void;
-  onNotify: (msg: string, tone?: "default" | "error") => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
 const CATEGORIES = [
@@ -186,7 +186,13 @@ export function TagDiscoveryPanel({
                 onClick={() => {
                   setTesting(true);
                   void onTestLlm()
-                    .then((res) => onNotify(`${res.message} (${res.latencyMs}ms)`))
+                    .then((res) =>
+                      onNotify(
+                        `${res.message} (${res.latencyMs}ms)`,
+                        res.ok ? "default" : "error",
+                        res.ok ? undefined : `Model: ${res.model}\nLatency: ${res.latencyMs}ms\n${res.message}`,
+                      ),
+                    )
                     .catch((err) => onNotify(errorMessage(err), "error"))
                     .finally(() => setTesting(false));
                 }}

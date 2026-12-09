@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
-use std::time::Instant;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use workbench_workflows::{
 
 use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
 use crate::error::GenerationError;
+use crate::history_status::{merge_unique_outputs, resolve_history_completion};
 use crate::service::GenerationService;
 use crate::store_batches::{
     StoredBatchItem, load_batch_workflow_for_item, reconcile_stale_batch_items,
@@ -314,9 +315,18 @@ impl GenerationService {
         ws_guard: &mut RunWatchGuard,
         cancel_token: &CancellationToken,
     ) -> Result<Vec<ComfyOutputRef>, GenerationError> {
+        const HISTORY_POLL_INTERVAL: Duration = Duration::from_secs(1);
+        const HISTORY_POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
         let mut collected = Vec::new();
         let deadline = tokio::time::sleep(self.run_wait_timeout());
         tokio::pin!(deadline);
+
+        let mut history_poll = tokio::time::interval_at(
+            tokio::time::Instant::now() + HISTORY_POLL_INTERVAL,
+            HISTORY_POLL_INTERVAL,
+        );
+        history_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
@@ -324,6 +334,11 @@ impl GenerationService {
                 () = cancel_token.cancelled() => return Err(GenerationError::Cancelled),
                 () = &mut deadline => {
                     if let Ok(Some(entry)) = self.comfy_client().history(base_url, prompt_id).await {
+                        if let Some(res) = resolve_history_completion(&entry, prompt_id) {
+                            let outputs = res?;
+                            merge_unique_outputs(&mut collected, outputs);
+                            return Ok(collected);
+                        }
                         merge_unique_outputs(&mut collected, extract_history_outputs(&entry));
                         return Ok(collected);
                     }
@@ -352,6 +367,22 @@ impl GenerationService {
                             return Err(GenerationError::Cancelled);
                         }
                         ComfyWsEvent::Progress { .. } | ComfyWsEvent::Preview { .. } => {}
+                    }
+                }
+                _ = history_poll.tick() => {
+                    let poll_res = tokio::select! {
+                        () = cancel_token.cancelled() => return Err(GenerationError::Cancelled),
+                        res = tokio::time::timeout(
+                            HISTORY_POLL_TIMEOUT,
+                            self.comfy_client().history(base_url, prompt_id),
+                        ) => res,
+                    };
+                    if let Ok(Ok(Some(entry))) = poll_res
+                        && let Some(res) = resolve_history_completion(&entry, prompt_id)
+                    {
+                        let outputs = res?;
+                        merge_unique_outputs(&mut collected, outputs);
+                        return Ok(collected);
                     }
                 }
             }
@@ -449,30 +480,5 @@ impl GenerationService {
         }
         let _ = reconcile_stale_batch_items(self.store())?;
         Ok(reconciled)
-    }
-}
-
-fn merge_unique_outputs(dest: &mut Vec<ComfyOutputRef>, incoming: Vec<ComfyOutputRef>) {
-    let mut seen: HashSet<(String, String, String, String)> = dest
-        .iter()
-        .map(|o| {
-            (
-                o.node_execution_id.clone(),
-                o.image_type.clone(),
-                o.subfolder.clone(),
-                o.filename.clone(),
-            )
-        })
-        .collect();
-    for item in incoming {
-        let key = (
-            item.node_execution_id.clone(),
-            item.image_type.clone(),
-            item.subfolder.clone(),
-            item.filename.clone(),
-        );
-        if seen.insert(key) {
-            dest.push(item);
-        }
     }
 }

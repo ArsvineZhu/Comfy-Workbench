@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { StoredCollection } from "@comfy-workbench/protocol";
 import { ApiError } from "@/api/http";
 import { useDebouncedKeepaliveSave } from "@/hooks/useDebouncedKeepaliveSave";
 import { readStorage, writeStorage } from "@/lib/storage";
@@ -10,6 +11,7 @@ import {
   type CollectionDraft,
   buildInboundScene,
   readStoredDraft,
+  replaceCollectionSummary,
   toCollectionSummary,
   writeStoredDraft,
 } from "./studioDraftHelpers";
@@ -162,11 +164,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
           latestRevisionRef.current = saved.revision;
           setDirty(historyRef.current.present !== target);
         }
-        setCollections((prev) =>
-          prev.map((item) =>
-            item.id === saved.collection.id ? toCollectionSummary(saved.collection, saved.revision, saved.updatedAt) : item,
-          ),
-        );
+        setCollections((prev) => replaceCollectionSummary(prev, saved));
       } catch (err) {
         if (err instanceof ApiError && (err.code === "REVISION_MISMATCH" || err.code === "CONFLICT" || err.status === 409)) {
           conflicts.current.add(target.id);
@@ -246,11 +244,30 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
     [scheduleDraft],
   );
 
+  const applyServerCollection = useCallback(
+    (stored: StoredCollection) => {
+      const id = stored.collection.id;
+      const cur = historyRef.current;
+      if (!cur || cur.present.id === id) {
+        debouncedSave.cancel();
+        const next = cur ? pushHistory(cur, stored.collection) : createHistory(stored.collection);
+        historyRef.current = next;
+        latestRevisionRef.current = stored.revision;
+        setHistory(next);
+        setDirty(false);
+      }
+      drafts.current.delete(id);
+      writeStoredDraft(id, null);
+      conflicts.current.delete(id);
+      setConflictId((prev) => (prev === id ? null : prev));
+      setCollections((prev) => replaceCollectionSummary(prev, stored));
+    },
+    [debouncedSave],
+  );
+
   const undo = useCallback(() => {
     const currentHistory = historyRef.current;
-    if (!currentHistory || currentHistory.past.length === 0) {
-      return;
-    }
+    if (!currentHistory || currentHistory.past.length === 0) return;
     const nextHistory = undoHistory(currentHistory);
     historyRef.current = nextHistory;
     setHistory(nextHistory);
@@ -261,9 +278,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
 
   const redo = useCallback(() => {
     const currentHistory = historyRef.current;
-    if (!currentHistory || currentHistory.future.length === 0) {
-      return;
-    }
+    if (!currentHistory || currentHistory.future.length === 0) return;
     const nextHistory = redoHistory(currentHistory);
     historyRef.current = nextHistory;
     setHistory(nextHistory);
@@ -547,11 +562,7 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
       latestRevisionRef.current = saved.revision;
       setConflictId(null);
       setDirty(false);
-      setCollections((prev) =>
-        prev.map((item) =>
-          item.id === saved.collection.id ? toCollectionSummary(saved.collection, saved.revision, saved.updatedAt) : item,
-        ),
-      );
+      setCollections((prev) => replaceCollectionSummary(prev, saved));
     } catch (err) {
       onNotifyRef.current(errorMessage(err), "error");
     } finally {
@@ -560,41 +571,16 @@ export function useStudioState(onNotify: (msg: string, tone?: "default" | "error
   }, [debouncedSave]);
 
   return {
-    collections,
-    presetSummaries,
-    activeCollection,
-    activePreset,
-    activeScene,
-    compiled,
-    loadingPreset,
-    loadingCollection,
-    loading,
-    saving,
-    dirty,
+    collections, presetSummaries, activeCollection, activePreset, activeScene, compiled,
+    loadingPreset, loadingCollection, loading, saving, dirty,
     revisionConflict: Boolean(activeCollection && conflictId === activeCollection.id),
-    reloadFromServer,
-    forceSaveOverwrite,
+    reloadFromServer, forceSaveOverwrite,
     canUndo: Boolean(history && history.past.length > 0),
     canRedo: Boolean(history && history.future.length > 0),
-    reload,
-    selectCollection,
-    createNewCollection,
-    createCustomCollection,
-    duplicateCollection,
-    removeCollection,
-    updateCollection: commitCollectionChange,
-    importInboundScene,
-    restoreRunAsScene,
-    undo,
-    redo,
-    updateSceneById,
-    updateActiveScene,
-    addScene,
-    duplicateScene,
-    deleteScene,
-    savePresetItem,
-    removePreset,
-    exportBundle,
-    importBundle,
+    reload, selectCollection, createNewCollection, createCustomCollection, duplicateCollection, removeCollection,
+    updateCollection: commitCollectionChange, applyServerCollection,
+    importInboundScene, restoreRunAsScene, undo, redo,
+    updateSceneById, updateActiveScene, addScene, duplicateScene, deleteScene,
+    savePresetItem, removePreset, exportBundle, importBundle,
   };
 }

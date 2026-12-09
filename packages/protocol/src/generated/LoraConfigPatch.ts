@@ -3,4 +3,4 @@ import type { LoraPreset } from "./LoraPreset";
 import type { PredictionType } from "./PredictionType";
 import type { QuickTagGroup } from "./QuickTagGroup";
 
-export type LoraConfigPatch = { preset?: LoraPreset, baseModel?: string, predictionType?: PredictionType, triggerWord?: string, targetSteps?: number, effectiveBatch?: number, generalThreshold?: number, minShortSideWarn?: number, maxLongSide?: number, dhashMaxDistance?: number, charQuotaWarnPct?: number, extraBlacklist?: Array<string>, keepTags?: Array<string>, networkDim?: number, networkAlpha?: number, convDim?: number, convAlpha?: number, unetLr?: number, quickTagGroups?: Array<QuickTagGroup>, };
+export type LoraConfigPatch = { preset?: LoraPreset, baseModel?: string, predictionType?: PredictionType, triggerWord?: string, targetSteps?: number, effectiveBatch?: number, generalThreshold?: number, minShortSideWarn?: number, maxLongSide?: number, dhashMaxDistance?: number, charQuotaWarnPct?: number, extraBlacklist?: Array<string>, keepTags?: Array<string>, networkDim?: number, networkAlpha?: number, convDim?: number, convAlpha?: number, unetLr?: number, quickTagGroups?: Array<QuickTagGroup> | null, };
