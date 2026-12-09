@@ -9,6 +9,8 @@ use workbench_contracts::{
     AccessLevel, ActiveInstanceRequest, AgentAuditDecision, AgentAuditEntry, AgentCapability,
     AgentGrant, AgentProposal, AgentProposalStatus, AgentTokenSummary, ApiError, AssetDetail,
     AssetNsfwVerdict, AssetPalette, AssetSummary, AssetTag, AssetUserTag, AssetUserTagState,
+    AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
+    AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,
     AuthSessionRequest, AuthSessionResponse, BatchItemSummary, BatchSummary, CancelParams,
     CharacterColorDto, ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthState,
     ColabAuthStatusResult, ColabClearSshParams, ColabClearSshResult, ColabDriveParams,
@@ -19,29 +21,31 @@ use workbench_contracts::{
     ColabSessionStopParams, ColabSessionStopResult, ColabSessionsListResult,
     ColabUploadChunkedParams, ColabUploadChunkedResult, ColabUsageResult, ColabUsageSummary,
     ColabVisionBatchItem, ColabVisionBatchParams, ColabVisionBatchResult,
-    ColabVisionBatchResultItem, CollectionSceneSummary, CollectionSummary, ColorCalibrationProfile,
+    ColabVisionBatchResultItem, CollectionSceneSummary, CollectionSummary, ColorCalibrationItem,
+    ColorCalibrationProfile, ColorCalibrationRegime, ColorCalibrationRegimeOption,
+    ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid, ColorSkinAnchors,
     ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload,
     CvExtractCharacterColorsParams, CvExtractCharacterColorsResult, CvRpcSchemaBundle,
-    DatasetAuditIssue, DatasetAuditSummary, DictionaryEntryDto, DictionaryLintRequest,
-    DictionaryLookupRequest, DictionarySearchResult, DomainEvent, EffectiveAssetTagItem,
-    EffectiveAssetTags, ErrorCode, GrantRequiredDetails, HealthResponse, InstanceDescriptor,
-    InstanceHardware, InstanceKind, JobApprovePayload, JobId, JobInputPayload, JobInputPrompt,
-    JobKind, JobLogEntry, JobSnapshot, JobStatus, LintDiagnostic, LintSeverity, LocalConfigSummary,
-    LogParams, LoraPreset, LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, MediaPolicy,
-    MediaSignedUrls, MintTokenRequest, MintTokenResponse, ModelEntry, ModelInventorySummary,
-    ModelVerifyStatus, NsfwScanSummary, OutputStageInfo, PaletteSwatchDto, PredictionType,
-    Principal, ProgressParams, PromptReplyParams, PromptRequestParams, ResourceKind, ResourceRef,
-    RpcEnvelopeSchemaBundle, RpcError, RpcErrorData, RpcId, RpcNotification, RpcRequest,
-    RpcResponse, RunDetail, RunOutputDto, RunSummary, RuntimeFileInfo, RuntimeMode,
-    SavedColabTunnel, Sensitivity, SettingsChoiceSpec, SettingsMap, SettingsSchema,
-    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest, SystemInfoResponse,
-    TagLookupItem, TagLookupResult, TaggedEvent, TrainingPlanConfig, TrainingProgressSnapshot,
-    TunnelStatus, VisionAnalysisResult, VisionAnalyzeRequest, VisionDetectWatermarksParams,
-    VisionDetectWatermarksResult, VisionOklabParams, VisionOklabResult, VisionRpcSchemaBundle,
-    VisionSubjectMaskParams, VisionSubjectMaskResult, VisionTagParams, VisionTagResult,
-    VisionUnloadParams, VisionUnloadResult, WatermarkBox, WatermarkCandidateDto,
-    WatermarkRegionRect, WorkerErrorCode, WorkflowCompileRequest, WorkflowControlField,
-    WorkflowSummary,
+    DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats, DictionaryEntryDto,
+    DictionaryLintRequest, DictionaryLookupRequest, DictionarySearchResult, DomainEvent,
+    EffectiveAssetTagItem, EffectiveAssetTags, ErrorCode, GrantRequiredDetails, HealthResponse,
+    InstanceDescriptor, InstanceHardware, InstanceKind, JobApprovePayload, JobId, JobInputPayload,
+    JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus, LintDiagnostic, LintSeverity,
+    LocalConfigSummary, LogParams, LoraPreset, LoraProjectDetail, LoraProjectItemDto,
+    LoraProjectSummary, MediaPolicy, MediaSignedUrls, MintTokenRequest, MintTokenResponse,
+    ModelEntry, ModelInventorySummary, ModelVerifyStatus, NsfwScanSummary, OutputStageInfo,
+    PaletteSwatchDto, PredictionType, Principal, ProgressParams, PromptReplyParams,
+    PromptRequestParams, ResourceKind, ResourceRef, RpcEnvelopeSchemaBundle, RpcError,
+    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RunDetail, RunOutputDto,
+    RunSummary, RuntimeFileInfo, RuntimeMode, SavedColabTunnel, Sensitivity, SettingsChoiceSpec,
+    SettingsMap, SettingsSchema, SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest,
+    SystemInfoResponse, TagLookupItem, TagLookupResult, TaggedEvent, TrainingPlanConfig,
+    TrainingProgressSnapshot, TunnelStatus, VisionAnalysisResult, VisionAnalyzeRequest,
+    VisionDetectWatermarksParams, VisionDetectWatermarksResult, VisionOklabParams,
+    VisionOklabResult, VisionRpcSchemaBundle, VisionSubjectMaskParams, VisionSubjectMaskResult,
+    VisionTagParams, VisionTagResult, VisionUnloadParams, VisionUnloadResult, WatermarkBox,
+    WatermarkCandidateDto, WatermarkRegionRect, WorkerErrorCode, WorkflowCompileRequest,
+    WorkflowControlField, WorkflowSummary,
 };
 
 fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
@@ -265,13 +269,30 @@ fn export_domain_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<PredictionType>(cfg)?;
     export_ts_type::<LoraProjectSummary>(cfg)?;
     export_ts_type::<LoraProjectItemDto>(cfg)?;
-    export_ts_type::<LoraProjectDetail>(cfg)?;
+    export_ts_type::<AuditCorruptFile>(cfg)?;
+    export_ts_type::<AuditLowResFile>(cfg)?;
+    export_ts_type::<AuditBucketEntry>(cfg)?;
+    export_ts_type::<AuditFolderEntry>(cfg)?;
+    export_ts_type::<AuditDuplicateMember>(cfg)?;
+    export_ts_type::<AuditDuplicateCluster>(cfg)?;
+    export_ts_type::<AuditCharacterEntry>(cfg)?;
+    export_ts_type::<AuditTagFreqEntry>(cfg)?;
+    export_ts_type::<AuditTagOutlier>(cfg)?;
+    export_ts_type::<DatasetAuditSummaryStats>(cfg)?;
     export_ts_type::<DatasetAuditIssue>(cfg)?;
-    export_ts_type::<DatasetAuditSummary>(cfg)?;
+    export_ts_type::<DatasetAuditReport>(cfg)?;
     export_ts_type::<TrainingPlanConfig>(cfg)?;
     export_ts_type::<TrainingProgressSnapshot>(cfg)?;
     export_ts_type::<ColabReadinessReport>(cfg)?;
+    export_ts_type::<ColorRegimeCentroid>(cfg)?;
+    export_ts_type::<ColorSkinAnchors>(cfg)?;
+    export_ts_type::<ColorFilmicStats>(cfg)?;
+    export_ts_type::<ColorCalibrationRegime>(cfg)?;
     export_ts_type::<ColorCalibrationProfile>(cfg)?;
+    export_ts_type::<ColorCalibrationRegimeOption>(cfg)?;
+    export_ts_type::<ColorCalibrationItem>(cfg)?;
+    export_ts_type::<ColorCalibrationWorkspace>(cfg)?;
+    export_ts_type::<LoraProjectDetail>(cfg)?;
     Ok(())
 }
 

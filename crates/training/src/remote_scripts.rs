@@ -27,6 +27,7 @@ pub fn parse_marker_json(
 }
 
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn build_probe_script(
     project: &str,
     base_model: &str,
@@ -36,7 +37,7 @@ pub fn build_probe_script(
     let work_dir = format!("/content/lora_work/{project}");
     let proj_dir = format!("{lora_root}/projects/{project}");
     format!(
-        r#"import json, os, pathlib, subprocess
+        r#"import json, os, pathlib, subprocess, tomllib, urllib.request
 drive_root = {drive_root:?}
 base_model = {base_model:?}
 work_dir = {work_dir:?}
@@ -44,16 +45,104 @@ proj_dir = {proj_dir:?}
 drive_ok = os.path.isdir(drive_root)
 venv_ok = pathlib.Path("/content/lora_train_venv/bin/accelerate").is_file()
 sd_ok = pathlib.Path("/content/sd-scripts/sdxl_train_network.py").is_file()
-gpu_name, total_mib = "", 0
+base_path = ""
+if base_model:
+    for cand in (
+        pathlib.Path("/content/models_nvme/checkpoints") / base_model,
+        pathlib.Path(drive_root) / "models" / "checkpoints" / base_model,
+    ):
+        if cand.is_file():
+            base_path = str(cand)
+            break
+gpu_name, used_mib, free_mib, total_mib = "", 0, 0, 0
 try:
-    out = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], text=True).strip().splitlines()[0]
+    out = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name,memory.used,memory.free,memory.total", "--format=csv,noheader,nounits"],
+        text=True,
+    ).strip().splitlines()[0]
     parts = [p.strip() for p in out.split(",")]
-    if len(parts) == 2:
-        gpu_name, total_mib = parts[0], int(parts[1])
+    if len(parts) == 4:
+        gpu_name, used_mib, free_mib, total_mib = parts[0], int(parts[1]), int(parts[2]), int(parts[3])
 except Exception:
     pass
+comfy_running, comfy_queue = False, 0
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=1.5) as resp:
+        q = json.loads(resp.read())
+    comfy_running = True
+    comfy_queue = len(q.get("queue_running", [])) + len(q.get("queue_pending", []))
+except Exception:
+    pass
+w = pathlib.Path(work_dir)
+pid_file, exit_file = w / "train.pid", w / "train.exit"
+train_pid, train_running = None, False
+if pid_file.is_file() and not exit_file.is_file():
+    try:
+        cand_pid = int(pid_file.read_text().strip())
+        if pathlib.Path(f"/proc/{{cand_pid}}").exists():
+            train_pid, train_running = cand_pid, True
+    except Exception:
+        pass
+ckpts = []
+ckpt_dir = pathlib.Path(proj_dir) / "04_output" / "checkpoints"
+if ckpt_dir.is_dir():
+    ckpts = [
+        p.name
+        for p in sorted(
+            ckpt_dir.glob("*.safetensors"),
+            key=lambda p: (p.stat().st_mtime, p.name),
+            reverse=True,
+        )
+    ]
+target_epochs, target_steps = None, None
+for cfg_p in (w / "output" / "train_config.toml", pathlib.Path(proj_dir) / "04_output" / "train_config.toml"):
+    if cfg_p.is_file():
+        try:
+            cfg_data = tomllib.loads(cfg_p.read_text(encoding="utf-8"))
+            raw_ep = cfg_data.get("training_arguments", {{}}).get("max_train_epochs")
+            if isinstance(raw_ep, int) and not isinstance(raw_ep, bool):
+                target_epochs = raw_ep
+                break
+        except Exception:
+            pass
+proj_toml = pathlib.Path(proj_dir) / "project.toml"
+if proj_toml.is_file():
+    try:
+        raw_st = tomllib.loads(proj_toml.read_text(encoding="utf-8")).get("target_steps")
+        if isinstance(raw_st, int) and not isinstance(raw_st, bool):
+            target_steps = raw_st
+    except Exception:
+        pass
+train_log_head, train_log_tail = "", ""
+log_p = w / "train.log"
+if log_p.is_file():
+    size = log_p.stat().st_size
+    with log_p.open("rb") as fh:
+        train_log_head = fh.read(min(size, 8192)).decode("utf-8", errors="replace")
+        fh.seek(max(0, size - 131072))
+        train_log_tail = fh.read(131072).decode("utf-8", errors="replace")
 print("LORA_PROBE_BEGIN")
-print(json.dumps({{"driveMounted": drive_ok, "venvReady": venv_ok, "sdScriptsReady": sd_ok, "gpuName": gpu_name, "vramTotalMiB": total_mib}}))
+print(json.dumps({{
+    "sessionOnline": True,
+    "driveMounted": drive_ok,
+    "venvReady": venv_ok,
+    "sdScriptsReady": sd_ok,
+    "baseModelReady": bool(base_path),
+    "baseModelPath": base_path,
+    "gpuName": gpu_name,
+    "vramUsedMiB": used_mib,
+    "vramFreeMiB": free_mib,
+    "vramTotalMiB": total_mib,
+    "comfyRunning": comfy_running,
+    "comfyQueueRunning": comfy_queue,
+    "trainRunning": train_running,
+    "trainPid": train_pid,
+    "remoteCheckpoints": ckpts,
+    "trainTargetEpochs": target_epochs,
+    "trainTargetSteps": target_steps,
+    "trainLogHead": train_log_head,
+    "trainLogTail": train_log_tail,
+}}))
 print("LORA_PROBE_END")
 "#
     )

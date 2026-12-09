@@ -410,6 +410,52 @@ pub(crate) fn list_unreconciled_runs(
     })
 }
 
+pub(crate) fn patch_run_params_fields(
+    store: &StudioStore,
+    submission_id: &str,
+    prompt_id: Option<&str>,
+    duration_ms: Option<u64>,
+    error_message: Option<&str>,
+) -> Result<(), GenerationError> {
+    store.with_write(|tx| {
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT params_json FROM runs WHERE submission_id = ?1",
+                params![submission_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?;
+        let Some(existing) = raw else {
+            return Ok::<_, GenerationError>(());
+        };
+        let mut obj: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&existing).unwrap_or_default();
+        if let Some(pid) = prompt_id {
+            obj.insert(
+                "promptId".to_owned(),
+                serde_json::Value::String(pid.to_owned()),
+            );
+        }
+        if let Some(dur) = duration_ms {
+            obj.insert("durationMs".to_owned(), serde_json::Value::from(dur));
+        }
+        if let Some(err) = error_message {
+            obj.insert(
+                "errorMessage".to_owned(),
+                serde_json::Value::String(err.to_owned()),
+            );
+        }
+        let updated = serde_json::to_string(&serde_json::Value::Object(obj))?;
+        tx.execute(
+            "UPDATE runs SET params_json = ?1 WHERE submission_id = ?2",
+            params![updated, submission_id],
+        )
+        .map_err(StoreError::from)?;
+        Ok(())
+    })
+}
+
 pub(crate) fn delete_run_row(
     store: &StudioStore,
     submission_id: &str,

@@ -206,12 +206,16 @@ export const loraApi = {
     name: string,
     payload: { strategy?: "semantic" | "cluster"; clusterCount?: number; force?: boolean; resetOverrides?: boolean } = {},
   ): Promise<{ calibration: LoraColorCalibrationWorkspace; publishedPaths: string[] }> => {
-    const profile = await workbenchApi.training.calibrateProject(name, {
-      recompute: Boolean(payload.force || payload.resetOverrides),
+    const ws = await workbenchApi.training.calibrateProject(name, {
+      strategy: payload.strategy,
+      clusterCount: payload.clusterCount,
+      force: Boolean(payload.force),
+      recompute: true,
+      resetOverrides: Boolean(payload.resetOverrides),
     });
     return {
-      calibration: adaptCalibrationWorkspace(profile),
-      publishedPaths: [],
+      calibration: adaptCalibrationWorkspace(ws),
+      publishedPaths: [...ws.publishedPaths],
     };
   },
 
@@ -225,14 +229,15 @@ export const loraApi = {
       clusterCount?: number;
     },
   ): Promise<{ calibration: LoraColorCalibrationWorkspace; publishedPaths: string[] }> => {
-    const current = await workbenchApi.training.calibrateProject(name, { recompute: false });
-    const nextProfile = payload.regime ? { ...current, name: payload.regime } : current;
     const saved = await workbenchApi.training.overrideCalibration(name, {
-      profile: nextProfile,
+      relPath: payload.relPath ?? "",
+      regime: payload.regime ?? null,
+      strategy: payload.strategy,
+      clusterCount: payload.clusterCount,
     });
     return {
       calibration: adaptCalibrationWorkspace(saved),
-      publishedPaths: [],
+      publishedPaths: [...saved.publishedPaths],
     };
   },
 

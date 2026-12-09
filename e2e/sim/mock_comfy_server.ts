@@ -308,30 +308,37 @@ export class MockComfyServer {
         if (this.interruptedPromptIds.has(promptId) || !this.online) return;
         this.broadcastJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 4, max: 4 } });
 
+        const batchCount = extractBatchSizeFromPrompt(prompt);
         const tag = promptId.slice(0, 8);
-        const baseName = `sim_base_${num}_${tag}.png`;
-        const finalName = `sim_final_${num}_${tag}.png`;
         const promptChunk = JSON.stringify(prompt);
-        const basePng = makeSyntheticPng({
-          width: 64,
-          height: 64,
-          rgba: [90, 140, 210, 255],
-          textChunks: { prompt: promptChunk },
-        });
-        const finalPng = makeSyntheticPng({
-          width: 96,
-          height: 96,
-          rgba: [180, 120, 230, 255],
-          textChunks: { prompt: promptChunk },
-        });
-        this.outputFiles.set(baseName, basePng);
-        this.outputFiles.set(finalName, finalPng);
+        const baseRefs: Array<{ filename: string; subfolder: string; type: string }> = [];
+        const finalRefs: Array<{ filename: string; subfolder: string; type: string }> = [];
+        for (let idx = 0; idx < batchCount; idx += 1) {
+          const baseName = batchCount === 1 ? `sim_base_${num}_${tag}.png` : `sim_base_${num}_${idx + 1}_${tag}.png`;
+          const finalName = batchCount === 1 ? `sim_final_${num}_${tag}.png` : `sim_final_${num}_${idx + 1}_${tag}.png`;
+          const basePng = makeSyntheticPng({
+            width: 64,
+            height: 64,
+            rgba: [(90 + idx * 35) % 250, 140, 210, 255],
+            textChunks: { prompt: promptChunk },
+          });
+          const finalPng = makeSyntheticPng({
+            width: 96,
+            height: 96,
+            rgba: [180, (120 + idx * 40) % 250, 230, 255],
+            textChunks: { prompt: promptChunk },
+          });
+          this.outputFiles.set(baseName, basePng);
+          this.outputFiles.set(finalName, finalPng);
+          baseRefs.push({ filename: baseName, subfolder: "", type: "output" });
+          finalRefs.push({ filename: finalName, subfolder: "", type: "output" });
+        }
 
         const entry: HistoryEntry = {
           prompt: [num, promptId, prompt],
           outputs: {
-            "75": { images: [{ filename: baseName, subfolder: "", type: "output" }] },
-            "77": { images: [{ filename: finalName, subfolder: "", type: "output" }] },
+            "75": { images: baseRefs },
+            "77": { images: finalRefs },
           },
           status: { status_str: "success", completed: true },
         };
@@ -343,7 +350,7 @@ export class MockComfyServer {
           data: {
             prompt_id: promptId,
             node: "75",
-            output: { images: [{ filename: baseName, subfolder: "", type: "output" }] },
+            output: { images: baseRefs },
           },
         });
         this.broadcastJson({
@@ -351,7 +358,7 @@ export class MockComfyServer {
           data: {
             prompt_id: promptId,
             node: "77",
-            output: { images: [{ filename: finalName, subfolder: "", type: "output" }] },
+            output: { images: finalRefs },
           },
         });
         this.broadcastJson({ type: "execution_success", data: { prompt_id: promptId } });
@@ -409,6 +416,19 @@ function safeJsonObject(buf: Buffer): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function extractBatchSizeFromPrompt(prompt: Record<string, unknown>): number {
+  for (const rawNode of Object.values(prompt)) {
+    if (!isRecord(rawNode)) continue;
+    const inputs = rawNode.inputs;
+    if (!isRecord(inputs)) continue;
+    const rawBatch = inputs.batch_size;
+    if (typeof rawBatch === "number" && Number.isFinite(rawBatch) && rawBatch >= 1) {
+      return Math.min(16, Math.floor(rawBatch));
+    }
+  }
+  return 1;
 }
 
 function isRecord(val: unknown): val is Record<string, unknown> {

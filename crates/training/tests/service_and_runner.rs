@@ -163,6 +163,8 @@ fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
         owner_detail.items[0].effective_caption,
         "alice, 1girl, sunlit smile, outdoors"
     );
+    assert!(owner_detail.items[0].auto_tags.is_empty());
+    assert!(owner_detail.plan_summary.is_none());
     Ok(())
 }
 
@@ -170,6 +172,7 @@ fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
 struct MockColab {
     calls: Mutex<Vec<String>>,
     poll_count: Mutex<u32>,
+    listed_sessions: Vec<ColabSessionInfo>,
 }
 
 impl MockColab {
@@ -190,11 +193,8 @@ impl ColabRemoteOps for MockColab {
         _cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ColabSessionsListResult, ComputeError>> {
         self.record("list_sessions");
-        Box::pin(async {
-            Ok(ColabSessionsListResult {
-                sessions: Vec::new(),
-            })
-        })
+        let sessions = self.listed_sessions.clone();
+        Box::pin(async move { Ok(ColabSessionsListResult { sessions }) })
     }
 
     fn create_session(
@@ -253,7 +253,7 @@ impl ColabRemoteOps for MockColab {
             "LORA_EXTRACT_OK\n".to_owned()
         } else if params.script.contains("LORA_PROBE_BEGIN") {
             self.record("runtime_probe");
-            "LORA_PROBE_BEGIN\n{\"driveMounted\":true,\"venvReady\":false,\"sdScriptsReady\":false,\"gpuName\":\"L4\",\"vramTotalMiB\":24576}\nLORA_PROBE_END\n".to_owned()
+            "LORA_PROBE_BEGIN\n{\"driveMounted\":true,\"venvReady\":false,\"sdScriptsReady\":false,\"baseModelReady\":true,\"baseModelPath\":\"/content/models_nvme/checkpoints/base.safetensors\",\"gpuName\":\"L4\",\"vramUsedMiB\":1024,\"vramFreeMiB\":23552,\"vramTotalMiB\":24576,\"comfyRunning\":false,\"comfyQueueRunning\":0,\"trainRunning\":false,\"remoteCheckpoints\":[\"alice_locon-000010.safetensors\",\"alice_locon.safetensors\"]}\nLORA_PROBE_END\n".to_owned()
         } else if params.script.contains("setup_train_env.py") {
             self.record("setup_train_env");
             "setup ok\n".to_owned()
@@ -418,6 +418,7 @@ async fn colab_training_state_machine_and_agent_approval_gate()
         expires_at: None,
     })?;
 
+    let training_probe = training.clone();
     let mock_colab = Arc::new(MockColab::default());
     let runner = ColabTrainingRunner::new(
         training,
@@ -438,6 +439,7 @@ async fn colab_training_state_machine_and_agent_approval_gate()
         drive_root: None,
         lora_root: None,
         allow_untagged: false,
+        checkpoint_name: None,
     };
 
     // Agent enqueue MUST enter AwaitingApproval
@@ -477,6 +479,52 @@ async fn colab_training_state_machine_and_agent_approval_gate()
             "poll",
             "poll",
             "deploy_lora",
+        ]
+    );
+    drop(training_probe);
+    Ok(())
+}
+
+#[tokio::test]
+async fn colab_readiness_probe_parses_checkpoints_and_vram()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let h = setup_training(&tmp.path().join("data"))?;
+    let _ = seed_alice_project(&h.training, &h.assets)?;
+
+    let probe_colab = Arc::new(MockColab {
+        listed_sessions: vec![ColabSessionInfo {
+            name: "comfy-l4".to_owned(),
+            endpoint: "m-s-comfy-l4".to_owned(),
+            hardware: "L4".to_owned(),
+            shape: "standard".to_owned(),
+            variant: "GPU".to_owned(),
+            is_tracked: true,
+        }],
+        ..MockColab::default()
+    });
+    let jobs = JobScheduler::new(h.store, h.events);
+    let runner_probe =
+        ColabTrainingRunner::new(h.training, jobs, probe_colab, tmp.path().join("staging"));
+    let readiness = runner_probe
+        .check_readiness(
+            &Principal::Owner,
+            "alice",
+            Some("comfy-l4"),
+            None,
+            None,
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(readiness.session_available);
+    assert!(readiness.base_model_ready);
+    assert_eq!(readiness.vram_used_mib, 1024);
+    assert_eq!(readiness.vram_free_mib, 23_552);
+    assert_eq!(
+        readiness.remote_checkpoints,
+        vec![
+            "alice_locon-000010.safetensors".to_owned(),
+            "alice_locon.safetensors".to_owned()
         ]
     );
     Ok(())

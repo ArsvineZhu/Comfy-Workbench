@@ -1,7 +1,7 @@
 import type {
   ColabReadinessReport,
-  ColorCalibrationProfile,
-  DatasetAuditSummary,
+  ColorCalibrationWorkspace,
+  DatasetAuditReport,
   JobSnapshot,
   JsonValue,
   LoraPreset,
@@ -125,8 +125,8 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       );
     },
 
-    auditProject(name: string, signal?: AbortSignal): Promise<DatasetAuditSummary> {
-      return client.post<DatasetAuditSummary>(
+    auditProject(name: string, signal?: AbortSignal): Promise<DatasetAuditReport> {
+      return client.post<DatasetAuditReport>(
         `/api/lora/projects/${encodeURIComponent(name)}/audit`,
         undefined,
         { signal },
@@ -163,10 +163,17 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     calibrateProject(
       name: string,
-      payload?: JsonValue,
+      payload?: {
+        profileName?: string;
+        strategy?: "semantic" | "cluster";
+        clusterCount?: number;
+        force?: boolean;
+        recompute?: boolean;
+        resetOverrides?: boolean;
+      },
       signal?: AbortSignal,
-    ): Promise<ColorCalibrationProfile> {
-      return client.post<ColorCalibrationProfile>(
+    ): Promise<ColorCalibrationWorkspace> {
+      return client.post<ColorCalibrationWorkspace>(
         `/api/lora/projects/${encodeURIComponent(name)}/calibration`,
         payload ?? {},
         { signal },
@@ -175,10 +182,15 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     overrideCalibration(
       name: string,
-      payload: JsonValue,
+      payload: {
+        relPath: string;
+        regime?: string | null;
+        strategy?: "semantic" | "cluster";
+        clusterCount?: number;
+      },
       signal?: AbortSignal,
-    ): Promise<ColorCalibrationProfile> {
-      return client.post<ColorCalibrationProfile>(
+    ): Promise<ColorCalibrationWorkspace> {
+      return client.post<ColorCalibrationWorkspace>(
         `/api/lora/projects/${encodeURIComponent(name)}/calibration/override`,
         payload,
         { signal },

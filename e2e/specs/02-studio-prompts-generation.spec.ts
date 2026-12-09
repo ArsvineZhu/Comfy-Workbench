@@ -156,12 +156,41 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
     await expect(authedPage.getByRole("img", { name: "最终成品" }).first()).toBeVisible({ timeout: 10_000 });
     await expect(authedPage.getByRole("button", { name: /主图（放大前）/ })).toBeVisible();
 
-    // Confirm input asset was uploaded onto MockComfyServer by runner.rs stage_input_assets_on_target
+    // Confirm input asset was uploaded onto MockComfyServer AND full RunParamsSnapshot + resolved instanceName persisted
     const runsList = await harness.apiJson<
-      Array<{ summary: { submissionId: string }; outputs: Array<{ stage: string; filename: string }> }>
+      Array<{
+        summary: { submissionId: string; instanceKind: string; instanceName: string };
+        params: {
+          promptId?: string;
+          batchSize?: number;
+          durationMs?: number | null;
+          seedUsed?: number | null;
+          summary?: {
+            checkpoint?: string | null;
+            width?: number | null;
+            height?: number | null;
+            steps?: number | null;
+            cfg?: number | null;
+            sampler?: string | null;
+            scheduler?: string | null;
+          };
+        };
+        outputs: Array<{ stage: string; filename: string; assetSha256?: string | null }>;
+      }>
     >("/api/runs?detail=true");
     const firstRun = runsList[0];
     expect(firstRun?.outputs.some((o) => o.stage === "final" || o.stage === "base")).toBe(true);
+    expect(firstRun?.summary.instanceKind).toBe("colab");
+    expect(firstRun?.summary.instanceName).toBe("Colab (comfy-l4)");
+    expect(firstRun?.params.promptId).toBeTruthy();
+    expect(typeof firstRun?.params.durationMs).toBe("number");
+    expect(firstRun?.params.batchSize).toBe(1);
+    expect(firstRun?.params.summary?.checkpoint).toBeTruthy();
+    expect(firstRun?.params.summary?.steps).toBeGreaterThan(0);
+    expect(firstRun?.params.summary?.cfg).toBeGreaterThan(0);
+    expect(firstRun?.params.summary?.sampler).toBeTruthy();
+    expect(firstRun?.params.summary?.width).toBeGreaterThan(0);
+    expect(firstRun?.params.summary?.height).toBeGreaterThan(0);
     const promptNodes = Object.values(sub?.prompt ?? {}) as Array<{
       class_type?: string;
       inputs?: Record<string, unknown>;
@@ -173,6 +202,40 @@ test.describe("02 Studio Prompts, Workflows, Generation & Batch", () => {
         harness.mockComfy.hasInputFile(node.inputs.image),
     );
     expect(stagedLoadImages.length).toBeGreaterThan(0);
+
+    // Verify batchSize = 2 injects override into EmptyLatentImage and archives 2 distinct final outputs
+    harness.mockComfy.mode = "normal";
+    const batchToolbar = authedPage.getByRole("toolbar", { name: "批量" });
+    await batchToolbar.getByRole("button", { name: "2", exact: true }).click();
+    await generateBtn.click();
+    await expect.poll(() => harness.mockComfy.submissions.length, { timeout: 15_000 }).toBe(2);
+    await expect
+      .poll(
+        async () => {
+          const runs = await harness.apiJson<
+            Array<{
+              summary: { state: string };
+              outputs: Array<{ stage: string; assetSha256?: string | null }>;
+            }>
+          >("/api/runs?detail=true");
+          const latest = runs[0];
+          const finals = latest?.outputs.filter((o) => o.stage === "final") ?? [];
+          return latest?.summary.state === "succeeded" ? finals.length : 0;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(2);
+    const batch2Runs = await harness.apiJson<
+      Array<{
+        params: { batchSize?: number };
+        outputs: Array<{ stage: string; assetSha256?: string | null }>;
+      }>
+    >("/api/runs?detail=true");
+    const batch2Finals = batch2Runs[0]?.outputs.filter((o) => o.stage === "final") ?? [];
+    expect(batch2Finals).toHaveLength(2);
+    expect(batch2Finals[0]?.assetSha256).not.toBe(batch2Finals[1]?.assetSha256);
+    expect(batch2Runs[0]?.params.batchSize).toBe(2);
+    await batchToolbar.getByRole("button", { name: "1", exact: true }).click();
 
     // Verify slow run cancellation via UI
     harness.mockComfy.mode = "slowCancellable";

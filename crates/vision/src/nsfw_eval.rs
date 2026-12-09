@@ -20,7 +20,7 @@ mating press, sex from behind, ahegao, fucked silly, spread pussy, spread ass, s
 vibrator, dildo, sex toy, anal beads, butt plug, uncensored, censored, mosaic censoring,
 bar censor, censor bar, convenient censoring, hentai, r-18, r18, nsfw";
 
-const EXPLICIT_PREFIXES: &[&str] = &[
+pub(crate) const EXPLICIT_PREFIXES: &[&str] = &[
     "naked ",
     "cum ",
     "spread pussy",
@@ -29,7 +29,7 @@ const EXPLICIT_PREFIXES: &[&str] = &[
     "no bra",
 ];
 
-static EXPLICIT_SET: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+pub(crate) static EXPLICIT_SET: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     EXPLICIT_ONLY_RAW
         .split(',')
         .map(str::trim)

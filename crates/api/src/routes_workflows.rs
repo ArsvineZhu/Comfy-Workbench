@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,7 +19,8 @@ use workbench_platform::files::validate_safe_slug;
 use workbench_workflows::{
     CollectionBundle, CompileOptions, CompiledScenePrompt, CompiledWorkflow, ImportBundleResult,
     ImportCollisionStrategy, PresetSummary, PromptBasePreset, PromptCollection, StoredCollection,
-    StoredPreset, WorkflowSchema, build_workflow_schema, compile_workflow, summarize_workflow,
+    StoredPreset, WorkflowSchema, build_workflow_schema_with_profiles, compile_workflow,
+    summarize_workflow,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -169,6 +170,36 @@ async fn list_workflows(
     Ok(Json(out))
 }
 
+fn discover_calibration_profiles(services: &AppServices) -> Vec<String> {
+    let mut dirs = vec![services.data_dir.join("color_profiles")];
+    if let Some(root) = services.repo_root.as_ref() {
+        dirs.push(
+            root.join("custom_nodes")
+                .join("ComfyUI-Prompt-IDE")
+                .join("prompt_ide")
+                .join("color_profiles"),
+        );
+    }
+    let mut names = BTreeSet::new();
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path.extension().is_some_and(|e| e == "json")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let trimmed = stem.trim();
+                    if !trimmed.is_empty() {
+                        names.insert(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 async fn workflow_schema(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
@@ -177,12 +208,14 @@ async fn workflow_schema(
     require_meta_read(&principal)?;
     let (canonical, wf) = load_workflow_json(&state.services, &name)?;
     let empty_state = BTreeMap::new();
-    Ok(Json(build_workflow_schema(
+    let profiles = discover_calibration_profiles(&state.services);
+    Ok(Json(build_workflow_schema_with_profiles(
         &canonical,
         &wf,
         &empty_state,
         None,
         None,
+        Some(&profiles),
     )?))
 }
 

@@ -1,7 +1,7 @@
 import type {
   ColabReadinessReport,
-  ColorCalibrationProfile,
-  DatasetAuditSummary,
+  ColorCalibrationWorkspace,
+  DatasetAuditReport,
   LoraProjectDetail as ProtocolLoraProjectDetail,
   LoraProjectSummary as ProtocolLoraProjectSummary,
   TrainingPlanConfig,
@@ -188,6 +188,7 @@ export interface LoraColorCalibrationWorkspace {
   profile: LoraColorCalibrationProfile;
   availableRegimes: Array<{ id: string; label: string }>;
   items: LoraColorCalibrationItem[];
+  publishedPaths?: string[];
 }
 
 export interface LoraProjectDetail {
@@ -314,29 +315,31 @@ export function adaptProjectDetail(detail: ProtocolLoraProjectDetail): LoraProje
         groupFolder: item.groupFolder,
         captionOverride: item.captionOverride ?? null,
         excluded: item.excluded,
+        rating: item.rating ?? null,
         imageUrl: item.thumbUrl ?? item.mediaUrl ?? "",
         tagsPreview: tags.slice(0, 12),
         tags,
+        autoTags: item.autoTags,
         maskRects: item.maskRects,
+        watermarkCandidates: item.watermarkCandidates,
       };
     }),
-    auditData: null,
-    planSummary: null,
-    calibration: null,
+    auditData: detail.auditData ? adaptAuditSummary(detail.auditData) : null,
+    planSummary: detail.planSummary ? adaptPlan(detail.planSummary) : null,
+    calibration: detail.calibration ? adaptCalibrationWorkspace(detail.calibration) : null,
   };
 }
 
 export function adaptPlan(plan: TrainingPlanConfig): LoraPlan {
-  const stepsPerEpoch = plan.epochs > 0 ? Math.max(1, Math.round(plan.maxTrainSteps / plan.epochs)) : plan.maxTrainSteps;
   return {
     preset: plan.preset,
-    imageCount: stepsPerEpoch * plan.batchSize,
+    imageCount: plan.imageCount,
     batchSize: plan.batchSize,
-    gradAccum: 1,
-    stepsPerEpoch,
+    gradAccum: plan.gradAccum,
+    stepsPerEpoch: plan.stepsPerEpoch,
     maxTrainEpochs: plan.epochs,
     totalSteps: plan.maxTrainSteps,
-    lrWarmupSteps: Math.round(plan.maxTrainSteps * 0.05),
+    lrWarmupSteps: plan.lrWarmupSteps,
     saveEveryNEpochs: plan.saveEveryNEpochs,
     trainConfigPath: "train_config.toml",
     networkDim: plan.networkDim,
@@ -344,129 +347,88 @@ export function adaptPlan(plan: TrainingPlanConfig): LoraPlan {
     convDim: plan.convDim ?? null,
     convAlpha: plan.convAlpha ?? null,
     unetLr: plan.learningRate,
+    maskedLoss: plan.maskedLoss,
+    gradientCheckpointing: plan.gradientCheckpointing,
     optimizerType: plan.optimizer,
-    scaleVPredLoss: plan.predictionType === "vpred",
+    scaleVPredLoss: plan.scaleVPredLoss,
   };
 }
 
-export function adaptAuditSummary(audit: DatasetAuditSummary): LoraAuditData {
-  const activeCount = audit.includedItems;
-  const tagEntries = Object.entries(audit.topTags)
-    .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => ({
-      name,
-      count,
-      percent: activeCount > 0 ? Math.round((count / activeCount) * 100) : 0,
-    }));
-
-  const untaggedIssues = audit.issues.filter((issue) => issue.code === "MISSING_CAPTION");
-  const corruptIssues = audit.issues.filter((issue) => issue.code === "CORRUPT_IMAGE");
-  const lowResIssues = audit.issues.filter((issue) => issue.code === "LOW_RESOLUTION");
-
+export function adaptAuditSummary(audit: DatasetAuditReport): LoraAuditData {
   return {
     projectName: audit.projectName,
-    summary: {
-      totalRaw: audit.totalItems,
-      excludedCount: audit.excludedItems,
-      corruptCount: corruptIssues.length,
-      activeCount,
-      goldResCount: Math.max(0, activeCount - lowResIssues.length),
-      mediumResCount: 0,
-      lowResCount: lowResIssues.length,
-      downscaleCount: 0,
-      duplicateClusterCount: audit.duplicateGroups.length,
-      untaggedCount: untaggedIssues.length,
-      taggedCount: Math.max(0, activeCount - untaggedIssues.length),
-      lightingCoveredCount: activeCount,
-      uniqueTagCount: tagEntries.length,
-      charQuotaWarnPct: 40,
-      minShortSideWarn: 768,
-      maxLongSide: 1536,
-      dhashMaxDistance: 6,
-    },
-    corruptFiles: corruptIssues.map((issue) => ({
-      relPath: issue.sha256s[0] ?? issue.message,
-      error: issue.message,
+    summary: { ...audit.summary },
+    corruptFiles: audit.corruptFiles.map((f) => ({ ...f })),
+    lowResFiles: audit.lowResFiles.map((f) => ({ ...f })),
+    buckets: audit.buckets.map((b) => ({ ...b })),
+    folders: audit.folders.map((f) => ({ ...f })),
+    duplicateClusters: audit.duplicateClusters.map((cluster) => ({
+      index: cluster.index,
+      members: cluster.members.map((m) => ({ ...m })),
     })),
-    lowResFiles: lowResIssues.map((issue) => ({
-      relPath: issue.sha256s[0] ?? issue.message,
-      width: 0,
-      height: 0,
-    })),
-    buckets: [],
-    folders: [],
-    duplicateClusters: audit.duplicateGroups.map((group, index) => ({
-      index,
-      members: group.map((sha) => ({
-        sha256: sha,
-        relPath: sha.slice(0, 12),
-        width: 0,
-        height: 0,
-        minDistance: 0,
-      })),
-    })),
-    characters: [],
-    styles: [],
-    lighting: [],
-    tagStats: tagEntries,
-    noLightingFiles: [],
-    tagOutliers: [],
+    characters: audit.characters.map((c) => ({ ...c })),
+    styles: audit.styles.map((s) => ({ ...s })),
+    lighting: audit.lighting.map((l) => ({ ...l })),
+    tagStats: audit.tagStats.map((t) => ({ ...t })),
+    noLightingFiles: [...audit.noLightingFiles],
+    tagOutliers: audit.tagOutliers.map((o) => ({ ...o })),
   };
 }
 
 export function adaptCalibrationWorkspace(
-  profile: ColorCalibrationProfile,
+  ws: ColorCalibrationWorkspace,
 ): LoraColorCalibrationWorkspace {
-  const regimeId = "default";
   return {
     profile: {
-      version: profile.schemaVersion,
-      name: profile.name,
-      strategy: "semantic",
-      clusterCount: 1,
-      createdAt: profile.createdAt,
-      sourceCount: profile.sampleCount,
-      usedCount: profile.sampleCount,
-      skippedCount: 0,
-      overrideCount: 0,
-      regimes: [
-        {
-          id: regimeId,
-          label: profile.name || "Balanced",
-          sampleCount: profile.sampleCount,
-          lowConfidence: profile.sampleCount < 4,
-          centroid: {
-            bgL50: profile.targetLMean,
-            bgL90: Math.min(100, profile.targetLMean + profile.targetLStd),
-            highlightRatio: profile.lScale,
-            ambientA: profile.targetAMean,
-            ambientB: profile.targetBMean,
-            skinL50: profile.sourceLMean,
-            skinContrast: profile.sourceLStd,
-          },
-          skinAnchors: {
-            quantiles: [],
-            luma: [],
-            chroma: [],
-            hueDeg: [],
-            swatches: [],
-          },
-          filmic: {
-            blackFloorL: Math.max(0, profile.targetLMean - profile.targetLStd * 2),
-            highlightCeilingL: Math.min(100, profile.targetLMean + profile.targetLStd * 2),
-            shadowFloor: profile.lShift,
-            highlightRolloff: profile.lScale,
-            sunHalation: 0,
-          },
+      version: ws.profile.version,
+      name: ws.profile.name,
+      strategy: ws.profile.strategy === "cluster" ? "cluster" : "semantic",
+      clusterCount: ws.profile.clusterCount,
+      createdAt: ws.profile.createdAt,
+      sourceCount: ws.profile.sourceCount,
+      usedCount: ws.profile.usedCount,
+      skippedCount: ws.profile.skippedCount,
+      overrideCount: ws.profile.overrideCount,
+      regimes: ws.profile.regimes.map((r) => ({
+        id: r.id,
+        label: r.label,
+        sampleCount: r.sampleCount,
+        lowConfidence: r.lowConfidence,
+        centroid: { ...r.centroid },
+        skinAnchors: {
+          quantiles: [...r.skinAnchors.quantiles],
+          luma: [...r.skinAnchors.luma],
+          chroma: [...r.skinAnchors.chroma],
+          hueDeg: [...r.skinAnchors.hueDeg],
+          swatches: [...r.skinAnchors.swatches],
         },
-      ],
+        filmic: { ...r.filmic },
+      })),
     },
-    availableRegimes: [{ id: regimeId, label: profile.name || "Balanced" }],
-    items: [],
+    availableRegimes: ws.availableRegimes.map((opt) => ({ ...opt })),
+    items: ws.items.map((item) => ({
+      relPath: item.relPath,
+      sha256: item.sha256,
+      autoRegime: item.autoRegime ?? null,
+      effectiveRegime: item.effectiveRegime ?? null,
+      overridden: item.overridden,
+      reason: item.reason,
+      skipped: item.skipped,
+      skinCoverage: item.skinCoverage,
+      bgL50: item.bgL50,
+      ambientB: item.ambientB,
+      skinL50: item.skinL50,
+    })),
+    publishedPaths: [...ws.publishedPaths],
   };
 }
 
 export function adaptColabReadiness(report: ColabReadinessReport): LoraColabReadiness {
+  const trainSnap = report.trainProgress;
+  const cumulativeStep = trainSnap?.step ?? 0;
+  const totalSteps = trainSnap?.totalSteps ?? 0;
+  const percent = totalSteps > 0 ? Math.round((cumulativeStep / totalSteps) * 1000) / 10 : 0;
+
   return {
     local: {
       rawCount: report.rawItemCount,
@@ -495,17 +457,34 @@ export function adaptColabReadiness(report: ColabReadinessReport): LoraColabRead
           driveMounted: report.driveMounted,
           venvReady: report.venvReady,
           sdScriptsReady: report.sdScriptsReady,
-          baseModelReady: false,
-          baseModelPath: "",
+          baseModelReady: report.baseModelReady,
+          baseModelPath: report.baseModelPath ?? "",
           gpuName: report.gpuName ?? "",
-          vramUsedMiB: 0,
-          vramFreeMiB: report.vramTotalMib,
+          vramUsedMiB: report.vramUsedMib,
+          vramFreeMiB: report.vramFreeMib,
           vramTotalMiB: report.vramTotalMib,
-          comfyRunning: false,
-          comfyQueueRunning: 0,
-          trainRunning: false,
-          trainPid: null,
-          remoteCheckpoints: [],
+          comfyRunning: report.comfyRunning,
+          comfyQueueRunning: report.comfyQueueRunning,
+          trainRunning: report.trainRunning,
+          trainPid: report.trainPid ?? null,
+          remoteCheckpoints: [...report.remoteCheckpoints],
+          trainTargetEpochs: trainSnap?.totalEpochs ?? null,
+          trainTargetSteps: trainSnap?.totalSteps ?? null,
+          trainProgress: trainSnap
+            ? {
+                resumed: false,
+                resumeBaseStep: 0,
+                sessionStep: cumulativeStep,
+                cumulativeStep,
+                totalSteps,
+                currentEpoch: trainSnap.epoch ?? null,
+                totalEpochs: trainSnap.totalEpochs ?? null,
+                percent,
+                secPerIt: null,
+                avrLoss: trainSnap.loss ?? null,
+                etaSeconds: null,
+              }
+            : null,
         }
       : null,
     probeError: report.sessionAvailable ? "" : report.detail,

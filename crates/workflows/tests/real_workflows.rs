@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use workbench_workflows::{
-    CompileOptions, build_run_params_snapshot, build_workflow_schema, compile_workflow,
-    extract_controls, list_output_stages, output_stage, sanitize_png_bytes, sanitize_prompt_json,
-    sanitize_workflow, summarize_workflow,
+    CompileOptions, RunParamsSnapshotInput, build_run_params_snapshot, build_workflow_schema,
+    compile_workflow, extract_controls, list_output_stages, output_stage, sanitize_png_bytes,
+    sanitize_prompt_json, sanitize_workflow, summarize_workflow,
 };
 
 fn load_repo_workflow(filename: &str) -> Result<Value, Box<dyn std::error::Error>> {
@@ -60,9 +60,26 @@ fn compile_cunnylite_ex_v1_end_to_end() -> Result<(), Box<dyn std::error::Error>
     assert!(!compiled.prompt.contains_key("117:45"));
     assert!(!compiled.prompt.contains_key("118:48"));
 
-    let snapshot = build_run_params_snapshot(&wf, &compiled.prompt, &overrides, compiled.seed_used);
-    assert_eq!(snapshot["width"], json!(896));
-    assert_eq!(snapshot["seed"], json!(424_242));
+    let empty_assets = BTreeMap::new();
+    let snapshot = build_run_params_snapshot(&RunParamsSnapshotInput {
+        workflow_name: "CunnyLite-EX-V1.json",
+        workflow: &wf,
+        overrides: &overrides,
+        compiled: &compiled.prompt,
+        seed_used: compiled.seed_used,
+        random_seed: true,
+        batch_size: 1,
+        prompt_id: "sub-test",
+        collection_id: None,
+        collection_title: None,
+        scene_id: None,
+        scene_title: None,
+        input_assets: &empty_assets,
+        object_info: None,
+    })?;
+    assert_eq!(snapshot["summary"]["width"], json!(896));
+    assert_eq!(snapshot["seedUsed"], json!(424_242));
+    assert_eq!(snapshot["overrides"]["width"], json!(896));
     Ok(())
 }
 

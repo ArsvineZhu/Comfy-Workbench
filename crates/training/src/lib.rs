@@ -3,10 +3,13 @@
 pub mod audit;
 pub mod audit_image;
 pub mod calibration;
+pub mod calibration_kmeans;
+pub mod calibration_math;
 pub mod error;
 pub mod prepare;
 pub mod progress;
 pub mod project;
+mod project_calibration;
 pub mod project_ops;
 pub mod quick_tags;
 pub mod remote_scripts;
@@ -19,15 +22,15 @@ pub mod train_builder;
 pub mod train_plan;
 
 pub use audit::{
-    AuditConfig, AuditInputItem, AuditIssueRecord, BucketCount, DatasetAuditReport,
-    DuplicateCluster, DuplicateMember, ImageAuditRecord, TagFreqEntry, assign_sdxl_bucket,
+    AuditConfig, AuditInputItem, ImageAuditRecord, assign_sdxl_bucket, build_auto_caption_tags,
     build_effective_caption_tags, cluster_duplicates, compute_dhash, hamming_distance,
-    inspect_audit_items, run_dataset_audit,
+    infer_top_rating, inspect_audit_items, run_dataset_audit,
 };
 pub use calibration::{
-    ImageLabStats, compute_color_calibration_profile, export_calibration_profile_json,
-    extract_image_lab_stats, lab_to_linear_rgb, lch_to_srgb_hex, linear_to_srgb,
-    sanitize_profile_name, srgb_to_linear, srgb_u8_to_lab,
+    ImageColorFeatures, SEMANTIC_REGIMES, StoredCalibrationState, build_calibration_workspace,
+    classify_semantic_regime, extract_image_color_features, lab_to_linear_rgb, lch_to_srgb_hex,
+    linear_to_srgb, publish_color_profile_json, sanitize_profile_name, srgb_to_linear,
+    srgb_u8_to_lab,
 };
 pub use error::TrainingError;
 pub use prepare::{
@@ -47,14 +50,17 @@ pub use quick_tags::{
 };
 pub use runner::{ColabTrainOutcome, ColabTrainRequest, ColabTrainingRunner};
 pub use runner_stages::ColabStageKind;
-pub use store_ops::LoraProjectConfig;
+pub use store_ops::{AssetTagCategories, LoraProjectConfig};
 pub use train_builder::{
     BuiltTrainPlan, TrainPlanRequest, VramTier, build_train_plan_artifacts, classify_vram_tier,
     clear_resume_states,
 };
-pub use workbench_contracts::ColabReadinessReport;
 pub use workbench_contracts::{
-    ColorCalibrationProfile, DatasetAuditIssue, DatasetAuditSummary, LoraPreset, LoraProjectDetail,
-    LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
+    AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
+    AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,
+    ColabReadinessReport, ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
+    ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
+    ColorSkinAnchors, DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats, LoraPreset,
+    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
     TrainingProgressSnapshot, WatermarkRegionRect,
 };

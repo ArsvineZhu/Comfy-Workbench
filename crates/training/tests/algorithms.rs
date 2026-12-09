@@ -6,9 +6,10 @@ use image::{GenericImageView, ImageFormat, Rgb, RgbImage};
 use tempfile::TempDir;
 use workbench_training::{
     AuditConfig, AuditInputItem, PrepareItemInput, TrainPlanRequest, VramTier, WatermarkRegionRect,
-    assign_sdxl_bucket, build_dataset_tar_gz, build_train_plan_artifacts, classify_vram_tier,
-    clear_resume_states, compute_color_calibration_profile, export_calibration_profile_json,
-    parse_train_progress, prepare_dataset_artifacts, run_dataset_audit,
+    assign_sdxl_bucket, build_calibration_workspace, build_dataset_tar_gz,
+    build_train_plan_artifacts, classify_vram_tier, clear_resume_states,
+    extract_image_color_features, parse_train_progress, prepare_dataset_artifacts,
+    publish_color_profile_json, run_dataset_audit,
 };
 
 fn write_gradient_png(
@@ -55,9 +56,7 @@ fn dhash_and_near_duplicate_clustering_on_synthetic_images()
             disk_path: p1,
             caption_override: None,
             raw_general_tags: tags.clone(),
-            raw_character_tags: BTreeMap::new(),
-            user_added_tags: Vec::new(),
-            user_removed_tags: BTreeSet::new(),
+            ..AuditInputItem::default()
         },
         AuditInputItem {
             sha256: "b".repeat(64),
@@ -66,9 +65,7 @@ fn dhash_and_near_duplicate_clustering_on_synthetic_images()
             disk_path: p2,
             caption_override: None,
             raw_general_tags: tags.clone(),
-            raw_character_tags: BTreeMap::new(),
-            user_added_tags: Vec::new(),
-            user_removed_tags: BTreeSet::new(),
+            ..AuditInputItem::default()
         },
         AuditInputItem {
             sha256: "c".repeat(64),
@@ -77,9 +74,7 @@ fn dhash_and_near_duplicate_clustering_on_synthetic_images()
             disk_path: p3,
             caption_override: None,
             raw_general_tags: tags,
-            raw_character_tags: BTreeMap::new(),
-            user_added_tags: Vec::new(),
-            user_removed_tags: BTreeSet::new(),
+            ..AuditInputItem::default()
         },
     ];
 
@@ -89,15 +84,20 @@ fn dhash_and_near_duplicate_clustering_on_synthetic_images()
         ..AuditConfig::default()
     };
     let report = run_dataset_audit(&items, &cfg);
-    assert_eq!(report.active_count, 3);
+    assert_eq!(report.summary.active_count, 3);
+    assert_eq!(report.summary.gold_res_count, 3);
+    assert_eq!(report.summary.low_res_count, 0);
+    assert_eq!(report.summary.duplicate_cluster_count, 1);
     assert_eq!(report.duplicate_clusters.len(), 1);
     assert_eq!(report.duplicate_clusters[0].members.len(), 2);
-    assert_eq!(report.trigger_covered_count, 3);
-    assert_eq!(report.lighting_covered_count, 3);
-
-    let summary = report.to_contract_summary();
-    assert_eq!(summary.duplicate_groups.len(), 1);
-    assert!((summary.trigger_word_coverage - 1.0).abs() < 1e-6);
+    assert_eq!(report.buckets.len(), 1);
+    assert_eq!(report.buckets[0].label, "1024x1024");
+    assert_eq!(report.folders.len(), 1);
+    assert_eq!(report.folders[0].folder, "main");
+    assert!(!report.tag_stats.is_empty());
+    assert!(report.no_lighting_files.is_empty());
+    assert_eq!(report.summary.tagged_count, 3);
+    assert_eq!(report.summary.lighting_covered_count, 3);
     Ok(())
 }
 
@@ -133,6 +133,7 @@ fn sdxl_bucketing_and_rgba_watermark_alpha_mask_baking() -> Result<(), Box<dyn s
             raw_character_tags: BTreeMap::new(),
             user_added_tags: vec!["ribbon".to_owned()],
             user_removed_tags: BTreeSet::from(["hat".to_owned()]),
+            ..AuditInputItem::default()
         },
         stem_hint: "outdoors_sample".to_owned(),
         mask_rects: vec![WatermarkRegionRect {
@@ -281,15 +282,72 @@ fn kohya_progress_parser_and_cielab_calibration() -> Result<(), Box<dyn std::err
     assert_eq!(snap.step, Some(190));
 
     let tmp = TempDir::new()?;
-    let skin_png = tmp.path().join("skin.png");
-    let skin_img = RgbImage::from_pixel(64, 64, Rgb([235, 195, 175]));
-    skin_img.save_with_format(&skin_png, ImageFormat::Png)?;
-    let profile = compute_color_calibration_profile("alice_sunlit", &[skin_png.as_path()], None)?;
-    assert_eq!(profile.schema_version, 1);
-    assert_eq!(profile.sample_count, 1);
-    assert!(profile.target_l_mean > 70.0);
-    let out_json = tmp.path().join("alice_sunlit.json");
-    export_calibration_profile_json(&profile, &out_json)?;
-    assert!(out_json.is_file());
+    let day_png = tmp.path().join("day_skin.png");
+    let night_png = tmp.path().join("night_skin.png");
+    RgbImage::from_pixel(128, 128, Rgb([235, 195, 175]))
+        .save_with_format(&day_png, ImageFormat::Png)?;
+    let mut night_img = RgbImage::from_pixel(128, 128, Rgb([28, 34, 52]));
+    for y in 24..104 {
+        for x in 24..104 {
+            night_img.put_pixel(x, y, Rgb([195, 150, 132]));
+        }
+    }
+    night_img.save_with_format(&night_png, ImageFormat::Png)?;
+
+    let f_day = extract_image_color_features(&day_png, "day_skin.png", &"e".repeat(64), 384);
+    let f_night = extract_image_color_features(&night_png, "night_skin.png", &"f".repeat(64), 384);
+    assert!(!f_day.skipped);
+    assert!(!f_night.skipped);
+
+    let tags = BTreeMap::from([
+        (
+            "day_skin.png".to_owned(),
+            BTreeSet::from(["sunlight".to_owned()]),
+        ),
+        (
+            "night_skin.png".to_owned(),
+            BTreeSet::from(["night".to_owned()]),
+        ),
+    ]);
+    let semantic_ws = build_calibration_workspace(
+        "alice_multi",
+        &[f_day.clone(), f_night.clone()],
+        &tags,
+        "semantic",
+        3,
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(semantic_ws.profile.version, 1);
+    assert_eq!(semantic_ws.profile.source_count, 2);
+    assert_eq!(semantic_ws.profile.used_count, 2);
+    assert_eq!(semantic_ws.profile.regimes.len(), 2);
+    assert_eq!(
+        semantic_ws.profile.regimes[0].skin_anchors.swatches.len(),
+        5
+    );
+
+    let cluster_ws = build_calibration_workspace(
+        "alice_cluster",
+        &[f_day, f_night],
+        &tags,
+        "cluster",
+        2,
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(cluster_ws.profile.strategy, "cluster");
+    assert_eq!(cluster_ws.profile.regimes.len(), 2);
+
+    let out_dir = tmp.path().join("color_profiles");
+    let written = publish_color_profile_json(&semantic_ws.profile, std::slice::from_ref(&out_dir))?;
+    assert_eq!(written.len(), 1);
+    let exported = fs::read_to_string(out_dir.join("alice_multi.json"))?;
+    let parsed_json: serde_json::Value = serde_json::from_str(&exported)?;
+    assert_eq!(parsed_json["version"], 1);
+    assert_eq!(
+        parsed_json["regimes"][0]["skinAnchors"]["luma"]
+            .as_array()
+            .map(Vec::len),
+        Some(5)
+    );
     Ok(())
 }

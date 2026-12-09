@@ -14,7 +14,7 @@ pub use comfy_client::{
     extract_history_outputs, preview_method_from_system_stats, validate_loopback_url,
 };
 pub use error::GenerationError;
-pub use service::GenerationService;
+pub use service::{GenerationService, SubmissionMeta};
 pub use ws_bridge::{
     ComfyWsBridge, ComfyWsEvent, RunWatchGuard, decode_binary_preview, decode_text_ws_message,
 };

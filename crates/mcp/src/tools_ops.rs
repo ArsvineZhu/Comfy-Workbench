@@ -153,7 +153,7 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<LoraProjectParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let (summary, _report) = match self
+        let report = match self
             .services
             .training
             .audit_project(&principal, &params.project_name)
@@ -178,7 +178,7 @@ impl WorkbenchMcpServer {
             Some(ResourceKind::LoraProject),
             Some(&params.project_name),
             false,
-            &summary,
+            &report,
         )
     }
 
@@ -256,6 +256,7 @@ impl WorkbenchMcpServer {
             drive_root: None,
             lora_root: None,
             allow_untagged: params.allow_untagged.unwrap_or(false),
+            checkpoint_name: None,
         };
         let job = match runner.enqueue_train_job(&principal, &req) {
             Ok(snap) => snap,

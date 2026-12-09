@@ -3714,6 +3714,7 @@ dependencies = [
  "axum",
  "chrono",
  "futures-util",
+ "image",
  "reqwest",
  "serde",
  "serde_json",
@@ -3989,6 +3990,8 @@ name = "workbench-vision"
 version = "2.0.0"
 dependencies = [
  "chrono",
+ "flate2",
+ "image",
  "serde",
  "serde_json",
  "tempfile",

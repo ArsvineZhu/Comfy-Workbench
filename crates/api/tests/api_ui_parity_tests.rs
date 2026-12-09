@@ -312,7 +312,16 @@ async fn vision_watermarks_character_colors_and_nsfw_check() {
 }
 
 async fn seed_alice_lora_project(srv: &ParityServer) -> String {
-    let sha = srv.services.assets.import_bytes(TINY_PNG).unwrap().sha256;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(64, 64, image::Rgb([235, 195, 175]))
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .unwrap();
+    let sha = srv
+        .services
+        .assets
+        .import_bytes(&buf.into_inner())
+        .unwrap()
+        .sha256;
     let _ = srv
         .post_ok(
             "/api/lora/projects",
@@ -381,22 +390,27 @@ async fn lora_base_models_patch_plan_calibration_and_delete() {
         .await;
     assert_eq!(bt["updatedCount"], 1);
 
-    let mut cal = srv
+    let cal = srv
         .post_ok(
             "/api/lora/projects/alice-ui/calibration",
             OWNER_TOKEN,
-            json!({}),
+            json!({ "profileName": "alice-ui-grade", "strategy": "semantic" }),
         )
         .await;
-    cal["name"] = Value::String("alice-custom-override".to_owned());
+    assert_eq!(cal["profile"]["version"], 1);
+    assert_eq!(cal["profile"]["name"], "alice-ui-grade");
+    assert_eq!(cal["profile"]["usedCount"], 1);
+    let rel_path = cal["items"][0]["relPath"].as_str().unwrap().to_owned();
+
     let saved = srv
         .post_ok(
             "/api/lora/projects/alice-ui/calibration/override",
             OWNER_TOKEN,
-            json!({ "profile": cal }),
+            json!({ "relPath": rel_path, "regime": "night_dim" }),
         )
         .await;
-    assert_eq!(saved["name"], "alice-custom-override");
+    assert_eq!(saved["profile"]["overrideCount"], 1);
+    assert_eq!(saved["profile"]["regimes"][0]["id"], "night_dim");
 
     let reloaded = srv
         .post_ok(
@@ -405,7 +419,9 @@ async fn lora_base_models_patch_plan_calibration_and_delete() {
             json!({}),
         )
         .await;
-    assert_eq!(reloaded["name"], "alice-custom-override");
+    assert_eq!(reloaded["profile"]["name"], "alice-ui-grade");
+    assert_eq!(reloaded["profile"]["overrideCount"], 1);
+    assert_eq!(reloaded["profile"]["regimes"][0]["id"], "night_dim");
 
     let deleted = srv
         .post_ok(

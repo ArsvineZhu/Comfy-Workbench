@@ -108,33 +108,51 @@ test.describe("06 Models Inventory, SHA-256 Download, TerminalTray & Job Approva
       )
       .toBe("succeeded");
 
-    // Job 2: local PixAI NSFW scan via API so TerminalTray switcher has >= 2 distinct jobs
+    // Job 2: fast synchronous nsfw/check must NOT spawn background visionNsfwScan jobs,
+    // while explicit /api/vision/nsfw-scan jobs run PixAI and coalesce duplicates in TerminalTray
     const sample = await harness.createTempPngFile("tray_sample.png", { rgba: [100, 140, 210, 255] });
-    const imp = await harness.api("/api/assets/import", {
-      method: "POST",
-      headers: { "Content-Type": "image/png" },
-      body: new Uint8Array(sample.bytes),
-    });
-    expect(imp.status).toBe(200);
-    const scanJob = await harness.apiJson<{ id: string }>("/api/vision/nsfw-scan", {
-      jsonBody: { sha256s: [sample.sha256] },
-    });
-    await expect
-      .poll(
-        async () => (await harness.apiJson<{ status: string }>(`/api/jobs/${scanJob.id}`)).status,
-        { timeout: 15_000 },
-      )
-      .toBe("succeeded");
+    const sample2 = await harness.createTempPngFile("tray_sample_2.png", { rgba: [120, 160, 220, 255] });
+    for (const s of [sample, sample2]) {
+      const imp = await harness.api("/api/assets/import", {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(s.bytes),
+      });
+      expect(imp.status).toBe(200);
+    }
+
+    const beforeCheckJobs = await harness.apiJson<Array<{ id: string; kind: string }>>("/api/jobs?limit=20");
+    const checkResp = await harness.apiJson<{ results: Record<string, { source: string }>; enqueuedJobId?: string | null }>(
+      "/api/vision/nsfw/check",
+      { jsonBody: { shas: [sample.sha256, sample2.sha256] } },
+    );
+    expect(checkResp.enqueuedJobId ?? null).toBeNull();
+    expect(checkResp.results[sample.sha256]?.source).toBeTruthy();
+    const afterCheckJobs = await harness.apiJson<Array<{ id: string; kind: string }>>("/api/jobs?limit=20");
+    expect(afterCheckJobs.length).toBe(beforeCheckJobs.length);
+
+    for (const targetSha of [sample.sha256, sample2.sha256]) {
+      const scanJob = await harness.apiJson<{ id: string }>("/api/vision/nsfw-scan", {
+        jsonBody: { sha256s: [targetSha] },
+      });
+      await expect
+        .poll(
+          async () => (await harness.apiJson<{ status: string }>(`/api/jobs/${scanJob.id}`)).status,
+          { timeout: 15_000 },
+        )
+        .toBe("succeeded");
+    }
 
     await authedPage.reload({ waitUntil: "domcontentloaded" });
     await authedPage.getByRole("button", { name: "任务终端" }).click();
     const tray = authedPage.getByRole("region", { name: "任务终端" });
     await expect(tray).toBeVisible();
 
-    // Switch between jobs in TerminalTray
+    // Switch between jobs in TerminalTray and verify coalesced NSFW scan (×2)
     await tray.getByRole("combobox").click();
     const options = authedPage.getByRole("option");
     expect(await options.count()).toBeGreaterThanOrEqual(2);
+    await expect(options.filter({ hasText: /NSFW scan.*×2/ })).toBeVisible();
     await options.filter({ hasText: "Download" }).first().click();
 
     // Toggle Follow scroll / Wrap / Expand / Restore

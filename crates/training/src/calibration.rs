@@ -1,29 +1,92 @@
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::Utc;
-use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
-use workbench_contracts::ColorCalibrationProfile;
+use workbench_contracts::{
+    ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
+    ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
+    ColorSkinAnchors,
+};
 use workbench_platform::files::atomic_write_json;
 
+pub use crate::calibration_kmeans::{ImageColorFeatures, extract_image_color_features};
+use crate::calibration_kmeans::{QUANTILE_MIDS, RegimePartition, classify_cluster_regimes};
+pub use crate::calibration_math::{
+    lab_to_linear_rgb, lch_to_srgb_hex, linear_to_srgb, srgb_to_linear, srgb_u8_to_lab,
+};
+use crate::calibration_math::{median_of, round3, round4};
 use crate::error::TrainingError;
 
-const LAB_EPS: f64 = 216.0 / 24389.0;
-const LAB_KAPPA: f64 = 24389.0 / 27.0;
-const LAB_DELTA: f64 = 6.0 / 29.0;
-const WHITE_D65: [f64; 3] = [0.950_470_0, 1.000_000_1, 1.088_830_0];
+pub const SEMANTIC_REGIMES: &[(&str, &str)] = &[
+    ("sunlit_day", "室外强光"),
+    ("soft_indoor", "室内柔光"),
+    ("warm_sunset", "黄昏暖光"),
+    ("night_dim", "夜晚暗光"),
+];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+const NIGHT_TAGS: &[&str] = &[
+    "night",
+    "night sky",
+    "moonlight",
+    "starry sky",
+    "dark",
+    "dim lighting",
+    "neon lights",
+    "evening",
+    "dark background",
+];
+const SUNSET_TAGS: &[&str] = &[
+    "sunset",
+    "sunrise",
+    "golden hour",
+    "twilight",
+    "dusk",
+    "dawn",
+    "warm lighting",
+];
+const INDOOR_TAGS: &[&str] = &[
+    "indoors",
+    "bedroom",
+    "classroom",
+    "living room",
+    "kitchen",
+    "bathroom",
+    "library",
+    "hallway",
+    "cafe",
+    "office",
+    "room",
+    "on bed",
+    "window",
+    "curtains",
+];
+const OUTDOOR_SUN_TAGS: &[&str] = &[
+    "outdoors",
+    "sunlight",
+    "blue sky",
+    "day",
+    "dappled sunlight",
+    "sunbeam",
+    "lens flare",
+    "backlighting",
+    "sky",
+    "beach",
+    "park",
+    "street",
+    "grass",
+    "trees",
+    "cloudy sky",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ImageLabStats {
-    pub l_mean: f64,
-    pub a_mean: f64,
-    pub b_mean: f64,
-    pub l_std: f64,
-    pub a_std: f64,
-    pub b_std: f64,
-    pub skin_coverage: f64,
-    pub pixel_count: usize,
+pub struct StoredCalibrationState {
+    pub workspace: ColorCalibrationWorkspace,
+    pub features_by_rel: BTreeMap<String, ImageColorFeatures>,
+    pub overrides: BTreeMap<String, String>,
+    pub tags_by_rel: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub fn sanitize_profile_name(raw: &str) -> Result<String, TrainingError> {
@@ -47,265 +110,393 @@ pub fn sanitize_profile_name(raw: &str) -> Result<String, TrainingError> {
     Ok(trimmed.to_owned())
 }
 
+fn first_tag_hit<'a>(tags: &'a BTreeSet<String>, vocab: &[&str]) -> Option<&'a str> {
+    tags.iter()
+        .find(|tag| vocab.contains(&tag.as_str()))
+        .map(String::as_str)
+}
+
 #[must_use]
-pub fn srgb_to_linear(v: f64) -> f64 {
-    let c = v.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
+pub fn classify_semantic_regime(
+    feat: &ImageColorFeatures,
+    tags: &BTreeSet<String>,
+) -> (String, String) {
+    let bg_l50 = feat.bg_l50;
+    let bg_l90 = feat.bg_l90;
+    let hi_ratio = feat.highlight_ratio;
+    let amb_a = feat.ambient_a;
+    let amb_b = feat.ambient_b;
+    let skin_l50 = feat.skin_l50;
+
+    if bg_l50 < 36.0
+        || (bg_l50 < 46.0 && skin_l50 < 66.0 && bg_l90 < 72.0)
+        || (first_tag_hit(tags, NIGHT_TAGS).is_some() && bg_l50 < 62.0 && hi_ratio < 0.20)
+        || (bg_l50 < 52.0 && amb_b < -6.0 && hi_ratio < 0.08)
+    {
+        let reason = first_tag_hit(tags, NIGHT_TAGS).map_or_else(
+            || format!("光度暗调 L50={bg_l50:.0}"),
+            |t| format!("标签 {t} · L50={bg_l50:.0}"),
+        );
+        return ("night_dim".to_owned(), reason);
+    }
+
+    if (first_tag_hit(tags, SUNSET_TAGS).is_some() && (amb_b > 4.0 || amb_a > 2.5))
+        || (amb_b > 12.0 && amb_a > 3.0 && bg_l50 < 78.0)
+    {
+        let reason = first_tag_hit(tags, SUNSET_TAGS).map_or_else(
+            || format!("光度暖氛围 b*={amb_b:.0}"),
+            |t| format!("标签 {t} · b*={amb_b:.0}"),
+        );
+        return ("warm_sunset".to_owned(), reason);
+    }
+
+    if (first_tag_hit(tags, OUTDOOR_SUN_TAGS).is_some()
+        && (bg_l90 >= 78.0 || hi_ratio >= 0.06 || skin_l50 >= 76.0))
+        || (bg_l90 >= 88.0 && hi_ratio >= 0.12 && skin_l50 >= 77.0)
+        || (bg_l50 >= 66.0 && skin_l50 >= 78.0)
+    {
+        let reason = first_tag_hit(tags, OUTDOOR_SUN_TAGS).map_or_else(
+            || format!("光度高光 {:.0}%", hi_ratio * 100.0),
+            |t| format!("标签 {t} · L90={bg_l90:.0}"),
+        );
+        return ("sunlit_day".to_owned(), reason);
+    }
+
+    let reason = first_tag_hit(tags, INDOOR_TAGS).map_or_else(
+        || format!("光度柔光 L50={bg_l50:.0}"),
+        |t| format!("标签 {t} · L50={bg_l50:.0}"),
+    );
+    ("soft_indoor".to_owned(), reason)
+}
+
+fn robust_pool<'a>(members: &[&'a ImageColorFeatures]) -> Vec<&'a ImageColorFeatures> {
+    if members.len() < 8 {
+        return members.to_vec();
+    }
+    let vals: Vec<f64> = members.iter().map(|m| m.skin_l50).collect();
+    let med = median_of(&vals);
+    let devs: Vec<f64> = vals.iter().map(|v| (v - med).abs()).collect();
+    let mad = median_of(&devs);
+    let cutoff = 3.0 * mad.max(1.5);
+    let filtered: Vec<&ImageColorFeatures> = members
+        .iter()
+        .copied()
+        .filter(|m| (m.skin_l50 - med).abs() <= cutoff)
+        .collect();
+    if filtered.len() >= 3 {
+        filtered
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        members.to_vec()
     }
 }
 
-#[must_use]
-pub fn linear_to_srgb(v: f64) -> f64 {
-    let c = v.clamp(0.0, 1.0);
-    if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.max(1e-12).powf(1.0 / 2.4) - 0.055
-    }
-}
-
-#[must_use]
-pub fn srgb_u8_to_lab(red: u8, green: u8, blue: u8) -> [f64; 3] {
-    let rl = srgb_to_linear(f64::from(red) / 255.0);
-    let gl = srgb_to_linear(f64::from(green) / 255.0);
-    let bl = srgb_to_linear(f64::from(blue) / 255.0);
-
-    let cx = (0.412_456_4 * rl + 0.357_576_1 * gl + 0.180_437_5 * bl) / WHITE_D65[0];
-    let cy = (0.212_672_9 * rl + 0.715_152_2 * gl + 0.072_175_0 * bl) / WHITE_D65[1];
-    let cz = (0.019_333_9 * rl + 0.119_192_0 * gl + 0.950_304_1 * bl) / WHITE_D65[2];
-
-    let transfer = |val: f64| {
-        if val > LAB_EPS {
-            val.cbrt()
-        } else {
-            (LAB_KAPPA * val + 16.0) / 116.0
-        }
-    };
-    let fx = transfer(cx);
-    let fy = transfer(cy);
-    let fz = transfer(cz);
-    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
-}
-
-#[must_use]
-pub fn lab_to_linear_rgb(lab: [f64; 3]) -> [f64; 3] {
-    let fy = (lab[0] + 16.0) / 116.0;
-    let fx = lab[1] / 500.0 + fy;
-    let fz = fy - lab[2] / 200.0;
-    let inv = |v: f64| {
-        if v > LAB_DELTA {
-            v * v * v
-        } else {
-            (116.0 * v - 16.0) / LAB_KAPPA
-        }
-    };
-    let x = inv(fx) * WHITE_D65[0];
-    let y = inv(fy) * WHITE_D65[1];
-    let z = inv(fz) * WHITE_D65[2];
-    [
-        3.240_454_836_021_408_7 * x - 1.537_138_850_102_575_1 * y - 0.498_531_546_868_481 * z,
-        -0.969_266_389_875_653_8 * x + 1.876_010_928_842_491 * y + 0.041_556_082_346_673_545 * z,
-        0.055_643_419_604_213_67 * x - 0.204_025_854_267_698_18 * y + 1.057_225_162_457_929 * z,
-    ]
-}
-
-#[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn lch_to_srgb_hex(luma: f64, chroma: f64, hue_deg: f64) -> String {
-    let rad = hue_deg.to_radians();
-    let (sin_h, cos_h) = rad.sin_cos();
-    let probe = |scale: f64| {
-        let c = chroma.max(0.0) * scale;
-        lab_to_linear_rgb([luma, c * cos_h, c * sin_h])
-    };
-    let in_gamut = |rgb: [f64; 3]| rgb.iter().all(|&v| (-1e-6..=1.0 + 1e-6).contains(&v));
-    let mut lin = probe(1.0);
-    if !in_gamut(lin) {
-        let mut lo = 0.0_f64;
-        let mut hi = 1.0_f64;
-        for _ in 0..20 {
-            let mid = 0.5 * (lo + hi);
-            if in_gamut(probe(mid)) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        lin = probe(lo);
-    }
-    let r = (linear_to_srgb(lin[0]) * 255.0).round().clamp(0.0, 255.0) as u8;
-    let g = (linear_to_srgb(lin[1]) * 255.0).round().clamp(0.0, 255.0) as u8;
-    let b = (linear_to_srgb(lin[2]) * 255.0).round().clamp(0.0, 255.0) as u8;
-    format!("#{r:02X}{g:02X}{b:02X}")
-}
-
-fn is_warm_skin_lab(l: f64, a: f64, b: f64) -> bool {
-    if l < 24.0 || a < 0.5 || b < -1.5 {
-        return false;
-    }
-    let chroma = a.hypot(b);
-    if !(2.5..=52.0).contains(&chroma) {
-        return false;
-    }
-    let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
-    (4.0..=82.0).contains(&hue)
-}
-
-#[allow(clippy::cast_precision_loss)]
-pub fn extract_image_lab_stats(path: &Path, max_side: u32) -> Result<ImageLabStats, TrainingError> {
-    let opened = crate::audit_image::open_image_from_path(path)?;
-    let resized = if opened.width().max(opened.height()) > max_side && max_side > 0 {
-        opened.resize(max_side, max_side, FilterType::Triangle)
-    } else {
-        opened
-    };
-    let rgb = resized.to_rgb8();
-    let total = (rgb.width() as usize).saturating_mul(rgb.height() as usize);
-    if total == 0 {
-        return Err(TrainingError::InvalidInput("empty image".to_owned()));
-    }
-
-    let mut skin_samples = Vec::new();
-    let mut all_samples = Vec::with_capacity(total);
-    for px in rgb.pixels() {
-        let lab = srgb_u8_to_lab(px[0], px[1], px[2]);
-        all_samples.push(lab);
-        if is_warm_skin_lab(lab[0], lab[1], lab[2]) {
-            skin_samples.push(lab);
-        }
-    }
-
-    let skin_coverage = skin_samples.len() as f64 / total as f64;
-    let active = if skin_samples.len() >= 32 {
-        &skin_samples
-    } else {
-        &all_samples
-    };
-    let n = active.len() as f64;
-    let l_mean = active.iter().map(|p| p[0]).sum::<f64>() / n;
-    let a_mean = active.iter().map(|p| p[1]).sum::<f64>() / n;
-    let b_mean = active.iter().map(|p| p[2]).sum::<f64>() / n;
-
-    let l_std = (active.iter().map(|p| (p[0] - l_mean).powi(2)).sum::<f64>() / n).sqrt();
-    let a_std = (active.iter().map(|p| (p[1] - a_mean).powi(2)).sum::<f64>() / n).sqrt();
-    let b_std = (active.iter().map(|p| (p[2] - b_mean).powi(2)).sum::<f64>() / n).sqrt();
-
-    Ok(ImageLabStats {
-        l_mean,
-        a_mean,
-        b_mean,
-        l_std,
-        a_std,
-        b_std,
-        skin_coverage,
-        pixel_count: active.len(),
-    })
-}
-
-fn median(mut values: Vec<f64>) -> f64 {
-    if values.is_empty() {
+fn circular_mean_deg(angles: &[f64]) -> f64 {
+    if angles.is_empty() {
         return 0.0;
     }
-    values.sort_by(f64::total_cmp);
-    let mid = values.len() / 2;
-    if values.len() % 2 == 1 {
-        values[mid]
-    } else {
-        0.5 * (values[mid - 1] + values[mid])
-    }
+    let n = angles.len() as f64;
+    let s = angles.iter().map(|a| a.to_radians().sin()).sum::<f64>() / n;
+    let c = angles.iter().map(|a| a.to_radians().cos()).sum::<f64>() / n;
+    s.atan2(c).to_degrees().rem_euclid(360.0)
 }
 
-fn round3(v: f64) -> f64 {
-    (v * 1000.0).round() / 1000.0
-}
+fn aggregate_regime(
+    id: &str,
+    label: &str,
+    members: &[&ImageColorFeatures],
+) -> ColorCalibrationRegime {
+    let pool = robust_pool(members);
+    let mut luma = Vec::with_capacity(5);
+    let mut chroma = Vec::with_capacity(5);
+    let mut hue_deg = Vec::with_capacity(5);
 
-/// Compute a CIELAB color calibration profile v1 from target corpus images (and optional source baseline images).
-pub fn compute_color_calibration_profile(
-    profile_name: &str,
-    target_paths: &[&Path],
-    source_baseline_paths: Option<&[&Path]>,
-) -> Result<ColorCalibrationProfile, TrainingError> {
-    let clean_name = sanitize_profile_name(profile_name)?;
-    if target_paths.is_empty() {
-        return Err(TrainingError::InvalidInput(
-            "at least one target image is required for CIELAB calibration".to_owned(),
-        ));
-    }
-
-    let mut target_stats = Vec::with_capacity(target_paths.len());
-    for path in target_paths {
-        target_stats.push(extract_image_lab_stats(path, 384)?);
-    }
-
-    let target_mean = [
-        median(target_stats.iter().map(|s| s.l_mean).collect()),
-        median(target_stats.iter().map(|s| s.a_mean).collect()),
-        median(target_stats.iter().map(|s| s.b_mean).collect()),
-    ];
-    let target_std = [
-        median(target_stats.iter().map(|s| s.l_std).collect()).max(1e-3),
-        median(target_stats.iter().map(|s| s.a_std).collect()).max(1e-3),
-        median(target_stats.iter().map(|s| s.b_std).collect()).max(1e-3),
-    ];
-
-    // Neutral anime skin baseline in CIELAB D65 when no explicit source reference images are provided.
-    let (source_mean, source_std) = if let Some(src_paths) = source_baseline_paths
-        && !src_paths.is_empty()
-    {
-        let mut src_stats = Vec::with_capacity(src_paths.len());
-        for path in src_paths {
-            src_stats.push(extract_image_lab_stats(path, 384)?);
+    for col in 0..5 {
+        let l_vals: Vec<f64> = pool
+            .iter()
+            .filter_map(|m| m.skin_l.get(col).copied())
+            .collect();
+        let c_vals: Vec<f64> = pool
+            .iter()
+            .filter_map(|m| m.skin_c.get(col).copied())
+            .collect();
+        let h_vals: Vec<f64> = pool
+            .iter()
+            .filter_map(|m| m.skin_h.get(col).copied())
+            .collect();
+        let mut lv = median_of(&l_vals);
+        if col > 0 {
+            let cap = 99.5_f64 - (4 - col) as f64 * 0.5_f64;
+            let prev: f64 = luma[col - 1];
+            lv = lv.max((prev + 0.5_f64).min(cap));
         }
-        (
-            [
-                median(src_stats.iter().map(|s| s.l_mean).collect()),
-                median(src_stats.iter().map(|s| s.a_mean).collect()),
-                median(src_stats.iter().map(|s| s.b_mean).collect()),
-            ],
-            [
-                median(src_stats.iter().map(|s| s.l_std).collect()).max(1e-3),
-                median(src_stats.iter().map(|s| s.a_std).collect()).max(1e-3),
-                median(src_stats.iter().map(|s| s.b_std).collect()).max(1e-3),
-            ],
-        )
+        luma.push(round3(lv));
+        chroma.push(round3(median_of(&c_vals).max(0.0)));
+        hue_deg.push(round3(circular_mean_deg(&h_vals)));
+    }
+    let swatches: Vec<String> = (0..5)
+        .map(|i| lch_to_srgb_hex(luma[i], chroma[i], hue_deg[i]))
+        .collect();
+
+    let med_field = |f: fn(&ImageColorFeatures) -> f64| -> f64 {
+        let vals: Vec<f64> = pool.iter().map(|m| f(m)).collect();
+        median_of(&vals)
+    };
+    let black_floor_l = med_field(|m| m.black_floor_l);
+    let highlight_ceiling_l = med_field(|m| m.highlight_ceiling_l);
+    let halation = med_field(|m| m.halation_score);
+
+    ColorCalibrationRegime {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        sample_count: u32::try_from(members.len()).unwrap_or(u32::MAX),
+        low_confidence: members.len() < 5,
+        centroid: ColorRegimeCentroid {
+            bg_l50: round3(med_field(|m| m.bg_l50)),
+            bg_l90: round3(med_field(|m| m.bg_l90)),
+            highlight_ratio: round4(med_field(|m| m.highlight_ratio)),
+            ambient_a: round3(med_field(|m| m.ambient_a)),
+            ambient_b: round3(med_field(|m| m.ambient_b)),
+            skin_l50: round3(med_field(|m| m.skin_l50)),
+            skin_contrast: round3(med_field(|m| m.skin_contrast)),
+        },
+        skin_anchors: ColorSkinAnchors {
+            quantiles: QUANTILE_MIDS.to_vec(),
+            luma,
+            chroma,
+            hue_deg,
+            swatches,
+        },
+        filmic: ColorFilmicStats {
+            black_floor_l: round3(black_floor_l),
+            highlight_ceiling_l: round3(highlight_ceiling_l),
+            shadow_floor: round3(((black_floor_l - 4.0) / 24.0).clamp(0.0, 0.65)),
+            highlight_rolloff: round3(((99.5 - highlight_ceiling_l) / 14.0).clamp(0.05, 0.55)),
+            sun_halation: round3(halation.clamp(0.0, 0.65)),
+        },
+    }
+}
+
+pub(crate) fn extract_features_parallel(
+    entries: &[(String, String, PathBuf)],
+    cached: &BTreeMap<String, ImageColorFeatures>,
+    force_reextract: bool,
+) -> (
+    Vec<ImageColorFeatures>,
+    BTreeMap<String, ImageColorFeatures>,
+) {
+    let mut results: Vec<Option<ImageColorFeatures>> = vec![None; entries.len()];
+    let mut pending = Vec::new();
+    for (idx, (rel, sha, path)) in entries.iter().enumerate() {
+        if !force_reextract
+            && let Some(prev) = cached.get(rel)
+            && prev.sha256 == *sha
+            && (!prev.skin_l.is_empty() || prev.skipped)
+        {
+            results[idx] = Some(prev.clone());
+        } else {
+            pending.push((idx, rel, sha, path));
+        }
+    }
+
+    if !pending.is_empty() {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(pending.len());
+        let next_pos = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            let pending_ref = &pending;
+            let pos_ref = &next_pos;
+            for _ in 0..workers {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let p = pos_ref.fetch_add(1, Ordering::Relaxed);
+                        if p >= pending_ref.len() {
+                            break;
+                        }
+                        let (orig_idx, rel, sha, path) = pending_ref[p];
+                        let feat = extract_image_color_features(path, rel, sha, 384);
+                        local.push((orig_idx, feat));
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    for (idx, feat) in local {
+                        results[idx] = Some(feat);
+                    }
+                }
+            }
+        });
+    }
+
+    let mut ordered = Vec::with_capacity(entries.len());
+    let mut next_cache = BTreeMap::new();
+    for (idx, opt) in results.into_iter().enumerate() {
+        let feat = opt.unwrap_or_else(|| {
+            let (rel, sha, path) = &entries[idx];
+            extract_image_color_features(path, rel, sha, 384)
+        });
+        next_cache.insert(feat.rel_path.clone(), feat.clone());
+        ordered.push(feat);
+    }
+    (ordered, next_cache)
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn build_calibration_workspace(
+    profile_name: &str,
+    features: &[ImageColorFeatures],
+    tags_by_rel: &BTreeMap<String, BTreeSet<String>>,
+    strategy: &str,
+    cluster_count: u32,
+    overrides: &BTreeMap<String, String>,
+) -> Result<ColorCalibrationWorkspace, TrainingError> {
+    let clean_name = sanitize_profile_name(profile_name)?;
+    let norm_strategy = if strategy == "cluster" {
+        "cluster"
     } else {
-        ([74.0, 12.0, 14.0], [10.0, 4.0, 5.0])
+        "semantic"
+    };
+    let norm_k = cluster_count.clamp(2, 4);
+
+    let (auto_map, regime_defs): RegimePartition = if norm_strategy == "cluster" {
+        classify_cluster_regimes(features, norm_k as usize)
+    } else {
+        let defs: Vec<(String, String)> = SEMANTIC_REGIMES
+            .iter()
+            .map(|(id, lbl)| ((*id).to_owned(), (*lbl).to_owned()))
+            .collect();
+        let mut map = BTreeMap::new();
+        for f in features {
+            if !f.skipped {
+                let tags = tags_by_rel.get(&f.rel_path).cloned().unwrap_or_default();
+                map.insert(f.rel_path.clone(), classify_semantic_regime(f, &tags));
+            }
+        }
+        (map, defs)
     };
 
-    Ok(ColorCalibrationProfile {
-        schema_version: 1,
-        name: clean_name,
-        sample_count: u32::try_from(target_stats.len()).unwrap_or(u32::MAX),
-        target_l_mean: round3(target_mean[0]),
-        target_a_mean: round3(target_mean[1]),
-        target_b_mean: round3(target_mean[2]),
-        target_l_std: round3(target_std[0]),
-        target_a_std: round3(target_std[1]),
-        target_b_std: round3(target_std[2]),
-        source_l_mean: round3(source_mean[0]),
-        source_a_mean: round3(source_mean[1]),
-        source_b_mean: round3(source_mean[2]),
-        source_l_std: round3(source_std[0]),
-        source_a_std: round3(source_std[1]),
-        source_b_std: round3(source_std[2]),
-        l_shift: round3(target_mean[0] - source_mean[0]),
-        a_shift: round3(target_mean[1] - source_mean[1]),
-        b_shift: round3(target_mean[2] - source_mean[2]),
-        l_scale: round3((target_std[0] / source_std[0]).clamp(0.5, 2.0)),
-        a_scale: round3((target_std[1] / source_std[1]).clamp(0.5, 2.0)),
-        b_scale: round3((target_std[2] / source_std[2]).clamp(0.5, 2.0)),
-        created_at: Utc::now(),
+    let valid_ids: BTreeSet<&str> = regime_defs.iter().map(|(id, _)| id.as_str()).collect();
+    let mut grouped: BTreeMap<&str, Vec<&ImageColorFeatures>> = regime_defs
+        .iter()
+        .map(|(id, _)| (id.as_str(), Vec::new()))
+        .collect();
+    let mut items_out = Vec::with_capacity(features.len());
+    let mut override_count = 0_u32;
+    let mut skipped_count = 0_u32;
+    let fallback_id = regime_defs
+        .first()
+        .map_or("soft_indoor", |(id, _)| id.as_str());
+
+    for f in features {
+        if f.skipped {
+            skipped_count += 1;
+            items_out.push(ColorCalibrationItem {
+                rel_path: f.rel_path.clone(),
+                sha256: f.sha256.clone(),
+                auto_regime: None,
+                effective_regime: None,
+                overridden: false,
+                reason: if f.skip_reason.is_empty() {
+                    "low_skin_coverage".to_owned()
+                } else {
+                    f.skip_reason.clone()
+                },
+                skipped: true,
+                skin_coverage: f.skin_coverage,
+                bg_l50: f.bg_l50,
+                ambient_b: f.ambient_b,
+                skin_l50: f.skin_l50,
+            });
+            continue;
+        }
+
+        let (auto_regime, reason) = auto_map
+            .get(&f.rel_path)
+            .cloned()
+            .unwrap_or_else(|| (fallback_id.to_owned(), "默认归类".to_owned()));
+        let req_ov = overrides.get(&f.rel_path).map(String::as_str);
+        let (effective, overridden) = if let Some(ov) = req_ov
+            && valid_ids.contains(ov)
+            && ov != auto_regime
+        {
+            override_count += 1;
+            (ov.to_owned(), true)
+        } else {
+            (auto_regime.clone(), false)
+        };
+
+        if let Some(bucket) = grouped.get_mut(effective.as_str()) {
+            bucket.push(f);
+        }
+        items_out.push(ColorCalibrationItem {
+            rel_path: f.rel_path.clone(),
+            sha256: f.sha256.clone(),
+            auto_regime: Some(auto_regime),
+            effective_regime: Some(effective),
+            overridden,
+            reason,
+            skipped: false,
+            skin_coverage: f.skin_coverage,
+            bg_l50: f.bg_l50,
+            ambient_b: f.ambient_b,
+            skin_l50: f.skin_l50,
+        });
+    }
+
+    let regimes: Vec<ColorCalibrationRegime> = regime_defs
+        .iter()
+        .filter_map(|(id, label)| {
+            let members = grouped.get(id.as_str())?;
+            (!members.is_empty()).then(|| aggregate_regime(id, label, members))
+        })
+        .collect();
+    let available_regimes: Vec<ColorCalibrationRegimeOption> = regime_defs
+        .into_iter()
+        .map(|(id, label)| ColorCalibrationRegimeOption { id, label })
+        .collect();
+    let source_count = u32::try_from(features.len()).unwrap_or(u32::MAX);
+    let used_count = source_count.saturating_sub(skipped_count);
+
+    Ok(ColorCalibrationWorkspace {
+        profile: ColorCalibrationProfile {
+            version: 1,
+            name: clean_name,
+            strategy: norm_strategy.to_owned(),
+            cluster_count: norm_k,
+            created_at: Utc::now(),
+            source_count,
+            used_count,
+            skipped_count,
+            override_count,
+            regimes,
+        },
+        available_regimes,
+        items: items_out,
+        published_paths: Vec::new(),
     })
 }
 
-/// Export a calibration profile purely as an output JSON artifact (never mutates external ComfyUI directories).
-pub fn export_calibration_profile_json(
+/// Export a version-1 CIELAB calibration profile JSON into target directories.
+pub fn publish_color_profile_json(
     profile: &ColorCalibrationProfile,
-    dest_path: &Path,
-) -> Result<(), TrainingError> {
-    atomic_write_json(dest_path, profile)?;
-    Ok(())
+    target_dirs: &[PathBuf],
+) -> Result<Vec<String>, TrainingError> {
+    let clean_name = sanitize_profile_name(&profile.name)?;
+    let mut seen = BTreeSet::new();
+    let mut written = Vec::new();
+    for dir in target_dirs {
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        let dest = dir.join(format!("{clean_name}.json"));
+        atomic_write_json(&dest, profile)?;
+        written.push(dest.to_string_lossy().into_owned());
+    }
+    Ok(written)
 }

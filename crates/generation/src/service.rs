@@ -25,6 +25,12 @@ use crate::store_batches::{
 use crate::store_runs::update_run_and_item_state;
 use crate::ws_bridge::ComfyWsBridge;
 
+#[derive(Debug, Clone, Default)]
+pub struct SubmissionMeta {
+    pub collection_title: Option<String>,
+    pub scene_title: Option<String>,
+}
+
 const DEFAULT_RUN_WAIT_TIMEOUT: Duration = Duration::from_mins(10);
 
 #[derive(Clone)]
@@ -106,9 +112,20 @@ impl GenerationService {
     pub fn submit_single(
         &self,
         principal: &Principal,
+        target: ComfyTarget,
+        workflow: Value,
+        req: SubmitGenerationRequest,
+    ) -> Result<(BatchSummary, JobSnapshot), GenerationError> {
+        self.submit_single_with_meta(principal, target, workflow, req, SubmissionMeta::default())
+    }
+
+    pub fn submit_single_with_meta(
+        &self,
+        principal: &Principal,
         mut target: ComfyTarget,
         workflow: Value,
         req: SubmitGenerationRequest,
+        meta: SubmissionMeta,
     ) -> Result<(BatchSummary, JobSnapshot), GenerationError> {
         target.url = validate_loopback_url(&target.url)?;
         self.authorize_single_submit(principal, &req)?;
@@ -149,6 +166,10 @@ impl GenerationService {
             random_seed: req.random_seed,
             seed: req.seed,
             batch_size: req.batch_size,
+            collection_id: req.collection_id.clone(),
+            collection_title: meta.collection_title,
+            scene_id: req.scene_id.clone(),
+            scene_title: meta.scene_title,
         };
         let item = NewBatchItemInput {
             id: batch_id.clone(),
@@ -251,6 +272,10 @@ impl GenerationService {
                 random_seed: scene.random_seed,
                 seed: scene.seed,
                 batch_size: scene.batch_size,
+                collection_id: Some(req.collection_id.clone()),
+                collection_title: Some(req.title.clone()),
+                scene_id: Some(scene.scene_id.clone()),
+                scene_title: Some(scene.title.clone()),
             };
             items.push(NewBatchItemInput {
                 id: Uuid::new_v4().to_string(),

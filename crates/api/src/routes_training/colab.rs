@@ -26,6 +26,7 @@ pub(super) struct TrainPayload {
     lora_root: Option<String>,
     #[serde(default)]
     allow_untagged: bool,
+    checkpoint_name: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -61,6 +62,7 @@ fn build_train_request(state: &ApiState, name: String, body: TrainPayload) -> Co
         drive_root: body.drive_root,
         lora_root: body.lora_root,
         allow_untagged: body.allow_untagged,
+        checkpoint_name: body.checkpoint_name,
     }
 }
 

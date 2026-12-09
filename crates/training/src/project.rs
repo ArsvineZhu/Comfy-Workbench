@@ -1,29 +1,32 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use serde_json::json;
 use workbench_assets::AssetService;
-use workbench_auth::{AuthError, AuthService, CreateProposalRequest, MediaUrlSigner};
+use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, AgentProposal, AgentProposalStatus, LoraPreset,
+    AccessLevel, AgentCapability, ColorCalibrationWorkspace, DatasetAuditReport, LoraPreset,
     LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, MediaPolicy, PredictionType,
-    Principal, ResourceKind, WatermarkRegionRect,
+    Principal, ResourceKind, TrainingPlanConfig, WatermarkRegionRect,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
 use workbench_platform::store::{StoreError, StudioStore};
 
-use crate::audit::{AuditInputItem, build_effective_caption_tags};
+use crate::audit::{
+    AuditInputItem, build_auto_caption_tags, build_effective_caption_tags, infer_top_rating,
+};
+use crate::calibration::StoredCalibrationState;
 use crate::error::TrainingError;
 use crate::prepare::validate_mask_rect;
 use crate::quick_tags::build_effective_blacklist;
 use crate::store_mutations::{
-    delete_project_row, fetch_item_fields, insert_project_row, to_audit_config,
-    update_item_caption_row, update_project_row, upsert_item_row, validate_project_config,
+    delete_project_row, fetch_item_fields, insert_project_row, to_audit_config, update_project_row,
+    upsert_item_row, validate_project_config,
 };
 use crate::store_ops::{
     LoraProjectConfig, fetch_asset_is_nsfw, fetch_asset_tags_by_category,
-    fetch_asset_user_tag_revisions, fetch_project_items, fetch_project_row, fetch_project_summary,
-    prediction_to_str, preset_to_str,
+    fetch_asset_user_tag_revisions, fetch_pending_watermark_candidate_count, fetch_project_items,
+    fetch_project_row, fetch_project_summary, fetch_runtime_state_json, prediction_to_str,
+    preset_to_str,
 };
 
 const SIGNED_MEDIA_TTL: Duration = Duration::from_mins(15);
@@ -325,6 +328,7 @@ impl TrainingService {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn get_project_detail(
         &self,
         principal: &Principal,
@@ -357,17 +361,23 @@ impl TrainingService {
                 if item_redacted {
                     any_redacted = true;
                 }
-                let (raw_general, raw_char) = fetch_asset_tags_by_category(conn, &item.sha256)?;
+                let cats = fetch_asset_tags_by_category(conn, &item.sha256)?;
                 let (user_added, user_removed) =
                     fetch_asset_user_tag_revisions(conn, &item.sha256)?;
+                let watermark_candidates =
+                    fetch_pending_watermark_candidate_count(conn, &item.sha256, &item.mask_rects)?;
+                let rating = infer_top_rating(&cats.rating);
+                let auto_tags = build_auto_caption_tags(&cats.general, &audit_cfg, &blacklist);
                 let audit_in = AuditInputItem {
                     sha256: item.sha256.clone(),
                     group_folder: item.group_folder.clone(),
                     excluded: item.excluded,
                     disk_path: self.assets.blob_disk_path(&item.sha256)?,
                     caption_override: item.caption_override.clone(),
-                    raw_general_tags: raw_general,
-                    raw_character_tags: raw_char,
+                    raw_general_tags: cats.general,
+                    raw_character_tags: cats.character,
+                    raw_style_tags: cats.style,
+                    raw_rating_tags: cats.rating,
                     user_added_tags: user_added,
                     user_removed_tags: user_removed,
                 };
@@ -399,6 +409,9 @@ impl TrainingService {
                     height: item.height,
                     caption_override: item.caption_override,
                     effective_caption,
+                    auto_tags,
+                    rating,
+                    watermark_candidates,
                     excluded: item.excluded,
                     mask_rects: item.mask_rects,
                     is_nsfw,
@@ -409,79 +422,28 @@ impl TrainingService {
                 });
             }
 
+            let audit_data: Option<DatasetAuditReport> =
+                fetch_runtime_state_json(conn, &format!("lora_audit:{clean_proj}"))?;
+            let plan_summary: Option<TrainingPlanConfig> =
+                fetch_runtime_state_json(conn, &format!("lora_plan:{clean_proj}"))?;
+            let calibration: Option<ColorCalibrationWorkspace> =
+                fetch_runtime_state_json::<StoredCalibrationState>(
+                    conn,
+                    &format!("lora_calibration:{clean_proj}"),
+                )
+                .ok()
+                .flatten()
+                .map(|s| s.workspace);
+
             Ok(LoraProjectDetail {
                 summary,
                 config: serde_json::to_value(&row.config)?,
                 items: dtos,
                 redacted: any_redacted,
+                audit_data,
+                plan_summary,
+                calibration,
             })
         })
-    }
-
-    /// Stage a caption edit proposal for Owner review (`AgentProposal`).
-    pub fn propose_caption_edit(
-        &self,
-        principal: &Principal,
-        project_name: &str,
-        sha256: &str,
-        caption_override: &str,
-        summary: &str,
-    ) -> Result<AgentProposal, TrainingError> {
-        let clean_proj = validate_safe_slug(project_name.trim())?;
-        let sha = validate_sha256(sha256.trim())?;
-        let patch = json!({
-            "op": "setCaptionOverride",
-            "projectName": clean_proj,
-            "sha256": sha,
-            "captionOverride": caption_override,
-        });
-        Ok(self.auth.create_proposal(
-            principal,
-            CreateProposalRequest {
-                resource_kind: ResourceKind::LoraProject,
-                resource_id: clean_proj.to_owned(),
-                summary: summary.to_owned(),
-                patch,
-            },
-        )?)
-    }
-
-    /// Apply a pending caption edit proposal (Owner-only).
-    pub fn apply_caption_proposal(
-        &self,
-        principal: &Principal,
-        proposal_id: &str,
-    ) -> Result<AgentProposal, TrainingError> {
-        if !principal.is_owner() {
-            return Err(TrainingError::Auth(AuthError::Forbidden(
-                "Only Owner may apply caption proposals".to_owned(),
-            )));
-        }
-        let resolved = self
-            .auth
-            .resolve_proposal(proposal_id, AgentProposalStatus::Applied)?;
-        let project_name = resolved
-            .patch
-            .get("projectName")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                TrainingError::InvalidInput("proposal missing projectName".to_owned())
-            })?;
-        let sha = resolved
-            .patch
-            .get("sha256")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| TrainingError::InvalidInput("proposal missing sha256".to_owned()))?;
-        let caption = resolved
-            .patch
-            .get("captionOverride")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                TrainingError::InvalidInput("proposal missing captionOverride".to_owned())
-            })?;
-        let now_str = Utc::now().to_rfc3339();
-        self.store
-            .with_write(|tx| update_item_caption_row(tx, project_name, sha, caption, &now_str))?;
-        Ok(resolved)
     }
 }

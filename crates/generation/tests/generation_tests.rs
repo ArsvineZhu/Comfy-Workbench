@@ -415,3 +415,109 @@ async fn run_detail_hydrates_dimensions_nsfw_and_stage_and_reconciles_stale_batc
     assert_eq!(current.id, "single-stale");
     assert_eq!(current.items[0].status, "cancelled");
 }
+
+#[tokio::test]
+async fn batch_size_2_injects_override_and_persists_full_run_params_snapshot() {
+    let img_base = make_png(32, 32, [20, 80, 200, 255]);
+    let img_final_1 = make_png(32, 32, [220, 40, 90, 255]);
+    let img_final_2 = make_png(32, 32, [40, 210, 130, 255]);
+    let img_preview = make_png(16, 16, [100, 200, 50, 255]);
+    let images = HashMap::from([
+        ("out_base.png".to_owned(), img_base),
+        ("out_final.png".to_owned(), img_final_1),
+        ("out_final_2.png".to_owned(), img_final_2),
+        ("preview.png".to_owned(), img_preview),
+    ]);
+    let (ws_tx, _) = broadcast::channel(32);
+    let mock_state = MockComfyState {
+        is_gpu: true,
+        preview_method_seen: Arc::new(Mutex::new(None)),
+        feature_flags_seen: Arc::new(Mutex::new(false)),
+        ws_tx,
+        history: Arc::new(Mutex::new(HashMap::new())),
+        images: Arc::new(images),
+    };
+    let (base_url, server_handle) = spawn_mock_comfy(mock_state.clone()).await;
+    let h = new_harness();
+
+    let mut wf = minimal_litegraph_workflow();
+    wf["nodes"].as_array_mut().unwrap().push(json!({
+        "id": 4,
+        "type": "EmptyLatentImage",
+        "mode": 0,
+        "inputs": [],
+        "outputs": [{ "name": "LATENT", "type": "LATENT", "links": [] }],
+        "widgets_values": [832, 1216, 1]
+    }));
+
+    let (batch, job) = h
+        .gen_svc
+        .submit_single_with_meta(
+            &Principal::Owner,
+            ComfyTarget {
+                kind: "local".to_owned(),
+                name: "Mock ComfyUI".to_owned(),
+                url: base_url,
+            },
+            wf,
+            SubmitGenerationRequest {
+                request_id: Some("run-batch-2".to_owned()),
+                workflow_name: "mock.json".to_owned(),
+                title: Some("Batch 2 test".to_owned()),
+                collection_id: Some("11111111-1111-1111-1111-111111111111".to_owned()),
+                scene_id: Some("22222222-2222-2222-2222-222222222222".to_owned()),
+                positive: "1girl".to_owned(),
+                negative: "lowres".to_owned(),
+                overrides: BTreeMap::new(),
+                input_assets: BTreeMap::new(),
+                random_seed: true,
+                seed: Some(4242),
+                batch_size: Some(2),
+                instance_url: None,
+            },
+            workbench_generation::SubmissionMeta {
+                collection_title: Some("My Collection".to_owned()),
+                scene_title: Some("Scene Two".to_owned()),
+            },
+        )
+        .unwrap();
+
+    let runs = h
+        .gen_svc
+        .execute_batch_job(&job.id, &batch.id)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    let detail = &runs[0];
+    let final_outputs: Vec<_> = detail
+        .outputs
+        .iter()
+        .filter(|o| o.stage == "final")
+        .collect();
+    assert_eq!(final_outputs.len(), 2);
+    assert_ne!(final_outputs[0].asset_sha256, final_outputs[1].asset_sha256);
+
+    let submitted_prompt = mock_state
+        .history
+        .lock()
+        .unwrap()
+        .get("run-batch-2")
+        .and_then(|e| e["prompt"][2].as_object().cloned())
+        .unwrap();
+    assert_eq!(submitted_prompt["4"]["inputs"]["batch_size"], json!(2));
+
+    assert_eq!(detail.params["batchSize"], json!(2));
+    assert_eq!(detail.params["seedUsed"], json!(4242));
+    assert_eq!(detail.params["promptId"], json!("run-batch-2"));
+    assert_eq!(detail.params["collectionTitle"], json!("My Collection"));
+    assert_eq!(detail.params["sceneTitle"], json!("Scene Two"));
+    assert!(detail.params["durationMs"].as_u64().is_some());
+    assert_eq!(detail.params["summary"]["width"], json!(832));
+    assert_eq!(detail.params["summary"]["height"], json!(1216));
+    assert_eq!(detail.params["summary"]["steps"], json!(20));
+    assert_eq!(detail.params["summary"]["cfg"], json!(7.0));
+    assert_eq!(detail.params["summary"]["sampler"], json!("euler"));
+    assert_eq!(detail.params["summary"]["scheduler"], json!("normal"));
+
+    server_handle.abort();
+}

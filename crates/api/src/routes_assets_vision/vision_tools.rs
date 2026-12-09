@@ -290,59 +290,39 @@ pub(super) async fn nsfw_check(
     Json(payload): Json<NsfwCheckPayload>,
 ) -> ApiResult<Json<NsfwCheckResponse>> {
     let mut seen = HashSet::with_capacity(payload.shas.len());
-    let mut ordered_shas = Vec::with_capacity(payload.shas.len());
+    let mut authorized_shas = Vec::with_capacity(payload.shas.len());
     for raw in payload.shas {
         let Ok(valid) = validate_sha256(raw.trim()) else {
             continue;
         };
-        if seen.insert(valid.to_owned()) {
-            ordered_shas.push(valid.to_owned());
+        if !seen.insert(valid.to_owned()) {
+            continue;
         }
-    }
-
-    let mut results: BTreeMap<String, Option<AssetNsfwVerdict>> = BTreeMap::new();
-    let mut missing_known: Vec<String> = Vec::new();
-    for valid in ordered_shas {
         if !principal.is_owner() {
             state.services.auth.check_access(
                 &principal,
                 ResourceKind::Asset,
-                &valid,
+                valid,
                 AccessLevel::Read,
             )?;
         }
-        let verdict = state.services.vision.resolve_cached_or_tag_nsfw(&valid)?;
-        if verdict.is_none()
-            && principal.is_owner()
-            && state
-                .services
-                .assets
-                .get_summary(&principal, &valid)
-                .is_ok()
-        {
-            missing_known.push(valid.clone());
-        }
-        results.insert(valid, verdict);
+        authorized_shas.push(valid.to_owned());
     }
 
-    let enqueued_job_id = if !missing_known.is_empty() && principal.is_owner() {
-        let snap = state
-            .services
-            .nsfw_queue
-            .enqueue_scan(&principal, &missing_known)?;
-        let queue = state.services.nsfw_queue.clone();
-        let job_id = snap.id.clone();
-        tokio::spawn(async move {
-            let _ = queue.run_scan_job(&job_id, &missing_known).await;
-        });
-        Some(snap.id.0)
-    } else {
-        None
-    };
+    let vision = state.services.vision.clone();
+    let results =
+        tokio::task::spawn_blocking(move || vision.evaluate_fast_nsfw_batch(&authorized_shas))
+            .await
+            .map_err(|err| {
+                ApiResponseError::new(
+                    workbench_contracts::ErrorCode::InternalError,
+                    format!("fast NSFW evaluation task panicked: {err}"),
+                )
+            })??;
 
     Ok(Json(NsfwCheckResponse {
         results,
-        enqueued_job_id,
+        enqueued_job_id: None,
     }))
 }
 

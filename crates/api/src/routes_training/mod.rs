@@ -7,8 +7,8 @@ use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use serde::{Deserialize, Deserializer, Serialize};
 use workbench_contracts::{
-    AgentCapability, DatasetAuditSummary, LoraPreset, LoraProjectDetail, LoraProjectSummary,
-    PredictionType, WatermarkRegionRect,
+    AgentCapability, DatasetAuditReport, ErrorCode, LoraPreset, LoraProjectDetail,
+    LoraProjectSummary, PredictionType, WatermarkRegionRect,
 };
 use workbench_training::{
     CreateProjectRequest, FieldPatch, LoraProjectConfig, PatchItemRequest, PatchProjectRequest,
@@ -280,9 +280,12 @@ async fn audit_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
-) -> ApiResult<Json<DatasetAuditSummary>> {
-    let (summary, _) = state.services.training.audit_project(&principal, &name)?;
-    Ok(Json(summary))
+) -> ApiResult<Json<DatasetAuditReport>> {
+    let training = state.services.training.clone();
+    let report = tokio::task::spawn_blocking(move || training.audit_project(&principal, &name))
+        .await
+        .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+    Ok(Json(report))
 }
 
 async fn prepare_project(

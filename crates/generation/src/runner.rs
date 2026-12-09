@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,10 @@ use workbench_auth::EffectiveScope;
 use workbench_contracts::{
     DomainEvent, Principal, ResourceKind, ResourceRef, RunDetail, Sensitivity,
 };
-use workbench_workflows::{CompileOptions, compile_workflow, output_stage};
+use workbench_workflows::{
+    CompileOptions, RunParamsSnapshotInput, apply_batch_size_override, build_run_params_snapshot,
+    compile_workflow, output_stage,
+};
 
 use crate::comfy_client::{ComfyOutputRef, ComfyTarget, extract_history_outputs};
 use crate::error::GenerationError;
@@ -18,7 +22,7 @@ use crate::store_batches::{
 };
 use crate::store_runs::{
     NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, list_unreconciled_runs,
-    replace_run_outputs, update_run_and_item_state,
+    patch_run_params_fields, replace_run_outputs, update_run_and_item_state,
 };
 use crate::ws_bridge::{ComfyWsEvent, RunWatchGuard};
 
@@ -32,9 +36,40 @@ pub(crate) struct StoredSceneRequest {
     pub random_seed: bool,
     pub seed: Option<u64>,
     pub batch_size: Option<u32>,
+    #[serde(default)]
+    pub collection_id: Option<String>,
+    #[serde(default)]
+    pub collection_title: Option<String>,
+    #[serde(default)]
+    pub scene_id: Option<String>,
+    #[serde(default)]
+    pub scene_title: Option<String>,
 }
 
 impl GenerationService {
+    fn fail_or_cancel_run(
+        &self,
+        batch_id: &str,
+        item_id: &str,
+        started: Instant,
+        states: (&str, &str),
+        message: &str,
+    ) -> Result<(), GenerationError> {
+        let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let _ = patch_run_params_fields(self.store(), item_id, None, Some(dur_ms), Some(message));
+        let ts = update_run_and_item_state(
+            self.store(),
+            item_id,
+            Some(batch_id),
+            Some(item_id),
+            states,
+            message,
+            false,
+        )?;
+        self.emit_run_updated(item_id, states.0, ts);
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_single_item(
         &self,
@@ -46,6 +81,7 @@ impl GenerationService {
         preview_method: &str,
         cancel_token: &CancellationToken,
     ) -> Result<RunDetail, GenerationError> {
+        let started = Instant::now();
         let (comfy_prompt_id, mut ws_guard) = match self
             .stage_and_submit_item(
                 target,
@@ -59,16 +95,13 @@ impl GenerationService {
         {
             Ok(pair) => pair,
             Err(err) => {
-                let _ = update_run_and_item_state(
-                    self.store(),
+                let _ = self.fail_or_cancel_run(
+                    batch_id,
                     &item.id,
-                    Some(batch_id),
-                    Some(&item.id),
+                    started,
                     ("failed", "failed"),
                     &err.to_string(),
-                    false,
                 );
-                self.emit_run_updated(&item.id, "failed", chrono::Utc::now());
                 return Err(err);
             }
         };
@@ -84,29 +117,23 @@ impl GenerationService {
                     .comfy_client()
                     .delete_queue_prompt(&target.url, &comfy_prompt_id)
                     .await;
-                let ts = update_run_and_item_state(
-                    self.store(),
+                self.fail_or_cancel_run(
+                    batch_id,
                     &item.id,
-                    Some(batch_id),
-                    Some(&item.id),
+                    started,
                     ("interrupted", "cancelled"),
                     "Cancelled by user",
-                    false,
                 )?;
-                self.emit_run_updated(&item.id, "interrupted", ts);
                 return Err(GenerationError::Cancelled);
             }
             Err(err) => {
-                let ts = update_run_and_item_state(
-                    self.store(),
+                self.fail_or_cancel_run(
+                    batch_id,
                     &item.id,
-                    Some(batch_id),
-                    Some(&item.id),
+                    started,
                     ("failed", "failed"),
                     &err.to_string(),
-                    false,
                 )?;
-                self.emit_run_updated(&item.id, "failed", ts);
                 return Err(err);
             }
         };
@@ -123,6 +150,8 @@ impl GenerationService {
         let archived = self
             .archive_outputs(&target.url, &item.id, Some(workflow_json), &all_outputs)
             .await?;
+        let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let _ = patch_run_params_fields(self.store(), &item.id, None, Some(dur_ms), None);
         let finished_at = update_run_and_item_state(
             self.store(),
             &item.id,
@@ -187,6 +216,12 @@ impl GenerationService {
         let mut req: StoredSceneRequest = serde_json::from_str(&item.request_json)?;
         self.stage_input_assets_on_target(&target.url, &mut req)
             .await?;
+        let eff_batch_size = apply_batch_size_override(
+            workflow_json,
+            &mut req.overrides,
+            req.batch_size,
+            object_info,
+        );
         let compiled = compile_workflow(
             workflow_json,
             &CompileOptions {
@@ -199,12 +234,29 @@ impl GenerationService {
             },
             object_info,
         )?;
-        let params_json = serde_json::to_string(&serde_json::json!({
-            "seedUsed": compiled.seed_used,
-            "previewMethod": preview_method,
-            "overrides": req.overrides,
-            "inputAssets": req.input_assets,
-        }))?;
+        let mut params_val = build_run_params_snapshot(&RunParamsSnapshotInput {
+            workflow_name: &item.workflow_name,
+            workflow: workflow_json,
+            overrides: &req.overrides,
+            compiled: &compiled.prompt,
+            seed_used: compiled.seed_used,
+            random_seed: req.random_seed,
+            batch_size: eff_batch_size,
+            prompt_id: &item.id,
+            collection_id: req.collection_id.as_deref().filter(|s| !s.is_empty()),
+            collection_title: req.collection_title.as_deref().filter(|s| !s.is_empty()),
+            scene_id: req.scene_id.as_deref().filter(|s| !s.is_empty()),
+            scene_title: req.scene_title.as_deref().filter(|s| !s.is_empty()),
+            input_assets: &req.input_assets,
+            object_info,
+        })?;
+        if let Some(obj) = params_val.as_object_mut() {
+            obj.insert(
+                "previewMethod".to_owned(),
+                Value::String(preview_method.to_owned()),
+            );
+        }
+        let params_json = serde_json::to_string(&params_val)?;
 
         // Arm-before-submit in SQLite BEFORE calling POST /prompt
         arm_item_and_stage_run(
@@ -234,6 +286,13 @@ impl GenerationService {
             )
             .await?;
         ws_guard.bind_comfy_prompt_id(&submitted.prompt_id);
+        let _ = patch_run_params_fields(
+            self.store(),
+            &item.id,
+            Some(&submitted.prompt_id),
+            None,
+            None,
+        );
 
         let running_at = update_run_and_item_state(
             self.store(),

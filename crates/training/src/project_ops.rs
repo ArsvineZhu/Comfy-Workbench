@@ -1,27 +1,26 @@
-use std::path::{Path, PathBuf};
-
 use chrono::Utc;
 use serde::Deserialize;
-use workbench_auth::AuthError;
+use serde_json::json;
+use workbench_auth::{AuthError, CreateProposalRequest};
 use workbench_contracts::{
-    AccessLevel, AssetUserTagState, ColorCalibrationProfile, DatasetAuditSummary, LoraPreset,
-    LoraProjectDetail, PredictionType, Principal, ResourceKind, TrainingPlanConfig,
+    AccessLevel, AgentProposal, AgentProposalStatus, AssetUserTagState, DatasetAuditReport,
+    LoraPreset, LoraProjectDetail, PredictionType, Principal, ResourceKind, TrainingPlanConfig,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
-use workbench_platform::store::{OptionalExtension, StoreError, params};
+use workbench_platform::store::{StoreError, params};
 
-use crate::audit::{AuditConfig, AuditInputItem, DatasetAuditReport, run_dataset_audit};
-use crate::calibration::{compute_color_calibration_profile, export_calibration_profile_json};
+use crate::audit::{AuditConfig, AuditInputItem, run_dataset_audit};
 use crate::error::TrainingError;
 use crate::prepare::{
     PrepareItemInput, PrepareSummary, export_project_toml_artifact, prepare_dataset_artifacts,
 };
 use crate::project::{TrainingService, UpdateProjectRequest};
 use crate::quick_tags::QuickTagGroup;
-use crate::store_mutations::to_audit_config;
+use crate::store_mutations::{to_audit_config, update_item_caption_row};
 use crate::store_ops::{
     StoredProjectRow, fetch_asset_tags_by_category, fetch_asset_user_tag_revisions,
     fetch_project_items, fetch_project_row, prediction_to_str, preset_to_str,
+    upsert_runtime_state_json,
 };
 use crate::train_builder::{BuiltTrainPlan, TrainPlanRequest, build_train_plan_artifacts};
 
@@ -60,7 +59,7 @@ impl TrainingService {
             let items = fetch_project_items(conn, project_name)?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                let (raw_general, raw_char) = fetch_asset_tags_by_category(conn, &item.sha256)?;
+                let cats = fetch_asset_tags_by_category(conn, &item.sha256)?;
                 let (user_added, user_removed) =
                     fetch_asset_user_tag_revisions(conn, &item.sha256)?;
                 let disk_path = self.assets().blob_disk_path(&item.sha256)?;
@@ -72,8 +71,10 @@ impl TrainingService {
                         excluded: item.excluded,
                         disk_path,
                         caption_override: item.caption_override,
-                        raw_general_tags: raw_general,
-                        raw_character_tags: raw_char,
+                        raw_general_tags: cats.general,
+                        raw_character_tags: cats.character,
+                        raw_style_tags: cats.style,
+                        raw_rating_tags: cats.rating,
                         user_added_tags: user_added,
                         user_removed_tags: user_removed,
                     },
@@ -89,7 +90,7 @@ impl TrainingService {
         &self,
         principal: &Principal,
         project_name: &str,
-    ) -> Result<(DatasetAuditSummary, DatasetAuditReport), TrainingError> {
+    ) -> Result<DatasetAuditReport, TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let _scope = self.auth().check_access(
             principal,
@@ -101,14 +102,20 @@ impl TrainingService {
         let audit_items: Vec<AuditInputItem> = inputs.into_iter().map(|i| i.audit).collect();
         let cfg: AuditConfig = to_audit_config(&row);
         let report = run_dataset_audit(&audit_items, &cfg);
-        Ok((report.to_contract_summary(), report))
+        if principal.is_owner() {
+            let key = format!("lora_audit:{clean_proj}");
+            let _ = self
+                .store()
+                .with_write(|tx| upsert_runtime_state_json(tx, &key, &report));
+        }
+        Ok(report)
     }
 
     pub fn prepare_project(
         &self,
         principal: &Principal,
         project_name: &str,
-        staging_root: &Path,
+        staging_root: &std::path::Path,
         allow_untagged: bool,
     ) -> Result<PrepareSummary, TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
@@ -149,7 +156,7 @@ impl TrainingService {
         principal: &Principal,
         project_name: &str,
         gpu_vram_mib: Option<u32>,
-        out_config_dir: &Path,
+        out_config_dir: &std::path::Path,
     ) -> Result<(TrainingPlanConfig, BuiltTrainPlan), TrainingError> {
         self.build_training_plan_with_overrides(
             principal,
@@ -168,7 +175,7 @@ impl TrainingService {
         preset_override: Option<LoraPreset>,
         target_steps_override: Option<u32>,
         gpu_vram_mib: Option<u32>,
-        out_config_dir: &Path,
+        out_config_dir: &std::path::Path,
     ) -> Result<(TrainingPlanConfig, BuiltTrainPlan), TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let _scope = self.auth().check_access(
@@ -207,7 +214,14 @@ impl TrainingService {
             out_config_dir: out_config_dir.to_path_buf(),
         };
         let built = build_train_plan_artifacts(&req)?;
-        Ok((built.to_plan_config(&req), built))
+        let plan_cfg = built.to_plan_config(&req);
+        if principal.is_owner() {
+            let key = format!("lora_plan:{clean_proj}");
+            let _ = self
+                .store()
+                .with_write(|tx| upsert_runtime_state_json(tx, &key, &plan_cfg));
+        }
+        Ok((plan_cfg, built))
     }
 
     pub fn patch_project_config(
@@ -377,93 +391,70 @@ impl TrainingService {
         Ok(updated)
     }
 
-    pub fn save_calibration_override(
+    /// Stage a caption edit proposal for Owner review (`AgentProposal`).
+    pub fn propose_caption_edit(
         &self,
         principal: &Principal,
         project_name: &str,
-        profile: &ColorCalibrationProfile,
-    ) -> Result<ColorCalibrationProfile, TrainingError> {
+        sha256: &str,
+        caption_override: &str,
+        summary: &str,
+    ) -> Result<AgentProposal, TrainingError> {
+        let clean_proj = validate_safe_slug(project_name.trim())?;
+        let sha = validate_sha256(sha256.trim())?;
+        let patch = json!({
+            "op": "setCaptionOverride",
+            "projectName": clean_proj,
+            "sha256": sha,
+            "captionOverride": caption_override,
+        });
+        Ok(self.auth().create_proposal(
+            principal,
+            CreateProposalRequest {
+                resource_kind: ResourceKind::LoraProject,
+                resource_id: clean_proj.to_owned(),
+                summary: summary.to_owned(),
+                patch,
+            },
+        )?)
+    }
+
+    /// Apply a pending caption edit proposal (Owner-only).
+    pub fn apply_caption_proposal(
+        &self,
+        principal: &Principal,
+        proposal_id: &str,
+    ) -> Result<AgentProposal, TrainingError> {
         if !principal.is_owner() {
             return Err(TrainingError::Auth(AuthError::Forbidden(
-                "Only Owner may save calibration overrides".to_owned(),
+                "Only Owner may apply caption proposals".to_owned(),
             )));
         }
-        let clean_proj = validate_safe_slug(project_name.trim())?;
-        let key = format!("lora_calibration:{clean_proj}");
-        let encoded = serde_json::to_string(profile)?;
+        let resolved = self
+            .auth()
+            .resolve_proposal(proposal_id, AgentProposalStatus::Applied)?;
+        let project_name = resolved
+            .patch
+            .get("projectName")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                TrainingError::InvalidInput("proposal missing projectName".to_owned())
+            })?;
+        let sha = resolved
+            .patch
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| TrainingError::InvalidInput("proposal missing sha256".to_owned()))?;
+        let caption = resolved
+            .patch
+            .get("captionOverride")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                TrainingError::InvalidInput("proposal missing captionOverride".to_owned())
+            })?;
         let now_str = Utc::now().to_rfc3339();
-        self.store().with_write(|tx| {
-            if fetch_project_row(tx, clean_proj)?.is_none() {
-                return Err(TrainingError::NotFound(clean_proj.to_owned()));
-            }
-            tx.execute(
-                "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-                params![&key, &encoded, &now_str],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, TrainingError>(())
-        })?;
-        Ok(profile.clone())
-    }
-
-    pub fn load_calibration_override(
-        &self,
-        principal: &Principal,
-        project_name: &str,
-    ) -> Result<Option<ColorCalibrationProfile>, TrainingError> {
-        let clean_proj = validate_safe_slug(project_name.trim())?;
-        let _scope = self.auth().check_access(
-            principal,
-            ResourceKind::LoraProject,
-            clean_proj,
-            AccessLevel::Read,
-        )?;
-        let key = format!("lora_calibration:{clean_proj}");
-        let raw: Option<String> = self.store().with_read(|conn| {
-            conn.query_row(
-                "SELECT value_json FROM runtime_state WHERE key = ?1",
-                params![&key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(StoreError::from)
-        })?;
-        match raw {
-            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn calibrate_project(
-        &self,
-        principal: &Principal,
-        project_name: &str,
-        profile_name: Option<&str>,
-        export_json_path: Option<&Path>,
-    ) -> Result<ColorCalibrationProfile, TrainingError> {
-        let clean_proj = validate_safe_slug(project_name.trim())?;
-        let _scope = self.auth().check_access(
-            principal,
-            ResourceKind::LoraProject,
-            clean_proj,
-            AccessLevel::Read,
-        )?;
-        let (_row, inputs) = self.load_prepare_inputs(clean_proj)?;
-        let paths: Vec<PathBuf> = inputs
-            .into_iter()
-            .filter(|i| !i.audit.excluded)
-            .map(|i| i.audit.disk_path)
-            .collect();
-        let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let profile = compute_color_calibration_profile(
-            profile_name.unwrap_or(clean_proj),
-            &path_refs,
-            None,
-        )?;
-        if let Some(dest) = export_json_path {
-            export_calibration_profile_json(&profile, dest)?;
-        }
-        Ok(profile)
+        self.store()
+            .with_write(|tx| update_item_caption_row(tx, project_name, sha, caption, &now_str))?;
+        Ok(resolved)
     }
 }

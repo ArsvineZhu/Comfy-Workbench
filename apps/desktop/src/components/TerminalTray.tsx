@@ -4,6 +4,7 @@ import {
   Copy,
   ExternalLink,
   KeyRound,
+  Loader2,
   Maximize2,
   Minimize2,
   Pause,
@@ -13,17 +14,44 @@ import {
   WrapText,
   X,
 } from "lucide-react";
-import { isJobActiveStatus, isJobCancellableStatus, isTrainJobKind, type JobSnapshot, type JobSummary } from "@/api/system";
+import { isJobActiveStatus, isJobCancellableStatus, isTrainJobKind, type JobSnapshot, type JobStatus, type JobSummary } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionTip } from "@/components/ui/tooltip";
-import { useI18n } from "@/i18n";
+import { useI18n, type MessageKey } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
 import { formatEta } from "@/lib/trainProgress";
 import { cn } from "@/lib/utils";
+import "./TerminalTray.css";
+
+interface CoalescedJobOption {
+  id: string;
+  label: string;
+  status: JobStatus;
+  mergedCount: number;
+}
+
+function terminalGroupKey(item: Pick<JobSummary, "kind" | "label">): { key: string; label: string } {
+  if (item.kind === "visionAnalyze" && item.label.startsWith("NSFW scan (")) {
+    return { key: `${item.kind}::NSFW scan`, label: "NSFW scan" };
+  }
+  return { key: `${item.kind}::${item.label}`, label: item.label };
+}
+
+function isRunningOrPending(status: JobStatus): boolean {
+  return isJobActiveStatus(status) || status === "awaitingApproval" || status === "cancelling";
+}
+
+function activeStatusLabelKey(status: JobStatus): MessageKey | null {
+  if (status === "waitingInput") return "job.status.waitingInput";
+  if (status === "awaitingApproval") return "job.status.awaitingApproval";
+  if (status === "cancelling") return "job.status.cancelled";
+  if (isJobActiveStatus(status)) return "job.status.running";
+  return null;
+}
 
 export type TerminalTrayMode = "closed" | "floating" | "expanded";
 
@@ -69,20 +97,51 @@ export function TerminalTray({
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [submittingInput, setSubmittingInput] = useState(false);
 
-  const jobOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ id: string; label: string }> = [];
+  const jobOptions = useMemo<CoalescedJobOption[]>(() => {
+    const seenIds = new Set<string>();
+    const all: Array<{ id: string; kind: JobSummary["kind"]; label: string; status: JobStatus }> = [];
     if (job) {
-      seen.add(job.id);
-      list.push({ id: job.id, label: job.label });
+      seenIds.add(job.id);
+      all.push({ id: job.id, kind: job.kind, label: job.label, status: job.status });
     }
     for (const item of jobs) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
-        list.push({ id: item.id, label: item.label });
+      if (!seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        all.push({ id: item.id, kind: item.kind, label: item.label, status: item.status });
       }
     }
-    return list;
+
+    const active: CoalescedJobOption[] = [];
+    const terminalGroups = new Map<string, CoalescedJobOption & { baseLabel: string }>();
+
+    for (const item of all) {
+      if (isRunningOrPending(item.status)) {
+        active.push({ id: item.id, label: item.label, status: item.status, mergedCount: 1 });
+        continue;
+      }
+      const grp = terminalGroupKey(item);
+      const existing = terminalGroups.get(grp.key);
+      if (existing) {
+        existing.mergedCount += 1;
+        existing.label = grp.label;
+      } else {
+        terminalGroups.set(grp.key, {
+          id: item.id,
+          label: item.label,
+          baseLabel: grp.label,
+          status: item.status,
+          mergedCount: 1,
+        });
+      }
+    }
+
+    const terminal = Array.from(terminalGroups.values()).map(({ id, label, status, mergedCount }) => ({
+      id,
+      label,
+      status,
+      mergedCount,
+    }));
+    return [...active, ...terminal];
   }, [job, jobs]);
 
   useEffect(() => {
@@ -210,17 +269,55 @@ export function TerminalTray({
           <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
           <span className="text-xs font-semibold shrink-0">{t("terminal.title")}</span>
           {jobOptions.length > 0 ? (
-            <div className="w-52 min-w-0">
+            <div className="w-64 min-w-0">
               <Select value={job?.id ?? jobOptions[0]?.id ?? ""} onValueChange={onSelectJob}>
                 <SelectTrigger className="h-7 text-[11px]">
                   <SelectValue placeholder={t("terminal.selectJob")} />
                 </SelectTrigger>
                 <SelectContent>
-                  {jobOptions.map((opt) => (
-                    <SelectItem key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
+                  {jobOptions.map((opt) => {
+                    const statusKey = activeStatusLabelKey(opt.status);
+                    const attention = opt.status === "waitingInput" || opt.status === "awaitingApproval";
+                    return (
+                      <SelectItem key={opt.id} value={opt.id}>
+                        <span className="terminal-job-option">
+                          {isRunningOrPending(opt.status) ? (
+                            <Loader2
+                              className={cn(
+                                "terminal-job-option__spinner animate-spin",
+                                attention && "terminal-job-option__spinner--attention",
+                              )}
+                            />
+                          ) : (
+                            <span
+                              className={cn(
+                                "terminal-job-option__dot",
+                                opt.status === "succeeded"
+                                  ? "terminal-job-option__dot--succeeded"
+                                  : opt.status === "failed"
+                                    ? "terminal-job-option__dot--failed"
+                                    : "terminal-job-option__dot--cancelled",
+                              )}
+                            />
+                          )}
+                          <span className="terminal-job-option__label">{opt.label}</span>
+                          {statusKey ? (
+                            <span
+                              className={cn(
+                                "terminal-job-option__status",
+                                attention && "terminal-job-option__status--attention",
+                              )}
+                            >
+                              {t(statusKey)}
+                            </span>
+                          ) : null}
+                          {opt.mergedCount > 1 ? (
+                            <span className="terminal-job-option__count tabular-mono">×{opt.mergedCount}</span>
+                          ) : null}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
             </div>

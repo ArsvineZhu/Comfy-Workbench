@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -73,11 +74,25 @@ def _make_mask_for_image(image_path: Path) -> SubjectMask:
 def _exec_output_for_script(script: str, ctx: RequestContext) -> str:
     if "LORA_PROBE_BEGIN" in script:
         payload = {
+            "sessionOnline": True,
             "driveMounted": True,
             "venvReady": True,
             "sdScriptsReady": True,
+            "baseModelReady": True,
+            "baseModelPath": "/content/models_nvme/checkpoints/waiIllustriousSDXL_v170.safetensors",
             "gpuName": "NVIDIA L4",
+            "vramUsedMiB": 2048,
+            "vramFreeMiB": 20986,
             "vramTotalMiB": 23034,
+            "comfyRunning": False,
+            "comfyQueueRunning": 0,
+            "trainRunning": False,
+            "trainPid": None,
+            "remoteCheckpoints": ["e2e-char-000010.safetensors", "e2e-char-000005.safetensors"],
+            "trainTargetEpochs": None,
+            "trainTargetSteps": None,
+            "trainLogHead": "",
+            "trainLogTail": "",
         }
         return f"LORA_PROBE_BEGIN\n{json.dumps(payload)}\nLORA_PROBE_END\n"
 
@@ -114,7 +129,9 @@ def _exec_output_for_script(script: str, ctx: RequestContext) -> str:
         return f"LORA_POLL_BEGIN\n{json.dumps(payload)}\nLORA_POLL_END\n"
 
     if "LORA_DEPLOY_BEGIN" in script:
-        return f"LORA_DEPLOY_BEGIN\n{json.dumps({'deployed': 'test_lora.safetensors'})}\nLORA_DEPLOY_END\n"
+        match = re.search(r"chosen\s*=\s*['\"]([^'\"]*)['\"]", script)
+        chosen = match.group(1).strip() if match else ""
+        return f"LORA_DEPLOY_BEGIN\n{json.dumps({'deployed': chosen or 'test_lora.safetensors'})}\nLORA_DEPLOY_END\n"
 
     if "train.pid" in script and "SIGTERM" in script:
         sim_state.mutate_state(lambda s: s.__setitem__("trainStopped", True))

@@ -48,9 +48,13 @@ pub use jobs::{JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStat
 pub use models::{ModelEntry, ModelInventorySummary, ModelVerifyStatus};
 pub use system::{HealthResponse, RuntimeFileInfo, RuntimeMode};
 pub use training::{
-    ColabReadinessReport, ColorCalibrationProfile, DatasetAuditIssue, DatasetAuditSummary,
-    LoraPreset, LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, PredictionType,
-    TrainingPlanConfig, TrainingProgressSnapshot,
+    AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
+    AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,
+    ColabReadinessReport, ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
+    ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
+    ColorSkinAnchors, DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats, LoraPreset,
+    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
+    TrainingProgressSnapshot,
 };
 pub use vision::{
     CharacterColorDto, EffectiveAssetTagItem, EffectiveAssetTags, NsfwScanSummary,

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { CloudUpload, Loader2, PackageCheck, Play, Rocket, Wrench } from "lucide-react";
+import { CloudUpload, Loader2, PackageCheck, Play, RefreshCw, Rocket, Wrench } from "lucide-react";
 import type { ComfyInstance } from "@/api/compute";
 import type { LoraColabReadiness, LoraPlan } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
-import { Badge } from "@/components/ui/badge";
+import { MetricTile } from "@/components/MetricTile";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -16,6 +16,9 @@ import { Switch } from "@/components/ui/switch";
 import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { GPU_OPTIONS } from "@/lib/settings";
+import "./LoraColabPanel.css";
+
+const LATEST_CHECKPOINT_VALUE = "__latest__";
 
 interface LoraColabPanelProps {
   preset: "lora" | "locon";
@@ -73,12 +76,23 @@ export function LoraColabPanel({
   const [session, setSession] = useState(`comfy-${gpu.toLowerCase()}`);
   const [customSession, setCustomSession] = useState(false);
   const [resume, setResume] = useState(false);
-  const [checkpointName, setCheckpointName] = useState("");
+  const [selectedCheckpoint, setSelectedCheckpoint] = useState<string>(LATEST_CHECKPOINT_VALUE);
   const [confirmMode, setConfirmMode] = useState<"auto" | "train" | null>(null);
 
   useEffect(() => {
     setSelectedGpu(gpu);
   }, [gpu]);
+
+  const rawRemoteCheckpoints = readiness?.remote?.remoteCheckpoints;
+  const remoteCheckpoints = rawRemoteCheckpoints ?? [];
+  useEffect(() => {
+    if (
+      selectedCheckpoint !== LATEST_CHECKPOINT_VALUE &&
+      !(rawRemoteCheckpoints?.includes(selectedCheckpoint) ?? false)
+    ) {
+      setSelectedCheckpoint(LATEST_CHECKPOINT_VALUE);
+    }
+  }, [rawRemoteCheckpoints, selectedCheckpoint]);
 
   const matchedInstanceName = colabInstances.find((c) => matchesInstanceGpu(c, selectedGpu))?.name;
   const matchedReadinessName =
@@ -107,6 +121,10 @@ export function LoraColabPanel({
   const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : null;
   const sessionLabel = trimmedSession || readiness?.session || `comfy-${selectedGpu.toLowerCase()}`;
   const resumeMode = resume ? t("loraColab.resumeOn") : t("loraColab.resumeOff");
+  const latestLabel =
+    remoteCheckpoints.length > 0
+      ? t("loraColab.deployAutoLatestNamed", { name: remoteCheckpoints[0] ?? "" })
+      : t("loraColab.deployAutoLatest");
 
   return (
     <Card>
@@ -117,22 +135,38 @@ export function LoraColabPanel({
           <InfoTip text={t("loraColab.tip")} />
         </div>
         {planSummary ? (
-          <div className="flex flex-wrap items-center gap-1.5 tabular-mono">
-            <Badge variant="outline">{t("loraColab.planImages", { count: planSummary.imageCount })}</Badge>
-            <Badge variant="outline">Batch {planSummary.batchSize}</Badge>
-            <Badge variant="outline">Epochs {planSummary.maxTrainEpochs}</Badge>
+          <div className="lora-colab-metrics">
+            <MetricTile size="xs" label={t("loraColab.planImagesLabel")} value={planSummary.imageCount} />
+            <MetricTile size="xs" label={t("loraColab.planBatchLabel")} value={planSummary.batchSize} />
+            <MetricTile size="xs" label={t("loraColab.planEpochsLabel")} value={planSummary.maxTrainEpochs} />
             {planSummary.networkDim != null && planSummary.networkAlpha != null ? (
-              <Badge variant="outline">
-                Dim {planSummary.networkDim}/{planSummary.networkAlpha}
-              </Badge>
+              <MetricTile
+                size="xs"
+                label={t("loraColab.planDimLabel")}
+                value={`${planSummary.networkDim} / ${planSummary.networkAlpha}`}
+              />
             ) : null}
             {planSummary.preset === "locon" && planSummary.convDim != null && planSummary.convAlpha != null ? (
-              <Badge variant="outline">
-                Conv {planSummary.convDim}/{planSummary.convAlpha}
-              </Badge>
+              <MetricTile
+                size="xs"
+                label={t("loraColab.planConvLabel")}
+                value={`${planSummary.convDim} / ${planSummary.convAlpha}`}
+              />
             ) : null}
-            {planSummary.maskedLoss ? <Badge variant="amber">{t("loraColab.planMask")}</Badge> : null}
-            <Badge variant="blue">{t("loraColab.planSteps", { steps: planSummary.totalSteps })}</Badge>
+            {planSummary.maskedLoss ? (
+              <MetricTile
+                size="xs"
+                label={t("loraColab.planMaskLabel")}
+                value={t("loraColab.planMaskActive")}
+                tone="amber"
+              />
+            ) : null}
+            <MetricTile
+              size="xs"
+              label={t("loraColab.planStepsLabel")}
+              value={planSummary.totalSteps}
+              tone="blue"
+            />
           </div>
         ) : null}
       </CardHeader>
@@ -213,68 +247,99 @@ export function LoraColabPanel({
         </div>
 
         <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-3">
-          <Disclosure defaultOpen={false} title={t("loraColab.advancedToggle")} contentClassName="space-y-2.5 pt-2 pb-3">
-              <div className="space-y-1">
-                <label className="text-[11px] text-[var(--fg-secondary)]">{t("loraColab.checkpointLabel")}</label>
-                <Input
-                  value={checkpointName}
-                  onChange={(e) => setCheckpointName(e.target.value)}
-                  placeholder={t("loraColab.checkpointPlaceholder")}
-                  className="max-w-sm tabular-mono"
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <ActionTip text={t("loraColab.pushDatasetTip")}>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!trimmedSession || jobRunning}
-                    onClick={() => onTriggerAction("push", { session: trimmedSession, preset })}
-                  >
-                    <CloudUpload className="h-3.5 w-3.5" />
-                    {t("loraColab.pushDataset")}
-                  </Button>
-                </ActionTip>
-                <ActionTip text={t("loraColab.setupEnvTip")}>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!trimmedSession || jobRunning}
-                    onClick={() => onTriggerAction("setup", { session: trimmedSession })}
-                  >
-                    <Wrench className="h-3.5 w-3.5" />
-                    {t("loraColab.setupEnv")}
-                  </Button>
-                </ActionTip>
-                <ActionTip text={t("loraColab.trainOnlyTip")}>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!trimmedSession || jobRunning}
-                    onClick={() => setConfirmMode("train")}
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {t("loraColab.trainOnly")}
-                  </Button>
-                </ActionTip>
-                <ActionTip text={t("loraColab.deployTip")}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!trimmedSession || jobRunning}
-                    onClick={() =>
-                      onTriggerAction("deploy", {
-                        session: trimmedSession,
-                        checkpointName: checkpointName.trim() || undefined,
-                      })
-                    }
-                  >
-                    <PackageCheck className="h-3.5 w-3.5" />
-                    {t("loraColab.deploy")}
-                  </Button>
-                </ActionTip>
-              </div>
+          <Disclosure defaultOpen={false} title={t("loraColab.advancedToggle")} contentClassName="pt-2 pb-3">
+            <div className="flex flex-wrap gap-2">
+              <ActionTip text={t("loraColab.pushDatasetTip")}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!trimmedSession || jobRunning}
+                  onClick={() => onTriggerAction("push", { session: trimmedSession, preset })}
+                >
+                  <CloudUpload className="h-3.5 w-3.5" />
+                  {t("loraColab.pushDataset")}
+                </Button>
+              </ActionTip>
+              <ActionTip text={t("loraColab.setupEnvTip")}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!trimmedSession || jobRunning}
+                  onClick={() => onTriggerAction("setup", { session: trimmedSession })}
+                >
+                  <Wrench className="h-3.5 w-3.5" />
+                  {t("loraColab.setupEnv")}
+                </Button>
+              </ActionTip>
+              <ActionTip text={t("loraColab.trainOnlyTip")}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!trimmedSession || jobRunning}
+                  onClick={() => setConfirmMode("train")}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {t("loraColab.trainOnly")}
+                </Button>
+              </ActionTip>
+            </div>
           </Disclosure>
+        </div>
+
+        <div className="lora-colab-deploy-box">
+          <div className="lora-colab-deploy-box__header">
+            <div className="flex items-center gap-2">
+              <PackageCheck className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+              <span className="lora-colab-deploy-box__title">{t("loraColab.deploySectionTitle")}</span>
+            </div>
+            <Button size="sm" variant="ghost" disabled={readinessLoading} onClick={onRefreshReadiness}>
+              <RefreshCw className={`h-3 w-3 ${readinessLoading ? "animate-spin" : ""}`} />
+              {t("common.refresh")}
+            </Button>
+          </div>
+          <span className="lora-colab-deploy-box__hint">
+            {remoteCheckpoints.length > 0
+              ? t("loraColab.deployCountHint", { count: remoteCheckpoints.length })
+              : t("loraColab.deployEmptyHint")}
+          </span>
+          <div className="lora-colab-deploy-box__controls">
+            <div className="lora-colab-deploy-box__select">
+              <Select
+                value={selectedCheckpoint}
+                disabled={jobRunning}
+                onValueChange={setSelectedCheckpoint}
+              >
+                <SelectTrigger aria-label={t("loraColab.deployCheckpointLabel")} className="tabular-mono">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={LATEST_CHECKPOINT_VALUE}>{latestLabel}</SelectItem>
+                  {remoteCheckpoints.map((ckpt) => (
+                    <SelectItem key={ckpt} value={ckpt} className="tabular-mono">
+                      {ckpt}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <ActionTip text={t("loraColab.deployTip")}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!trimmedSession || jobRunning}
+                onClick={() =>
+                  onTriggerAction("deploy", {
+                    session: trimmedSession,
+                    checkpointName:
+                      selectedCheckpoint === LATEST_CHECKPOINT_VALUE ? undefined : selectedCheckpoint,
+                  })
+                }
+              >
+                <PackageCheck className="h-3.5 w-3.5" />
+                {t("loraColab.deploy")}
+              </Button>
+            </ActionTip>
+          </div>
         </div>
 
         {activeJob && isLoraJobKind(activeJob.kind) ? (

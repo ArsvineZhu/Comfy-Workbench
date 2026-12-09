@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::DynamicImage;
 use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
+use workbench_contracts::{AuditDuplicateCluster, AuditDuplicateMember};
 
 use crate::audit::AuditInputItem;
 
@@ -10,6 +12,7 @@ use crate::audit::AuditInputItem;
 #[serde(rename_all = "camelCase")]
 pub struct ImageAuditRecord {
     pub sha256: String,
+    pub rel_path: String,
     pub group_folder: String,
     pub excluded: bool,
     pub corrupt: bool,
@@ -20,23 +23,6 @@ pub struct ImageAuditRecord {
     pub long_side: u32,
     pub bucket: (u32, u32),
     pub dhash: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicateMember {
-    pub sha256: String,
-    pub group_folder: String,
-    pub width: u32,
-    pub height: u32,
-    pub min_distance: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicateCluster {
-    pub index: usize,
-    pub members: Vec<DuplicateMember>,
 }
 
 /// Compute perceptual 64-bit horizontal difference hash (`dHash`) on a 9x8 Lanczos3 grayscale image.
@@ -137,7 +123,7 @@ fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
 pub fn cluster_duplicates(
     records: &[ImageAuditRecord],
     max_distance: u32,
-) -> Vec<DuplicateCluster> {
+) -> Vec<AuditDuplicateCluster> {
     let eligible: Vec<&ImageAuditRecord> = records
         .iter()
         .filter(|rec| !rec.excluded && !rec.corrupt)
@@ -172,13 +158,13 @@ pub fn cluster_duplicates(
         }
     }
 
-    let mut groups: BTreeMap<usize, Vec<DuplicateMember>> = BTreeMap::new();
+    let mut groups: BTreeMap<usize, Vec<AuditDuplicateMember>> = BTreeMap::new();
     for (idx, rec) in eligible.iter().enumerate() {
         if let Some(&dist) = min_dist.get(&idx) {
             let root = uf_find(&mut parent, idx);
-            groups.entry(root).or_default().push(DuplicateMember {
+            groups.entry(root).or_default().push(AuditDuplicateMember {
                 sha256: rec.sha256.clone(),
-                group_folder: rec.group_folder.clone(),
+                rel_path: rec.rel_path.clone(),
                 width: rec.width,
                 height: rec.height,
                 min_distance: dist,
@@ -186,24 +172,33 @@ pub fn cluster_duplicates(
         }
     }
 
-    let mut clusters: Vec<Vec<DuplicateMember>> = groups
+    let mut clusters: Vec<Vec<AuditDuplicateMember>> = groups
         .into_values()
         .filter(|members| members.len() >= 2)
         .collect();
     clusters.sort_by(|a, b| {
         b.len()
             .cmp(&a.len())
-            .then_with(|| a[0].sha256.cmp(&b[0].sha256))
+            .then_with(|| a[0].rel_path.cmp(&b[0].rel_path))
     });
 
     clusters
         .into_iter()
         .enumerate()
-        .map(|(i, members)| DuplicateCluster {
-            index: i + 1,
+        .map(|(i, members)| AuditDuplicateCluster {
+            index: u32::try_from(i + 1).unwrap_or(u32::MAX),
             members,
         })
         .collect()
+}
+
+pub(crate) fn format_item_rel_path(group_folder: &str, sha256: &str) -> String {
+    let short_sha = &sha256[..12.min(sha256.len())];
+    if group_folder.is_empty() {
+        short_sha.to_owned()
+    } else {
+        format!("{group_folder}/{short_sha}")
+    }
 }
 
 pub(crate) fn open_image_from_path(
@@ -213,50 +208,90 @@ pub(crate) fn open_image_from_path(
     Ok(reader.decode()?)
 }
 
-#[must_use]
-pub fn inspect_audit_items(items: &[AuditInputItem]) -> Vec<ImageAuditRecord> {
-    let mut records = Vec::with_capacity(items.len());
-    for item in items {
-        match open_image_from_path(&item.disk_path) {
-            Ok(img) => {
-                let width = img.width();
-                let height = img.height();
-                let dhash = if item.excluded {
-                    0
-                } else {
-                    compute_dhash(&img)
-                };
-                let bucket = assign_sdxl_bucket(width, height, 1024 * 1024, 512, 1536, 64, true);
-                records.push(ImageAuditRecord {
-                    sha256: item.sha256.clone(),
-                    group_folder: item.group_folder.clone(),
-                    excluded: item.excluded,
-                    corrupt: false,
-                    error: String::new(),
-                    width,
-                    height,
-                    short_side: width.min(height),
-                    long_side: width.max(height),
-                    bucket,
-                    dhash,
-                });
-            }
-            Err(err) => {
-                records.push(ImageAuditRecord {
-                    sha256: item.sha256.clone(),
-                    group_folder: item.group_folder.clone(),
-                    excluded: item.excluded,
-                    corrupt: true,
-                    error: err.to_string(),
-                    width: 0,
-                    height: 0,
-                    short_side: 0,
-                    long_side: 0,
-                    bucket: (0, 0),
-                    dhash: 0,
-                });
+fn inspect_one_item(item: &AuditInputItem) -> ImageAuditRecord {
+    let rel_path = format_item_rel_path(&item.group_folder, &item.sha256);
+    match open_image_from_path(&item.disk_path) {
+        Ok(img) => {
+            let width = img.width();
+            let height = img.height();
+            let dhash = if item.excluded {
+                0
+            } else {
+                compute_dhash(&img)
+            };
+            let bucket = assign_sdxl_bucket(width, height, 1024 * 1024, 512, 1536, 64, true);
+            ImageAuditRecord {
+                sha256: item.sha256.clone(),
+                rel_path,
+                group_folder: item.group_folder.clone(),
+                excluded: item.excluded,
+                corrupt: false,
+                error: String::new(),
+                width,
+                height,
+                short_side: width.min(height),
+                long_side: width.max(height),
+                bucket,
+                dhash,
             }
         }
+        Err(err) => ImageAuditRecord {
+            sha256: item.sha256.clone(),
+            rel_path,
+            group_folder: item.group_folder.clone(),
+            excluded: item.excluded,
+            corrupt: true,
+            error: err.to_string(),
+            width: 0,
+            height: 0,
+            short_side: 0,
+            long_side: 0,
+            bucket: (0, 0),
+            dhash: 0,
+        },
     }
-    records
+}
+
+#[must_use]
+pub fn inspect_audit_items(items: &[AuditInputItem]) -> Vec<ImageAuditRecord> {
+    if items.len() <= 1 {
+        return items.iter().map(inspect_one_item).collect();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 8)
+        .min(items.len());
+    let next_idx = AtomicUsize::new(0);
+    let mut results: Vec<Option<ImageAuditRecord>> = vec![None; items.len()];
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        let idx_ref = &next_idx;
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    local.push((i, inspect_one_item(&items[i])));
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            if let Ok(local) = handle.join() {
+                for (i, rec) in local {
+                    results[i] = Some(rec);
+                }
+            }
+        }
+    });
+
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(i, opt)| opt.unwrap_or_else(|| inspect_one_item(&items[i])))
+        .collect()
 }

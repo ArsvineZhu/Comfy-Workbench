@@ -8,6 +8,7 @@ pub mod graph;
 pub mod modes;
 pub mod modes_eval;
 pub mod prompt_compile;
+pub mod run_trace;
 pub mod sanitizer;
 pub mod schema;
 pub mod spec;
@@ -34,9 +35,13 @@ pub use prompt_compile::{
     compile_collection_scene, normalize_token_key, redact_collection_for_agent,
     redact_preset_for_agent,
 };
+pub use run_trace::{
+    RunParamsSnapshotInput, apply_batch_size_override, build_run_params_snapshot,
+    find_primary_batch_key,
+};
 pub use sanitizer::{sanitize_png_bytes, sanitize_prompt_json, sanitize_workflow};
 pub use schema::{
-    WorkflowSchema, build_run_params_snapshot, build_workflow_schema, summarize_workflow,
+    WorkflowSchema, build_workflow_schema, build_workflow_schema_with_profiles, summarize_workflow,
 };
 pub use spec::{NodeSpecs, WorkflowModesSpec, node_specs, workflow_modes_spec};
 pub use stages::{list_output_stages, output_stage};

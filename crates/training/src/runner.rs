@@ -38,6 +38,8 @@ pub struct ColabTrainRequest {
     pub drive_root: Option<String>,
     pub lora_root: Option<String>,
     pub allow_untagged: bool,
+    #[serde(default)]
+    pub checkpoint_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,7 +373,11 @@ impl ColabTrainingRunner {
                         ctx.project,
                         ctx.drive_root,
                         ctx.lora_root,
-                        None,
+                        ctx.req
+                            .checkpoint_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
                     ),
                     timeout_s: Some(60.0),
                     env: None,

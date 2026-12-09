@@ -20,10 +20,11 @@ use workbench_platform::store::StudioStore;
 use crate::cloud::run_cloud_vision_batch;
 use crate::error::VisionError;
 use crate::nsfw_eval::evaluate_tags_nsfw;
+use crate::nsfw_fast::{evaluate_fast_nsfw_batch as eval_fast_batch, resolve_stored_or_tag_nsfw};
 use crate::store_ops::{
-    dismiss_watermark_candidates, ensure_asset_exists, load_asset_tags, load_character_colors,
-    load_nsfw_verdict, replace_asset_tags, save_character_colors, save_watermark_candidates,
-    save_watermark_regions, upsert_asset_palette, validate_watermark_regions,
+    dismiss_watermark_candidates, ensure_asset_exists, load_character_colors, replace_asset_tags,
+    save_character_colors, save_watermark_candidates, save_watermark_regions, upsert_asset_palette,
+    validate_watermark_regions,
 };
 use crate::workers::VisionWorkerOps;
 
@@ -452,29 +453,23 @@ impl VisionService {
         &self,
         sha256: &str,
     ) -> Result<Option<AssetNsfwVerdict>, VisionError> {
-        let valid_sha = validate_sha256(sha256)?;
-        if let Some(verdict) = load_nsfw_verdict(&self.store, valid_sha)? {
-            return Ok(Some(verdict));
-        }
-        let existing_tags = load_asset_tags(&self.store, valid_sha)?;
-        if existing_tags.is_empty() {
-            return Ok(None);
-        }
-        let flat: Vec<(String, String, f64)> = existing_tags
-            .into_iter()
-            .map(|t| (t.category, t.tag, t.score))
-            .collect();
-        if let Some(eval) = evaluate_tags_nsfw(&flat) {
-            let verdict = self.assets.set_nsfw_verdict(
-                valid_sha,
-                eval.is_nsfw,
-                eval.level,
-                eval.score,
-                eval.source,
-            )?;
-            return Ok(Some(verdict));
-        }
-        Ok(None)
+        resolve_stored_or_tag_nsfw(&self.store, &self.assets, sha256, true)
+    }
+
+    /// Return an authoritative persisted verdict (`pixai`, `prompt_meta`, etc.) ignoring heuristic `fast_visual`.
+    pub fn resolve_authoritative_nsfw(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<AssetNsfwVerdict>, VisionError> {
+        resolve_stored_or_tag_nsfw(&self.store, &self.assets, sha256, false)
+    }
+
+    /// Evaluate cached/tags -> PNG prompt metadata -> 96x96 fast visual natively in Rust.
+    pub fn evaluate_fast_nsfw_batch(
+        &self,
+        shas: &[String],
+    ) -> Result<BTreeMap<String, Option<AssetNsfwVerdict>>, VisionError> {
+        eval_fast_batch(&self.store, &self.assets, shas)
     }
 
     pub fn save_watermark_regions(

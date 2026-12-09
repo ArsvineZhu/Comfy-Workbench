@@ -9,7 +9,7 @@ use workbench_contracts::{
     BatchSummary, ErrorCode, JobId, JobStatus, RunDetail, SubmitBatchRequest,
     SubmitGenerationRequest,
 };
-use workbench_generation::ComfyTarget;
+use workbench_generation::{ComfyTarget, SubmissionMeta};
 use workbench_platform::store::{OptionalExtension, StoreError, params};
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -49,6 +49,18 @@ pub(crate) async fn resolve_target(
     requested_url: Option<&str>,
 ) -> ComfyTarget {
     if let Some(url) = requested_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let norm = url.trim_end_matches('/');
+        if let Ok(instances) = state.services.compute.list_instances(principal).await
+            && let Some(matched) = instances
+                .into_iter()
+                .find(|inst| inst.url.trim_end_matches('/') == norm)
+        {
+            return ComfyTarget {
+                url: matched.url,
+                kind: format!("{:?}", matched.kind).to_ascii_lowercase(),
+                name: matched.name,
+            };
+        }
         return ComfyTarget {
             url: url.to_owned(),
             kind: "explicit".to_owned(),
@@ -82,10 +94,33 @@ async fn submit_generation(
 ) -> ApiResult<Json<serde_json::Value>> {
     let (_, workflow) = load_workflow_json(&state.services, &req.workflow_name)?;
     let target = resolve_target(&state, &principal, req.instance_url.as_deref()).await;
+    let mut meta = SubmissionMeta::default();
+    if let Some(cid) = req
+        .collection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Ok(stored) = state.services.workflows.get_collection(&principal, cid)
+    {
+        meta.collection_title = Some(stored.collection.title.clone());
+        if let Some(sid) = req
+            .scene_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta.scene_title = stored
+                .collection
+                .scenes
+                .iter()
+                .find(|sc| sc.id == sid)
+                .map(|sc| sc.title.clone());
+        }
+    }
     let (batch, job) = state
         .services
         .generation
-        .submit_single(&principal, target, workflow, req)?;
+        .submit_single_with_meta(&principal, target, workflow, req, meta)?;
 
     if job.status == JobStatus::Queued {
         let generation = state.services.generation.clone();

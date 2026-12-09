@@ -62,9 +62,14 @@ impl NsfwScanQueue {
             )?;
         }
 
+        let label = if clean_shas.len() == 1 {
+            "NSFW scan (1 asset)".to_owned()
+        } else {
+            format!("NSFW scan ({} assets)", clean_shas.len())
+        };
         let snapshot = self.jobs.enqueue(EnqueueJobRequest {
             kind: JobKind::VisionAnalyze,
-            label: format!("NSFW scan ({} assets)", clean_shas.len()),
+            label,
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
             payload: serde_json::json!({ "sha256s": clean_shas }),
@@ -160,8 +165,8 @@ impl NsfwScanQueue {
             return ScanOutcome::Failed;
         };
 
-        // 1. Reuse persisted NSFW cache or existing SQLite asset_tags without spawning a worker call.
-        if let Ok(Some(verdict)) = self.vision.resolve_cached_or_tag_nsfw(valid_sha) {
+        // 1. Reuse authoritative persisted verdicts (excluding heuristic fast_visual) or SQLite tags.
+        if let Ok(Some(verdict)) = self.vision.resolve_authoritative_nsfw(valid_sha) {
             return if verdict.is_nsfw {
                 ScanOutcome::Nsfw
             } else {

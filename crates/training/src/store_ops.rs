@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use workbench_contracts::{LoraPreset, LoraProjectSummary, PredictionType, WatermarkRegionRect};
-use workbench_platform::store::{Connection, OptionalExtension, StoreError, params};
+use workbench_contracts::{
+    LoraPreset, LoraProjectSummary, PredictionType, WatermarkCandidateDto, WatermarkRegionRect,
+};
+use workbench_platform::store::{Connection, OptionalExtension, StoreError, Transaction, params};
 
 use crate::error::TrainingError;
 use crate::quick_tags::QuickTagGroup;
@@ -291,12 +294,18 @@ pub(crate) fn fetch_asset_watermark_regions(
     }
 }
 
-pub(crate) type CategorizedAssetTags = (BTreeMap<String, f64>, BTreeMap<String, f64>);
+#[derive(Debug, Clone, Default)]
+pub struct AssetTagCategories {
+    pub general: BTreeMap<String, f64>,
+    pub character: BTreeMap<String, f64>,
+    pub style: BTreeMap<String, f64>,
+    pub rating: BTreeMap<String, f64>,
+}
 
 pub(crate) fn fetch_asset_tags_by_category(
     conn: &Connection,
     sha256: &str,
-) -> Result<CategorizedAssetTags, TrainingError> {
+) -> Result<AssetTagCategories, TrainingError> {
     let mut stmt = conn
         .prepare("SELECT category, tag, score FROM asset_tags WHERE sha256 = ?1")
         .map_err(StoreError::from)?;
@@ -310,17 +319,99 @@ pub(crate) fn fetch_asset_tags_by_category(
         })
         .map_err(StoreError::from)?;
 
-    let mut general = BTreeMap::new();
-    let mut character = BTreeMap::new();
+    let mut cats = AssetTagCategories::default();
     for row in rows {
         let (cat, tag, score) = row.map_err(StoreError::from)?;
-        if cat == "general" {
-            general.insert(tag, score);
-        } else if cat == "character" {
-            character.insert(tag, score);
+        match cat.as_str() {
+            "general" => {
+                cats.general.insert(tag, score);
+            }
+            "character" => {
+                cats.character.insert(tag, score);
+            }
+            "style" => {
+                cats.style.insert(tag, score);
+            }
+            "rating" => {
+                cats.rating.insert(tag, score);
+            }
+            _ => {}
         }
     }
-    Ok((general, character))
+    Ok(cats)
+}
+
+fn rect_iou(cand: &WatermarkCandidateDto, mask: &WatermarkRegionRect) -> f64 {
+    let x1 = cand.x.max(mask.x);
+    let y1 = cand.y.max(mask.y);
+    let x2 = (cand.x + cand.w).min(mask.x + mask.w);
+    let y2 = (cand.y + cand.h).min(mask.y + mask.h);
+    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let union = (cand.w.max(0.0) * cand.h.max(0.0)) + (mask.w.max(0.0) * mask.h.max(0.0)) - inter;
+    if union <= 1e-9 { 0.0 } else { inter / union }
+}
+
+pub(crate) fn fetch_pending_watermark_candidate_count(
+    conn: &Connection,
+    sha256: &str,
+    saved_masks: &[WatermarkRegionRect],
+) -> Result<u32, TrainingError> {
+    let row: Option<String> = conn
+        .query_row(
+            "SELECT candidates_json FROM asset_watermark_candidates WHERE sha256 = ?1",
+            params![sha256],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    let Some(json) = row else {
+        return Ok(0);
+    };
+    if json.trim().is_empty() {
+        return Ok(0);
+    }
+    let candidates: Vec<WatermarkCandidateDto> = serde_json::from_str(&json)?;
+    let count = candidates
+        .iter()
+        .filter(|cand| saved_masks.iter().all(|mask| rect_iou(cand, mask) < 0.45))
+        .count();
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+pub(crate) fn fetch_runtime_state_json<T: DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<T>, TrainingError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM runtime_state WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    raw.map(|json| serde_json::from_str::<T>(&json))
+        .transpose()
+        .map_err(TrainingError::from)
+}
+
+pub(crate) fn upsert_runtime_state_json<T: Serialize>(
+    tx: &Transaction<'_>,
+    key: &str,
+    value: &T,
+) -> Result<(), TrainingError> {
+    let encoded = serde_json::to_string(value)?;
+    let now_str = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        params![key, encoded, now_str],
+    )
+    .map_err(StoreError::from)?;
+    Ok(())
 }
 
 pub(crate) fn fetch_asset_user_tag_revisions(

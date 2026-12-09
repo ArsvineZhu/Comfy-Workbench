@@ -46,10 +46,85 @@ fn readiness_stub(
         drive_mounted: false,
         venv_ready: false,
         sd_scripts_ready: false,
+        base_model_ready: false,
+        base_model_path: None,
         gpu_name: None,
+        vram_used_mib: 0,
+        vram_free_mib: 0,
         vram_total_mib: 0,
+        comfy_running: false,
+        comfy_queue_running: 0,
+        train_running: false,
+        train_pid: None,
+        remote_checkpoints: Vec::new(),
+        train_progress: None,
         detail,
     }
+}
+
+fn probe_u32(parsed: &Value, key: &str) -> u32 {
+    parsed
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0)
+}
+
+fn parse_probe_progress(
+    parsed: &Value,
+    train_running: bool,
+) -> Option<workbench_contracts::TrainingProgressSnapshot> {
+    if !train_running {
+        return None;
+    }
+    let head = parsed
+        .get("trainLogHead")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tail = parsed
+        .get("trainLogTail")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target_epochs = parsed
+        .get("trainTargetEpochs")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let target_steps = parsed
+        .get("trainTargetSteps")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+
+    let mut lines: Vec<String> = Vec::new();
+    if !head.is_empty() {
+        lines.extend(head.lines().map(ToOwned::to_owned));
+    }
+    if !tail.is_empty() {
+        lines.extend(tail.lines().map(ToOwned::to_owned));
+    }
+    if let Some(progress) = crate::progress::parse_train_progress(&lines, target_epochs) {
+        let mut snap = progress.to_snapshot("train");
+        if snap.total_epochs.is_none() {
+            snap.total_epochs = target_epochs;
+        }
+        if snap.total_steps.is_none() || snap.total_steps == Some(0) {
+            snap.total_steps = target_steps;
+        }
+        return Some(snap);
+    }
+    if target_epochs.is_some() || target_steps.is_some() {
+        return Some(workbench_contracts::TrainingProgressSnapshot {
+            stage: "train".to_owned(),
+            epoch: None,
+            total_epochs: target_epochs,
+            step: Some(0),
+            total_steps: target_steps,
+            loss: None,
+            learning_rate: None,
+            latest_checkpoint: None,
+            updated_at: chrono::Utc::now(),
+        });
+    }
+    None
 }
 
 fn readiness_from_probe(
@@ -61,6 +136,38 @@ fn readiness_from_probe(
     sessions: Vec<String>,
     parsed: &Value,
 ) -> ColabReadinessReport {
+    let train_running = parsed
+        .get("trainRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let base_model_path = parsed
+        .get("baseModelPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let base_model_ready = parsed
+        .get("baseModelReady")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| base_model_path.is_some());
+    let remote_checkpoints = parsed
+        .get("remoteCheckpoints")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let train_pid = parsed
+        .get("trainPid")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let train_progress = parse_probe_progress(parsed, train_running);
+
     ColabReadinessReport {
         project_name: project_name.to_owned(),
         raw_item_count,
@@ -81,17 +188,26 @@ fn readiness_from_probe(
             .get("sdScriptsReady")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        base_model_ready,
+        base_model_path,
         gpu_name: parsed
             .get("gpuName")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
-        vram_total_mib: parsed
-            .get("vramTotalMiB")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0),
+        vram_used_mib: probe_u32(parsed, "vramUsedMiB"),
+        vram_free_mib: probe_u32(parsed, "vramFreeMiB"),
+        vram_total_mib: probe_u32(parsed, "vramTotalMiB"),
+        comfy_running: parsed
+            .get("comfyRunning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        comfy_queue_running: probe_u32(parsed, "comfyQueueRunning"),
+        train_running,
+        train_pid,
+        remote_checkpoints,
+        train_progress,
         detail: "Colab runtime reachable".to_owned(),
     }
 }
@@ -319,7 +435,13 @@ impl ColabTrainingRunner {
                         ColabExecParams {
                             session: session.clone(),
                             script: build_deploy_lora_script(
-                                clean_proj, drive_root, lora_root, None,
+                                clean_proj,
+                                drive_root,
+                                lora_root,
+                                req.checkpoint_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty()),
                             ),
                             timeout_s: Some(120.0),
                             env: None,

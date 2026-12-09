@@ -1,16 +1,19 @@
+use std::path::PathBuf;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    AccessLevel, ColorCalibrationProfile, JobKind, JobSnapshot, LoraPreset, Principal,
+    AccessLevel, ColorCalibrationWorkspace, ErrorCode, JobKind, JobSnapshot, LoraPreset, Principal,
     ResourceKind, ResourceRef, TrainingPlanConfig, VisionAnalyzeRequest,
 };
+use workbench_core::AppServices;
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
 
-use crate::error::ApiResult;
+use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
 #[derive(Debug, Deserialize)]
@@ -65,14 +68,23 @@ pub(super) struct WatermarkScanPayload {
 #[serde(rename_all = "camelCase")]
 pub(super) struct CalibratePayload {
     profile_name: Option<String>,
+    strategy: Option<String>,
+    cluster_count: Option<u32>,
+    #[serde(default)]
+    force: bool,
     #[serde(default)]
     recompute: bool,
+    #[serde(default)]
+    reset_overrides: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CalibrationOverridePayload {
-    profile: ColorCalibrationProfile,
+    rel_path: String,
+    regime: Option<String>,
+    strategy: Option<String>,
+    cluster_count: Option<u32>,
 }
 
 pub(super) async fn delete_items(
@@ -258,28 +270,59 @@ pub(super) async fn watermark_scan(
     Ok(Json(snap))
 }
 
+fn calibration_export_dirs(services: &AppServices) -> Vec<PathBuf> {
+    let mut dirs = vec![services.data_dir.join("color_profiles")];
+    if let Some(root) = services.repo_root.as_ref() {
+        let prompt_ide_dir = root
+            .join("custom_nodes")
+            .join("ComfyUI-Prompt-IDE")
+            .join("prompt_ide");
+        if prompt_ide_dir.is_dir() {
+            dirs.push(prompt_ide_dir.join("color_profiles"));
+        }
+    }
+    dirs
+}
+
 pub(super) async fn calibrate_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
     payload: Option<Json<CalibratePayload>>,
-) -> ApiResult<Json<ColorCalibrationProfile>> {
+) -> ApiResult<Json<ColorCalibrationWorkspace>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    if !body.recompute
+    let recompute_requested = body.force
+        || body.recompute
+        || body.reset_overrides
+        || body.profile_name.is_some()
+        || body.strategy.is_some()
+        || body.cluster_count.is_some();
+    if !recompute_requested
         && let Some(saved) = state
             .services
             .training
-            .load_calibration_override(&principal, &name)?
+            .load_calibration_workspace(&principal, &name)?
     {
         return Ok(Json(saved));
     }
-    let profile = state.services.training.calibrate_project(
-        &principal,
-        &name,
-        body.profile_name.as_deref(),
-        None,
-    )?;
-    Ok(Json(profile))
+    let training = state.services.training.clone();
+    let export_dirs = calibration_export_dirs(&state.services);
+    let force = body.force;
+    let workspace = tokio::task::spawn_blocking(move || {
+        training.calibrate_project(
+            &principal,
+            &name,
+            body.profile_name.as_deref(),
+            body.strategy.as_deref(),
+            body.cluster_count,
+            force,
+            body.reset_overrides,
+            &export_dirs,
+        )
+    })
+    .await
+    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+    Ok(Json(workspace))
 }
 
 pub(super) async fn override_calibration(
@@ -287,12 +330,22 @@ pub(super) async fn override_calibration(
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
     Json(payload): Json<CalibrationOverridePayload>,
-) -> ApiResult<Json<ColorCalibrationProfile>> {
+) -> ApiResult<Json<ColorCalibrationWorkspace>> {
     require_owner(&principal)?;
-    let saved =
-        state
-            .services
-            .training
-            .save_calibration_override(&principal, &name, &payload.profile)?;
-    Ok(Json(saved))
+    let training = state.services.training.clone();
+    let export_dirs = calibration_export_dirs(&state.services);
+    let workspace = tokio::task::spawn_blocking(move || {
+        training.override_calibration_item(
+            &principal,
+            &name,
+            &payload.rel_path,
+            payload.regime.as_deref(),
+            payload.strategy.as_deref(),
+            payload.cluster_count,
+            &export_dirs,
+        )
+    })
+    .await
+    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+    Ok(Json(workspace))
 }

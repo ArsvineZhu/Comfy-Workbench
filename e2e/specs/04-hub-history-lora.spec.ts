@@ -40,6 +40,9 @@ test.describe("04 Hub Run History & LoRA Studio Full Pipeline", () => {
     const main = authedPage.getByRole("main");
 
     await expect(main.getByText(/默认创作合集/).first()).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText(/comfy-l4/).first()).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("生成参数档案").first()).toBeVisible();
+    await expect(main.getByText(/euler_ancestral/).first()).toBeVisible();
 
     const searchInput = main.getByPlaceholder("搜索标题、工作流、实例或提示词");
     await searchInput.fill("CunnyLite");
@@ -69,7 +72,7 @@ test.describe("04 Hub Run History & LoRA Studio Full Pipeline", () => {
     authedPage,
   }) => {
     const sample1 = await harness.createTempPngFile("lora_sample_1.png", { width: 768, height: 768, rgba: [80, 140, 210, 255] });
-    const sample2 = await harness.createTempPngFile("lora_sample_2.png", { width: 768, height: 768, rgba: [200, 120, 150, 255] });
+    const sample2 = await harness.createTempPngFile("lora_sample_2.png", { width: 768, height: 768, rgba: [232, 190, 170, 255] });
 
     await authedPage.getByRole("tab", { name: "Hub" }).click();
     await authedPage.getByRole("button", { name: "LoRA 工坊" }).click();
@@ -91,16 +94,30 @@ test.describe("04 Hub Run History & LoRA Studio Full Pipeline", () => {
     await chooser.setFiles([sample1.filePath, sample2.filePath]);
     await expect(main.getByText("2 张")).toBeVisible({ timeout: 10_000 });
 
-    // 3. Tag incremental + Prepare dataset + Watermark scan (project + direct detect/save check)
+    // 3. Tag incremental + verify autoTags & Caption Editor copyOriginal + Watermark scan + Prepare
     await main.getByRole("button", { name: "增量打标" }).click();
     await expect
       .poll(async () => {
-        const d = await harness.apiJson<{ items: Array<{ captionOverride?: string | null; tagsCount?: number }> }>(
+        const d = await harness.apiJson<{ items: Array<{ autoTags?: string[] }> }>(
           "/api/lora/projects/e2e-char",
         );
-        return d.items.length;
+        return d.items.length === 2 && d.items.every((it) => (it.autoTags?.length ?? 0) > 0);
       }, { timeout: 15_000 })
-      .toBe(2);
+      .toBe(true);
+
+    // Open first item's Caption Editor and verify 原始（无手打） is non-zero
+    await main.locator('[role="button"]').filter({ has: authedPage.locator("img") }).first().click();
+    const editorDialog = authedPage.getByRole("dialog");
+    await expect(editorDialog).toBeVisible({ timeout: 10_000 });
+    await editorDialog.getByRole("button", { name: "复制" }).click();
+    const copyOriginalItem = authedPage.getByRole("menuitem", { name: /原始（无手打）/ });
+    await expect(copyOriginalItem).toBeVisible();
+    await expect(copyOriginalItem).not.toBeDisabled();
+    await expect(copyOriginalItem).toHaveText(/原始（无手打）\s*[1-9]\d*/);
+    await authedPage.keyboard.press("Escape");
+    await expect(copyOriginalItem).toBeHidden({ timeout: 5_000 });
+    await editorDialog.getByRole("button", { name: "关闭" }).first().click();
+    await expect(editorDialog).toBeHidden({ timeout: 10_000 });
 
     await main.getByRole("button", { name: "检查水印" }).click();
     await expect
@@ -129,14 +146,29 @@ test.describe("04 Hub Run History & LoRA Studio Full Pipeline", () => {
       await minTray.click();
     }
 
-    // 4. Audit tab
+    // 4. Audit tab -> full DatasetAuditReport (buckets + folders + metrics)
     await main.getByRole("tab", { name: "审计与质检" }).click();
     const auditBtn = main.getByRole("button", { name: "生成审计" });
     await expect(auditBtn).toBeEnabled({ timeout: 10_000 });
     await auditBtn.click();
     await expect(main.getByText("有效样本")).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("768x768", { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("暂无分桶")).toBeHidden();
+    await expect(main.getByText("暂无分组数据")).toBeHidden();
 
-    // 5. Train tab -> plan -> full Colab auto-train (through approval/dispatch/detached poll -> deployed)
+    // 4.5. Color Calibration tab -> multi-regime CIELAB swatches + per-item manual override
+    await main.getByRole("tab", { name: "色彩校准" }).click();
+    const calibrateBtn = main.getByRole("button", { name: "提取校准 Profile" });
+    await expect(calibrateBtn).toBeEnabled({ timeout: 10_000 });
+    await calibrateBtn.click();
+    await expect(main.getByText(/有效 1\/2/)).toBeVisible({ timeout: 15_000 });
+    await expect(main.locator('[title^="L* "]').first()).toBeVisible();
+    const itemRegimeSelect = main.getByRole("combobox").last();
+    await itemRegimeSelect.click();
+    await authedPage.getByRole("option", { name: "夜晚暗光" }).click();
+    await expect(main.getByText("手动改桶 1")).toBeVisible({ timeout: 10_000 });
+
+    // 5. Train tab -> plan (MetricTile) -> readiness -> auto-train -> separated checkpoint <Select> deploy
     await harness.updateSimState({
       authenticated: true,
       driveMounted: true,
@@ -156,7 +188,28 @@ test.describe("04 Hub Run History & LoRA Studio Full Pipeline", () => {
     const planBtn = main.getByRole("button", { name: "生成训练配置" });
     await expect(planBtn).toBeEnabled({ timeout: 10_000 });
     await planBtn.click();
-    await expect(main.getByText(/^总步数 \d+/)).toBeVisible({ timeout: 10_000 });
+    await expect(main.locator(".metric-tile", { hasText: "总步数" })).toBeVisible({ timeout: 10_000 });
+    await expect(main.locator(".metric-tile", { hasText: "Google 授权" })).toBeVisible({ timeout: 10_000 });
+
+    // Separated Weight Deployment block with remoteCheckpoints <Select>
+    const deployBox = main.locator(".lora-colab-deploy-box");
+    await expect(deployBox).toBeVisible({ timeout: 10_000 });
+    const ckptTrigger = deployBox.getByRole("combobox", { name: "目标检查点" });
+    await expect(ckptTrigger).toBeVisible({ timeout: 10_000 });
+    await ckptTrigger.click();
+    const targetCkptOpt = authedPage.getByRole("option", { name: "e2e-char-000005.safetensors" });
+    await expect(targetCkptOpt).toBeVisible({ timeout: 10_000 });
+    await targetCkptOpt.click();
+    await deployBox.getByRole("button", { name: "部署权重到 ComfyUI" }).click();
+    await expect
+      .poll(async () => {
+        const jobs = await harness.apiJson<
+          Array<{ id: string; kind: string; status: string; result?: { deploy?: { deployed?: string } } }>
+        >("/api/jobs?limit=5");
+        const found = jobs.find((j) => j.kind === "colabSync");
+        return found?.status === "succeeded" ? found.result?.deploy?.deployed : "";
+      }, { timeout: 15_000 })
+      .toBe("e2e-char-000005.safetensors");
 
     await main.getByRole("button", { name: "一键云端训练", exact: true }).click();
     await authedPage.getByRole("button", { name: "开始训练" }).click();

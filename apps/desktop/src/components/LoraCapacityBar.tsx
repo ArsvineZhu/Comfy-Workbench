@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RotateCcw, Save, SlidersHorizontal } from "lucide-react";
 import type { LoraProject } from "@/api/lora";
-import { Badge } from "@/components/ui/badge";
+import { MetricTile } from "@/components/MetricTile";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -115,11 +115,11 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
           <span className="inline-flex flex-wrap items-center gap-2 font-semibold text-[var(--fg-primary)]">
             <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--fg-secondary)] shrink-0" />
             <span>{t("lora.capacity.title")}</span>
-            <Badge variant="outline" className="tabular-mono">Dim {effDim} / Alpha {effAlpha}</Badge>
+            <MetricTile size="xs" label="Dim / Alpha" value={`${effDim} / ${effAlpha}`} />
             {activePreset === "locon" ? (
-              <Badge variant="outline" className="tabular-mono">Conv {effConvDim} / {effConvAlpha}</Badge>
+              <MetricTile size="xs" label="Conv" value={`${effConvDim} / ${effConvAlpha}`} />
             ) : null}
-            <Badge variant="outline" className="tabular-mono">LR {effLr}</Badge>
+            <MetricTile size="xs" label="UNet LR" value={effLr} />
           </span>
         }
         contentClassName="space-y-3 border-t border-[var(--border-hairline)] pt-3 text-xs"

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use workbench_contracts::WorkflowSummary;
 
 use crate::controls::{DetailedControlField, extract_controls, extract_detailed_controls};
@@ -47,10 +47,27 @@ pub fn build_workflow_schema(
     updated_at: Option<String>,
     object_info: Option<&Value>,
 ) -> Result<WorkflowSchema, WorkflowError> {
+    build_workflow_schema_with_profiles(name, workflow, saved_state, updated_at, object_info, None)
+}
+
+pub fn build_workflow_schema_with_profiles(
+    name: &str,
+    workflow: &Value,
+    saved_state: &BTreeMap<String, Value>,
+    updated_at: Option<String>,
+    object_info: Option<&Value>,
+    calibration_profiles: Option<&[String]>,
+) -> Result<WorkflowSchema, WorkflowError> {
     let specs = node_specs()?;
     let mode_spec = workflow_modes_spec()?;
     let canonical_state = normalize_workflow_state(workflow, saved_state);
-    let controls = extract_detailed_controls(workflow, &canonical_state, object_info, None, None)?;
+    let controls = extract_detailed_controls(
+        workflow,
+        &canonical_state,
+        object_info,
+        calibration_profiles,
+        None,
+    )?;
 
     let mut state = canonical_state;
     for field in &controls {
@@ -86,25 +103,4 @@ pub fn build_workflow_schema(
         state,
         updated_at,
     })
-}
-
-#[must_use]
-pub fn build_run_params_snapshot(
-    workflow: &Value,
-    prompt: &Map<String, Value>,
-    overrides: &BTreeMap<String, Value>,
-    seed_used: Option<u64>,
-) -> Map<String, Value> {
-    let mut snapshot = Map::new();
-    let bindings = trace_binding_map(workflow);
-    for (bkey, canonical) in &bindings {
-        if let Some(val) = overrides.get(canonical).or_else(|| overrides.get(bkey)) {
-            snapshot.insert(bkey.clone(), val.clone());
-        }
-    }
-    if let Some(seed) = seed_used {
-        snapshot.insert("seed".to_owned(), Value::from(seed));
-    }
-    snapshot.insert("compiledNodeCount".to_owned(), Value::from(prompt.len()));
-    snapshot
 }

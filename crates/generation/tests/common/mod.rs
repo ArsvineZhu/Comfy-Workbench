@@ -151,10 +151,33 @@ async fn handle_prompt(
         .map(str::to_owned);
     *state.preview_method_seen.lock().unwrap() = preview_method;
 
+    let prompt_obj = body.get("prompt").cloned().unwrap_or_else(|| json!({}));
+    let batch_size = prompt_obj
+        .as_object()
+        .and_then(|nodes| {
+            nodes.values().find_map(|n| {
+                n.get("inputs")
+                    .and_then(|ins| ins.get("batch_size"))
+                    .and_then(Value::as_u64)
+            })
+        })
+        .unwrap_or(1)
+        .clamp(1, 8);
+
+    let mut final_refs =
+        vec![json!({ "filename": "out_final.png", "subfolder": "", "type": "output" })];
+    for idx in 2..=batch_size {
+        let name = format!("out_final_{idx}.png");
+        if state.images.contains_key(&name) {
+            final_refs.push(json!({ "filename": name, "subfolder": "", "type": "output" }));
+        }
+    }
+
     let history_entry = json!({
+        "prompt": [1, prompt_id, prompt_obj],
         "outputs": {
             "8": { "images": [{ "filename": "out_base.png", "subfolder": "", "type": "output" }] },
-            "9": { "images": [{ "filename": "out_final.png", "subfolder": "", "type": "output" }] }
+            "9": { "images": final_refs }
         }
     });
     state
