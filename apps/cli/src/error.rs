@@ -11,12 +11,6 @@ pub enum CliError {
     Http(#[from] reqwest::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("store error: {0}")]
-    Store(#[from] workbench_platform::store::StoreError),
-    #[error("file error: {0}")]
-    File(#[from] workbench_platform::files::FileError),
     #[error("core error: {0}")]
     Core(#[from] workbench_core::CoreError),
     #[error("mcp error: {0}")]

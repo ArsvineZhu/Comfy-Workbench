@@ -70,6 +70,7 @@ pub fn resolve_colab_exe(repo_root: Option<&Path>, configured: &str) -> String {
             &[
                 &[".venv", "Scripts", "colab.exe"],
                 &["runtime", "python", "Scripts", "colab.exe"],
+                &["runtime", "python", "Scripts", "colab.cmd"],
             ]
         } else {
             &[

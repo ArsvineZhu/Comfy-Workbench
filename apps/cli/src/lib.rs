@@ -8,7 +8,6 @@ pub mod cmd_runs;
 pub mod cmd_settings;
 pub mod cmd_workflows;
 pub mod error;
-pub mod import_v1;
 pub mod output;
 
 use std::path::PathBuf;
@@ -28,8 +27,6 @@ use crate::cmd_runs::{RunsCmd, run_runs};
 use crate::cmd_settings::{SettingsCmd, run_health, run_settings};
 use crate::cmd_workflows::{WorkflowsCmd, run_workflows};
 use crate::error::CliError;
-use crate::import_v1::{format_report_human, run_import_v1};
-use crate::output::print_value;
 
 #[derive(Debug, Parser)]
 #[command(name = "workbench", version, about = "Comfy Workbench v2 CLI")]
@@ -108,26 +105,11 @@ pub enum Command {
         #[arg(long, default_value_t = false)]
         owner: bool,
     },
-    /// Offline one-time converter from legacy v1 data directory into a clean v2 target directory
-    ImportV1 {
-        legacy_dir: PathBuf,
-        target_dir: PathBuf,
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-    },
 }
 
 pub async fn execute(cli: Cli) -> Result<(), CliError> {
     let as_json = cli.json;
     match cli.command {
-        Command::ImportV1 {
-            legacy_dir,
-            target_dir,
-            dry_run,
-        } => {
-            let report = run_import_v1(&legacy_dir, &target_dir, dry_run)?;
-            print_value(&report, as_json, format_report_human)
-        }
         Command::Mcp { owner } => {
             run_mcp(cli.data_dir.as_deref(), cli.agent_token.as_deref(), owner).await
         }
@@ -165,7 +147,7 @@ async fn dispatch_remote(
         Command::Compute { cmd } => run_compute(&client, cmd, as_json).await,
         Command::Jobs { cmd } => run_jobs(&client, cmd, as_json).await,
         Command::Agent { cmd } => run_agent(&client, cmd, as_json).await,
-        Command::Mcp { .. } | Command::ImportV1 { .. } => Ok(()),
+        Command::Mcp { .. } => Ok(()),
     }
 }
 

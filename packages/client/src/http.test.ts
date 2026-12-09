@@ -25,7 +25,7 @@ describe("buildRequestUrl", () => {
 describe("WorkbenchClient", () => {
   it("sends Authorization Bearer header and never puts token in URL", async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      jsonResponse({ ok: true, version: "2.0.0-alpha.0", apiVersion: 2, pid: 1234 }),
+      jsonResponse({ ok: true, version: "2.0.0", apiVersion: 2, pid: 1234 }),
     );
     const client = new WorkbenchClient({
       baseUrl: "http://127.0.0.1:9123/",
@@ -34,7 +34,7 @@ describe("WorkbenchClient", () => {
     });
 
     const res = await client.health();
-    expect(res).toEqual({ ok: true, version: "2.0.0-alpha.0", apiVersion: 2, pid: 1234 });
+    expect(res).toEqual({ ok: true, version: "2.0.0", apiVersion: 2, pid: 1234 });
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockFetch.mock.calls[0]!;

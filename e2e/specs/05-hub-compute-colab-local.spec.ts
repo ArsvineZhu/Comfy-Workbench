@@ -46,11 +46,8 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
 
     await main.getByRole("button", { name: "启动或部署云端" }).click();
 
-    // Open TerminalTray to answer interactive Drive mount prompt when requested
-    const trayBtn = authedPage.getByRole("button", { name: "任务终端" });
-    if (await trayBtn.isVisible()) {
-      await trayBtn.click();
-    }
+    // `handleStartJob` opens TerminalTray automatically; wait for it instead of racing the footer toggle
+    await expect(authedPage.getByRole("region", { name: "任务终端" })).toBeVisible({ timeout: 15_000 });
     const continueAuthBtn = authedPage.getByRole("button", { name: "我已完成授权，继续" });
     await expect(continueAuthBtn).toBeVisible({ timeout: 20_000 });
     await continueAuthBtn.click();
@@ -121,13 +118,12 @@ test.describe("05 Hub Compute, Local Fallback, OAuth, 503/DrivePrompt/429 Recove
 
     await main.getByRole("button", { name: "启动或部署云端" }).click();
 
-    const trayBtn = authedPage.getByRole("button", { name: "任务终端" });
-    if (await trayBtn.isVisible()) {
-      await trayBtn.click();
-    }
+    // `handleStartJob` opens TerminalTray automatically; wait for the tray region without racing the footer toggle
+    const tray = authedPage.getByRole("region", { name: "任务终端" });
+    await expect(tray).toBeVisible({ timeout: 10_000 });
 
-    const stopBtn = authedPage.getByRole("button", { name: "停止", exact: true });
-    await expect(stopBtn).toBeVisible({ timeout: 15_000 });
+    const stopBtn = tray.getByRole("button", { name: "停止", exact: true });
+    await expect(stopBtn).toBeVisible({ timeout: 5_000 });
     await stopBtn.click();
     await authedPage.getByRole("button", { name: "确认停止" }).click();
 

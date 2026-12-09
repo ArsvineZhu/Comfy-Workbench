@@ -1,6 +1,6 @@
 [project]
 name = "comfy-workbench"
-version = "2.0.0a0"
+version = "2.0.0"
 description = "Comfy Workbench v2 Python tooling and workspace root for crash-isolated ML/CV/Colab workers"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -40,7 +40,7 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
       handler: (url) => {
         if (url.endsWith("/api/system/info")) {
           return jsonResponse({
-            version: "2.0.0-alpha.0",
+            version: "2.0.0",
             apiVersion: 2,
             principal: { kind: "owner" },
             dictionaryRevision: "rev-1",

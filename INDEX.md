@@ -35,7 +35,7 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 ## 可执行应用与共享包（`apps/` & `packages/`）
 
 - [apps/server/](apps/server/) — `comfy-workbench-server` 独立控制面守护进程（支持 `--desktop-sidecar`、`--attach-or-spawn`、`--web` 与 `data_dir` 单实例锁）。
-- [apps/cli/](apps/cli/) — `workbench` 命令行客户端（`health`、`settings`、`dict`、`workflows`、`runs`、`models`、`compute`、`jobs`、`agent`、`mcp`、`import-v1`，全局支持 `--json`）。
+- [apps/cli/](apps/cli/) — `workbench` 命令行客户端（`health`、`settings`、`dict`、`workflows`、`runs`、`models`、`compute`、`jobs`、`agent`、`mcp`，全局支持 `--json`）。
 - [apps/desktop/](apps/desktop/) — React 19 + TypeScript + Tailwind CSS v4 + Radix UI 桌面与浏览器共享前端（Studio、Hub、Agent 访问控制 UI、SSE 驱动状态与前端架构测试 [architecture.test.ts](apps/desktop/src/architecture.test.ts)）及 Tauri v2 原生壳 [apps/desktop/src-tauri/](apps/desktop/src-tauri/)。
 - [packages/protocol/](packages/protocol/) — `@comfy-workbench/protocol` 自动生成的 TypeScript 协议类型与运行时守卫。
 - [packages/client/](packages/client/) — `@comfy-workbench/client` 统一 HTTP 客户端、错误规范化与支持 `Last-Event-ID` 续传的 SSE 客户端。

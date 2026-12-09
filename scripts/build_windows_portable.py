@@ -182,6 +182,13 @@ def embed_python(runtime: Path, workspace: Path, source_archive: Path | None) ->
     (wheel,) = wheel_dir.glob("*.whl")
     run_tool("uv", *install, "--no-deps", str(wheel))
 
+    scripts_dir = runtime / "Scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    launcher = (
+        '@echo off\r\n"%~dp0..\\python.exe" -c "import sys; from colab_cli.cli import main; sys.exit(main())" %*\r\n'
+    )
+    _ = (scripts_dir / "colab.cmd").write_bytes(launcher.encode("ascii"))
+
 
 def stage_resources(bundle: Path, root: Path = ROOT) -> None:
     for relative in (Path("manifest.toml"), Path("local.toml.example"), SETTINGS_SPEC, DICTIONARY_SNAPSHOT):

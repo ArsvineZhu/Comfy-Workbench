@@ -16,7 +16,6 @@
 | `JobScheduler` | `crates/platform/src/jobs/` 中的持久化后台作业调度器，支持排队、取消、交互输入（`WaitingInput`）、Agent 人工审批（`AwaitingApproval`）与日志流式推送。 |
 | `dictionary.wbdict.zst` | 位于 `data/tags/dictionary.wbdict.zst` 的 Zstd 压缩二进制双语词库索引，由 `crates/dictionary` 加载并统一服务于前端补全、CLI 与 MCP 查词/Lint。 |
 | `workbench-worker` | 位于 `python/workbench_worker/` 的崩溃隔离 Python 子进程集合（`vision_worker.py`、`cv_worker.py`、`colab_worker.py`），通过行分隔 JSON-RPC 2.0 经由 stdio 与 Rust 核心通信。 |
-| `workbench import-v1` | `apps/cli` 提供的离线一次性迁移命令，用于将旧版 v1 `studio_data` 目录无损转换到干净的 v2 目标数据目录。 |
 | 推理实例 | 可供 Studio 提交生成任务的 ComfyUI 服务地址，由本机运行环境或已建立的 Colab SSH 隧道提供。 |
 | 工作台偏好 | 随便携数据目录保存的界面、语言及算力默认选择，选项与默认值定义在 `config/settings.json`。 |
 | 宿主机配置 | 当前机器的 ComfyUI 安装位置、端口、数据目录与供应商连接覆盖，保存在被 Git 忽略的 `local.toml`。 |

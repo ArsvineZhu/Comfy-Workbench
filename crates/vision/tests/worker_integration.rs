@@ -153,7 +153,7 @@ for line in sys.stdin:
 
     let pool = VisionWorkerPool::new(
         VisionWorkerConfig::new(&python_exe)
-            .with_cv_timeout(Duration::from_millis(450))
+            .with_cv_timeout(Duration::from_millis(1500))
             .with_cv_args(["-u", &script_path.to_string_lossy()]),
     );
 

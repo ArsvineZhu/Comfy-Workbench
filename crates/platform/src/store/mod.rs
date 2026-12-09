@@ -17,11 +17,6 @@ pub enum StoreError {
     Poisoned,
     #[error("invalid data in store: {0}")]
     InvalidData(String),
-    #[error(
-        "legacy v1 database detected at '{}'; run `workbench import-v1 <legacy_dir> <new_v2_dir>` or point data_dir to an empty directory",
-        path.display()
-    )]
-    LegacySchemaDetected { path: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -38,7 +33,7 @@ impl StudioStore {
         }
         let conn = Connection::open(&path)?;
         configure_connection(&conn, true)?;
-        initialize_schema(&conn, Some(&path))?;
+        initialize_schema(&conn)?;
         Ok(Self {
             path: Some(path),
             conn: Arc::new(Mutex::new(conn)),
@@ -48,7 +43,7 @@ impl StudioStore {
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
         configure_connection(&conn, false)?;
-        initialize_schema(&conn, None)?;
+        initialize_schema(&conn)?;
         Ok(Self {
             path: None,
             conn: Arc::new(Mutex::new(conn)),
@@ -91,19 +86,7 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), Store
     Ok(())
 }
 
-fn initialize_schema(conn: &Connection, path: Option<&Path>) -> Result<(), StoreError> {
-    let legacy_found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('archived_runs', 'studio_batches', 'studio_kv') LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if legacy_found.is_some() {
-        return Err(StoreError::LegacySchemaDetected {
-            path: path.unwrap_or_else(|| Path::new(":memory:")).to_path_buf(),
-        });
-    }
+fn initialize_schema(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(SCHEMA_SQL)?;
     Ok(())
 }

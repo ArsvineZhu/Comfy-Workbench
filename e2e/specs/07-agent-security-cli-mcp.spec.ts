@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { McpHttpClient, McpStdioClient, extractToolJson, runWorkbenchCli } from "../src/cli_mcp.ts";
 import { expect, test } from "../src/fixtures.ts";
 
@@ -46,7 +44,7 @@ interface CollectionDto {
   activeSceneId: string;
 }
 
-test.describe("07 Agent Security, Grants/MediaPolicy, Proposals, All 11 CLI Subcommands & MCP", () => {
+test.describe("07 Agent Security, Grants/MediaPolicy, Proposals, All 10 CLI Subcommands & MCP", () => {
   test("enforces default-deny, ?token= rejection, MediaPolicy redaction, ProposalDiffBanner & AgentAccessPopover approval", async ({
     harness,
     authedPage,
@@ -269,7 +267,7 @@ test.describe("07 Agent Security, Grants/MediaPolicy, Proposals, All 11 CLI Subc
     expect(afterTokenRevoke.status).toBe(401);
   });
 
-  test("exercises all 11 workbench CLI subcommands, legacy import-v1, and real HTTP + Stdio MCP across all 27 tools", async ({
+  test("exercises all 10 workbench CLI subcommands and real HTTP + Stdio MCP across all 27 tools", async ({
     harness,
     authedPage,
   }) => {
@@ -529,48 +527,5 @@ test.describe("07 Agent Security, Grants/MediaPolicy, Proposals, All 11 CLI Subc
     expect(auditEntries.some((e) => e.transport === "mcp" && e.decision === "allow")).toBe(true);
 
     await cliJson(["agent", "token-revoke-all"]);
-
-    // 5. Offline `workbench import-v1 --dry-run` + real import + verify imported DB via `workbench mcp --owner`
-    const legacyFixture = await harness.buildLegacyV1Fixture();
-    const importTarget = path.join(harness.tmpRoot, "imported_v2");
-    const dryRun = await cliJson<{ dryRun: boolean; redactedSecretFields: string[] }>([
-      "import-v1",
-      legacyFixture.legacyDir,
-      importTarget,
-      "--dry-run",
-    ]);
-    expect(dryRun.dryRun).toBe(true);
-    expect(dryRun.redactedSecretFields.some((k) => k.toLowerCase().includes("apikey"))).toBe(true);
-
-    const realImport = await cliJson<{ dryRun: boolean; redactedSecretFields: string[] }>([
-      "import-v1",
-      legacyFixture.legacyDir,
-      importTarget,
-    ]);
-    expect(realImport.dryRun).toBe(false);
-    expect(fs.existsSync(path.join(importTarget, "studio.sqlite3"))).toBe(true);
-
-    const importedMcp = new McpStdioClient(
-      harness.cliBin,
-      ["mcp", "--owner", "--data-dir", importTarget],
-      harness.workerEnv(),
-    );
-    try {
-      await importedMcp.initialize();
-      const impCols = extractToolJson<{ collections: Array<{ title: string }> }>(
-        await importedMcp.callTool("collections_list"),
-      );
-      expect(impCols.collections.some((c) => c.title === "Legacy Imported Collection")).toBe(true);
-      const impRuns = extractToolJson<{ runs: Array<{ submissionId: string }> }>(
-        await importedMcp.callTool("runs_list"),
-      );
-      expect(impRuns.runs.some((r) => r.submissionId === "legacy-run-1")).toBe(true);
-      const impLoras = extractToolJson<{ projects: Array<{ name: string }> }>(
-        await importedMcp.callTool("lora_projects_list"),
-      );
-      expect(impLoras.projects.some((p) => p.name === "legacy_char")).toBe(true);
-    } finally {
-      await importedMcp.close();
-    }
   });
 });

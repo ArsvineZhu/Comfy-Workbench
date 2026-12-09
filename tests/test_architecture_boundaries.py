@@ -81,13 +81,8 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         allowed_rusqlite = (
             "crates/platform/src/store/",
             "crates/platform/src/jobs/",
-            "apps/cli/src/import_v1/",
-            "apps/cli/src/error.rs",
         )
-        allowed_open = (
-            "crates/platform/src/store/",
-            "apps/cli/src/import_v1/",
-        )
+        allowed_open = ("crates/platform/src/store/",)
         for path in _tracked_files("crates", "apps"):
             if path.suffix != ".rs":
                 continue
@@ -98,12 +93,12 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             if RUSQLITE_USE_RE.search(text):
                 self.assertTrue(
                     rel.startswith(allowed_rusqlite),
-                    f"Direct rusqlite usage found outside store/import_v1 boundary: {rel}",
+                    f"Direct rusqlite usage found outside crates/platform/src/{{store,jobs}} boundary: {rel}",
                 )
             if "Connection::open" in text:
                 self.assertTrue(
                     rel.startswith(allowed_open),
-                    f"SQLite Connection::open found outside store/import_v1: {rel}",
+                    f"SQLite Connection::open found outside crates/platform/src/store/: {rel}",
                 )
 
     def test_no_type_suppression_markers_in_production_sources(self) -> None:

@@ -13,10 +13,10 @@ Read the [CONSTITUTION](docs/agents/antirlhf/CONSTITUTION.zh-CN.md) before actin
 - **Modular Monolith Rust Core**：14 个核心 crate 位于 `crates/{contracts,platform,auth,dictionary,assets,models,workflows,generation,compute,vision,training,core,mcp,api}`，入口二进制位于 `apps/server`（`comfy-workbench-server`）与 `apps/cli`（`workbench`）。
 - **桌面壳、前端与共享 SDK**：Tauri v2 壳与 React 19 前端位于 [apps/desktop/](apps/desktop/)；由 Rust `ts-rs` 导出的协议类型位于 [packages/protocol/](packages/protocol/)，共享 TypeScript HTTP/SSE 客户端位于 [packages/client/](packages/client/)。
 - **崩溃隔离的 Python Worker**：ONNX/CV/Colab 计算任务通过持久 stdio JSON-RPC 子进程运行在 [python/workbench_worker/](python/workbench_worker/)（`vision_worker.py`、`cv_worker.py`、`colab_worker.py`），无头推理节点位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)。
-- **当前格式**：代码、CLI 和 HTTP 接口只维护当前定义。运行时禁止持久数据迁移（`ALTER TABLE` / `PRAGMA table_info`）；历史 v1 数据目录仅通过离线命令 `workbench import-v1` 一次性导入。内部重构保留版本号原值。
+- **当前格式**：代码、CLI 和 HTTP 接口只维护当前定义。运行时禁止持久数据迁移（`ALTER TABLE` / `PRAGMA table_info`）；v1 旧版本与一次性导入工具已通过 Git 标签归档。内部重构保留版本号原值。
 - **强门禁约束**（由 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)、[apps/desktop/src/architecture.test.ts](apps/desktop/src/architecture.test.ts) 与 Rust workspace lints 强制执行）：
   - 根 [Cargo.toml](Cargo.toml) 在生产代码启用 `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` 与严格 clippy pedantic 规则；所有测试与校验保持零警告。
-  - `src/` 旧控制面已移除；`rusqlite` 仅封装在 `crates/platform/src/store/` 与离线 `apps/cli/src/import_v1/`，`python/` 严禁导入 `sqlite3`。
+  - `src/` 旧控制面已移除；`rusqlite` 仅封装在 `crates/platform/src/store/`，`python/` 严禁导入 `sqlite3`。
   - `colab_cli` 仅允许在 `python/workbench_worker/colab/` 导入。
   - [crates/workflows/spec/workflow_modes.json](crates/workflows/spec/workflow_modes.json) 与 [custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json](custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json) 必须保持完全一致，并由 [tests/test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py) 与 Rust 黄金测试 `crates/workflows/tests/modes_golden.rs` 双端校验。
   - 前端原始 `fetch()` 仅允许出现在 `apps/desktop/src/api/http.ts` 与 `packages/client/`；`src/components/` 严禁导入 `src/views/`，`src/api/` 严禁导入 `src/studio/`，生产模块零循环依赖。

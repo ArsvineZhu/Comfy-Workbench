@@ -1,6 +1,6 @@
 # Comfy Workbench v2 Architecture Specification
 
-Target architecture on branch `rewrite/rust-core`: a **Rust Modular Monolith Control Plane** (`crates/*`, `apps/server`, `apps/cli`), **Tauri v2 Desktop Shell** (`apps/desktop/src-tauri`), **React 19 + TypeScript UI** (`apps/desktop/src`, `packages/{protocol,client}`), **Crash-Isolated Python Compute Workers** (`python/workbench_worker`), and **Headless ComfyUI Nodes** (`custom_nodes/ComfyUI-Prompt-IDE`).
+Architecture of Comfy Workbench v2: a **Rust Modular Monolith Control Plane** (`crates/*`, `apps/server`, `apps/cli`), **Tauri v2 Desktop Shell** (`apps/desktop/src-tauri`), **React 19 + TypeScript UI** (`apps/desktop/src`, `packages/{protocol,client}`), **Crash-Isolated Python Compute Workers** (`python/workbench_worker`), and **Headless ComfyUI Nodes** (`custom_nodes/ComfyUI-Prompt-IDE`).
 
 ---
 
@@ -31,7 +31,7 @@ Comfy-Workbench/
 │   └── mcp/                    # Official Rust MCP SDK (rmcp): stdio + Streamable HTTP /mcp
 ├── apps/
 │   ├── server/                 # Standalone `comfy-workbench-server` daemon (single-instance lock + attach-or-spawn)
-│   ├── cli/                    # `workbench` Rust CLI (JSON mode, `--agent-token`, `import-v1`)
+│   ├── cli/                    # `workbench` Rust CLI (JSON mode, `--agent-token`, `mcp`)
 │   └── desktop/                # React 19 + Vite UI + Tauri v2 native host
 ├── packages/
 │   ├── protocol/               # Generated TypeScript contracts from `crates/contracts` (`ts-rs`)
@@ -45,7 +45,7 @@ Comfy-Workbench/
 - Top-level binaries (`apps/{server,cli}`, Tauri) depend on `crates/{core,api,mcp}` — never directly on SQLite or raw vendor HTTP clients.
 - Domain crates depend on `crates/{contracts,platform,auth}` and explicit public APIs of sibling domains; circular crate dependencies are forbidden by Cargo.
 - No compatibility layers, versioned fallback tables, or runtime SQLite schema migrations (`ALTER TABLE` / `PRAGMA table_info`).
-- Offline conversion from legacy `studio_data/` runs exclusively via the standalone one-shot tool `workbench import-v1 <legacy_dir> <new_dir>`.
+- Legacy v1 sources and the one-time `import-v1` offline migration tool are archived under Git tags `archive/v1-legacy` and `archive/v1-importer`.
 
 ---
 

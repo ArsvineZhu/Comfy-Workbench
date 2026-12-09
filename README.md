@@ -88,15 +88,6 @@ workbench mcp --agent-token cw_ag_<token>
 - **SDXL LoRA / LoCon 工坊**：支持增量打标、数据集审计、CIELAB 色彩校准、分块增量同步与后台脱离式 Colab 训练进度追踪。
 - **Windows x64 便携包**：在 Windows x64 上运行 `uv run --no-sync python scripts/build_windows_portable.py` 构建，产物位于 `dist/portable/`，解压后运行 `Comfy Workbench.exe`，工作台数据随解压目录保存。
 
-## 从旧版 v1 数据目录迁移
-
-v2 控制面不执行隐式运行时表结构迁移。如需迁移旧版 `studio_data`，在启动 v2 前运行一次性离线导入命令（原目录只读不受修改）：
-
-```sh
-workbench import-v1 /path/to/old-studio-data /path/to/new-v2-data --dry-run
-workbench import-v1 /path/to/old-studio-data /path/to/new-v2-data
-```
-
 ## 维护与开发文档
 
 - 仓库结构索引：[INDEX.md](INDEX.md)

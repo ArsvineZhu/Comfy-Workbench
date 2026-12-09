@@ -24,7 +24,7 @@ exclude = [
 
 [workspace.package]
 edition = "2024"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 license = "MIT"
 rust-version = "1.97"
 publish = false

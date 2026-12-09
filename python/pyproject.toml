@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workbench-worker"
-version = "2.0.0a0"
+version = "2.0.0"
 description = "Crash-isolated Python ML, CV, and Google Colab SDK stdio JSON-RPC 2.0 workers for Comfy Workbench"
 requires-python = ">=3.12"
 dependencies = [

@@ -452,16 +452,6 @@ export class WorkbenchE2EHarness {
     return { filePath, bytes, sha256: sha256Hex(bytes) };
   }
 
-  public async buildLegacyV1Fixture(folderName = "legacy_v1_src"): Promise<{ legacyDir: string; sha256: string }> {
-    const legacyDir = path.join(this.tmpRoot, folderName);
-    const script = path.join(REPO_ROOT, "e2e", "sim", "legacy_v1_fixture.py");
-    const { stdout } = await execFileAsync(this.pythonExe, [script, "--out", legacyDir], {
-      cwd: REPO_ROOT,
-      env: this.workerEnv(),
-    });
-    return JSON.parse(stdout.trim()) as { legacyDir: string; sha256: string };
-  }
-
   public getLogs(): string {
     return this.serverLogs.join("");
   }

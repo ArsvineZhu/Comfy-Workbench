@@ -41,7 +41,7 @@ async fn spawn_mock_server() -> Result<(SocketAddr, tokio::task::JoinHandle<()>)
                     StatusCode::OK,
                     Json(json!(HealthResponse {
                         ok: true,
-                        version: "2.0.0-alpha.0".to_owned(),
+                        version: "2.0.0".to_owned(),
                         api_version: 2,
                         pid: 4242,
                     })),

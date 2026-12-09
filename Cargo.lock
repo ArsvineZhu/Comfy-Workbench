@@ -518,7 +518,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "comfy-workbench-server"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3709,7 +3709,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workbench-api"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-assets"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "image",
@@ -3753,7 +3753,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-auth"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "hex",
@@ -3771,31 +3771,27 @@ dependencies = [
 
 [[package]]
 name = "workbench-cli"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
  "clap",
  "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
- "toml",
- "walkdir",
  "workbench-auth",
  "workbench-contracts",
  "workbench-core",
  "workbench-mcp",
- "workbench-platform",
  "workbench-workflows",
 ]
 
 [[package]]
 name = "workbench-compute"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3819,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-contracts"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "schemars",
@@ -3831,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-core"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3856,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-dictionary"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "csv",
@@ -3872,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-generation"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3897,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-mcp"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3927,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-models"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3943,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-platform"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "fs4",
@@ -3968,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-training"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -3990,7 +3986,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-vision"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4010,7 +4006,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-workflows"
-version = "2.0.0-alpha.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "petgraph",
