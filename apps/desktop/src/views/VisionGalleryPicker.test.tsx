@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
-import type { GalleryListResponse } from "@/studio/contracts/media";
+import type { StudioMediaListResponse } from "@/studio/contracts/media";
 import { VisionGalleryPicker } from "./VisionGalleryPicker";
 
 const { listImages } = vi.hoisted(() => ({ listImages: vi.fn() }));
@@ -13,13 +13,30 @@ vi.mock("@/components/SafeImage", () => ({ SafeImage: () => <img alt="" /> }));
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
 it("opens stored images immediately without waiting for a slow cloud gallery", async () => {
-  const page: GalleryListResponse = {
-    items: [{ id: "output:test", scope: "output", filename: "local.png", subfolder: "",
-      relativePath: "local.png", sizeBytes: 12, modifiedAt: 1, thumbUrl: "", imageUrl: "", hasMetadata: false }],
-    total: 1, offset: 0, limit: 80, nextOffset: null,
+  const page: StudioMediaListResponse = {
+    items: [{
+      source: "stored",
+      scope: "output",
+      name: "local.png",
+      path: "local.png",
+      width: 512,
+      height: 512,
+      mimeType: "image/png",
+      updatedAt: "2026-12-08T00:00:00Z",
+      thumbUrl: "",
+      mediaUrl: "",
+      isNsfw: false,
+      redacted: false,
+    }],
+    total: 1,
+    offset: 0,
+    limit: 80,
+    hasMore: false,
+    scope: "output",
+    source: "stored",
   };
   listImages.mockImplementation((_scope, _query, _offset, _limit, options) =>
-    options.source === "remote" ? new Promise<GalleryListResponse>(() => undefined) : Promise.resolve(page));
+    options.source === "remote" ? new Promise<StudioMediaListResponse>(() => undefined) : Promise.resolve(page));
   const client = createWorkbenchQueryClient();
   const container = document.createElement("div");
   document.body.append(container);

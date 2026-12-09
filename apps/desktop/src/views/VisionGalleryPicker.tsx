@@ -11,8 +11,8 @@ import { CompactSearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useI18n } from "@/i18n";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
-import type { GalleryItem } from "@/studio/contracts/media";
-import { galleryImageCheck, galleryVisionSource } from "@/studio/lib/media";
+import type { StudioMediaItem } from "@/studio/contracts/media";
+import { galleryImageCheck, galleryVisionSource, mediaItemId, mediaItemKnownVerdict } from "@/studio/lib/media";
 import { studioQueries } from "@/studio/queries";
 
 interface VisionGalleryPickerProps {
@@ -24,7 +24,7 @@ interface VisionGalleryPickerProps {
 export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, sending }: VisionGalleryPickerProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [scope, setScope] = useState<GalleryItem["scope"] | "assets" | "remote">("output");
+  const [scope, setScope] = useState<"output" | "input" | "assets" | "remote">("output");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -41,10 +41,10 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
   const stored = useQuery({ ...hubQueries.storedAssets(), enabled: open && scope === "assets" });
   const items = useMemo(() => gallery.data?.pages.flatMap((page) => page.items) ?? [], [gallery.data]);
   const storedAssets = (stored.data?.assets ?? []).filter((asset) =>
-    !query || asset.sha256.includes(query.toLowerCase()) || asset.sourcePath.toLowerCase().includes(query.toLowerCase()));
+    !query || asset.sha256.includes(query.toLowerCase()));
 
-  const pick = async (item: GalleryItem) => {
-    if (await onSendToVision(galleryVisionSource(item))) setOpen(false);
+  const pick = async (item: StudioMediaItem) => {
+    if (await onSendToVision(galleryVisionSource(item, activeInstanceUrl))) setOpen(false);
   };
 
   return (
@@ -75,7 +75,7 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
                   onClick={() => void onSendToVision({ sha256: asset.sha256 }).then((added) => { if (added) setOpen(false); })}
                   title={label} aria-label={label}
                   className="relative aspect-square overflow-hidden rounded-lg border border-[var(--border-hairline)] hover:border-[var(--geist-blue)] disabled:opacity-60">
-                  <SafeImage src={resolveBackendUrl(asset.thumbUrl ?? asset.imageUrl)} alt="" check={check} nsfwKey={check.id}
+                  <SafeImage src={resolveBackendUrl(asset.thumbUrl ?? asset.imageUrl ?? "")} alt="" check={check} nsfwKey={check.id}
                     knownVerdict={asset.nsfw ?? null} showBadge={false} loading="lazy" className="h-full w-full object-cover" />
                   <span className="absolute inset-x-0 bottom-0 truncate bg-black/70 px-1.5 py-1 text-left text-[10px] text-white">{label}</span>
                 </button>;
@@ -86,12 +86,12 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
               {items.map((item) => {
                 const check = galleryImageCheck(item);
                 return (
-                  <button key={item.id} type="button" disabled={sending} onClick={() => void pick(item)}
-                    title={item.filename} aria-label={item.filename}
+                  <button key={mediaItemId(item)} type="button" disabled={sending} onClick={() => void pick(item)}
+                    title={item.name} aria-label={item.name}
                     className="relative aspect-square overflow-hidden rounded-lg border border-[var(--border-hairline)] hover:border-[var(--geist-blue)] disabled:opacity-60">
-                    <SafeImage src={resolveBackendUrl(item.thumbUrl)} alt="" check={check} nsfwKey={check.id}
-                      knownVerdict={item.nsfw ?? null} showBadge={false} loading="lazy" className="h-full w-full object-cover" />
-                    <span className="absolute inset-x-0 bottom-0 truncate bg-black/70 px-1.5 py-1 text-left text-[10px] text-white">{item.filename}</span>
+                    <SafeImage src={resolveBackendUrl(item.thumbUrl ?? item.mediaUrl ?? "")} alt="" check={check} nsfwKey={check.id}
+                      knownVerdict={mediaItemKnownVerdict(item)} showBadge={false} loading="lazy" className="h-full w-full object-cover" />
+                    <span className="absolute inset-x-0 bottom-0 truncate bg-black/70 px-1.5 py-1 text-left text-[10px] text-white">{item.name}</span>
                   </button>
                 );
               })}

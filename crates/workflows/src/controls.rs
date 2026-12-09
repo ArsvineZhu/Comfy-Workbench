@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+pub use workbench_contracts::DetailedControlField;
 use workbench_contracts::WorkflowControlField;
 
 use crate::error::WorkflowError;
@@ -11,55 +11,6 @@ use crate::graph::{
     widget_slot_names,
 };
 use crate::spec::{NodeSpecs, node_specs, workflow_modes_spec};
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetailedControlField {
-    pub key: String,
-    pub node_id: String,
-    pub input_name: String,
-    pub label: String,
-    pub label_en: String,
-    pub group: String,
-    pub scope: String,
-    pub kind: String,
-    pub default_value: Value,
-    pub value: Value,
-    pub advanced: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled_by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step: Option<f64>,
-}
-
-impl From<DetailedControlField> for WorkflowControlField {
-    fn from(field: DetailedControlField) -> Self {
-        Self {
-            key: field.key,
-            label: field.label,
-            group: field.group,
-            scope: field.scope,
-            control_type: field.kind,
-            default_value: field.default_value,
-            options: field
-                .options
-                .map(|opts| opts.into_iter().map(Value::String).collect()),
-            min: field.min,
-            max: field.max,
-            step: field.step,
-            binding_key: field.binding_key,
-            enabled_by: field.enabled_by,
-        }
-    }
-}
 
 struct ExtractContext<'a> {
     subgraphs: BTreeMap<String, Map<String, Value>>,

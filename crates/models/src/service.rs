@@ -4,8 +4,8 @@ use std::sync::Arc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
 use workbench_auth::AuthError;
 use workbench_contracts::{
-    AgentCapability, JobId, JobKind, JobSnapshot, ModelInventorySummary, ModelVerifyStatus,
-    Principal,
+    AgentCapability, JobId, JobKind, JobPayload, JobProgressSnapshot, JobResultPayload,
+    JobSnapshot, ModelInventorySummary, ModelVerifyStatus, Principal,
 };
 use workbench_platform::config::Manifest;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -178,20 +178,16 @@ impl ModelService {
             .ok_or_else(|| ModelError::NotFound(req.model_id.clone()))?;
 
         let requires_approval = !principal.is_owner() && !req.pre_approved;
-        let (_, save_as) = spec.sub_dest_and_save_as();
         let snapshot = self.jobs.enqueue(EnqueueJobRequest {
             kind: JobKind::ModelDownload,
             label: format!("Download {}", spec.name()),
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({
-                "modelId": spec.id(),
-                "kind": spec.kind(),
-                "saveAs": save_as,
-                "expectedBytes": spec.expected_bytes(),
-                "overrideUrl": req.override_url,
-                "useLoopbackClient": req.use_loopback_client,
-            }),
+            payload: JobPayload::ModelDownload {
+                model_id: spec.id().to_owned(),
+                override_url: req.override_url.clone(),
+                use_loopback_client: req.use_loopback_client,
+            },
             requires_approval,
         })?;
         Ok(snapshot)
@@ -226,11 +222,11 @@ impl ModelService {
         let progress_cb: ProgressCallback = Arc::new(move |prog| {
             let _ = jobs_cb.update_progress(
                 &jid_cb,
-                &serde_json::json!({
-                    "downloadedBytes": prog.downloaded_bytes,
-                    "totalBytes": prog.total_bytes,
-                    "resumedFromBytes": prog.resumed_from_bytes,
-                }),
+                &JobProgressSnapshot::ModelDownload {
+                    downloaded_bytes: prog.downloaded_bytes,
+                    total_bytes: prog.total_bytes,
+                    resumed_from_bytes: prog.resumed_from_bytes,
+                },
             );
         });
 
@@ -247,12 +243,12 @@ impl ModelService {
                 );
                 let _ = self.jobs.complete(
                     job_id,
-                    Some(&serde_json::json!({
-                        "modelId": spec.id(),
-                        "bytes": result.bytes,
-                        "sha256": result.sha256,
-                        "resumedFromBytes": result.resumed_from_bytes,
-                    })),
+                    Some(&JobResultPayload::ModelDownload {
+                        model_id: spec.id().to_owned(),
+                        bytes: result.bytes,
+                        sha256: result.sha256.clone(),
+                        resumed_from_bytes: result.resumed_from_bytes,
+                    }),
                 );
                 Ok(result)
             }

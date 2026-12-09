@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_compute::ComputeError;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::{ApiError, ApiErrorDetails, ErrorCode};
 use workbench_core::CoreError;
 use workbench_dictionary::DictionaryError;
 use workbench_generation::GenerationError;
@@ -122,12 +122,12 @@ impl From<WorkflowError> for ApiResponseError {
                 code,
                 field,
                 message,
-            } => {
-                ApiError::new(ErrorCode::ValidationError, message).with_details(serde_json::json!({
-                    "modeErrorCode": code,
-                    "field": field,
-                }))
-            }
+            } => ApiError::new(ErrorCode::ValidationError, message).with_details(
+                ApiErrorDetails::WorkflowModeError {
+                    mode_error_code: code,
+                    field: (!field.is_empty()).then_some(field),
+                },
+            ),
             WorkflowError::Store(_) | WorkflowError::Io(_) | WorkflowError::Json(_) => {
                 ApiError::new(ErrorCode::InternalError, err.to_string())
             }

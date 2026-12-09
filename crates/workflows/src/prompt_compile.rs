@@ -1,50 +1,11 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
 use workbench_contracts::Principal;
+pub use workbench_contracts::{
+    CompiledScenePrompt, InheritanceLayer, ResolvedTokenEntry, TokenPolarity,
+};
 
 use crate::documents::{PromptBasePreset, PromptCollection, TagToken, WardrobeMode};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum InheritanceLayer {
-    Preset,
-    Shared,
-    Scene,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TokenPolarity {
-    Positive,
-    Negative,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedTokenEntry {
-    pub token: TagToken,
-    pub layer: InheritanceLayer,
-    pub source_label: String,
-    pub suppressed: bool,
-    pub polarity: TokenPolarity,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared_key: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompiledScenePrompt {
-    pub positive: String,
-    pub negative: String,
-    pub display_positive: String,
-    pub display_negative: String,
-    pub positive_tokens: Vec<ResolvedTokenEntry>,
-    pub negative_tokens: Vec<ResolvedTokenEntry>,
-    pub suppressed_count: usize,
-}
 
 fn strip_weight_from_raw(raw: &str) -> &str {
     let trimmed = raw.trim();

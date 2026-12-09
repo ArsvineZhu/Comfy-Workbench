@@ -1,3 +1,7 @@
+mod intelligence;
+mod media;
+mod responses;
+
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
@@ -7,7 +11,24 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::auth::{
-    AccessLevel, AgentCapability, AgentTokenSummary, MediaPolicy, Principal, ResourceKind,
+    AccessLevel, AgentCapability, AgentProposal, AgentProposalPatch, AgentTokenSummary,
+    MediaPolicy, Principal, ResourceKind,
+};
+use crate::workflows::StoredCollection;
+
+pub use intelligence::{
+    LlmConnectionTestResponse, LlmSettingsView, SceneToTagsGroup, SceneToTagsMatch,
+    SceneToTagsPayload, SceneToTagsResponse, UpdateLlmSettingsPayload,
+};
+pub use media::{
+    AddMediaToVisionResponse, DeleteMediaFileResponse, StageOutputPayload, StageOutputResponse,
+    StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
+    StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload, SyncMediaResponse,
+    UploadMediaResponse, VisionImportPayload,
+};
+pub use responses::{
+    BatchJobResponse, CancelBatchResponse, DeleteResourceResponse, OkResponse,
+    RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -85,13 +106,22 @@ pub struct CreateGrantPayload {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProposalPayload {
     pub resource_kind: ResourceKind,
     pub resource_id: String,
     pub summary: String,
-    pub patch: serde_json::Value,
+    pub patch: AgentProposalPatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyProposalResponse {
+    pub proposal: AgentProposal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<StoredCollection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -112,6 +142,12 @@ pub struct SystemInfoResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct SystemFontsResponse {
+    pub fonts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct AuthSessionRequest {
     pub token: String,
 }
@@ -121,6 +157,13 @@ pub struct AuthSessionRequest {
 pub struct AuthSessionResponse {
     pub authenticated: bool,
     pub principal: Principal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSessionLogoutResponse {
+    pub ok: bool,
+    pub authenticated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

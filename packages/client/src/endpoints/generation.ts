@@ -1,6 +1,8 @@
 import type {
+  BatchJobResponse,
   BatchSummary,
-  JobSnapshot,
+  CancelBatchResponse,
+  DeleteResourceResponse,
   RunDetail,
   RunSummary,
   SubmitBatchRequest,
@@ -8,24 +10,17 @@ import type {
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
 
-export interface BatchActionResponse {
-  batch?: BatchSummary;
-  batchId?: string;
-  cancelled?: boolean;
-  job?: JobSnapshot | null;
-}
-
 export function createGenerationEndpoints(client: WorkbenchClient) {
   return {
     submitGeneration(
       payload: SubmitGenerationRequest,
       signal?: AbortSignal,
-    ): Promise<BatchActionResponse> {
-      return client.post<BatchActionResponse>("/api/studio/generation/submit", payload, { signal });
+    ): Promise<BatchJobResponse> {
+      return client.post<BatchJobResponse>("/api/studio/generation/submit", payload, { signal });
     },
 
-    submitBatch(payload: SubmitBatchRequest, signal?: AbortSignal): Promise<BatchActionResponse> {
-      return client.post<BatchActionResponse>("/api/studio/batches/submit", payload, { signal });
+    submitBatch(payload: SubmitBatchRequest, signal?: AbortSignal): Promise<BatchJobResponse> {
+      return client.post<BatchJobResponse>("/api/studio/batches/submit", payload, { signal });
     },
 
     listRuns(limit?: number, signal?: AbortSignal): Promise<RunSummary[]> {
@@ -43,10 +38,11 @@ export function createGenerationEndpoints(client: WorkbenchClient) {
       });
     },
 
-    deleteRun(submissionId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>(`/api/runs/${encodeURIComponent(submissionId)}`, {
-        signal,
-      });
+    deleteRun(submissionId: string, signal?: AbortSignal): Promise<DeleteResourceResponse> {
+      return client.delete<DeleteResourceResponse>(
+        `/api/runs/${encodeURIComponent(submissionId)}`,
+        { signal },
+      );
     },
 
     listBatches(signal?: AbortSignal): Promise<BatchSummary[]> {
@@ -61,16 +57,16 @@ export function createGenerationEndpoints(client: WorkbenchClient) {
       return client.get<BatchSummary>(`/api/batches/${encodeURIComponent(batchId)}`, { signal });
     },
 
-    cancelBatch(batchId: string, signal?: AbortSignal): Promise<BatchActionResponse> {
-      return client.post<BatchActionResponse>(
+    cancelBatch(batchId: string, signal?: AbortSignal): Promise<CancelBatchResponse> {
+      return client.post<CancelBatchResponse>(
         `/api/batches/${encodeURIComponent(batchId)}/cancel`,
         undefined,
         { signal },
       );
     },
 
-    resumeBatch(batchId: string, signal?: AbortSignal): Promise<BatchActionResponse> {
-      return client.post<BatchActionResponse>(
+    resumeBatch(batchId: string, signal?: AbortSignal): Promise<BatchJobResponse> {
+      return client.post<BatchJobResponse>(
         `/api/batches/${encodeURIComponent(batchId)}/resume`,
         undefined,
         { signal },

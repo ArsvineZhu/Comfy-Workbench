@@ -4,37 +4,52 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
-import type { GalleryItem, GalleryListResponse } from "@/studio/contracts/media";
+import type { StudioMediaListResponse } from "@/studio/contracts/media";
 import { useReferenceGallery } from "./useReferenceGallery";
 
 const { listImages } = vi.hoisted(() => ({ listImages: vi.fn() }));
 vi.mock("@/studio/api", () => ({ studioApi: { listRecentReferenceImages: listImages } }));
 
-function page(scope: GalleryItem["scope"], filename: string, modifiedAt: number): GalleryListResponse {
+function page(scope: "output" | "input", filename: string, modifiedAt: number): StudioMediaListResponse {
   return {
     items: [{
-      id: `${scope}:${filename}`, scope, filename, subfolder: "", relativePath: filename,
-      sizeBytes: 0, modifiedAt, thumbUrl: "", imageUrl: "", hasMetadata: false,
+      source: "stored",
+      scope,
+      name: filename,
+      path: filename,
+      width: 512,
+      height: 512,
+      mimeType: "image/png",
+      updatedAt: new Date(modifiedAt * 1000).toISOString(),
+      thumbUrl: "",
+      mediaUrl: "",
+      isNsfw: false,
+      redacted: false,
     }],
-    total: 1, offset: 0, limit: 24, nextOffset: null,
+    total: 1,
+    offset: 0,
+    limit: 24,
+    hasMore: false,
+    scope,
+    source: "stored",
   };
 }
 
 it("shows stored references while cloud output is pending and reuses both tabs when reopened", async () => {
-  const deferred: { resolve?: (response: GalleryListResponse) => void } = {};
-  const remote = new Promise<GalleryListResponse>((resolve) => { deferred.resolve = resolve; });
-  listImages.mockImplementation((scope: GalleryItem["scope"], source: string) => (
+  const deferred: { resolve?: (response: StudioMediaListResponse) => void } = {};
+  const remote = new Promise<StudioMediaListResponse>((resolve) => { deferred.resolve = resolve; });
+  listImages.mockImplementation((scope: "output" | "input", source: string) => (
     source === "remote" ? remote : Promise.resolve(page(scope, `${scope}.png`, 1))
   ));
-  function Picker({ open, scope }: { open: boolean; scope: GalleryItem["scope"] }) {
+  function Picker({ open, scope }: { open: boolean; scope: "output" | "input" }) {
     const gallery = useReferenceGallery(open, scope, "http://127.0.0.1:8189");
-    return <div>{gallery.loading ? "Loading" : gallery.items.map((item) => item.filename).join(", ")}</div>;
+    return <div>{gallery.loading ? "Loading" : gallery.items.map((item) => item.name).join(", ")}</div>;
   }
 
   const container = document.createElement("div");
   const root = createRoot(container);
   const client = createWorkbenchQueryClient();
-  async function render(open: boolean, scope: GalleryItem["scope"]) {
+  async function render(open: boolean, scope: "output" | "input") {
     await act(async () => root.render(<QueryClientProvider client={client}><Picker open={open} scope={scope} /></QueryClientProvider>));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }

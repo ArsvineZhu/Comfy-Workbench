@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Activity, Eye, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
-import type { ArchivedRunOutput, ControlValue, RunParamsSnapshot } from "@/api/history";
+import type { ControlValue, RunOutputDto, RunParamsSnapshot } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
@@ -10,10 +10,10 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import { outputDimensions, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
+import { normalizeOutputStage, outputDimensions, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
-import type { BatchItem } from "@/studio/contracts/batch";
+import { type BatchItemSummary, isBatchItemCancellable } from "@/studio/contracts/batch";
 import type { RunTraceState } from "@/studio/hooks/useWorkflowRunner";
 import { createPreviewColorContext, samplePreviewColors } from "@/studio/lib/previewColors";
 import { BATCH_SIZES } from "@/studio/lib/workflowControls";
@@ -41,8 +41,8 @@ interface PreviewStageProps {
   sseConnected: boolean;
   progress: { value: number; max: number } | null;
   livePreviewUrl: string | null;
-  completedImages: ArchivedRunOutput[];
-  task?: BatchItem | null;
+  completedImages: RunOutputDto[];
+  task?: BatchItemSummary | null;
   onRun: () => void;
   onInterrupt: () => void;
   onResume: () => void;
@@ -84,7 +84,7 @@ export function PreviewStage({
   onNotify,
 }: PreviewStageProps) {
   const { t } = useI18n();
-  const [selectedOutput, setSelectedOutput] = useState<ArchivedRunOutput | null>(null);
+  const [selectedOutput, setSelectedOutput] = useState<RunOutputDto | null>(null);
   const [viewer, setViewer] = useState<ViewerImage | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
   const [previewColors, setPreviewColors] = useState<string[]>([]);
@@ -137,7 +137,7 @@ export function PreviewStage({
   const displaySrc = livePreviewUrl ?? (completedItem ? outputImageUrl(completedItem) : null);
   const displayImage = displaySrc ? {
     src: displaySrc,
-    alt: completedItem ? t(`prompts.output.${completedItem.stage}`) : t("studio.livePreview"),
+    alt: completedItem ? t(`prompts.output.${normalizeOutputStage(completedItem.stage)}`) : t("studio.livePreview"),
     ...(completedItem
       ? outputProtection(completedItem, lastRunTrace?.positive ?? compiledPositive)
       : { nsfwKey: `live:${selectedWorkflow}`, promptHint: compiledPositive }),
@@ -258,12 +258,12 @@ export function PreviewStage({
 
       {completedItem ? (
         <div className="flex flex-wrap items-center gap-x-2 border-t border-[var(--border-hairline)] px-3 py-1.5 text-[11px]">
-          <span className="font-medium">{t(`prompts.output.${completedItem.stage}`)}</span>
+          <span className="font-medium">{t(`prompts.output.${normalizeOutputStage(completedItem.stage)}`)}</span>
           {dimensions ? <span className="tabular-mono text-[var(--fg-muted)]">{dimensions}</span> : null}
           <span className="truncate text-[var(--fg-muted)]" title={completedItem.filename}>{completedItem.filename}</span>
-          {completedItem.localSha256 ? (
+          {completedItem.assetSha256 ? (
             <Button size="sm" variant="ghost" className="ml-auto" disabled={sendingToVision}
-              onClick={() => void onSendToVision({ sha256: completedItem.localSha256! })}>
+              onClick={() => void onSendToVision({ sha256: completedItem.assetSha256! })}>
               <Eye className="h-3 w-3" /> {t("studio.sendToVision")}
             </Button>
           ) : null}
@@ -274,7 +274,7 @@ export function PreviewStage({
         <div className="flex items-start gap-2 overflow-x-auto border-t border-[var(--border-hairline)] px-3 py-2">
           {completedImages.map((img, index) => {
             const src = outputThumbUrl(img);
-            const label = t(`prompts.output.${img.stage}`);
+            const label = t(`prompts.output.${normalizeOutputStage(img.stage)}`);
             return (
               <button
                 key={`${img.nodeExecutionId}:${img.filename}:${index}`}
@@ -346,7 +346,7 @@ export function PreviewStage({
                   {t("studio.resumeGeneration")}
                 </Button>
               )}
-              {task?.canCancel && (
+              {task && isBatchItemCancellable(task.status) && (
                 <Button size="md" variant="destructive" shape="pill" onClick={onInterrupt}>
                   <Square className="h-3.5 w-3.5" />
                   {t("studio.stopGeneration")}

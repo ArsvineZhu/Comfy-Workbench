@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { workbenchApi } from "./http";
 import { historyApi } from "./history";
 import { studioApi } from "@/studio/api";
+import { isBatchItemCancellable } from "@/studio/contracts/batch";
 
 describe("run output hydration and canonical batch statuses", () => {
   it("preserves output dimensions, file size, and NSFW verdict in historyApi.getRun", async () => {
@@ -20,7 +21,7 @@ describe("run output hydration and canonical batch statuses", () => {
       },
       positive: "1girl",
       negative: "",
-      params: {},
+      params: undefined,
       redacted: false,
       outputs: [
         {
@@ -55,8 +56,8 @@ describe("run output hydration and canonical batch statuses", () => {
         width: 768,
         height: 1368,
         sizeBytes: 42000,
-        localImageUrl: `/api/media/blob/${sha}`,
-        localThumbUrl: `/api/media/thumb/${sha}`,
+        mediaUrl: `/api/media/blob/${sha}`,
+        thumbUrl: `/api/media/thumb/${sha}`,
         nsfw: { isNsfw: true, level: "explicit", score: 0.95, source: "pixai" },
       });
     } finally {
@@ -72,6 +73,8 @@ describe("run output hydration and canonical batch statuses", () => {
       title: "Latest",
       instanceKind: "local",
       instanceName: "Local",
+      instanceUrl: "http://127.0.0.1:8188",
+      cancelRequested: false,
       createdAt: "2026-12-08T00:00:00Z",
       updatedAt: "2026-12-08T00:00:00Z",
       items: [
@@ -86,6 +89,8 @@ describe("run output hydration and canonical batch statuses", () => {
           error: "",
           archived: true,
           attempts: 1,
+          expectedOutputs: 1,
+          archivedOutputs: 1,
         },
         {
           id: "item-2",
@@ -98,6 +103,8 @@ describe("run output hydration and canonical batch statuses", () => {
           error: "",
           archived: false,
           attempts: 1,
+          expectedOutputs: 1,
+          archivedOutputs: 0,
         },
       ],
     });
@@ -105,9 +112,9 @@ describe("run output hydration and canonical batch statuses", () => {
     try {
       const { batch } = await studioApi.activeRun(new AbortController().signal);
       expect(batch?.items[0]?.status).toBe("completed");
-      expect(batch?.items[0]?.canCancel).toBe(false);
+      expect(isBatchItemCancellable(batch?.items[0]?.status ?? "")).toBe(false);
       expect(batch?.items[1]?.status).toBe("cancelled");
-      expect(batch?.items[1]?.canCancel).toBe(false);
+      expect(isBatchItemCancellable(batch?.items[1]?.status ?? "")).toBe(false);
     } finally {
       spy.mockRestore();
     }

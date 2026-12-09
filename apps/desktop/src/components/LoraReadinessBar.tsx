@@ -1,5 +1,5 @@
 import { RefreshCw, TerminalSquare } from "lucide-react";
-import type { LoraColabReadiness } from "@/api/lora";
+import type { ColabReadinessReport } from "@/api/lora";
 import { MetricTile } from "@/components/MetricTile";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";
@@ -7,7 +7,7 @@ import { useI18n } from "@/i18n";
 import { formatEta } from "@/lib/trainProgress";
 
 interface LoraReadinessBarProps {
-  readiness: LoraColabReadiness | null;
+  readiness: ColabReadinessReport | null;
   loading: boolean;
   jobRunning: boolean;
   onRefresh: () => void;
@@ -22,16 +22,26 @@ export function LoraReadinessBar({
   onAttachTrain,
 }: LoraReadinessBarProps) {
   const { t } = useI18n();
-  const remote = readiness?.remote;
-  const authOk = readiness?.preflight.googleAuth.authenticated ?? false;
-  const localPrepared = readiness?.local.preparedCount ?? 0;
-  const localRaw = readiness?.local.rawCount ?? 0;
+  const authOk = Boolean(readiness?.authenticated || readiness?.preflight.googleAuth.authenticated);
+  const activeCount = readiness?.activeItemCount ?? 0;
+  const rawCount = readiness?.rawItemCount ?? 0;
   const datasetValue =
-    localPrepared > 0
-      ? t("loraReadiness.preparedCount", { count: localPrepared })
-      : localRaw > 0
-        ? t("loraReadiness.rawCount", { count: localRaw })
+    activeCount > 0
+      ? t("loraReadiness.preparedCount", { count: activeCount })
+      : rawCount > 0
+        ? t("loraReadiness.rawCount", { count: rawCount })
         : t("loraReadiness.needImages");
+  const progress = readiness?.trainProgress;
+  const progressHintParts: string[] = [];
+  if (progress?.resumed) {
+    progressHintParts.push(t("terminal.resumeBadge", { step: progress.resumeBaseStep }));
+  }
+  if (progress?.secPerIt !== undefined) {
+    progressHintParts.push(`${progress.secPerIt.toFixed(2)}s/it`);
+  }
+  if (progress?.etaSeconds !== undefined) {
+    progressHintParts.push(t("loraReadiness.eta", { eta: formatEta(progress.etaSeconds) }));
+  }
 
   return (
     <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
@@ -49,74 +59,66 @@ export function LoraReadinessBar({
               <MetricTile
                 label={t("loraReadiness.datasetLabel")}
                 value={datasetValue}
-                tone={localPrepared > 0 ? "green" : localRaw > 0 ? "default" : "amber"}
+                tone={activeCount > 0 ? "green" : rawCount > 0 ? "default" : "amber"}
+              />
+              <MetricTile
+                label={t("lora.config.structure")}
+                value={`${readiness.preset.toUpperCase()} · ${readiness.predictionType}`}
+                title={readiness.baseModel}
               />
             </>
           )}
-          {remote ? (
+          {readiness?.sessionAvailable ? (
             <>
               <MetricTile
                 label={t("loraReadiness.driveLabel")}
-                value={remote.driveMounted ? t("loraReadiness.driveMounted") : t("loraReadiness.drivePending")}
-                tone={remote.driveMounted ? "green" : "amber"}
+                value={readiness.driveMounted ? t("loraReadiness.driveMounted") : t("loraReadiness.drivePending")}
+                tone={readiness.driveMounted ? "green" : "amber"}
               />
               <MetricTile
                 label={t("loraReadiness.envLabel")}
                 value={
-                  remote.venvReady && remote.sdScriptsReady
+                  readiness.venvReady && readiness.sdScriptsReady
                     ? t("loraReadiness.envReady")
                     : t("loraReadiness.envPending")
                 }
-                tone={remote.venvReady && remote.sdScriptsReady ? "green" : "default"}
+                tone={readiness.venvReady && readiness.sdScriptsReady ? "green" : "default"}
               />
               <MetricTile
                 label={t("loraReadiness.modelLabel")}
-                value={remote.baseModelReady ? t("loraReadiness.modelCached") : t("loraReadiness.modelAuto")}
-                tone={remote.baseModelReady ? "green" : "default"}
-                title={remote.baseModelPath || undefined}
+                value={readiness.baseModelReady ? t("loraReadiness.modelCached") : t("loraReadiness.modelAuto")}
+                tone={readiness.baseModelReady ? "green" : "default"}
+                title={readiness.baseModelPath || readiness.baseModel}
               />
-              {remote.gpuName ? (
+              {readiness.gpuName ? (
                 <MetricTile
                   label={t("loraReadiness.gpuLabel")}
                   value={t("loraReadiness.vramFree", {
-                    gpu: remote.gpuName,
-                    gb: (remote.vramFreeMiB / 1024).toFixed(1),
+                    gpu: readiness.gpuName,
+                    gb: (readiness.vramFreeMib / 1024).toFixed(1),
                   })}
-                  hint={remote.vramTotalMiB > 0 ? `${(remote.vramTotalMiB / 1024).toFixed(0)}G` : undefined}
+                  hint={readiness.vramTotalMib > 0 ? `${(readiness.vramTotalMib / 1024).toFixed(0)}G` : undefined}
                 />
               ) : null}
-              {remote.comfyRunning ? (
+              {readiness.comfyRunning ? (
                 <MetricTile label={t("loraReadiness.comfyLabel")} value={t("loraReadiness.comfyYield")} />
               ) : null}
-              {remote.trainRunning ? (
+              {readiness.trainRunning ? (
                 <MetricTile
                   label={t("loraReadiness.remoteTraining")}
                   tone="blue"
                   value={
-                    remote.trainProgress
-                      ? `E${remote.trainProgress.currentEpoch ?? "?"}${
-                          remote.trainProgress.totalEpochs ? `/${remote.trainProgress.totalEpochs}` : ""
+                    progress
+                      ? `E${progress.epoch ?? "?"}${
+                          progress.totalEpochs ? `/${progress.totalEpochs}` : ""
                         }${
-                          remote.trainProgress.totalSteps > 0
-                            ? ` · ${remote.trainProgress.cumulativeStep}/${remote.trainProgress.totalSteps}`
+                          progress.totalSteps && progress.totalSteps > 0
+                            ? ` · ${progress.step ?? 0}/${progress.totalSteps}`
                             : ""
                         }`
                       : t("loraReadiness.remoteTraining")
                   }
-                  hint={
-                    remote.trainProgress?.etaSeconds != null
-                      ? t("loraReadiness.eta", { eta: formatEta(remote.trainProgress.etaSeconds) })
-                      : undefined
-                  }
-                />
-              ) : null}
-              {remote.trainTargetEpochs ? (
-                <MetricTile
-                  label={t("loraReadiness.targetPlanLabel")}
-                  value={t("loraReadiness.targetPlan", {
-                    steps: remote.trainTargetSteps ? `${remote.trainTargetSteps} / ` : "",
-                    epochs: remote.trainTargetEpochs,
-                  })}
+                  hint={progressHintParts.length > 0 ? progressHintParts.join(" · ") : undefined}
                 />
               ) : null}
             </>
@@ -124,8 +126,8 @@ export function LoraReadinessBar({
             <MetricTile
               label={t("loraReadiness.runtimeLabel")}
               value={
-                readiness?.session
-                  ? t("loraReadiness.sessionLabel", { session: readiness.session })
+                readiness?.sessionName
+                  ? t("loraReadiness.sessionLabel", { session: readiness.sessionName })
                   : t("loraReadiness.autoGpu")
               }
             />
@@ -133,13 +135,13 @@ export function LoraReadinessBar({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {remote?.trainRunning && readiness?.session ? (
+          {readiness?.trainRunning && readiness.sessionName ? (
             <ActionTip text={t("loraReadiness.attachTrainTip")}>
               <Button
                 size="sm"
                 variant="primary"
                 disabled={jobRunning}
-                onClick={() => readiness.session && onAttachTrain(readiness.session)}
+                onClick={() => readiness.sessionName && onAttachTrain(readiness.sessionName)}
               >
                 <TerminalSquare className="h-3 w-3" />
                 {t("loraReadiness.attachTrain")}
@@ -155,7 +157,7 @@ export function LoraReadinessBar({
         </div>
       </div>
 
-      {readiness?.probeError ? <div className="text-[11px] text-[var(--fg-muted)]">{readiness.probeError}</div> : null}
+      {readiness?.detail ? <div className="text-[11px] text-[var(--fg-muted)]">{readiness.detail}</div> : null}
     </div>
   );
 }

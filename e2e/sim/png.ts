@@ -33,18 +33,12 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-export interface SyntheticPngOptions {
-  width?: number;
-  height?: number;
-  rgba?: readonly [number, number, number, number];
-  textChunks?: Readonly<Record<string, string>>;
-}
-
-export function makeSyntheticPng(options: SyntheticPngOptions = {}): Buffer {
-  const width = options.width ?? 64;
-  const height = options.height ?? 64;
-  const [r, g, b, a] = options.rgba ?? [72, 136, 214, 255];
-
+function encodeRgbaPng(
+  width: number,
+  height: number,
+  pixelAt: (x: number, y: number) => readonly [number, number, number, number],
+  textChunks?: Readonly<Record<string, string>>,
+): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -60,6 +54,7 @@ export function makeSyntheticPng(options: SyntheticPngOptions = {}): Buffer {
     const rowStart = y * stride;
     raw[rowStart] = 0;
     for (let x = 0; x < width; x += 1) {
+      const [r, g, b, a] = pixelAt(x, y);
       const px = rowStart + 1 + x * 4;
       raw[px] = r;
       raw[px + 1] = g;
@@ -70,8 +65,8 @@ export function makeSyntheticPng(options: SyntheticPngOptions = {}): Buffer {
   const idat = zlib.deflateSync(raw);
 
   const chunks: Buffer[] = [PNG_SIGNATURE, pngChunk("IHDR", ihdr)];
-  if (options.textChunks) {
-    for (const [key, value] of Object.entries(options.textChunks)) {
+  if (textChunks) {
+    for (const [key, value] of Object.entries(textChunks)) {
       const payload = Buffer.concat([
         Buffer.from(key, "latin1"),
         Buffer.from([0]),
@@ -82,6 +77,63 @@ export function makeSyntheticPng(options: SyntheticPngOptions = {}): Buffer {
   }
   chunks.push(pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0)));
   return Buffer.concat(chunks);
+}
+
+export interface SyntheticPngOptions {
+  width?: number;
+  height?: number;
+  rgba?: readonly [number, number, number, number];
+  textChunks?: Readonly<Record<string, string>>;
+}
+
+export function makeSyntheticPng(options: SyntheticPngOptions = {}): Buffer {
+  const width = options.width ?? 64;
+  const height = options.height ?? 64;
+  const rgba = options.rgba ?? ([72, 136, 214, 255] as const);
+  return encodeRgbaPng(width, height, () => rgba, options.textChunks);
+}
+
+export interface MultiColorPngOptions {
+  width?: number;
+  height?: number;
+  bands?: ReadonlyArray<readonly [number, number, number, number]>;
+  layout?: "horizontal" | "vertical" | "quadrants";
+  textChunks?: Readonly<Record<string, string>>;
+}
+
+const DEFAULT_MULTI_BANDS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [220, 60, 80, 255],
+  [40, 140, 230, 255],
+  [240, 195, 70, 255],
+  [45, 190, 130, 255],
+];
+
+export function makeMultiColorPng(options: MultiColorPngOptions = {}): Buffer {
+  const width = options.width ?? 128;
+  const height = options.height ?? 128;
+  const bands = options.bands && options.bands.length > 0 ? options.bands : DEFAULT_MULTI_BANDS;
+  const layout = options.layout ?? "vertical";
+  const fallback = bands[0] ?? ([72, 136, 214, 255] as const);
+
+  return encodeRgbaPng(
+    width,
+    height,
+    (x, y) => {
+      if (layout === "horizontal") {
+        const idx = Math.min(bands.length - 1, Math.floor((y / Math.max(1, height)) * bands.length));
+        return bands[idx] ?? fallback;
+      }
+      if (layout === "quadrants") {
+        const qx = x < width / 2 ? 0 : 1;
+        const qy = y < height / 2 ? 0 : 1;
+        const idx = (qy * 2 + qx) % bands.length;
+        return bands[idx] ?? fallback;
+      }
+      const idx = Math.min(bands.length - 1, Math.floor((x / Math.max(1, width)) * bands.length));
+      return bands[idx] ?? fallback;
+    },
+    options.textChunks,
+  );
 }
 
 export function sha256Hex(data: Buffer | string): string {

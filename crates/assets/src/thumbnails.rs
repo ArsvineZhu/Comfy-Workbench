@@ -76,6 +76,26 @@ pub(crate) fn thumbs_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(".cache").join("thumbs")
 }
 
+pub(crate) fn try_read_cached_thumbnail(
+    data_dir: &Path,
+    sha256: &str,
+    max_dim: u32,
+    config: ThumbnailConfig,
+) -> Result<Option<(Vec<u8>, String)>, AssetError> {
+    let valid_sha = validate_sha256(sha256)?;
+    let clamped_dim = max_dim.clamp(32, 2048);
+    let dir = fs_path(thumbs_dir(data_dir));
+    let cache_path = fs_path(dir.join(format!(
+        "{valid_sha}_{clamped_dim}.{}",
+        config.format.extension()
+    )));
+    if cache_path.is_file() {
+        let cached = fs::read(&cache_path)?;
+        return Ok(Some((cached, config.format.mime_type().to_owned())));
+    }
+    Ok(None)
+}
+
 pub(crate) fn get_or_build_thumbnail(
     data_dir: &Path,
     sha256: &str,

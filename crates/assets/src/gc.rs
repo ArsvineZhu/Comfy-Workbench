@@ -64,6 +64,28 @@ impl AssetService {
         })
     }
 
+    pub fn delete_asset(&self, sha256: &str) -> Result<bool, AssetError> {
+        let valid_sha = validate_sha256(sha256)?;
+        let deleted = self.store().with_write(|tx| {
+            let rows = tx
+                .execute("DELETE FROM assets WHERE sha256 = ?1", params![valid_sha])
+                .map_err(StoreError::from)?;
+            tx.execute(
+                "DELETE FROM media_nsfw_cache WHERE cache_key = ?1",
+                params![valid_sha],
+            )
+            .map_err(StoreError::from)?;
+            Ok::<_, AssetError>(rows > 0)
+        })?;
+        if let Ok(path) = blob_path(self.data_dir(), valid_sha)
+            && path.is_file()
+        {
+            let _ = fs::remove_file(path);
+        }
+        remove_thumbnails_for_sha(self.data_dir(), valid_sha);
+        Ok(deleted)
+    }
+
     pub fn gc_orphans(&self) -> Result<GcReport, AssetError> {
         let orphans: Vec<(String, u64)> = self.store().with_write(|tx| {
             let mut stmt = tx

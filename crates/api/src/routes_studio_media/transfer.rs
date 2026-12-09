@@ -2,13 +2,15 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use workbench_contracts::{
-    AccessLevel, AgentCapability, AssetSummary, MediaPolicy, Principal, ResourceKind,
+    AccessLevel, AddMediaToVisionResponse, AgentCapability, MediaPolicy, Principal, ResourceKind,
+    SignedAssetSummary, StageOutputPayload, StageOutputResponse, SyncMediaPayload,
+    SyncMediaResponse, UploadMediaResponse, VisionImportPayload,
 };
 use workbench_generation::extract_history_outputs;
 use workbench_platform::files::{mask_path, validate_sha256};
@@ -17,51 +19,19 @@ use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 use crate::routes_generation::resolve_target;
 use crate::routes_studio_media::SIGNED_TTL;
-use crate::routes_studio_media::helpers::{normalize_scope, split_rel_media_path};
+use crate::routes_studio_media::helpers::{ext_for_mime, normalize_scope, split_rel_media_path};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct StageOutputPayload {
-    sha256: Option<String>,
-    scope: Option<String>,
-    path: Option<String>,
-    instance: Option<String>,
-    target_instance: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SyncMediaPayload {
+pub(super) struct UploadMediaQuery {
     instance: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct VisionImportPayload {
-    sha256: Option<String>,
-    scope: Option<String>,
-    path: Option<String>,
-    instance: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SignedVisionAsset {
-    #[serde(flatten)]
-    summary: AssetSummary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    image_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thumb_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mask_url: Option<String>,
-}
-
-pub(super) async fn stage_output(
-    State(state): State<ApiState>,
-    AuthPrincipal(principal): AuthPrincipal,
-    Json(payload): Json<StageOutputPayload>,
-) -> ApiResult<Json<Value>> {
+async fn stage_output_inner(
+    state: &ApiState,
+    principal: &Principal,
+    payload: StageOutputPayload,
+) -> ApiResult<StageOutputResponse> {
     if !principal.is_owner() && !principal.has_capability(AgentCapability::RunSubmit) {
         return Err(ApiResponseError::forbidden(
             "Agent lacks RunSubmit capability",
@@ -76,15 +46,15 @@ pub(super) async fn stage_output(
     {
         let valid_sha = validate_sha256(raw_sha)?;
         let scope = state.services.auth.check_access(
-            &principal,
+            principal,
             ResourceKind::Asset,
             valid_sha,
             AccessLevel::Read,
         )?;
-        let (bytes, mime) = state.services.assets.read_bytes(&principal, valid_sha)?;
+        let (bytes, mime) = state.services.assets.read_bytes(principal, valid_sha)?;
         (valid_sha.to_owned(), bytes, mime, scope.media_policy)
     } else {
-        require_owner(&principal)?;
+        require_owner(principal)?;
         let scope = normalize_scope(payload.scope.as_deref().unwrap_or("output"))?;
         let raw_path = payload
             .path
@@ -92,7 +62,7 @@ pub(super) async fn stage_output(
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| ApiResponseError::bad_request("Either sha256 or path is required"))?;
         let (subfolder, filename) = split_rel_media_path(raw_path)?;
-        let src = resolve_target(&state, &principal, payload.instance.as_deref()).await;
+        let src = resolve_target(state, principal, payload.instance.as_deref()).await;
         let (bytes, mime) = state
             .services
             .generation
@@ -104,15 +74,16 @@ pub(super) async fn stage_output(
     };
 
     let target = resolve_target(
-        &state,
-        &principal,
+        state,
+        principal,
         payload
             .target_instance
             .as_deref()
             .or(payload.instance.as_deref()),
     )
     .await;
-    let filename = format!("wb_{}.png", &sha256[..16.min(sha256.len())]);
+    let ext = ext_for_mime(&mime);
+    let filename = format!("wb_{}.{ext}", &sha256[..16.min(sha256.len())]);
     let uploaded = state
         .services
         .generation
@@ -133,32 +104,72 @@ pub(super) async fn stage_output(
         SIGNED_TTL,
     )?;
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "name": uploaded.get("name").and_then(Value::as_str).unwrap_or(&filename),
-        "subfolder": uploaded.get("subfolder").and_then(Value::as_str).unwrap_or(""),
-        "type": uploaded.get("type").and_then(Value::as_str).unwrap_or("input"),
-        "sha256": sha256,
-        "mediaUrl": media_url,
-        "thumbUrl": thumb_url,
-    })))
+    Ok(StageOutputResponse {
+        ok: true,
+        name: uploaded
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&filename)
+            .to_owned(),
+        subfolder: uploaded
+            .get("subfolder")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        image_type: uploaded
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("input")
+            .to_owned(),
+        sha256,
+        media_url,
+        thumb_url,
+    })
+}
+
+pub(super) async fn stage_output(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(payload): Json<StageOutputPayload>,
+) -> ApiResult<Json<StageOutputResponse>> {
+    Ok(Json(stage_output_inner(&state, &principal, payload).await?))
 }
 
 pub(super) async fn upload_media(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
+    Query(query): Query<UploadMediaQuery>,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<UploadMediaResponse>> {
     let is_json = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
 
     if is_json {
-        let payload: StageOutputPayload = serde_json::from_slice(&body)
+        let mut payload: StageOutputPayload = serde_json::from_slice(&body)
             .map_err(|err| ApiResponseError::bad_request(format!("Invalid JSON payload: {err}")))?;
-        return stage_output(State(state), AuthPrincipal(principal), Json(payload)).await;
+        if payload.target_instance.is_none() && payload.instance.is_none() {
+            payload.target_instance = query.instance;
+        }
+        let staged = stage_output_inner(&state, &principal, payload).await?;
+        let asset = state
+            .services
+            .assets
+            .get_summary(&principal, &staged.sha256)
+            .ok();
+        return Ok(Json(UploadMediaResponse {
+            ok: staged.ok,
+            sha256: staged.sha256,
+            asset,
+            staged: true,
+            name: Some(staged.name),
+            subfolder: Some(staged.subfolder),
+            image_type: Some(staged.image_type),
+            media_url: staged.media_url,
+            thumb_url: staged.thumb_url,
+        }));
     }
 
     require_owner(&principal)?;
@@ -166,8 +177,12 @@ pub(super) async fn upload_media(
         return Err(ApiResponseError::bad_request("Empty upload payload"));
     }
     let summary = state.services.assets.import_bytes(&body)?;
-    let filename = format!("wb_{}.png", &summary.sha256[..16.min(summary.sha256.len())]);
-    let target = resolve_target(&state, &principal, None).await;
+    let ext = ext_for_mime(&summary.mime_type);
+    let filename = format!(
+        "wb_{}.{ext}",
+        &summary.sha256[..16.min(summary.sha256.len())]
+    );
+    let target = resolve_target(&state, &principal, query.instance.as_deref()).await;
     let uploaded = state
         .services
         .generation
@@ -196,25 +211,40 @@ pub(super) async fn upload_media(
         SIGNED_TTL,
     )?;
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "sha256": summary.sha256,
-        "asset": summary,
-        "staged": uploaded.is_some(),
-        "name": uploaded
-            .as_ref()
-            .and_then(|v| v.get("name"))
-            .and_then(Value::as_str),
-        "mediaUrl": media_url,
-        "thumbUrl": thumb_url,
-    })))
+    let name = uploaded
+        .as_ref()
+        .and_then(|v| v.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let subfolder = uploaded
+        .as_ref()
+        .and_then(|v| v.get("subfolder"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let image_type = uploaded
+        .as_ref()
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Ok(Json(UploadMediaResponse {
+        ok: true,
+        sha256: summary.sha256.clone(),
+        asset: Some(summary),
+        staged: uploaded.is_some(),
+        name,
+        subfolder,
+        image_type,
+        media_url,
+        thumb_url,
+    }))
 }
 
 pub(super) async fn sync_media(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     payload: Option<Json<SyncMediaPayload>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<SyncMediaResponse>> {
     if !principal.is_owner() && !principal.has_capability(AgentCapability::RunSubmit) {
         return Err(ApiResponseError::forbidden(
             "Owner or RunSubmit capability required to sync outputs",
@@ -254,19 +284,19 @@ pub(super) async fn sync_media(
         }
     }
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "synced": synced_shas.len(),
-        "total": seen,
-        "sha256s": synced_shas,
-    })))
+    Ok(Json(SyncMediaResponse {
+        ok: true,
+        synced: synced_shas.len(),
+        total: seen,
+        sha256s: synced_shas,
+    }))
 }
 
 pub(super) async fn add_media_to_vision(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Json(payload): Json<VisionImportPayload>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<AddMediaToVisionResponse>> {
     require_owner(&principal)?;
     let sha = if let Some(raw_sha) = payload
         .sha256
@@ -327,11 +357,11 @@ pub(super) async fn add_media_to_vision(
         None
     };
 
-    let signed = SignedVisionAsset {
+    let signed = SignedAssetSummary {
         summary: detail.summary,
         image_url: Some(image_url),
         thumb_url: Some(thumb_url),
         mask_url,
     };
-    Ok(Json(serde_json::json!({ "asset": signed })))
+    Ok(Json(AddMediaToVisionResponse { asset: signed }))
 }

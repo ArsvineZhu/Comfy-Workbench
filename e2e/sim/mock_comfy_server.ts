@@ -1,9 +1,27 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
+import {
+  buildObjectInfoPayload,
+  buildSystemStatsPayload,
+  extractPromptExecutionMeta,
+  isRecord,
+  jsonResponse,
+  mergeDeployedLorasFromSimState,
+  parseMultipartImage,
+  readBody,
+  safeJsonParse,
+  validatePromptGraph,
+} from "./comfy_helpers.ts";
 import { makeSyntheticPng } from "./png.ts";
 
-export type MockComfyMode = "normal" | "serverAssignedPromptId" | "slowCancellable" | "error";
+export type MockComfyMode =
+  | "normal"
+  | "serverAssignedPromptId"
+  | "slowCancellable"
+  | "error"
+  | "nodeErrors"
+  | "dropWsMidRun";
 
 export interface RecordedPromptSubmission {
   effectivePromptId: string;
@@ -12,27 +30,49 @@ export interface RecordedPromptSubmission {
   prompt: Record<string, unknown>;
 }
 
+interface ImageRef {
+  filename: string;
+  subfolder: string;
+  type: "output" | "temp";
+}
+
 interface HistoryEntry {
   prompt: [number, string, Record<string, unknown>];
-  outputs: Record<string, { images: Array<{ filename: string; subfolder: string; type: string }> }>;
+  outputs: Record<string, { images: ImageRef[] }>;
   status: { status_str: string; completed: boolean };
+}
+
+interface QueuedPrompt {
+  number: number;
+  promptId: string;
+  clientId: string | null;
+  prompt: Record<string, unknown>;
+  mode: MockComfyMode;
 }
 
 export class MockComfyServer {
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
-  private readonly sockets = new Set<WebSocket>();
+  private readonly socketClients = new Map<WebSocket, string | null>();
   private port = 0;
   private promptCounter = 0;
-  private runningPromptIds = new Set<string>();
-  private interruptedPromptIds = new Set<string>();
+  private activeJob: QueuedPrompt | null = null;
+  private readonly pendingQueue: QueuedPrompt[] = [];
+  private readonly activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly interruptedPromptIds = new Set<string>();
   private readonly historyMap = new Map<string, HistoryEntry>();
   private readonly outputFiles = new Map<string, Buffer>();
+  private readonly tempFiles = new Map<string, Buffer>();
   private readonly inputFiles = new Map<string, Buffer>();
+  private simStateFile: string | null = null;
 
   public online = true;
   public mode: MockComfyMode = "normal";
   public slowDelayMs = 8_000;
+  public validateModels = false;
+  public validateInputFiles = false;
+  public errorNodeId = "3";
+  public errorMessage = "Simulated ComfyUI execution error";
   public readonly submissions: RecordedPromptSubmission[] = [];
   public readonly checkpoints = [
     "waiIllustriousSDXL_v170.safetensors",
@@ -51,9 +91,11 @@ export class MockComfyServer {
       void this.handleHttp(req, res);
     });
     const wss = new WebSocketServer({ noServer: true });
-    wss.on("connection", (ws) => {
-      this.sockets.add(ws);
-      ws.on("close", () => this.sockets.delete(ws));
+    wss.on("connection", (ws, req) => {
+      const reqUrl = new URL(req.url ?? "/", this.baseUrl);
+      const clientId = reqUrl.searchParams.get("clientId");
+      this.socketClients.set(ws, clientId);
+      ws.on("close", () => this.socketClients.delete(ws));
     });
     server.on("upgrade", (req, socket, head) => {
       if (!this.online) {
@@ -91,6 +133,29 @@ export class MockComfyServer {
     return this.port;
   }
 
+  attachSimStateFile(filePath: string): void {
+    this.simStateFile = filePath;
+  }
+
+  registerLora(name: string): void {
+    if (name && !this.loras.includes(name)) {
+      this.loras.push(name);
+    }
+  }
+
+  registerCheckpoint(name: string): void {
+    if (name && !this.checkpoints.includes(name)) {
+      this.checkpoints.push(name);
+    }
+  }
+
+  dropWebSockets(): void {
+    for (const ws of [...this.socketClients.keys()]) {
+      ws.terminate();
+    }
+    this.socketClients.clear();
+  }
+
   hasInputFile(filename: string): boolean {
     return this.inputFiles.has(filename);
   }
@@ -106,10 +171,13 @@ export class MockComfyServer {
   }
 
   async stop(): Promise<void> {
-    for (const ws of this.sockets) {
+    this.clearActiveTimers();
+    this.pendingQueue.length = 0;
+    this.activeJob = null;
+    for (const ws of this.socketClients.keys()) {
       ws.close();
     }
-    this.sockets.clear();
+    this.socketClients.clear();
     if (this.wss) {
       await new Promise<void>((resolve) => {
         this.wss?.close(() => resolve());
@@ -125,97 +193,120 @@ export class MockComfyServer {
     }
   }
 
+  private getEffectiveLoras(): string[] {
+    return mergeDeployedLorasFromSimState(this.loras, this.simStateFile);
+  }
+
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     if (!this.online) {
-      res.writeHead(503, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "ComfyUI simulator offline" }));
+      jsonResponse(res, 503, { error: "ComfyUI simulator offline" });
       return;
     }
     const url = new URL(req.url ?? "/", this.baseUrl);
     const pathname = url.pathname;
 
     if (pathname === "/system_stats" && req.method === "GET") {
-      json(res, 200, {
-        system: { os: "posix", comfyui_version: "0.47.3", python_version: "3.13.0" },
-        devices: [
-          {
-            name: "NVIDIA L4 (Sim)",
-            type: "cuda",
-            index: 0,
-            vram_total: 24 * 1024 ** 3,
-            vram_free: 20 * 1024 ** 3,
-          },
-        ],
-      });
+      jsonResponse(res, 200, buildSystemStatsPayload());
       return;
     }
 
     if (pathname === "/object_info" && req.method === "GET") {
-      json(res, 200, {
-        CheckpointLoaderSimple: {
-          input: { required: { ckpt_name: [this.checkpoints] } },
-        },
-        LoraLoader: {
-          input: { required: { lora_name: [this.loras] } },
-        },
-        LoraLoaderModelOnly: {
-          input: { required: { lora_name: [this.loras] } },
-        },
-        KSampler: {
-          input: {
-            required: {
-              sampler_name: [["euler", "euler_ancestral", "dpmpp_2m"]],
-              scheduler: [["normal", "karras", "sgm_uniform"]],
-            },
-          },
-        },
-      });
+      jsonResponse(res, 200, buildObjectInfoPayload(this.checkpoints, this.getEffectiveLoras()));
       return;
     }
 
     if (pathname === "/queue" && req.method === "GET") {
-      json(res, 200, {
-        queue_running: [...this.runningPromptIds].map((id, i) => [i + 1, id, {}]),
-        queue_pending: [],
+      jsonResponse(res, 200, {
+        queue_running: this.activeJob ? [[this.activeJob.number, this.activeJob.promptId, {}]] : [],
+        queue_pending: this.pendingQueue.map((j) => [j.number, j.promptId, {}]),
       });
       return;
     }
 
     if (pathname === "/queue" && req.method === "POST") {
       const raw = await readBody(req);
-      const parsed = safeJsonObject(raw);
-      const delIds = Array.isArray(parsed.delete) ? parsed.delete : [];
-      for (const item of delIds) {
-        if (typeof item === "string") {
-          this.runningPromptIds.delete(item);
-          this.interruptedPromptIds.add(item);
+      const parsed = safeJsonParse(raw);
+      if (isRecord(parsed)) {
+        if (parsed.clear === true) {
+          this.pendingQueue.length = 0;
+        }
+        const delIds = Array.isArray(parsed.delete) ? parsed.delete : [];
+        for (const item of delIds) {
+          if (typeof item !== "string") continue;
+          const idx = this.pendingQueue.findIndex((j) => j.promptId === item);
+          if (idx >= 0) {
+            this.pendingQueue.splice(idx, 1);
+          }
+          if (this.activeJob?.promptId === item) {
+            this.interruptActiveJob();
+          }
         }
       }
-      json(res, 200, { ok: true });
+      jsonResponse(res, 200, { ok: true });
       return;
     }
 
     if (pathname === "/interrupt" && req.method === "POST") {
-      for (const id of this.runningPromptIds) {
-        this.interruptedPromptIds.add(id);
-        this.broadcastJson({ type: "execution_interrupted", data: { prompt_id: id } });
-      }
-      this.runningPromptIds.clear();
-      json(res, 200, { ok: true });
+      this.interruptActiveJob();
+      jsonResponse(res, 200, { ok: true });
       return;
     }
 
     if (pathname === "/prompt" && req.method === "POST") {
       const raw = await readBody(req);
-      const body = safeJsonObject(raw);
-      const requestedId = typeof body.prompt_id === "string" && body.prompt_id ? body.prompt_id : null;
-      const clientId = typeof body.client_id === "string" ? body.client_id : null;
-      const prompt = isRecord(body.prompt) ? body.prompt : {};
+      const parsed = safeJsonParse(raw);
+      if (!isRecord(parsed) || !isRecord(parsed.prompt)) {
+        jsonResponse(res, 400, {
+          error: { type: "invalid_prompt", message: "Missing or non-object 'prompt' field" },
+          node_errors: {},
+        });
+        return;
+      }
+
+      const prompt = parsed.prompt;
+      if (this.mode === "nodeErrors") {
+        jsonResponse(res, 400, {
+          error: {
+            type: "prompt_outputs_failed_validation",
+            message: "Prompt outputs failed validation",
+          },
+          node_errors: {
+            [this.errorNodeId]: {
+              errors: [
+                {
+                  type: "value_not_in_list",
+                  message: "Simulated node validation error",
+                  details: "ckpt_name",
+                },
+              ],
+            },
+          },
+        });
+        return;
+      }
+
+      if (this.validateModels || this.validateInputFiles) {
+        const validationErr = validatePromptGraph(prompt, {
+          checkpoints: new Set(this.checkpoints),
+          loras: new Set(this.getEffectiveLoras()),
+          inputFiles: new Set(this.inputFiles.keys()),
+          validateModels: this.validateModels,
+          validateInputFiles: this.validateInputFiles,
+        });
+        if (validationErr) {
+          jsonResponse(res, 400, validationErr);
+          return;
+        }
+      }
+
+      const requestedId =
+        typeof parsed.prompt_id === "string" && parsed.prompt_id ? parsed.prompt_id : null;
+      const clientId = typeof parsed.client_id === "string" ? parsed.client_id : null;
       this.promptCounter += 1;
       const effectivePromptId =
         this.mode === "serverAssignedPromptId"
           ? `srv-${crypto.randomUUID().slice(0, 8)}`
-          : requestedId ?? crypto.randomUUID();
+          : (requestedId ?? crypto.randomUUID());
 
       this.submissions.push({
         effectivePromptId,
@@ -223,13 +314,21 @@ export class MockComfyServer {
         clientId,
         prompt,
       });
-      this.runningPromptIds.add(effectivePromptId);
-      json(res, 200, {
-        prompt_id: effectivePromptId,
+
+      const job: QueuedPrompt = {
         number: this.promptCounter,
+        promptId: effectivePromptId,
+        clientId,
+        prompt,
+        mode: this.mode,
+      };
+      this.pendingQueue.push(job);
+      jsonResponse(res, 200, {
+        prompt_id: effectivePromptId,
+        number: job.number,
         node_errors: {},
       });
-      this.driveExecution(effectivePromptId, prompt, this.mode);
+      this.pumpQueue();
       return;
     }
 
@@ -238,14 +337,14 @@ export class MockComfyServer {
       for (const [k, v] of this.historyMap.entries()) {
         obj[k] = v;
       }
-      json(res, 200, obj);
+      jsonResponse(res, 200, obj);
       return;
     }
 
     if (pathname.startsWith("/history/") && req.method === "GET") {
       const id = decodeURIComponent(pathname.slice("/history/".length));
       const entry = this.historyMap.get(id);
-      json(res, 200, entry ? { [id]: entry } : {});
+      jsonResponse(res, 200, entry ? { [id]: entry } : {});
       return;
     }
 
@@ -254,18 +353,19 @@ export class MockComfyServer {
       const body = await readBody(req);
       const uploaded = parseMultipartImage(contentType, body);
       if (!uploaded) {
-        json(res, 400, { error: "Missing multipart image part" });
+        jsonResponse(res, 400, { error: "Missing multipart image part" });
         return;
       }
       this.inputFiles.set(uploaded.filename, uploaded.bytes);
-      json(res, 200, { name: uploaded.filename, subfolder: "", type: "input" });
+      jsonResponse(res, 200, { name: uploaded.filename, subfolder: "", type: "input" });
       return;
     }
 
     if (pathname === "/view" && req.method === "GET") {
       const filename = url.searchParams.get("filename") ?? "";
       const type = url.searchParams.get("type") ?? "output";
-      const store = type === "input" ? this.inputFiles : this.outputFiles;
+      const store =
+        type === "input" ? this.inputFiles : type === "temp" ? this.tempFiles : this.outputFiles;
       const bytes = store.get(filename);
       if (!bytes) {
         res.writeHead(404);
@@ -280,102 +380,172 @@ export class MockComfyServer {
       return;
     }
 
-    json(res, 404, { error: `Unknown ComfyUI route: ${pathname}` });
+    jsonResponse(res, 404, { error: `Unknown ComfyUI route: ${pathname}` });
   }
 
-  private driveExecution(promptId: string, prompt: Record<string, unknown>, mode: MockComfyMode): void {
-    const num = this.promptCounter;
-    setTimeout(() => {
-      if (this.interruptedPromptIds.has(promptId) || !this.online) return;
+  private scheduleTimer(fn: () => void, delayMs: number): void {
+    const timer = setTimeout(() => {
+      this.activeTimers.delete(timer);
+      fn();
+    }, delayMs);
+    this.activeTimers.add(timer);
+  }
+
+  private clearActiveTimers(): void {
+    for (const timer of this.activeTimers) {
+      clearTimeout(timer);
+    }
+    this.activeTimers.clear();
+  }
+
+  private interruptActiveJob(): void {
+    const job = this.activeJob;
+    if (!job) return;
+    this.interruptedPromptIds.add(job.promptId);
+    this.clearActiveTimers();
+    this.historyMap.set(job.promptId, {
+      prompt: [job.number, job.promptId, job.prompt],
+      outputs: {},
+      status: { status_str: "error", completed: false },
+    });
+    this.activeJob = null;
+    this.sendJson({ type: "execution_interrupted", data: { prompt_id: job.promptId } }, job.clientId);
+    this.pumpQueue();
+  }
+
+  private pumpQueue(): void {
+    if (this.activeJob || this.pendingQueue.length === 0) return;
+    const next = this.pendingQueue.shift();
+    if (!next) return;
+    this.activeJob = next;
+    this.driveExecution(next);
+  }
+
+  private driveExecution(job: QueuedPrompt): void {
+    const { promptId, prompt, mode, clientId, number: num } = job;
+    const isCancelled = (): boolean =>
+      this.interruptedPromptIds.has(promptId) || !this.online || this.activeJob?.promptId !== promptId;
+
+    this.scheduleTimer(() => {
+      if (isCancelled()) return;
       if (mode === "error") {
-        this.runningPromptIds.delete(promptId);
-        this.broadcastJson({
-          type: "execution_error",
-          data: {
-            prompt_id: promptId,
-            node_id: "3",
-            exception_message: "Simulated ComfyUI execution error",
-          },
+        this.historyMap.set(promptId, {
+          prompt: [num, promptId, prompt],
+          outputs: {},
+          status: { status_str: "error", completed: false },
         });
+        this.activeJob = null;
+        this.sendJson(
+          {
+            type: "execution_error",
+            data: {
+              prompt_id: promptId,
+              node_id: this.errorNodeId,
+              exception_message: this.errorMessage,
+            },
+          },
+          clientId,
+        );
+        this.pumpQueue();
         return;
       }
 
-      this.broadcastJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 1, max: 4 } });
-      this.broadcastBinaryPreview(promptId, "3", makeSyntheticPng({ width: 48, height: 48, rgba: [110, 175, 240, 255] }));
+      this.sendJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 1, max: 4 } }, clientId);
+      this.sendBinaryPreview(
+        promptId,
+        "3",
+        makeSyntheticPng({ width: 48, height: 48, rgba: [110, 175, 240, 255] }),
+        clientId,
+      );
 
-      const finishMs = mode === "slowCancellable" ? this.slowDelayMs : 70;
-      setTimeout(() => {
-        if (this.interruptedPromptIds.has(promptId) || !this.online) return;
-        this.broadcastJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 4, max: 4 } });
+      if (mode === "dropWsMidRun") {
+        this.dropWebSockets();
+      }
 
-        const batchCount = extractBatchSizeFromPrompt(prompt);
-        const tag = promptId.slice(0, 8);
-        const promptChunk = JSON.stringify(prompt);
-        const baseRefs: Array<{ filename: string; subfolder: string; type: string }> = [];
-        const finalRefs: Array<{ filename: string; subfolder: string; type: string }> = [];
-        for (let idx = 0; idx < batchCount; idx += 1) {
-          const baseName = batchCount === 1 ? `sim_base_${num}_${tag}.png` : `sim_base_${num}_${idx + 1}_${tag}.png`;
-          const finalName = batchCount === 1 ? `sim_final_${num}_${tag}.png` : `sim_final_${num}_${idx + 1}_${tag}.png`;
-          const basePng = makeSyntheticPng({
-            width: 64,
-            height: 64,
-            rgba: [(90 + idx * 35) % 250, 140, 210, 255],
-            textChunks: { prompt: promptChunk },
-          });
-          const finalPng = makeSyntheticPng({
-            width: 96,
-            height: 96,
-            rgba: [180, (120 + idx * 40) % 250, 230, 255],
-            textChunks: { prompt: promptChunk },
-          });
-          this.outputFiles.set(baseName, basePng);
-          this.outputFiles.set(finalName, finalPng);
-          baseRefs.push({ filename: baseName, subfolder: "", type: "output" });
-          finalRefs.push({ filename: finalName, subfolder: "", type: "output" });
-        }
+      this.scheduleTimer(() => {
+        if (isCancelled()) return;
+        this.sendJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 2, max: 4 } }, clientId);
 
-        const entry: HistoryEntry = {
-          prompt: [num, promptId, prompt],
-          outputs: {
-            "75": { images: baseRefs },
-            "77": { images: finalRefs },
-          },
-          status: { status_str: "success", completed: true },
-        };
-        this.historyMap.set(promptId, entry);
-        this.runningPromptIds.delete(promptId);
+        const finishDelayMs = mode === "slowCancellable" ? this.slowDelayMs : 45;
+        this.scheduleTimer(() => {
+          if (isCancelled()) return;
+          this.sendJson({ type: "progress", data: { prompt_id: promptId, node: "3", value: 4, max: 4 } }, clientId);
 
-        this.broadcastJson({
-          type: "executed",
-          data: {
-            prompt_id: promptId,
-            node: "75",
-            output: { images: baseRefs },
-          },
-        });
-        this.broadcastJson({
-          type: "executed",
-          data: {
-            prompt_id: promptId,
-            node: "77",
-            output: { images: finalRefs },
-          },
-        });
-        this.broadcastJson({ type: "execution_success", data: { prompt_id: promptId } });
-      }, finishMs);
-    }, 35);
+          const meta = extractPromptExecutionMeta(prompt);
+          const tag = promptId.slice(0, 8);
+          const promptChunk = JSON.stringify(prompt);
+          const outputs: Record<string, { images: ImageRef[] }> = {};
+
+          for (const [nodeIdx, spec] of meta.outputNodes.entries()) {
+            const refs: ImageRef[] = [];
+            for (let idx = 0; idx < meta.batchSize; idx += 1) {
+              const name =
+                meta.batchSize === 1
+                  ? `${spec.prefix}_${num}_${tag}.png`
+                  : `${spec.prefix}_${num}_${idx + 1}_${tag}.png`;
+              const png = makeSyntheticPng({
+                width: meta.width,
+                height: meta.height,
+                rgba: [(90 + idx * 35 + nodeIdx * 40) % 250, (130 + nodeIdx * 25) % 250, 215, 255],
+                textChunks: { prompt: promptChunk },
+              });
+              if (spec.type === "temp") {
+                this.tempFiles.set(name, png);
+              } else {
+                this.outputFiles.set(name, png);
+              }
+              refs.push({ filename: name, subfolder: "", type: spec.type });
+            }
+            outputs[spec.nodeId] = { images: refs };
+          }
+
+          const entry: HistoryEntry = {
+            prompt: [num, promptId, prompt],
+            outputs,
+            status: { status_str: "success", completed: true },
+          };
+          this.historyMap.set(promptId, entry);
+          this.activeJob = null;
+
+          for (const [nodeId, out] of Object.entries(outputs)) {
+            this.sendJson(
+              { type: "executed", data: { prompt_id: promptId, node: nodeId, output: out } },
+              clientId,
+            );
+          }
+          this.sendJson({ type: "execution_success", data: { prompt_id: promptId } }, clientId);
+          this.pumpQueue();
+        }, finishDelayMs);
+      }, 25);
+    }, 25);
   }
 
-  private broadcastJson(payload: unknown): void {
-    const encoded = JSON.stringify(payload);
-    for (const ws of this.sockets) {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(encoded);
+  private targetSockets(clientId: string | null): WebSocket[] {
+    const openAll: WebSocket[] = [];
+    const matched: WebSocket[] = [];
+    for (const [ws, cid] of this.socketClients.entries()) {
+      if (ws.readyState !== ws.OPEN) continue;
+      openAll.push(ws);
+      if (clientId && cid === clientId) {
+        matched.push(ws);
       }
+    }
+    return matched.length > 0 ? matched : openAll;
+  }
+
+  private sendJson(payload: unknown, clientId: string | null): void {
+    const encoded = JSON.stringify(payload);
+    for (const ws of this.targetSockets(clientId)) {
+      ws.send(encoded);
     }
   }
 
-  private broadcastBinaryPreview(promptId: string, nodeId: string, pngBytes: Buffer): void {
+  private sendBinaryPreview(
+    promptId: string,
+    nodeId: string,
+    pngBytes: Buffer,
+    clientId: string | null,
+  ): void {
     const meta = Buffer.from(
       JSON.stringify({ prompt_id: promptId, node_id: nodeId, image_type: "image/png" }),
       "utf8",
@@ -384,83 +554,8 @@ export class MockComfyServer {
     header.writeUInt32BE(4, 0);
     header.writeUInt32BE(meta.length, 4);
     const frame = Buffer.concat([header, meta, pngBytes]);
-    for (const ws of this.sockets) {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(frame, { binary: true });
-      }
+    for (const ws of this.targetSockets(clientId)) {
+      ws.send(frame, { binary: true });
     }
   }
-}
-
-function json(res: http.ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "content-length": String(Buffer.byteLength(body)),
-  });
-  res.end(body);
-}
-
-async function readBody(req: http.IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const c of req) {
-    chunks.push(typeof c === "string" ? Buffer.from(c) : (c as Buffer));
-  }
-  return Buffer.concat(chunks);
-}
-
-function safeJsonObject(buf: Buffer): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(buf.toString("utf8"));
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function extractBatchSizeFromPrompt(prompt: Record<string, unknown>): number {
-  for (const rawNode of Object.values(prompt)) {
-    if (!isRecord(rawNode)) continue;
-    const inputs = rawNode.inputs;
-    if (!isRecord(inputs)) continue;
-    const rawBatch = inputs.batch_size;
-    if (typeof rawBatch === "number" && Number.isFinite(rawBatch) && rawBatch >= 1) {
-      return Math.min(16, Math.floor(rawBatch));
-    }
-  }
-  return 1;
-}
-
-function isRecord(val: unknown): val is Record<string, unknown> {
-  return typeof val === "object" && val !== null && !Array.isArray(val);
-}
-
-function parseMultipartImage(
-  contentType: string,
-  body: Buffer,
-): { filename: string; bytes: Buffer } | null {
-  const boundaryMatch = /boundary=([^\s;]+)/i.exec(contentType);
-  if (!boundaryMatch?.[1]) return null;
-  const boundary = boundaryMatch[1].replace(/^"|"$/g, "");
-  const sep = Buffer.from(`--${boundary}`);
-  let pos = body.indexOf(sep);
-  while (pos >= 0) {
-    const partStart = pos + sep.length;
-    if (body.subarray(partStart, partStart + 2).toString("latin1") === "--") break;
-    const headerStart = partStart + 2; // skip CRLF
-    const headerEnd = body.indexOf("\r\n\r\n", headerStart);
-    if (headerEnd < 0) break;
-    const headerText = body.subarray(headerStart, headerEnd).toString("utf8");
-    const nextBoundary = body.indexOf(sep, headerEnd + 4);
-    if (nextBoundary < 0) break;
-    const partData = body.subarray(headerEnd + 4, Math.max(headerEnd + 4, nextBoundary - 2));
-    const nameMatch = /name="([^"]+)"/i.exec(headerText);
-    if (nameMatch?.[1] === "image") {
-      const fileMatch = /filename="([^"]+)"/i.exec(headerText);
-      const filename = fileMatch?.[1] || `upload_${Date.now()}.png`;
-      return { filename, bytes: Buffer.from(partData) };
-    }
-    pos = nextBoundary;
-  }
-  return null;
 }

@@ -57,6 +57,7 @@ describe("http transport", () => {
             message: "Explicit grant required",
             retryable: false,
             details: {
+              kind: "grantRequired",
               resourceKind: "collection",
               resourceId: "col-1",
               suggestedAccess: "read",
@@ -78,23 +79,20 @@ describe("http transport", () => {
     expect(resolveBackendUrl("/api/events")).not.toContain("token=");
   });
 
-  it("formats ApiError nodeErrors and rawDetail into readable ErrorNotice", () => {
+  it("formats typed ApiErrorDetails into readable ErrorNotice", () => {
     const err = new ApiError("ComfyUI 拒绝提交工作流", {
       code: "COMFY_VALIDATION_ERROR",
       status: 400,
       details: {
+        kind: "comfyNodeErrors",
         nodeErrors: [
           {
             nodeId: "14",
             classType: "LoadImage",
-            inputName: "image",
             message: "Value not in list",
-            details: "'studio/missing.png' not in list",
+            details: "image: 'studio/missing.png' not in list",
           },
         ],
-        rawDetail: JSON.stringify({
-          error: { type: "prompt_outputs_failed_validation", message: "Prompt outputs failed validation" },
-        }),
       },
     });
 
@@ -103,6 +101,18 @@ describe("http transport", () => {
     expect(notice.detail).toContain("节点 14 (LoadImage)");
     expect(notice.detail).toContain("Value not in list");
     expect(notice.detail).toContain("image: 'studio/missing.png' not in list");
-    expect(notice.detail).toContain("prompt_outputs_failed_validation");
+
+    const modeErr = new ApiError("模式冲突", {
+      code: "WORKFLOW_MODE_ERROR",
+      status: 400,
+      details: {
+        kind: "workflowModeError",
+        modeErrorCode: "CONTROLNET_MISSING_IMAGE",
+        field: "pose_image",
+      },
+    });
+    const modeNotice = formatErrorNotice(modeErr);
+    expect(modeNotice.detail).toContain("CONTROLNET_MISSING_IMAGE");
+    expect(modeNotice.detail).toContain("pose_image");
   });
 });

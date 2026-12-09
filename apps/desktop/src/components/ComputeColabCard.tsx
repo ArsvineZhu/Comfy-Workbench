@@ -1,5 +1,5 @@
 import { Cloud, Copy, ExternalLink, FolderSync, Link2, Loader2, Play, PowerOff, Share2 } from "lucide-react";
-import type { ComputeStatus } from "@/api/compute";
+import type { ComputeStatusSummary } from "@/api/compute";
 import type { GpuPreset, StudioSettings } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { copyText } from "@/lib/platform";
 import { GPU_OPTIONS } from "@/lib/settings";
 
 interface ComputeColabCardProps {
-  status: ComputeStatus | null;
+  status: ComputeStatusSummary | null;
   gpu: GpuPreset;
   profile: string;
   sessionName: string;
@@ -67,19 +67,19 @@ export function ComputeColabCard({
           <Cloud className="h-3.5 w-3.5 text-[var(--geist-blue)]" />
           <CardTitle>{t("compute.panelTitle")}</CardTitle>
         </div>
-        <Badge variant={status === null ? "outline" : status.colabAvailable ? "green" : "amber"}>
+        <Badge variant={status === null ? "outline" : status.colabAuth.authenticated ? "green" : "amber"}>
           {status === null
             ? t("common.checking")
-            : status.colabAvailable
+            : status.colabAuth.authenticated
               ? t("compute.quotaReady")
               : t("compute.quotaMissing")}
         </Badge>
       </CardHeader>
 
       <CardContent className="pt-3 space-y-3">
-        {status?.usageError ? (
+        {status?.colabUsageError ? (
           <div className="rounded-md border border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-2 text-xs text-[var(--geist-amber)]">
-            {status.usageError}
+            {status.colabUsageError}
           </div>
         ) : null}
 

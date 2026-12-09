@@ -7,8 +7,8 @@ import { errorMessage } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
 import type {
   LintRulesDocument,
-  LlmSettingsPatch,
   TagCategory,
+  UpdateLlmSettingsPayload,
 } from "@/studio/contracts/intelligence";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
@@ -126,7 +126,7 @@ export function usePromptIntelligence(options: {
     return saved;
   }, [queryClient]);
 
-  const saveLlmSettings = useCallback(async (patch: LlmSettingsPatch) => {
+  const saveLlmSettings = useCallback(async (patch: UpdateLlmSettingsPayload) => {
     const saved = await studioApi.saveLlmSettings(patch);
     const { queryKey } = studioQueries.llmSettings();
     await queryClient.cancelQueries({ queryKey });

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+pub use workbench_contracts::QuickTagGroup;
 
 use crate::error::TrainingError;
 
@@ -10,13 +10,6 @@ pub const DEFAULT_TAG_BLACKLIST_TXT: &str = include_str!("../spec/tag_blacklist.
 const MAX_GROUPS: usize = 24;
 const MAX_GROUP_NAME_LEN: usize = 64;
 const MAX_TAGS_PER_GROUP: usize = 100;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickTagGroup {
-    pub name: String,
-    pub tags: Vec<String>,
-}
 
 #[must_use]
 pub fn normalize_lora_tag(raw: &str) -> String {

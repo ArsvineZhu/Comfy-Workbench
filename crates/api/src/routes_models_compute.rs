@@ -9,8 +9,9 @@ use tokio_util::sync::CancellationToken;
 use workbench_compute::{ColabUpRequest, SshTunnelSpec, resolve_colab_exe};
 use workbench_contracts::{
     ActiveInstanceRequest, AgentCapability, ColabAuthCompleteParams, ColabAuthStartResult,
-    ColabOkResult, ColabSessionStopResult, ComputeStatusSummary, InstanceDescriptor, JobSnapshot,
-    JobStatus, ModelEntry, ModelInventorySummary, TunnelStatus,
+    ColabOkResult, ColabSessionStopResult, ColabStopPayload, ColabTunnelPayload, ColabUpPayload,
+    ComputeStatusSummary, InstanceDescriptor, JobSnapshot, JobStatus, LocalStopResponse,
+    ModelDownloadPayload, ModelEntry, ModelInventorySummary, TunnelStatus,
 };
 use workbench_models::DownloadModelRequest;
 
@@ -23,53 +24,6 @@ struct ModelsQuery {
     group: Option<String>,
     #[serde(default)]
     full_sha256: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ModelDownloadPayload {
-    #[serde(default)]
-    pre_approved: bool,
-    override_url: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ColabUpPayload {
-    session: Option<String>,
-    gpu: Option<String>,
-    profile: Option<String>,
-    stage_profile: Option<String>,
-    stage_source: Option<String>,
-    ephemeral: Option<bool>,
-    port: Option<u16>,
-    drive_root: Option<String>,
-    local_port: Option<u16>,
-    remote_port: Option<u16>,
-    key_path: Option<String>,
-    colab_exe: Option<String>,
-    mount_drive: Option<bool>,
-    deploy_comfyui: Option<bool>,
-    open_tunnel: Option<bool>,
-    #[serde(default)]
-    pre_approved: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ColabTunnelPayload {
-    session: Option<String>,
-    local_port: Option<u16>,
-    remote_port: Option<u16>,
-    key_path: Option<String>,
-    colab_exe: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ColabStopPayload {
-    session: Option<String>,
-    endpoint: Option<String>,
 }
 
 pub fn router() -> Router<ApiState> {
@@ -205,13 +159,13 @@ async fn start_local(
 async fn stop_local(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<LocalStopResponse>> {
     let stopped = state
         .services
         .compute
         .stop_local(&principal, Duration::from_secs(5))
         .await?;
-    Ok(Json(serde_json::json!({ "ok": true, "stopped": stopped })))
+    Ok(Json(LocalStopResponse { ok: true, stopped }))
 }
 
 async fn colab_auth_start(

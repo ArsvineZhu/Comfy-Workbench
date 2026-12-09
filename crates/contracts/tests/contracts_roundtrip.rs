@@ -4,18 +4,20 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use workbench_contracts::{
-    AccessLevel, ActiveInstanceRequest, AgentCapability, ApiError, AssetDetail, AssetNsfwVerdict,
-    AssetSummary, AssetUserTag, AssetUserTagState, AuthSessionRequest, AuthSessionResponse,
-    CancelParams, ColabAuthState, ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload,
-    DictionaryEntryDto, DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode,
-    GrantRequiredDetails, InstanceDescriptor, InstanceKind, JobApprovePayload, JobId,
-    JobInputPayload, JobKind, JobStatus, LintDiagnostic, LintSeverity, LoraPreset, MediaPolicy,
-    MediaSignedUrls, MintTokenRequest, ModelEntry, ModelVerifyStatus, OutputStageInfo,
-    PredictionType, Principal, PromptReplyParams, ResourceKind, RpcError, RpcErrorData, RpcId,
-    RpcNotification, RpcRequest, RpcResponse, Sensitivity, SettingsChoiceSpec, SettingsMap,
-    SettingsSchema, SubmitGenerationRequest, SystemInfoResponse, TaggedEvent, TunnelStatus,
-    VisionAnalyzeRequest, VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode,
-    WorkflowCompileRequest, WorkflowSummary,
+    AccessLevel, ActiveInstanceRequest, AgentCapability, AgentProposalPatch, ApiError,
+    ApiErrorDetails, AssetDetail, AssetNsfwVerdict, AssetSummary, AssetUserTag, AssetUserTagState,
+    AuthSessionRequest, AuthSessionResponse, CancelParams, ColabAuthState, ColabTrainOutcome,
+    ComputeStatusSummary, CreateGrantPayload, CreateProposalPayload, DictionaryEntryDto,
+    DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode, GrantRequiredDetails,
+    InstanceDescriptor, InstanceKind, JobApprovePayload, JobId, JobInputPayload, JobKind,
+    JobProgressSnapshot, JobResultPayload, JobStatus, LintDiagnostic, LintSeverity, LoraPreset,
+    MediaPolicy, MediaSignedUrls, MintTokenRequest, ModelEntry, ModelVerifyStatus, NullablePatch,
+    OutputStageInfo, PredictionType, Principal, PromptReplyParams, ResourceKind, RpcError,
+    RpcErrorData, RpcId, RpcNotification, RpcRequest, RpcResponse, RunParamsSnapshot, Sensitivity,
+    SettingsChoiceSpec, SettingsMap, SettingsSchema, SubmitGenerationRequest, SystemInfoResponse,
+    TaggedEvent, TunnelStatus, UpdateLoraProjectItemPayload, VisionAnalyzeRequest,
+    VisionDetectWatermarksResult, WatermarkBox, WorkerErrorCode, WorkflowCompileRequest,
+    WorkflowSummary,
 };
 
 #[test]
@@ -253,6 +255,8 @@ fn compute_vision_and_training_dtos_round_trip() {
             managed: false,
             session_name: None,
             hardware: vec![],
+            checkpoint_count: Some(2),
+            lora_count: Some(5),
         }),
         instances: vec![],
         tunnel: TunnelStatus::default(),
@@ -342,11 +346,69 @@ fn settings_and_auth_api_dtos_round_trip() {
         resource_kind: ResourceKind::Scene,
         resource_id: "s1".to_owned(),
         summary: "Adjust tags".to_owned(),
-        patch: serde_json::json!({ "positive": "1girl" }),
+        patch: AgentProposalPatch::PatchScene {
+            scene_id: Some("s1".to_owned()),
+            collection_title: None,
+            title: None,
+            section_title: None,
+            sections: None,
+            positive: Some(vec!["1girl".to_owned()]),
+            add_tokens: None,
+            remove_tokens: None,
+            negative: None,
+            add_negative: None,
+        },
+    };
+    let prop_json = serde_json::to_value(&proposal).unwrap();
+    assert_eq!(prop_json["resourceKind"], "scene");
+    assert_eq!(prop_json["patch"]["op"], "patchScene");
+    assert_eq!(prop_json["patch"]["positive"][0], "1girl");
+}
+
+#[test]
+fn typed_error_job_run_and_nullable_patch_round_trip() {
+    let mode_err = ApiError::new(ErrorCode::ValidationError, "invalid mode").with_details(
+        ApiErrorDetails::WorkflowModeError {
+            mode_error_code: "REF_MISSING".to_owned(),
+            field: Some("ref_image".to_owned()),
+        },
+    );
+    let mode_err_json = serde_json::to_value(&mode_err).unwrap();
+    assert_eq!(mode_err_json["details"]["kind"], "workflowModeError");
+    assert_eq!(mode_err_json["details"]["modeErrorCode"], "REF_MISSING");
+
+    let progress = JobProgressSnapshot::WatermarkScan {
+        scanned: 3,
+        failed: 1,
+        total: 10,
     };
     assert_eq!(
-        serde_json::to_value(&proposal).unwrap()["resourceKind"],
-        "scene"
+        serde_json::to_value(&progress).unwrap()["kind"],
+        "watermarkScan"
+    );
+
+    let result = JobResultPayload::ColabTrain(ColabTrainOutcome {
+        session: "comfy".to_owned(),
+        prepared_count: 12,
+        deployed_checkpoint: Some("char.safetensors".to_owned()),
+    });
+    let res_json = serde_json::to_value(&result).unwrap();
+    assert_eq!(res_json["kind"], "colabTrain");
+    assert_eq!(res_json["preparedCount"], 12);
+
+    let empty_run_params: RunParamsSnapshot = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty_run_params.batch_size, 1);
+
+    let clear_patch: UpdateLoraProjectItemPayload =
+        serde_json::from_str(r#"{"captionOverride": null}"#).unwrap();
+    assert_eq!(clear_patch.caption_override, NullablePatch::Clear);
+    let keep_patch: UpdateLoraProjectItemPayload = serde_json::from_str("{}").unwrap();
+    assert_eq!(keep_patch.caption_override, NullablePatch::Keep);
+    let set_patch: UpdateLoraProjectItemPayload =
+        serde_json::from_str(r#"{"captionOverride": "1girl"}"#).unwrap();
+    assert_eq!(
+        set_patch.caption_override,
+        NullablePatch::Set("1girl".to_owned())
     );
 }
 

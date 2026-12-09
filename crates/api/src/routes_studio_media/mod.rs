@@ -9,20 +9,25 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
-use workbench_contracts::{AccessLevel, Principal, ResourceKind};
+use workbench_contracts::{
+    AccessLevel, DeleteMediaFileResponse, Principal, ResourceKind, StudioMediaItem,
+    StudioMediaListResponse, StudioMediaMetadataResponse, StudioMediaModelsResponse,
+    StudioModelOption,
+};
 use workbench_generation::extract_history_outputs;
-use workbench_platform::files::{blob_path, validate_sha256};
-use workbench_platform::store::{StoreError, params};
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_meta_read, require_owner};
 use crate::routes_generation::resolve_target;
 use crate::routes_studio_media::helpers::{
-    extract_comfy_model_names, extract_png_text_chunks, normalize_scope, split_rel_media_path,
-    validate_safe_rel_path,
+    build_remote_view_url, ext_for_mime, extract_comfy_model_names, extract_png_text_chunks,
+    normalize_scope, split_rel_media_path, validate_safe_rel_path,
 };
 
 pub(crate) const SIGNED_TTL: Duration = Duration::from_mins(15);
@@ -80,34 +85,14 @@ struct MediaModelsQuery {
     instance: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StudioMediaItem {
-    source: String,
+struct RemoteViewQuery {
+    #[serde(default = "default_output")]
     scope: String,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sha256: Option<String>,
-    width: u32,
-    height: u32,
-    mime_type: String,
-    is_nsfw: bool,
-    redacted: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    media_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    thumb_url: Option<String>,
-    updated_at: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StudioModelOption {
-    name: String,
-    kind: String,
-    source: String,
+    #[serde(default)]
+    path: String,
+    instance: Option<String>,
 }
 
 fn default_output() -> String {
@@ -125,6 +110,7 @@ fn default_lora() -> String {
 pub fn router() -> Router<ApiState> {
     Router::new()
         .route("/api/studio/media/images", get(list_media_images))
+        .route("/api/studio/media/remote-view", get(remote_media_view))
         .route("/api/studio/media/metadata", get(get_media_metadata))
         .route("/api/studio/media/file", delete(delete_media_file))
         .route(
@@ -144,7 +130,7 @@ async fn list_media_images(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<MediaImagesQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<StudioMediaListResponse>> {
     let _ = &query.refresh;
     let scope_clean = normalize_scope(&query.scope)?;
     let source = query.source.trim().to_ascii_lowercase();
@@ -160,23 +146,60 @@ async fn list_media_images(
     if principal.is_owner() && (source == "all" || source == "remote") && scope_clean == "output" {
         let target = resolve_target(&state, &principal, query.instance.as_deref()).await;
         active_instance_url = Some(target.url.clone());
-        collect_remote_history_items(&state, &target.url, &needle, &mut items).await;
+        collect_remote_history_items(
+            &state,
+            &target.url,
+            query.instance.as_deref(),
+            &needle,
+            &mut items,
+        )
+        .await;
     }
 
     let total = items.len();
     let sliced: Vec<StudioMediaItem> = items.into_iter().skip(query.offset).take(limit).collect();
     let has_more = query.offset.saturating_add(sliced.len()) < total;
 
-    Ok(Json(serde_json::json!({
-        "items": sliced,
-        "total": total,
-        "offset": query.offset,
-        "limit": limit,
-        "hasMore": has_more,
-        "scope": scope_clean,
-        "source": source,
-        "instanceUrl": if principal.is_owner() { active_instance_url } else { None },
-    })))
+    Ok(Json(StudioMediaListResponse {
+        items: sliced,
+        total,
+        offset: query.offset,
+        limit,
+        has_more,
+        scope: scope_clean.to_owned(),
+        source,
+        instance_url: if principal.is_owner() {
+            active_instance_url
+        } else {
+            None
+        },
+    }))
+}
+
+async fn remote_media_view(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Query(query): Query<RemoteViewQuery>,
+) -> ApiResult<Response> {
+    require_owner(&principal)?;
+    let scope = normalize_scope(&query.scope)?;
+    let (subfolder, filename) = split_rel_media_path(&query.path)?;
+    let target = resolve_target(&state, &principal, query.instance.as_deref()).await;
+    let (bytes, mime) = state
+        .services
+        .generation
+        .comfy_client()
+        .download_view(&target.url, &filename, &subfolder, scope)
+        .await?;
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&mime) {
+        resp.headers_mut().insert(CONTENT_TYPE, ct);
+    }
+    resp.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=60"),
+    );
+    Ok(resp)
 }
 
 fn collect_stored_items(
@@ -217,10 +240,11 @@ fn collect_stored_items(
             (None, None)
         };
         let short = &asset.sha256[..12.min(asset.sha256.len())];
+        let ext = ext_for_mime(&asset.mime_type);
         out.push(StudioMediaItem {
             source: "stored".to_owned(),
             scope: scope_clean.to_owned(),
-            name: format!("{short}.png"),
+            name: format!("{short}.{ext}"),
             path: None,
             sha256: Some(asset.sha256),
             width: asset.width,
@@ -239,6 +263,7 @@ fn collect_stored_items(
 async fn collect_remote_history_items(
     state: &ApiState,
     base_url: &str,
+    requested_instance: Option<&str>,
     needle: &str,
     out: &mut Vec<StudioMediaItem>,
 ) {
@@ -274,6 +299,7 @@ async fn collect_remote_history_items(
             if !needle.is_empty() && !rel.to_ascii_lowercase().contains(needle) {
                 continue;
             }
+            let view_url = build_remote_view_url(&output.image_type, &rel, requested_instance);
             out.push(StudioMediaItem {
                 source: "remote".to_owned(),
                 scope: output.image_type,
@@ -285,8 +311,8 @@ async fn collect_remote_history_items(
                 mime_type: "image/png".to_owned(),
                 is_nsfw: false,
                 redacted: false,
-                media_url: None,
-                thumb_url: None,
+                media_url: Some(view_url.clone()),
+                thumb_url: Some(view_url),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             });
         }
@@ -297,7 +323,7 @@ async fn get_media_metadata(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<MediaMetadataQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<StudioMediaMetadataResponse>> {
     // Strictly Owner-only: never expose embedded PNG prompt/workflow metadata to Agents.
     require_owner(&principal)?;
     let bytes = if !query.sha256.trim().is_empty() {
@@ -332,35 +358,24 @@ async fn get_media_metadata(
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
     let parameters = raw_text.get("parameters").cloned();
 
-    Ok(Json(serde_json::json!({
-        "sha256": (!query.sha256.trim().is_empty()).then(|| query.sha256.trim().to_ascii_lowercase()),
-        "prompt": prompt,
-        "workflow": workflow,
-        "parameters": parameters,
-        "rawText": raw_text,
-    })))
+    Ok(Json(StudioMediaMetadataResponse {
+        sha256: (!query.sha256.trim().is_empty()).then(|| query.sha256.trim().to_ascii_lowercase()),
+        prompt,
+        workflow,
+        parameters,
+        raw_text,
+    }))
 }
 
 async fn delete_media_file(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<DeleteMediaQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<DeleteMediaFileResponse>> {
     require_owner(&principal)?;
     if !query.sha256.trim().is_empty() {
-        let valid_sha = validate_sha256(query.sha256.trim())?;
-        let deleted = state.services.store.with_write(|tx| {
-            let rows = tx
-                .execute("DELETE FROM assets WHERE sha256 = ?1", params![valid_sha])
-                .map_err(StoreError::from)?;
-            Ok::<_, StoreError>(rows > 0)
-        })?;
-        if let Ok(disk) = blob_path(&state.services.data_dir, valid_sha)
-            && disk.is_file()
-        {
-            let _ = fs::remove_file(disk);
-        }
-        return Ok(Json(serde_json::json!({ "ok": true, "deleted": deleted })));
+        let deleted = state.services.assets.delete_asset(query.sha256.trim())?;
+        return Ok(Json(DeleteMediaFileResponse { ok: true, deleted }));
     }
 
     let scope = normalize_scope(&query.scope)?;
@@ -380,7 +395,10 @@ async fn delete_media_file(
     let base_dir = PathBuf::from(comfy_root).join(scope);
     let target = base_dir.join(rel);
     if !target.is_file() {
-        return Ok(Json(serde_json::json!({ "ok": true, "deleted": false })));
+        return Ok(Json(DeleteMediaFileResponse {
+            ok: true,
+            deleted: false,
+        }));
     }
     let canon_base = base_dir
         .canonicalize()
@@ -395,14 +413,17 @@ async fn delete_media_file(
     }
     fs::remove_file(canon_target)
         .map_err(|err| ApiResponseError::bad_request(format!("Failed to delete file: {err}")))?;
-    Ok(Json(serde_json::json!({ "ok": true, "deleted": true })))
+    Ok(Json(DeleteMediaFileResponse {
+        ok: true,
+        deleted: true,
+    }))
 }
 
 async fn list_media_models(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<MediaModelsQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<StudioMediaModelsResponse>> {
     require_meta_read(&principal)?;
     let _ = &query.refresh;
     let kind = match query.kind.trim().to_ascii_lowercase().as_str() {
@@ -451,9 +472,9 @@ async fn list_media_models(
         })
         .collect();
 
-    Ok(Json(serde_json::json!({
-        "kind": kind,
-        "items": items,
-        "online": online,
-    })))
+    Ok(Json(StudioMediaModelsResponse {
+        kind: kind.to_owned(),
+        items,
+        online,
+    }))
 }

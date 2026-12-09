@@ -57,8 +57,10 @@ export const computeZh = {
   "compute.localFallbackTitle": "本机 ComfyUI 备用节点",
   "compute.unconfigured": "未配置",
   "compute.startLocal": "启动本机",
+  "compute.stopLocal": "停止本机",
   "compute.localRunning": "本机实例已运行 ({url})",
   "compute.localStarted": "已启动本机实例 ({url})",
+  "compute.localStopped": "已停止本机实例",
   "compute.syncLocal": "同步本地节点与工作流",
   "compute.confirmDownTitle": "确认释放 Colab 会话？",
   "compute.confirmDownDesc":
@@ -139,8 +141,10 @@ export const computeEn: Record<keyof typeof computeZh, string> = {
   "compute.localFallbackTitle": "Local ComfyUI Fallback",
   "compute.unconfigured": "Unconfigured",
   "compute.startLocal": "Start Local",
+  "compute.stopLocal": "Stop Local",
   "compute.localRunning": "Local instance running ({url})",
   "compute.localStarted": "Started local instance ({url})",
+  "compute.localStopped": "Stopped local instance",
   "compute.syncLocal": "Sync Local Nodes",
   "compute.confirmDownTitle": "Release Colab Session?",
   "compute.confirmDownDesc":

@@ -1,6 +1,6 @@
 import { ZoomIn } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraProject } from "@/api/lora";
+import type { LoraProjectSummary } from "@/api/lora";
 import type { AssetSummary } from "@/api/vision";
 import { ZoomableMediaDialog } from "@/components/ImageViewer";
 import { SafeMediaFrame } from "@/components/SafeImage";
@@ -52,7 +52,7 @@ interface VisionAssetFrameProps {
 
 function VisionAssetFrame({ asset, maskUrl, mode, threshold, width, regions, regionEditing = false, regionDisabled = false }: VisionAssetFrameProps) {
   const check = nsfwCheckForAsset(asset.sha256);
-  const image = <VisionSubjectCanvas imageUrl={resolveBackendUrl(asset.imageUrl)} maskUrl={maskUrl}
+  const image = <VisionSubjectCanvas imageUrl={resolveBackendUrl(asset.imageUrl ?? "")} maskUrl={maskUrl}
     mode={mode} threshold={threshold} alt={asset.sha256} />;
   return (
     <div className="vision-preview__frame" style={{ width, aspectRatio: `${asset.width} / ${asset.height}` }}>
@@ -154,7 +154,7 @@ export function VisionZoomDialog({
 interface VisionAddToLoraDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  projects: LoraProject[];
+  projects: LoraProjectSummary[];
   targetProject: string;
   targetGroup: string;
   onChangeProject: (project: string) => void;

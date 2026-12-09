@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Pencil, Plus, RotateCcw, Save, Tags, Trash2, X } from "lucide-react";
-import type { LoraQuickTagGroup } from "@/api/lora";
+import type { QuickTagGroup as LoraQuickTagGroup } from "@/api/lora";
 import type { Locale } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

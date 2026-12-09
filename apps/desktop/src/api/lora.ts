@@ -1,84 +1,77 @@
-import type { JsonValue } from "@comfy-workbench/protocol";
+import type { CreateLoraProjectInput } from "@comfy-workbench/client";
+import type {
+  BatchTagsPayload,
+  BatchTagsResponse,
+  CalibrateLoraProjectPayload,
+  CalibrationOverridePayload,
+  ColabReadinessReport,
+  ColabTrainPayload,
+  ColorCalibrationItem,
+  ColorCalibrationProfile,
+  ColorCalibrationRegime,
+  ColorCalibrationWorkspace,
+  DatasetAuditReport,
+  DeleteLoraItemsResponse,
+  LoraBaseModelEntry,
+  LoraConfigPatch,
+  LoraPreset,
+  LoraProjectConfig,
+  LoraProjectDetail,
+  LoraProjectItemDto,
+  LoraProjectSummary,
+  PlanLoraProjectPayload,
+  PredictionType,
+  PrepareLoraProjectSummary,
+  QuickTagGroup,
+  TagProjectPayload,
+  TagProjectResponse,
+  TrainingPlanConfig,
+  WatermarkRegionRect,
+} from "@comfy-workbench/protocol";
 import { workbenchApi } from "./http";
-import {
-  adaptAuditSummary,
-  adaptCalibrationWorkspace,
-  adaptColabReadiness,
-  adaptPlan,
-  adaptProjectDetail,
-  adaptProjectSummary,
-  toProtocolPrediction,
-  type LoraAuditData,
-  type LoraBaseModelOption,
-  type LoraColabReadiness,
-  type LoraColorCalibrationItem,
-  type LoraColorCalibrationProfile,
-  type LoraColorCalibrationWorkspace,
-  type LoraColorRegime,
-  type LoraConfigPatch,
-  type LoraItem,
-  type LoraPlan,
-  type LoraProject,
-  type LoraProjectDetail,
-  type LoraQuickTagGroup,
-} from "./loraAdapters";
-import { adaptProtocolJob, type JobSnapshot } from "./system";
-import type { ComputeReceipt, ImageRegion } from "./vision";
+import { type JobSnapshot, withJobLogs } from "./system";
 
 export type {
-  LoraAuditData,
-  LoraBaseModelOption,
-  LoraColabReadiness,
-  LoraColorCalibrationItem,
-  LoraColorCalibrationProfile,
-  LoraColorCalibrationWorkspace,
-  LoraColorRegime,
+  CalibrationOverridePayload,
+  ColabReadinessReport,
+  ColorCalibrationItem,
+  ColorCalibrationProfile,
+  ColorCalibrationRegime,
+  ColorCalibrationWorkspace,
+  CreateLoraProjectInput,
+  DatasetAuditReport,
+  LoraBaseModelEntry,
   LoraConfigPatch,
-  LoraItem,
-  LoraPlan,
-  LoraProject,
+  LoraPreset,
+  LoraProjectConfig,
   LoraProjectDetail,
-  LoraQuickTagGroup,
+  LoraProjectItemDto,
+  LoraProjectSummary,
+  PredictionType,
+  QuickTagGroup,
+  TrainingPlanConfig,
 };
 
+export function loraItemLabel(item: Pick<LoraProjectItemDto, "groupFolder" | "sha256">): string {
+  const shortSha = item.sha256.slice(0, 12);
+  return item.groupFolder && item.groupFolder !== "_root" ? `${item.groupFolder}/${shortSha}` : shortSha;
+}
+
 export const loraApi = {
-  listBaseModels: async (): Promise<{ models: LoraBaseModelOption[] }> => {
-    const raw = await workbenchApi.training.listBaseModels();
-    if (Array.isArray(raw)) return { models: raw as unknown as LoraBaseModelOption[] };
-    const rec = raw as Record<string, unknown>;
-    return { models: Array.isArray(rec.models) ? (rec.models as LoraBaseModelOption[]) : [] };
-  },
+  listBaseModels: async (): Promise<{ models: LoraBaseModelEntry[] }> => ({
+    models: await workbenchApi.training.listBaseModels(),
+  }),
 
-  listProjects: async (): Promise<{ projects: LoraProject[] }> => {
-    const items = await workbenchApi.training.listProjects();
-    return { projects: items.map((s) => adaptProjectSummary(s)) };
-  },
+  listProjects: async (): Promise<{ projects: LoraProjectSummary[] }> => ({
+    projects: await workbenchApi.training.listProjects(),
+  }),
 
-  createProject: async (payload: {
-    name: string;
-    preset: "lora" | "locon";
-    triggerWord: string;
-    baseModel?: string;
-    predictionType?: "eps" | "v_prediction";
-  }): Promise<{ project: LoraProject }> => {
-    const summary = await workbenchApi.training.createProject({
-      name: payload.name,
-      preset: payload.preset,
-      baseModel: payload.baseModel ?? "waiIllustriousSDXL_v170.safetensors",
-      predictionType: toProtocolPrediction(payload.predictionType),
-      triggerWord: payload.triggerWord,
-    });
-    return { project: adaptProjectSummary(summary) };
-  },
+  createProject: async (payload: CreateLoraProjectInput): Promise<{ project: LoraProjectSummary }> => ({
+    project: await workbenchApi.training.createProject(payload),
+  }),
 
-  updateConfig: async (name: string, payload: LoraConfigPatch): Promise<{ project: LoraProject }> => {
-    const wirePatch: Record<string, unknown> = { ...payload };
-    if (payload.predictionType) {
-      wirePatch.predictionType = toProtocolPrediction(payload.predictionType);
-    }
-    const detail = await workbenchApi.training.patchProject(name, wirePatch as JsonValue);
-    return { project: adaptProjectDetail(detail).project };
-  },
+  updateConfig: async (name: string, patch: LoraConfigPatch): Promise<LoraProjectDetail> =>
+    workbenchApi.training.patchProject(name, patch),
 
   updateCaption: async (
     name: string,
@@ -90,15 +83,10 @@ export const loraApi = {
     return { ok: res.updated, sha256: res.sha256, captionOverride: payload.captionOverride };
   },
 
-  batchUpdateTags: async (
-    name: string,
-    payload: { sha256s: string[]; addTags?: string[]; removeTags?: string[] },
-  ) => {
-    const res = await workbenchApi.training.batchTags(name, payload);
-    return { ok: res.ok, updatedCount: res.updatedCount, skippedCount: 0 };
-  },
+  batchUpdateTags: (name: string, payload: BatchTagsPayload): Promise<BatchTagsResponse> =>
+    workbenchApi.training.batchTags(name, payload),
 
-  updateMasks: async (name: string, payload: { sha256: string; maskRects: ImageRegion[] }) => {
+  updateMasks: async (name: string, payload: { sha256: string; maskRects: WatermarkRegionRect[] }) => {
     const res = await workbenchApi.training.updateProjectItem(name, payload.sha256, {
       maskRects: payload.maskRects,
     });
@@ -106,18 +94,14 @@ export const loraApi = {
   },
 
   scanWatermarks: async (name: string): Promise<{ job: JobSnapshot }> => ({
-    job: adaptProtocolJob(await workbenchApi.training.watermarkScan(name)),
+    job: withJobLogs(await workbenchApi.training.watermarkScan(name)),
   }),
 
-  deleteItems: async (name: string, payload: { relPaths?: string[]; sha256s?: string[] }) => {
-    const res = await workbenchApi.training.deleteItems(name, payload.sha256s ?? []);
-    return { ok: res.ok, deletedCount: res.deletedCount, remainingCount: res.remainingCount };
-  },
+  deleteItems: (name: string, sha256s: string[]): Promise<DeleteLoraItemsResponse> =>
+    workbenchApi.training.deleteItems(name, sha256s),
 
-  getProject: async (name: string): Promise<LoraProjectDetail> => {
-    const raw = await workbenchApi.training.getProject(name);
-    return adaptProjectDetail(raw);
-  },
+  getProject: (name: string): Promise<LoraProjectDetail> =>
+    workbenchApi.training.getProject(name),
 
   addItem: async (
     name: string,
@@ -129,11 +113,6 @@ export const loraApi = {
       captionOverride: payload.captionOverride ?? null,
     });
     return { ok: true };
-  },
-
-  syncRaw: async (name: string) => {
-    const detail = await workbenchApi.training.getProject(name);
-    return { count: detail.items.length };
   },
 
   importBatch: async (
@@ -149,117 +128,78 @@ export const loraApi = {
     return { importedCount: files.length };
   },
 
-  excludeRelPath: async (name: string, relPath: string, excluded: boolean) => {
-    const detail = await workbenchApi.training.getProject(name);
-    const match = detail.items.find(
-      (item) => relPath.includes(item.sha256) || relPath.includes(item.sha256.slice(0, 12)),
-    );
-    if (match) {
-      await workbenchApi.training.updateProjectItem(name, match.sha256, { excluded });
-    }
+  setItemExcluded: async (
+    name: string,
+    sha256: string,
+    excluded: boolean,
+  ): Promise<{ auditData: DatasetAuditReport }> => {
+    await workbenchApi.training.updateProjectItem(name, sha256, { excluded });
     return loraApi.auditProject(name);
   },
 
-  tagProject: async (
-    name: string,
-    payload: { force?: boolean; visionCompute?: string } = {},
-  ): Promise<{ newlyTagged: number; cachedHits: number; failed: number; compute?: ComputeReceipt }> =>
-    workbenchApi.training.tagProject(name, {
-      force: payload.force,
-      preferCloud: payload.visionCompute === "cloud",
-    }),
+  tagProject: (name: string, payload: Partial<TagProjectPayload> = {}): Promise<TagProjectResponse> =>
+    workbenchApi.training.tagProject(name, payload),
 
-  auditProject: async (name: string): Promise<{ auditData: LoraAuditData }> => {
-    const audit = await workbenchApi.training.auditProject(name);
-    return { auditData: adaptAuditSummary(audit) };
-  },
+  auditProject: async (name: string): Promise<{ auditData: DatasetAuditReport }> => ({
+    auditData: await workbenchApi.training.auditProject(name),
+  }),
 
   prepareProject: async (
     name: string,
-  ): Promise<{
-    preparedCount: number;
-    downscaledCount: number;
-    skippedExcluded: number;
-    skippedCorrupt: number;
-    auditData: LoraAuditData;
-  }> => {
+  ): Promise<PrepareLoraProjectSummary & { auditData: DatasetAuditReport }> => {
     const summary = await workbenchApi.training.prepareProject(name);
     const { auditData } = await loraApi.auditProject(name);
-    return {
-      preparedCount: summary.preparedCount,
-      downscaledCount: summary.downscaledCount,
-      skippedExcluded: summary.skippedExcluded,
-      skippedCorrupt: summary.skippedCorrupt,
-      auditData,
-    };
+    return { ...summary, auditData };
   },
 
   planProject: async (
     name: string,
-    payload: { preset: "lora" | "locon"; targetSteps: number | null },
-  ): Promise<{ plan: LoraPlan }> => {
-    const plan = await workbenchApi.training.planProject(name, payload);
-    return { plan: adaptPlan(plan) };
-  },
+    payload: PlanLoraProjectPayload,
+  ): Promise<{ plan: TrainingPlanConfig }> => ({
+    plan: await workbenchApi.training.planProject(name, payload),
+  }),
 
   calibrateProject: async (
     name: string,
-    payload: { strategy?: "semantic" | "cluster"; clusterCount?: number; force?: boolean; resetOverrides?: boolean } = {},
-  ): Promise<{ calibration: LoraColorCalibrationWorkspace; publishedPaths: string[] }> => {
-    const ws = await workbenchApi.training.calibrateProject(name, {
+    payload: Partial<CalibrateLoraProjectPayload> = {},
+  ): Promise<{ calibration: ColorCalibrationWorkspace; publishedPaths: string[] }> => {
+    const calibration = await workbenchApi.training.calibrateProject(name, {
       strategy: payload.strategy,
       clusterCount: payload.clusterCount,
       force: Boolean(payload.force),
       recompute: true,
       resetOverrides: Boolean(payload.resetOverrides),
     });
-    return {
-      calibration: adaptCalibrationWorkspace(ws),
-      publishedPaths: [...ws.publishedPaths],
-    };
+    return { calibration, publishedPaths: [...calibration.publishedPaths] };
   },
 
   overrideCalibration: async (
     name: string,
-    payload: {
-      relPath?: string;
-      regime?: string | null;
-      overrides?: Record<string, string | null>;
-      strategy?: "semantic" | "cluster";
-      clusterCount?: number;
-    },
-  ): Promise<{ calibration: LoraColorCalibrationWorkspace; publishedPaths: string[] }> => {
-    const saved = await workbenchApi.training.overrideCalibration(name, {
-      relPath: payload.relPath ?? "",
-      regime: payload.regime ?? null,
-      strategy: payload.strategy,
-      clusterCount: payload.clusterCount,
-    });
-    return {
-      calibration: adaptCalibrationWorkspace(saved),
-      publishedPaths: [...saved.publishedPaths],
-    };
+    payload: CalibrationOverridePayload,
+  ): Promise<{ calibration: ColorCalibrationWorkspace; publishedPaths: string[] }> => {
+    const calibration = await workbenchApi.training.overrideCalibration(name, payload);
+    return { calibration, publishedPaths: [...calibration.publishedPaths] };
   },
 
   colabAction: async (
     name: string,
     action: "push" | "setup" | "train" | "deploy",
-    payload: { session: string; preset?: string; targetSteps?: number | null; resume?: boolean; checkpointName?: string },
+    payload: Partial<ColabTrainPayload>,
   ): Promise<{ job: JobSnapshot }> => ({
-    job: adaptProtocolJob(await workbenchApi.training.colabAction(name, action, payload)),
+    job: withJobLogs(await workbenchApi.training.colabAction(name, action, payload)),
   }),
 
-  getColabReadiness: async (name: string, session?: string): Promise<LoraColabReadiness> =>
-    adaptColabReadiness(await workbenchApi.training.getColabReadiness(name, session)),
+  getColabReadiness: (name: string, session?: string): Promise<ColabReadinessReport> =>
+    workbenchApi.training.getColabReadiness(name, session),
 
   startAutoTrain: async (
     name: string,
-    payload: { gpu?: string; session?: string; preset?: string; targetSteps?: number | null; resume?: boolean; autoDeploy?: boolean } = {},
+    payload: Partial<ColabTrainPayload> = {},
   ): Promise<{ job: JobSnapshot }> => ({
-    job: adaptProtocolJob(await workbenchApi.training.colabAction(name, "auto-train", payload)),
+    job: withJobLogs(await workbenchApi.training.colabAction(name, "auto-train", payload)),
   }),
 
   attachTrain: async (name: string, payload: { session: string }): Promise<{ job: JobSnapshot }> => ({
-    job: adaptProtocolJob(await workbenchApi.training.colabAction(name, "attach", payload)),
+    job: withJobLogs(await workbenchApi.training.colabAction(name, "attach", payload)),
   }),
 };

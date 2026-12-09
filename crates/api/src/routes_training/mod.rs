@@ -5,68 +5,16 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
-use serde::{Deserialize, Deserializer, Serialize};
 use workbench_contracts::{
-    AgentCapability, DatasetAuditReport, ErrorCode, LoraPreset, LoraProjectDetail,
-    LoraProjectSummary, PredictionType, WatermarkRegionRect,
+    AgentCapability, CreateLoraProjectPayload, DatasetAuditReport, ErrorCode, LoraBaseModelEntry,
+    LoraConfigPatch, LoraProjectDetail, LoraProjectSummary, NullablePatch, PredictionType,
+    PrepareLoraProjectPayload, PrepareLoraProjectSummary, UpdateLoraProjectItemPayload,
+    UpsertLoraProjectItemResponse,
 };
-use workbench_training::{
-    CreateProjectRequest, FieldPatch, LoraProjectConfig, PatchItemRequest, PatchProjectRequest,
-    PrepareSummary,
-};
+use workbench_training::{CreateProjectRequest, FieldPatch, PatchItemRequest};
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LoraBaseModelEntry {
-    id: String,
-    filename: String,
-    group: String,
-    prediction_type: PredictionType,
-    size_hint: String,
-    url: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateProjectPayload {
-    name: String,
-    preset: LoraPreset,
-    base_model: String,
-    prediction_type: Option<PredictionType>,
-    #[serde(default)]
-    trigger_word: String,
-    #[serde(default)]
-    config: LoraProjectConfig,
-}
-
-fn deserialize_field_patch<'de, T, D>(deserializer: D) -> Result<FieldPatch<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(|opt| opt.map_or(FieldPatch::Clear, FieldPatch::Set))
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertProjectItemPayload {
-    group_folder: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_field_patch")]
-    caption_override: FieldPatch<String>,
-    excluded: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_field_patch")]
-    mask_rects: FieldPatch<Vec<WatermarkRegionRect>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreparePayload {
-    #[serde(default)]
-    allow_untagged: bool,
-}
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -133,7 +81,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route(
             "/api/lora/projects/{name}/colab/auto-train",
-            post(colab::enqueue_train),
+            post(colab::enqueue_auto_train),
         )
         .route(
             "/api/lora/projects/{name}/colab/attach",
@@ -203,7 +151,7 @@ async fn list_projects(
 async fn create_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Json(payload): Json<CreateProjectPayload>,
+    Json(payload): Json<CreateLoraProjectPayload>,
 ) -> ApiResult<Json<LoraProjectSummary>> {
     let summary = state.services.training.create_project(
         &principal,
@@ -236,7 +184,7 @@ async fn patch_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
-    Json(payload): Json<PatchProjectRequest>,
+    Json(payload): Json<LoraConfigPatch>,
 ) -> ApiResult<Json<LoraProjectDetail>> {
     require_owner(&principal)?;
     Ok(Json(
@@ -251,12 +199,17 @@ async fn upsert_project_item(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path((name, sha)): Path<(String, String)>,
-    Json(payload): Json<UpsertProjectItemPayload>,
-) -> ApiResult<Json<serde_json::Value>> {
+    Json(payload): Json<UpdateLoraProjectItemPayload>,
+) -> ApiResult<Json<UpsertLoraProjectItemResponse>> {
+    let caption_override = match payload.caption_override {
+        NullablePatch::Keep => FieldPatch::Keep,
+        NullablePatch::Clear => FieldPatch::Clear,
+        NullablePatch::Set(val) => FieldPatch::Set(val),
+    };
     let mask_rects = match payload.mask_rects {
-        FieldPatch::Keep => None,
-        FieldPatch::Clear => Some(Vec::new()),
-        FieldPatch::Set(rects) => Some(rects),
+        NullablePatch::Keep => None,
+        NullablePatch::Clear => Some(Vec::new()),
+        NullablePatch::Set(rects) => Some(rects),
     };
     state.services.training.patch_item(
         &principal,
@@ -264,16 +217,16 @@ async fn upsert_project_item(
         &sha,
         &PatchItemRequest {
             group_folder: payload.group_folder,
-            caption_override: payload.caption_override,
+            caption_override,
             excluded: payload.excluded,
             mask_rects,
         },
     )?;
-    Ok(Json(serde_json::json!({
-        "updated": true,
-        "project": name,
-        "sha256": sha,
-    })))
+    Ok(Json(UpsertLoraProjectItemResponse {
+        updated: true,
+        project: name,
+        sha256: sha,
+    }))
 }
 
 async fn audit_project(
@@ -292,8 +245,8 @@ async fn prepare_project(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
-    payload: Option<Json<PreparePayload>>,
-) -> ApiResult<Json<PrepareSummary>> {
+    payload: Option<Json<PrepareLoraProjectPayload>>,
+) -> ApiResult<Json<PrepareLoraProjectSummary>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
     let staging = state
         .services
@@ -306,5 +259,5 @@ async fn prepare_project(
         &staging,
         body.allow_untagged,
     )?;
-    Ok(Json(summary))
+    Ok(Json(summary.to_contract(principal.is_owner())))
 }

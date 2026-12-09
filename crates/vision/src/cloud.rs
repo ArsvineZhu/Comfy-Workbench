@@ -1,15 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 use workbench_compute::{ColabCallOptions, ColabRemoteOps};
 use workbench_contracts::{
-    ColabVisionBatchItem, ColabVisionBatchParams, ColabVisionBatchResult, VisionAnalyzeRequest,
+    AccessLevel, ColabVisionBatchItem, ColabVisionBatchParams, ColabVisionBatchResult,
+    ComputeReceipt, Principal, VisionAnalyzeRequest,
 };
 use workbench_models::ModelService;
+use workbench_platform::files::{atomic_replace_file, mask_path};
 
 use crate::error::VisionError;
+use crate::service::VisionService;
+use crate::store_ops::upsert_asset_palette;
 
 pub(crate) fn build_cloud_model_specs(
     models: &ModelService,
@@ -23,21 +27,17 @@ pub(crate) fn build_cloud_model_specs(
 
 const DEFAULT_CLOUD_RAW_THRESHOLD: f64 = 0.10;
 
-pub(crate) async fn run_cloud_vision_batch(
+pub(crate) async fn run_cloud_vision_batch_items(
     colab: &Arc<dyn ColabRemoteOps>,
     models: &ModelService,
     data_dir: &Path,
-    sha256: &str,
-    image_path: &str,
+    items: Vec<ColabVisionBatchItem>,
     req: &VisionAnalyzeRequest,
     cancel: CancellationToken,
 ) -> Result<ColabVisionBatchResult, VisionError> {
     let mask_dir = data_dir.join("assets").join("masks");
     let params = ColabVisionBatchParams {
-        items: vec![ColabVisionBatchItem {
-            id: sha256.to_owned(),
-            image_path: image_path.to_owned(),
-        }],
+        items,
         model_specs: build_cloud_model_specs(models),
         session: None,
         raw_threshold: Some(req.raw_threshold.unwrap_or(DEFAULT_CLOUD_RAW_THRESHOLD)),
@@ -53,4 +53,165 @@ pub(crate) async fn run_cloud_vision_batch(
         on_log: None,
     };
     Ok(colab.vision_batch(params, opts).await?)
+}
+
+pub(crate) async fn run_cloud_vision_batch(
+    colab: &Arc<dyn ColabRemoteOps>,
+    models: &ModelService,
+    data_dir: &Path,
+    sha256: &str,
+    image_path: &str,
+    req: &VisionAnalyzeRequest,
+    cancel: CancellationToken,
+) -> Result<ColabVisionBatchResult, VisionError> {
+    run_cloud_vision_batch_items(
+        colab,
+        models,
+        data_dir,
+        vec![ColabVisionBatchItem {
+            id: sha256.to_owned(),
+            image_path: image_path.to_owned(),
+        }],
+        req,
+        cancel,
+    )
+    .await
+}
+
+impl VisionService {
+    pub(crate) async fn maybe_run_cloud(
+        &self,
+        valid_sha: &str,
+        image_path_str: &str,
+        req: &VisionAnalyzeRequest,
+        cancel: CancellationToken,
+    ) -> Result<(bool, bool, bool, ComputeReceipt), VisionError> {
+        let local = |reason: Option<String>| ComputeReceipt {
+            backend: "local".to_owned(),
+            session: None,
+            fallback_reason: reason,
+        };
+        if !(req.prefer_cloud && (req.tag || req.palette)) {
+            return Ok((false, false, false, local(None)));
+        }
+        let Some(colab) = self.colab() else {
+            return Ok((
+                false,
+                false,
+                false,
+                local(Some("Colab remote ops unavailable".to_owned())),
+            ));
+        };
+        let batch_res = match run_cloud_vision_batch(
+            colab,
+            self.models(),
+            self.data_dir(),
+            valid_sha,
+            image_path_str,
+            req,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
+                return Err(VisionError::Cancelled);
+            }
+            Err(err) => return Ok((false, false, false, local(Some(err.to_string())))),
+        };
+
+        let mut tagged = false;
+        let mut paletted = false;
+        if let Some(item) = batch_res.results.get(valid_sha) {
+            if req.tag {
+                self.persist_categories_and_nsfw(valid_sha, &item.categories)?;
+                tagged = true;
+            }
+            if req.palette
+                && let Some(ref pal) = item.palette
+            {
+                let _ = upsert_asset_palette(self.store(), valid_sha, pal)?;
+                paletted = true;
+            }
+            if let Some(ref src_str) = item.mask_path {
+                let src = Path::new(src_str);
+                let dest = mask_path(self.data_dir(), valid_sha)?;
+                if src != dest.as_path() && src.is_file() {
+                    atomic_replace_file(src, &dest)
+                        .map_err(workbench_platform::files::FileError::Io)?;
+                }
+            }
+        }
+        let receipt = ComputeReceipt {
+            backend: "cloud".to_owned(),
+            session: (!batch_res.session.is_empty()).then_some(batch_res.session),
+            fallback_reason: None,
+        };
+        Ok((true, tagged, paletted, receipt))
+    }
+
+    /// Batch-tag multiple assets in one Colab `vision_batch` RPC call when Colab is configured.
+    /// Returns the set of SHA-256 hashes successfully tagged in the cloud (empty if cloud is unavailable).
+    pub async fn tag_assets_cloud_batch(
+        &self,
+        principal: &Principal,
+        shas: &[String],
+        raw_threshold: Option<f64>,
+        cancel: CancellationToken,
+    ) -> Result<BTreeSet<String>, VisionError> {
+        let Some(colab) = self.colab() else {
+            return Ok(BTreeSet::new());
+        };
+        let mut items = Vec::with_capacity(shas.len());
+        for sha in shas {
+            let (valid_sha, _, _) = self.authorize_asset(principal, sha, AccessLevel::Read)?;
+            let path = self.resolve_existing_blob(valid_sha)?;
+            items.push(ColabVisionBatchItem {
+                id: valid_sha.to_owned(),
+                image_path: path,
+            });
+        }
+        if items.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+
+        let req = VisionAnalyzeRequest {
+            tag: true,
+            palette: false,
+            character_colors: false,
+            watermarks: false,
+            use_subject_mask: false,
+            prefer_cloud: true,
+            raw_threshold,
+            color_count: None,
+            watermark_threshold: None,
+        };
+        let batch_res = match run_cloud_vision_batch_items(
+            colab,
+            self.models(),
+            self.data_dir(),
+            items,
+            &req,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
+                return Err(VisionError::Cancelled);
+            }
+            Err(_) => return Ok(BTreeSet::new()),
+        };
+
+        let mut tagged = BTreeSet::new();
+        for (sha, item) in &batch_res.results {
+            if self
+                .persist_categories_and_nsfw(sha, &item.categories)
+                .is_ok()
+            {
+                tagged.insert(sha.clone());
+            }
+        }
+        Ok(tagged)
+    }
 }

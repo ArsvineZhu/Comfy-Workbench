@@ -161,3 +161,55 @@ fn thumbnails_lru_eviction_user_tags_and_orphan_gc() {
     ));
     let _ = auth;
 }
+
+#[test]
+fn nsfw_fast_visual_never_overwrites_authoritative_pixai_verdict() {
+    let (_dir, _store, _auth, assets) = setup();
+    let first_img = assets
+        .import_bytes(&make_png(32, 32, [240, 180, 160, 255]))
+        .unwrap();
+
+    // 1. Authoritative PixAI verdict marks image NSFW
+    assets
+        .set_nsfw_verdict(&first_img.sha256, true, "explicit", 0.96, "pixai")
+        .unwrap();
+    // 2. Subsequent fast_visual write claiming safe MUST NOT overwrite pixai verdict
+    assets
+        .set_nsfw_verdict(&first_img.sha256, false, "safe", 0.05, "fast_visual")
+        .unwrap();
+    let preserved = assets
+        .nsfw_verdict(&first_img.sha256)
+        .unwrap()
+        .expect("verdict must exist");
+    assert!(preserved.is_nsfw);
+    assert_eq!(preserved.source, "pixai");
+    assert_eq!(preserved.level, "explicit");
+
+    // 3. Another image starting with fast_visual CAN be upgraded by pixai
+    let second_img = assets
+        .import_bytes(&make_png(32, 32, [10, 20, 30, 255]))
+        .unwrap();
+    assets
+        .set_nsfw_verdict(&second_img.sha256, false, "safe", 0.01, "fast_visual")
+        .unwrap();
+    assets
+        .set_nsfw_verdict(&second_img.sha256, true, "explicit", 0.92, "pixai")
+        .unwrap();
+    let upgraded = assets
+        .nsfw_verdict(&second_img.sha256)
+        .unwrap()
+        .expect("upgraded verdict must exist");
+    assert!(upgraded.is_nsfw);
+    assert_eq!(upgraded.source, "pixai");
+
+    // 4. delete_asset removes DB row, media_nsfw_cache, blob, and thumbnails
+    let _ = assets
+        .thumbnail_bytes(&Principal::Owner, &first_img.sha256, 64)
+        .unwrap();
+    assert!(assets.delete_asset(&first_img.sha256).unwrap());
+    assert!(assets.nsfw_verdict(&first_img.sha256).unwrap().is_none());
+    assert!(matches!(
+        assets.get_detail(&Principal::Owner, &first_img.sha256),
+        Err(AssetError::NotFound(_))
+    ));
+}

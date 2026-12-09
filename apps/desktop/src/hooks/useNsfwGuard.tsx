@@ -204,13 +204,19 @@ export function NsfwGuardProvider({
     }
     store.activate();
     const unsubscribe = subscribeStudioEvents({
-      onNsfwVerdict: ({ key, verdict }) => {
-        if (/^[0-9a-f]{64}$/i.test(key)) {
-          const lower = key.toLowerCase();
+      onNsfwVerdict: (ev) => {
+        const verdict: NsfwVerdict = {
+          isNsfw: ev.isNsfw,
+          level: ev.level,
+          score: ev.score,
+          source: ev.source,
+        };
+        if (/^[0-9a-f]{64}$/i.test(ev.cacheKey)) {
+          const lower = ev.cacheKey.toLowerCase();
           store.seedVerdict(assetNsfwKey(lower), verdict);
           store.seedVerdict(`asset-visual:${lower}`, verdict);
         } else {
-          store.seedVerdict(key, verdict);
+          store.seedVerdict(ev.cacheKey, verdict);
         }
       },
     });

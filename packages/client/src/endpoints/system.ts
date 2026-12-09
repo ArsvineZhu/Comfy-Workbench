@@ -2,6 +2,7 @@ import type {
   HealthResponse,
   SettingsMap,
   SettingsSchema,
+  SystemFontsResponse,
   SystemInfoResponse,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
@@ -16,8 +17,8 @@ export function createSystemEndpoints(client: WorkbenchClient) {
       return client.get<SystemInfoResponse>("/api/system/info", { signal });
     },
 
-    listFonts(signal?: AbortSignal): Promise<{ fonts: string[] }> {
-      return client.get<{ fonts: string[] }>("/api/system/fonts", { signal });
+    listFonts(signal?: AbortSignal): Promise<SystemFontsResponse> {
+      return client.get<SystemFontsResponse>("/api/system/fonts", { signal });
     },
 
     getSettingsSchema(signal?: AbortSignal): Promise<SettingsSchema> {

@@ -4,11 +4,13 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
 use workbench_auth::CreateProposalRequest;
-use workbench_contracts::{AccessLevel, AgentProposalStatus, ApiError, ErrorCode, ResourceKind};
+use workbench_contracts::{
+    AccessLevel, AgentProposalPatch, AgentProposalStatus, ApiError, ErrorCode, ResourceKind,
+};
 
 use crate::auth_ctx::{audit_and_map_err, ok_structured};
+use crate::envelopes::{CollectionsEnvelope, ProposalsEnvelope};
 use crate::error::{api_error_from_auth, api_error_from_workflow};
 use crate::server::WorkbenchMcpServer;
 
@@ -32,7 +34,7 @@ pub struct ProposalCreateParams {
     pub resource_kind: ResourceKind,
     pub resource_id: String,
     pub summary: String,
-    pub patch: Value,
+    pub patch: AgentProposalPatch,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -67,7 +69,7 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let payload = json!({ "collections": collections });
+        let payload = CollectionsEnvelope { collections };
         ok_structured(
             &self.services,
             &principal,
@@ -257,7 +259,7 @@ impl WorkbenchMcpServer {
                 })
                 .collect()
         };
-        let payload = json!({ "proposals": visible });
+        let payload = ProposalsEnvelope { proposals: visible };
         ok_structured(
             &self.services,
             &principal,

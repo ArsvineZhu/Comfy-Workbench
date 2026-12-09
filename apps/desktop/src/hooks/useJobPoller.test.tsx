@@ -52,12 +52,12 @@ const initial: JobSnapshot = {
   kind: "colabUp",
   label: "Cloud",
   status: "running",
+  originPrincipalId: "owner",
+  createdAt: "2026-01-01T00:00:00Z",
   startedAt: "2026-01-01T00:00:00Z",
-  finishedAt: null,
+  nextLogSeq: 1,
   lines: ["checking"],
   nextOffset: 1,
-  result: null,
-  error: null,
 };
 
 afterEach(() => {
@@ -79,10 +79,10 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
         <button onClick={() => poller.attachJob(initial)}>Attach</button>
         <output
           data-status={poller.activeJob?.status ?? ""}
-          data-action-url={poller.activeJob?.actionUrl ?? ""}
-          data-prompt-id={poller.activeJob?.pendingPromptId ?? ""}
-          data-input-prompt={poller.activeJob?.inputPrompt ?? ""}
-          data-waiting={String(Boolean(poller.activeJob?.waitingInput))}
+          data-action-url={poller.activeJob?.pendingPrompt?.url ?? ""}
+          data-prompt-id={poller.activeJob?.pendingPrompt?.promptId ?? ""}
+          data-input-prompt={poller.activeJob?.pendingPrompt?.prompt ?? ""}
+          data-waiting={String(poller.activeJob?.status === "waitingInput" || Boolean(poller.activeJob?.pendingPrompt))}
         >
           {poller.reconnecting ? "reconnecting" : poller.activeJob?.lines.join(",")}
         </output>

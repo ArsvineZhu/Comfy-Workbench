@@ -1,6 +1,7 @@
 //! Official Rust MCP server (`rmcp`) over stdio and Streamable HTTP `/mcp`.
 
 mod auth_ctx;
+mod envelopes;
 pub mod error;
 pub mod server;
 pub mod tools_media;

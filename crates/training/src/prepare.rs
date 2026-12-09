@@ -75,6 +75,33 @@ pub struct PrepareSummary {
     pub manifest_path: PathBuf,
 }
 
+impl PrepareSummary {
+    #[must_use]
+    pub fn to_contract(
+        &self,
+        expose_paths: bool,
+    ) -> workbench_contracts::PrepareLoraProjectSummary {
+        workbench_contracts::PrepareLoraProjectSummary {
+            prepared_count: self.prepared_count,
+            skipped_excluded: self.skipped_excluded,
+            skipped_corrupt: self.skipped_corrupt,
+            downscaled_count: self.downscaled_count,
+            masked_count: self.masked_count,
+            has_alpha_masks: self.has_alpha_masks,
+            dataset_dir: if expose_paths {
+                self.dataset_dir.to_string_lossy().into_owned()
+            } else {
+                String::new()
+            },
+            manifest_path: if expose_paths {
+                self.manifest_path.to_string_lossy().into_owned()
+            } else {
+                String::new()
+            },
+        }
+    }
+}
+
 fn safe_stem(hint: &str) -> String {
     let mut out = String::with_capacity(hint.len().min(48));
     let mut prev_under = false;

@@ -6,47 +6,18 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::{get, post};
-use serde::Deserialize;
-use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use workbench_compute::{ColabFetchModelsRequest, ColabSyncRequest, install_bundled_nodes};
-use workbench_contracts::{AgentCapability, JobKind, JobSnapshot, JobStatus, Principal};
+use workbench_contracts::{
+    AgentCapability, ColabFetchModelsPayload, ColabSharePayload, ColabShareResponse,
+    ColabSyncPayload, ComputePreflightResponse, CreateSshKeyResponse, JobKind, JobPayload,
+    JobResultPayload, JobSnapshot, JobStatus, PreflightGoogleAuthStatus, PreflightPathStatus,
+    Principal,
+};
 use workbench_platform::jobs::EnqueueJobRequest;
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ColabFetchModelsPayload {
-    session: Option<String>,
-    #[serde(default)]
-    verify: bool,
-    #[serde(default)]
-    pre_approved: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(clippy::struct_excessive_bools)]
-struct ColabSyncPayload {
-    session: Option<String>,
-    #[serde(default)]
-    workflows_only: bool,
-    #[serde(default)]
-    plugins_only: bool,
-    #[serde(default)]
-    restart: bool,
-    #[serde(default)]
-    pre_approved: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ColabSharePayload {
-    session: Option<String>,
-    remote_port: Option<u16>,
-}
 
 pub fn router() -> Router<ApiState> {
     Router::new()
@@ -82,12 +53,10 @@ fn require_compute_control(principal: &Principal) -> ApiResult<()> {
     }
 }
 
-async fn compute_preflight(
-    State(state): State<ApiState>,
-    AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<Value>> {
-    require_compute_read(&principal)?;
-
+pub(crate) async fn build_compute_preflight(
+    state: &ApiState,
+    principal: &Principal,
+) -> ComputePreflightResponse {
     let uv_path = find_executable_on_path("uv");
     let worker_ready = state
         .services
@@ -102,7 +71,7 @@ async fn compute_preflight(
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(|| find_executable_on_path("ssh"));
-    let key_path = resolve_ssh_key_path(&state);
+    let key_path = resolve_ssh_key_path(state);
     let key_ready = key_path.is_file();
 
     let hf_configured = state.services.secrets.has("hf_token").unwrap_or(false);
@@ -111,7 +80,7 @@ async fn compute_preflight(
         state
             .services
             .compute
-            .colab_auth_status(&principal, CancellationToken::new()),
+            .colab_auth_status(principal, CancellationToken::new()),
     )
     .await
     .ok()
@@ -138,43 +107,51 @@ async fn compute_preflight(
         }
     };
 
-    Ok(Json(serde_json::json!({
-        "uvReady": uv_path.is_some(),
-        "workerReady": worker_ready,
-        "sshClient": {
-            "ready": ssh_path.is_some(),
-            "path": expose_path(ssh_path),
+    ComputePreflightResponse {
+        uv_ready: uv_path.is_some(),
+        worker_ready,
+        ssh_client: PreflightPathStatus {
+            ready: ssh_path.is_some(),
+            path: expose_path(ssh_path),
         },
-        "sshKey": {
-            "ready": key_ready,
-            "path": if principal.is_owner() {
+        ssh_key: PreflightPathStatus {
+            ready: key_ready,
+            path: if principal.is_owner() {
                 key_path.to_string_lossy().into_owned()
             } else {
                 String::new()
             },
         },
-        "googleAuth": {
-            "authenticated": google_authenticated,
-            "detail": google_detail,
+        google_auth: PreflightGoogleAuthStatus {
+            authenticated: google_authenticated,
+            detail: google_detail,
         },
-        "hfTokenConfigured": hf_configured,
-        "manifestReady": manifest_ready,
-    })))
+        hf_token_configured: hf_configured,
+        manifest_ready,
+    }
+}
+
+async fn compute_preflight(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<ComputePreflightResponse>> {
+    require_compute_read(&principal)?;
+    Ok(Json(build_compute_preflight(&state, &principal).await))
 }
 
 async fn create_ssh_key(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<CreateSshKeyResponse>> {
     require_owner(&principal)?;
     let key_path = resolve_ssh_key_path(&state);
     if key_path.is_file() {
-        return Ok(Json(serde_json::json!({
-            "ok": true,
-            "ready": true,
-            "created": false,
-            "path": key_path.to_string_lossy(),
-        })));
+        return Ok(Json(CreateSshKeyResponse {
+            ok: true,
+            ready: true,
+            created: false,
+            path: key_path.to_string_lossy().into_owned(),
+        }));
     }
 
     if let Some(parent) = key_path.parent() {
@@ -203,12 +180,12 @@ async fn create_ssh_key(
         )));
     }
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "ready": key_path.is_file(),
-        "created": true,
-        "path": key_path.to_string_lossy(),
-    })))
+    Ok(Json(CreateSshKeyResponse {
+        ok: true,
+        ready: key_path.is_file(),
+        created: true,
+        path: key_path.to_string_lossy().into_owned(),
+    }))
 }
 
 async fn local_sync(
@@ -221,7 +198,7 @@ async fn local_sync(
         label: "Sync bundled nodes to local ComfyUI".to_owned(),
         origin_principal_id: principal.id().to_owned(),
         resource_ref: None,
-        payload: serde_json::json!({ "target": "local" }),
+        payload: JobPayload::LocalSync,
         requires_approval: false,
     })?;
 
@@ -260,10 +237,10 @@ async fn local_sync(
                 );
                 let _ = services.jobs.complete(
                     &job_id,
-                    Some(&serde_json::json!({
-                        "nodes": report.synced_nodes,
-                        "fileCount": synced_count,
-                    })),
+                    Some(&JobResultPayload::LocalSync {
+                        nodes: report.synced_nodes,
+                        file_count: synced_count,
+                    }),
                 );
             }
             Err(err) => {
@@ -334,7 +311,7 @@ async fn colab_share(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     payload: Option<Json<ColabSharePayload>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<ColabShareResponse>> {
     require_compute_control(&principal)?;
     let body = payload.map(|Json(p)| p).unwrap_or_default();
     let session = resolve_colab_session(&state, body.session);
@@ -349,18 +326,20 @@ async fn colab_share(
             label: format!("Share Colab session '{session}' (port {remote_port})"),
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({
-                "action": "share",
-                "session": session,
-                "remotePort": remote_port,
-            }),
+            payload: JobPayload::ColabShare {
+                session: session.clone(),
+                remote_port,
+            },
             requires_approval: true,
         })?;
-        return Ok(Json(serde_json::json!({
-            "url": "",
-            "status": JobStatus::AwaitingApproval.as_str(),
-            "job": snap,
-        })));
+        return Ok(Json(ColabShareResponse {
+            url: String::new(),
+            active: false,
+            session: Some(session),
+            remote_port: Some(remote_port),
+            status: Some(JobStatus::AwaitingApproval),
+            job: Some(snap),
+        }));
     }
 
     let url = state
@@ -368,12 +347,14 @@ async fn colab_share(
         .compute
         .colab_share(&principal, &session, remote_port, CancellationToken::new())
         .await?;
-    Ok(Json(serde_json::json!({
-        "url": url,
-        "active": true,
-        "session": session,
-        "remotePort": remote_port,
-    })))
+    Ok(Json(ColabShareResponse {
+        url,
+        active: true,
+        session: Some(session),
+        remote_port: Some(remote_port),
+        status: None,
+        job: None,
+    }))
 }
 
 fn resolve_colab_session(state: &ApiState, explicit: Option<String>) -> String {

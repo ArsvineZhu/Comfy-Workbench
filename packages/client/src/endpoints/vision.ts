@@ -1,30 +1,20 @@
 import type {
-  AssetNsfwVerdict,
   AssetPalette,
+  CharacterColorsResponse,
+  DetectWatermarksPayload,
+  DetectWatermarksResponse,
+  ExtractedCharacterColorsResponse,
   JobSnapshot,
+  NsfwCheckResponse,
+  OkResponse,
+  RecomputePalettePayload,
+  SignedAssetSummary,
   VisionAnalysisResult,
-  VisionAnalyzeRequest,
-  WatermarkCandidateDto,
+  VisionAnalyzePayload,
   WatermarkRegionRect,
+  WatermarksResponse,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
-import type { SignedAssetSummary } from "./assets";
-
-export interface VisionAnalyzePayload extends VisionAnalyzeRequest {
-  sha256: string;
-}
-
-export interface RecomputePalettePayload {
-  sha256: string;
-  useSubjectMask: boolean;
-  threshold?: number;
-  colorCount?: number;
-}
-
-export interface WatermarksResponse {
-  maskRects: WatermarkRegionRect[];
-  candidates: WatermarkCandidateDto[] | null;
-}
 
 export function createVisionEndpoints(client: WorkbenchClient) {
   return {
@@ -46,8 +36,8 @@ export function createVisionEndpoints(client: WorkbenchClient) {
       });
     },
 
-    removeFromWorkspace(sha256: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>(
+    removeFromWorkspace(sha256: string, signal?: AbortSignal): Promise<OkResponse> {
+      return client.delete<OkResponse>(
         `/api/vision/workspace/${encodeURIComponent(sha256)}`,
         { signal },
       );
@@ -56,8 +46,8 @@ export function createVisionEndpoints(client: WorkbenchClient) {
     getCharacterColors(
       sha256: string,
       signal?: AbortSignal,
-    ): Promise<{ colors: string[] | null }> {
-      return client.get<{ colors: string[] | null }>(
+    ): Promise<CharacterColorsResponse> {
+      return client.get<CharacterColorsResponse>(
         `/api/vision/character-colors/${encodeURIComponent(sha256)}`,
         { signal },
       );
@@ -67,8 +57,8 @@ export function createVisionEndpoints(client: WorkbenchClient) {
       sha256: string,
       reuseCached = false,
       signal?: AbortSignal,
-    ): Promise<{ colors: string[] }> {
-      return client.post<{ colors: string[] }>(
+    ): Promise<ExtractedCharacterColorsResponse> {
+      return client.post<ExtractedCharacterColorsResponse>(
         `/api/vision/character-colors/${encodeURIComponent(sha256)}`,
         { reuseCached },
         { signal },
@@ -84,17 +74,18 @@ export function createVisionEndpoints(client: WorkbenchClient) {
 
     detectWatermarks(
       sha256: string,
+      payload?: DetectWatermarksPayload,
       signal?: AbortSignal,
-    ): Promise<{ candidates: WatermarkCandidateDto[] }> {
-      return client.post<{ candidates: WatermarkCandidateDto[] }>(
+    ): Promise<DetectWatermarksResponse> {
+      return client.post<DetectWatermarksResponse>(
         `/api/vision/watermarks/${encodeURIComponent(sha256)}/detect`,
-        {},
+        payload ?? {},
         { signal },
       );
     },
 
-    dismissWatermarkSuggestions(sha256: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>(
+    dismissWatermarkSuggestions(sha256: string, signal?: AbortSignal): Promise<OkResponse> {
+      return client.delete<OkResponse>(
         `/api/vision/watermarks/${encodeURIComponent(sha256)}/suggestions`,
         { signal },
       );
@@ -123,14 +114,8 @@ export function createVisionEndpoints(client: WorkbenchClient) {
       );
     },
 
-    checkNsfw(
-      shas: string[],
-      signal?: AbortSignal,
-    ): Promise<{ results: Record<string, AssetNsfwVerdict | null>; enqueuedJobId?: string | null }> {
-      return client.post<{
-        results: Record<string, AssetNsfwVerdict | null>;
-        enqueuedJobId?: string | null;
-      }>("/api/vision/nsfw/check", { shas }, { signal });
+    checkNsfw(shas: string[], signal?: AbortSignal): Promise<NsfwCheckResponse> {
+      return client.post<NsfwCheckResponse>("/api/vision/nsfw/check", { shas }, { signal });
     },
 
     enqueueNsfwScan(sha256s: string[], signal?: AbortSignal): Promise<JobSnapshot> {

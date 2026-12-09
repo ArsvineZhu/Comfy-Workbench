@@ -506,18 +506,19 @@ async fn batch_size_2_injects_override_and_persists_full_run_params_snapshot() {
         .unwrap();
     assert_eq!(submitted_prompt["4"]["inputs"]["batch_size"], json!(2));
 
-    assert_eq!(detail.params["batchSize"], json!(2));
-    assert_eq!(detail.params["seedUsed"], json!(4242));
-    assert_eq!(detail.params["promptId"], json!("run-batch-2"));
-    assert_eq!(detail.params["collectionTitle"], json!("My Collection"));
-    assert_eq!(detail.params["sceneTitle"], json!("Scene Two"));
-    assert!(detail.params["durationMs"].as_u64().is_some());
-    assert_eq!(detail.params["summary"]["width"], json!(832));
-    assert_eq!(detail.params["summary"]["height"], json!(1216));
-    assert_eq!(detail.params["summary"]["steps"], json!(20));
-    assert_eq!(detail.params["summary"]["cfg"], json!(7.0));
-    assert_eq!(detail.params["summary"]["sampler"], json!("euler"));
-    assert_eq!(detail.params["summary"]["scheduler"], json!("normal"));
+    let params = detail.params.as_ref().expect("run params snapshot");
+    assert_eq!(params.batch_size, 2);
+    assert_eq!(params.seed_used, Some(4242));
+    assert_eq!(params.prompt_id, "run-batch-2");
+    assert_eq!(params.collection_title.as_deref(), Some("My Collection"));
+    assert_eq!(params.scene_title.as_deref(), Some("Scene Two"));
+    assert!(params.duration_ms.is_some());
+    assert_eq!(params.summary.width, Some(832));
+    assert_eq!(params.summary.height, Some(1216));
+    assert_eq!(params.summary.steps, Some(20));
+    assert_eq!(params.summary.cfg, Some(7.0));
+    assert_eq!(params.summary.sampler.as_deref(), Some("euler"));
+    assert_eq!(params.summary.scheduler.as_deref(), Some("normal"));
 
     server_handle.abort();
 }

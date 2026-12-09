@@ -2,6 +2,7 @@
 
 mod error;
 mod gc;
+mod media;
 mod service;
 mod store_ops;
 mod thumbnails;

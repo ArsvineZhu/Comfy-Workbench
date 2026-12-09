@@ -28,7 +28,7 @@ function createSpyClient(options: { token?: string | null; handler: (url: string
   const client = new WorkbenchClient({
     baseUrl: "http://127.0.0.1:8765",
     getToken: options.token === undefined ? undefined : () => options.token,
-    fetch: fetchSpy as unknown as typeof globalThis.fetch,
+    fetch: (input, init) => fetchSpy(input, init),
   });
   return { client, api: createWorkbenchApi(client), calls };
 }
@@ -198,14 +198,25 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
 
     await api.system.listFonts();
     await api.workflows.exportCollections(["p1"], ["c1"]);
-    await api.workflows.importCollections({ version: 1 }, "copy");
+    await api.workflows.importCollections(
+      { kind: "comfy-workbench-bundle", schemaVersion: 2, presets: [], collections: [] },
+      "copy",
+    );
     await api.generation.listRunsDetail(50);
     await api.generation.deleteRun("run-9");
     await api.generation.listBatches();
     await api.generation.getCurrentBatch();
     await api.generation.resumeBatch("bat-1");
+    await api.dictionary.getCustomTags();
+    await api.dictionary.addWhitelistTag({ tag: "custom_tag", category: "general", translation: "自定义" });
+    await api.studioIntelligence.getLlmSettings();
+    await api.studioIntelligence.saveLlmSettings({ enabled: true, model: "gpt-4o-mini" });
+    await api.studioIntelligence.testLlmConnection();
+    await api.studioIntelligence.sceneToTags({ description: "night rain", includeSensitive: false, useLlm: false });
     await api.studioMedia.listImages({ scope: "output", limit: 30, refresh: true });
     await api.studioMedia.getMetadata({ scope: "output", path: "a.png", sha256: sha });
+    await api.studioMedia.deleteFile({ sha256: sha });
+    await api.studioMedia.addToVision({ sha256: sha });
     await api.studioMedia.listModels({ kind: "lora", q: "hero" });
     await api.assets.getSignedUrls(sha);
     await api.vision.listWorkspace();
@@ -221,11 +232,12 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
     await api.compute.colabFetchModels({ verify: true });
     await api.compute.colabSync({ restart: false });
     await api.compute.colabShare({});
+    await api.compute.colabStop({ session: "comfy-l4" });
     await api.training.listBaseModels();
     await api.training.patchProject("style_v1", { triggerWord: "style_v1" });
     await api.training.deleteItems("style_v1", [sha]);
     await api.training.batchTags("style_v1", { sha256s: [sha], addTags: ["1girl"] });
-    await api.training.tagProject("style_v1", { force: false });
+    await api.training.tagProject("style_v1", { force: false, preferCloud: false });
     await api.training.planProject("style_v1", { preset: "locon", targetSteps: 1600 });
     await api.training.watermarkScan("style_v1");
     await api.training.calibrateProject("style_v1");
@@ -241,8 +253,16 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
       "GET /api/batches",
       "GET /api/batches/current",
       "POST /api/batches/bat-1/resume",
+      "GET /api/dictionary/custom-tags",
+      "POST /api/dictionary/whitelist",
+      "GET /api/studio/intelligence/llm-settings",
+      "PUT /api/studio/intelligence/llm-settings",
+      "POST /api/studio/intelligence/llm-settings/test",
+      "POST /api/studio/intelligence/scene-to-tags",
       "GET /api/studio/media/images",
       "GET /api/studio/media/metadata",
+      "DELETE /api/studio/media/file",
+      "POST /api/studio/media/vision",
       "GET /api/studio/media/models",
       `GET /api/assets/${sha}/signed-urls`,
       "GET /api/vision/workspace",
@@ -258,6 +278,7 @@ describe("@comfy-workbench/client typed domain endpoints", () => {
       "POST /api/compute/colab/fetch-models",
       "POST /api/compute/colab/sync",
       "POST /api/compute/colab/share",
+      "POST /api/compute/colab/stop",
       "GET /api/lora/base-models",
       "PATCH /api/lora/projects/style_v1",
       "POST /api/lora/projects/style_v1/delete-items",

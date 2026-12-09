@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { AlertTriangle, Ban, CheckCircle2, Layers } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraAuditData, LoraItem } from "@/api/lora";
+import type { DatasetAuditReport, LoraProjectItemDto } from "@/api/lora";
 import { LoraAuditTagStatsCard } from "@/components/LoraAuditTagStatsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
@@ -14,9 +14,9 @@ import { isExplicitRating } from "@/lib/tagGroups";
 import { cn } from "@/lib/utils";
 
 interface LoraAuditDashboardProps {
-  auditData: LoraAuditData | null;
-  items: LoraItem[];
-  onToggleExclude: (relPath: string, excluded: boolean) => void;
+  auditData: DatasetAuditReport | null;
+  items: LoraProjectItemDto[];
+  onToggleExclude: (sha256: string, excluded: boolean, label?: string) => void;
 }
 
 export function LoraAuditDashboard({
@@ -167,16 +167,17 @@ export function LoraAuditDashboard({
                   {cluster.members.map((member) => {
                     const loraItem = itemBySha.get(member.sha256);
                     const loraCheck = loraItem ? nsfwCheckForAsset(loraItem.sha256) : undefined;
+                    const loraUrl = loraItem?.thumbUrl ?? loraItem?.mediaUrl;
                     const excluded = loraItem?.excluded ?? false;
                     return (
                       <div
-                        key={member.relPath}
+                        key={member.sha256}
                         className="flex items-center gap-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2"
                       >
-                        {loraItem?.imageUrl ? (
+                        {loraUrl && loraItem ? (
                           <div className="h-12 w-12 shrink-0 overflow-hidden rounded border border-[var(--border-hairline)]">
                             <SafeImage
-                              src={resolveBackendUrl(loraItem.imageUrl)}
+                              src={resolveBackendUrl(loraUrl)}
                               nsfwKey={loraCheck?.id}
                               check={loraCheck}
                               explicitHint={isExplicitRating(loraItem.rating)}
@@ -196,7 +197,7 @@ export function LoraAuditDashboard({
                         <Button
                           size="sm"
                           variant={excluded ? "secondary" : "outline"}
-                          onClick={() => onToggleExclude(member.relPath, !excluded)}
+                          onClick={() => onToggleExclude(member.sha256, !excluded, member.relPath)}
                         >
                           {excluded ? (
                             <>
@@ -313,11 +314,11 @@ export function LoraAuditDashboard({
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
             {auditData.lowResFiles.map((f) => (
-              <div key={f.relPath} className="flex items-start justify-between gap-3">
+              <div key={f.sha256} className="flex items-start justify-between gap-3">
                 <span className="break-all text-[var(--fg-primary)]">{f.relPath}</span>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="tabular-mono text-[var(--fg-muted)]">{f.width}x{f.height}</span>
-                  <Button size="sm" variant="outline" onClick={() => onToggleExclude(f.relPath, true)}>
+                  <Button size="sm" variant="outline" onClick={() => onToggleExclude(f.sha256, true, f.relPath)}>
                     {t("lora.gallery.exclude")}
                   </Button>
                 </div>
@@ -404,7 +405,7 @@ function BarRow({
   );
 }
 
-function BucketCard({ buckets, total }: { buckets: LoraAuditData["buckets"]; total: number }) {
+function BucketCard({ buckets, total }: { buckets: DatasetAuditReport["buckets"]; total: number }) {
   const { t } = useI18n();
   return (
     <Card>

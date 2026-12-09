@@ -1,8 +1,17 @@
 import type {
+  CollectionBundle,
   CollectionSummary,
-  JsonValue,
+  CompiledScenePrompt,
+  CompiledWorkflow,
+  DeleteResourceResponse,
+  ImportBundleResult,
+  PresetSummary,
+  PromptBasePreset,
+  PromptCollection,
+  StoredCollection,
+  StoredPreset,
   WorkflowCompileRequest,
-  WorkflowControlField,
+  WorkflowSchema,
   WorkflowSummary,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
@@ -23,8 +32,8 @@ export function createWorkflowsEndpoints(client: WorkbenchClient) {
       name: string,
       instance?: string,
       signal?: AbortSignal,
-    ): Promise<WorkflowControlField[]> {
-      return client.get<WorkflowControlField[]>(
+    ): Promise<WorkflowSchema> {
+      return client.get<WorkflowSchema>(
         `/api/workflows/${encodeURIComponent(name)}/schema`,
         { query: instance ? { instance } : undefined, signal },
       );
@@ -34,8 +43,8 @@ export function createWorkflowsEndpoints(client: WorkbenchClient) {
       name: string,
       payload: WorkflowCompileRequest,
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.post<JsonValue>(
+    ): Promise<CompiledWorkflow> {
+      return client.post<CompiledWorkflow>(
         `/api/workflows/${encodeURIComponent(name)}/compile`,
         payload,
         { signal },
@@ -46,39 +55,49 @@ export function createWorkflowsEndpoints(client: WorkbenchClient) {
       return client.get<CollectionSummary[]>("/api/studio/collections", { signal });
     },
 
-    createCollection(payload: JsonValue, signal?: AbortSignal): Promise<JsonValue> {
-      return client.post<JsonValue>("/api/studio/collections", payload, { signal });
+    createCollection(
+      payload: PromptCollection,
+      signal?: AbortSignal,
+    ): Promise<StoredCollection> {
+      return client.post<StoredCollection>("/api/studio/collections", payload, { signal });
     },
 
-    getCollection(id: string, signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>(`/api/studio/collections/${encodeURIComponent(id)}`, {
+    getCollection(id: string, signal?: AbortSignal): Promise<StoredCollection> {
+      return client.get<StoredCollection>(`/api/studio/collections/${encodeURIComponent(id)}`, {
         signal,
       });
     },
 
     updateCollection(
       id: string,
-      payload: JsonValue,
+      payload: PromptCollection,
       options: UpdateCollectionOptions = {},
-    ): Promise<JsonValue> {
+    ): Promise<StoredCollection> {
       const { expectedRevision, keepalive, signal } = options;
-      return client.put<JsonValue>(`/api/studio/collections/${encodeURIComponent(id)}`, payload, {
-        query: expectedRevision ? { expectedRevision } : undefined,
-        keepalive,
-        signal,
-      });
+      return client.put<StoredCollection>(
+        `/api/studio/collections/${encodeURIComponent(id)}`,
+        payload,
+        {
+          query: expectedRevision ? { expectedRevision } : undefined,
+          keepalive,
+          signal,
+        },
+      );
     },
 
-    deleteCollection(id: string, signal?: AbortSignal): Promise<void> {
-      return client.delete<void>(`/api/studio/collections/${encodeURIComponent(id)}`, { signal });
+    deleteCollection(id: string, signal?: AbortSignal): Promise<DeleteResourceResponse> {
+      return client.delete<DeleteResourceResponse>(
+        `/api/studio/collections/${encodeURIComponent(id)}`,
+        { signal },
+      );
     },
 
     exportCollections(
       presetIds: string[],
       collectionIds: string[],
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.post<JsonValue>(
+    ): Promise<CollectionBundle> {
+      return client.post<CollectionBundle>(
         "/api/studio/collections/export",
         { presetIds, collectionIds },
         { signal },
@@ -86,11 +105,11 @@ export function createWorkflowsEndpoints(client: WorkbenchClient) {
     },
 
     importCollections(
-      bundle: JsonValue,
+      bundle: CollectionBundle,
       collisions: "copy" | "skip",
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.post<JsonValue>(
+    ): Promise<ImportBundleResult> {
+      return client.post<ImportBundleResult>(
         "/api/studio/collections/import",
         { bundle, collisions },
         { signal },
@@ -101,40 +120,43 @@ export function createWorkflowsEndpoints(client: WorkbenchClient) {
       collectionId: string,
       sceneId: string,
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.post<JsonValue>(
+    ): Promise<CompiledScenePrompt> {
+      return client.post<CompiledScenePrompt>(
         `/api/studio/collections/${encodeURIComponent(collectionId)}/scenes/${encodeURIComponent(sceneId)}/compile`,
         undefined,
         { signal },
       );
     },
 
-    listPresets(signal?: AbortSignal): Promise<JsonValue[]> {
-      return client.get<JsonValue[]>("/api/studio/presets", { signal });
+    listPresets(signal?: AbortSignal): Promise<PresetSummary[]> {
+      return client.get<PresetSummary[]>("/api/studio/presets", { signal });
     },
 
-    createPreset(payload: JsonValue, signal?: AbortSignal): Promise<JsonValue> {
-      return client.post<JsonValue>("/api/studio/presets", payload, { signal });
+    createPreset(payload: PromptBasePreset, signal?: AbortSignal): Promise<StoredPreset> {
+      return client.post<StoredPreset>("/api/studio/presets", payload, { signal });
     },
 
-    getPreset(id: string, signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>(`/api/studio/presets/${encodeURIComponent(id)}`, { signal });
+    getPreset(id: string, signal?: AbortSignal): Promise<StoredPreset> {
+      return client.get<StoredPreset>(`/api/studio/presets/${encodeURIComponent(id)}`, { signal });
     },
 
     updatePreset(
       id: string,
-      payload: JsonValue,
+      payload: PromptBasePreset,
       expectedRevision?: string,
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.put<JsonValue>(`/api/studio/presets/${encodeURIComponent(id)}`, payload, {
+    ): Promise<StoredPreset> {
+      return client.put<StoredPreset>(`/api/studio/presets/${encodeURIComponent(id)}`, payload, {
         query: expectedRevision ? { expectedRevision } : undefined,
         signal,
       });
     },
 
-    deletePreset(id: string, signal?: AbortSignal): Promise<void> {
-      return client.delete<void>(`/api/studio/presets/${encodeURIComponent(id)}`, { signal });
+    deletePreset(id: string, signal?: AbortSignal): Promise<DeleteResourceResponse> {
+      return client.delete<DeleteResourceResponse>(
+        `/api/studio/presets/${encodeURIComponent(id)}`,
+        { signal },
+      );
     },
   };
 }

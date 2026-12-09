@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use workbench_contracts::RunSummary;
+use workbench_contracts::{RunParamsSnapshot, RunSummary};
 use workbench_platform::store::{Connection, OptionalExtension, StoreError, StudioStore, params};
 
 use crate::comfy_client::ComfyTarget;
@@ -429,24 +429,17 @@ pub(crate) fn patch_run_params_fields(
         let Some(existing) = raw else {
             return Ok::<_, GenerationError>(());
         };
-        let mut obj: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&existing).unwrap_or_default();
+        let mut snapshot: RunParamsSnapshot = serde_json::from_str(&existing).unwrap_or_default();
         if let Some(pid) = prompt_id {
-            obj.insert(
-                "promptId".to_owned(),
-                serde_json::Value::String(pid.to_owned()),
-            );
+            pid.clone_into(&mut snapshot.prompt_id);
         }
         if let Some(dur) = duration_ms {
-            obj.insert("durationMs".to_owned(), serde_json::Value::from(dur));
+            snapshot.duration_ms = Some(dur);
         }
         if let Some(err) = error_message {
-            obj.insert(
-                "errorMessage".to_owned(),
-                serde_json::Value::String(err.to_owned()),
-            );
+            snapshot.error_message = Some(err.to_owned());
         }
-        let updated = serde_json::to_string(&serde_json::Value::Object(obj))?;
+        let updated = serde_json::to_string(&snapshot)?;
         tx.execute(
             "UPDATE runs SET params_json = ?1 WHERE submission_id = ?2",
             params![updated, submission_id],

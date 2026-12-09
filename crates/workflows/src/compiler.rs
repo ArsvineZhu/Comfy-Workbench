@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+pub use workbench_contracts::CompiledWorkflow;
 
 #[path = "compiler_seed.rs"]
 mod compiler_seed;
@@ -31,13 +31,6 @@ pub struct CompileOptions {
     pub random_seed: bool,
     pub random_seed_value: Option<u64>,
     pub normalize: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompiledWorkflow {
-    pub prompt: Map<String, Value>,
-    pub seed_used: Option<u64>,
 }
 
 struct CompileContext<'a> {
@@ -487,7 +480,7 @@ pub fn compile_workflow(
         compiled
     };
     Ok(CompiledWorkflow {
-        prompt: final_prompt,
+        prompt: final_prompt.into_iter().collect(),
         seed_used,
     })
 }

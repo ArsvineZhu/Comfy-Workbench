@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FileSliders, Share2 } from "lucide-react";
-import type { LoraBaseModelOption, LoraProject } from "@/api/lora";
+import type { LoraBaseModelEntry, LoraPreset, LoraProjectSummary, PredictionType } from "@/api/lora";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,15 +9,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useI18n } from "@/i18n";
 
 interface LoraProjectToolbarProps {
-  project: LoraProject;
-  baseModels: LoraBaseModelOption[];
-  preset: "lora" | "locon";
+  project: LoraProjectSummary;
+  baseModels: LoraBaseModelEntry[];
+  preset: LoraPreset;
   targetSteps: number;
   busyAction: string | null;
-  onPresetChange: (preset: "lora" | "locon") => void;
+  onPresetChange: (preset: LoraPreset) => void;
   onTargetStepsChange: (steps: number) => void;
   onPlan: () => void;
-  onPatchConfig: (patch: { baseModel?: string; predictionType?: "eps" | "v_prediction" }) => void;
+  onPatchConfig: (patch: { baseModel?: string; predictionType?: PredictionType }) => void;
   onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
 
@@ -86,16 +86,16 @@ export function LoraProjectToolbar({
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--fg-secondary)]">{t("lora.config.predType")}</label>
             <Select
-              value={project.predictionType ?? "eps"}
+              value={project.predictionType}
               disabled={busy}
-              onValueChange={(v) => onPatchConfig({ predictionType: v as "eps" | "v_prediction" })}
+              onValueChange={(v) => onPatchConfig({ predictionType: v as PredictionType })}
             >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="eps">EPS</SelectItem>
-                <SelectItem value="v_prediction">v-pred</SelectItem>
+                <SelectItem value="vpred">v-pred</SelectItem>
               </SelectContent>
             </Select>
           </div>

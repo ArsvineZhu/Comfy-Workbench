@@ -7,7 +7,13 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn, formatTime } from "@/lib/utils";
 import { studioApi } from "@/studio/api";
-import type { BatchItem, BatchItemStatus, StudioBatch } from "@/studio/contracts/batch";
+import {
+  type BatchItemStatus,
+  type BatchItemSummary,
+  type BatchSummary,
+  isBatchItemCancellable,
+  STOPPED_BATCH_STATUSES,
+} from "@/studio/contracts/batch";
 import type { PromptBasePreset, PromptCollection, PromptScene } from "@/studio/contracts/document";
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import { createUuid } from "@/studio/document/model";
@@ -28,14 +34,16 @@ const STATUS_LABELS: Record<BatchItemStatus, MessageKey> = {
   cancelled: "studio.batchCancelled",
 };
 
-const STOPPED_STATUSES = new Set<BatchItemStatus>(["completed", "failed", "cancelled"]);
+function statusLabelKey(status: string): MessageKey {
+  return status in STATUS_LABELS ? STATUS_LABELS[status as BatchItemStatus] : "studio.batchQueued";
+}
 
-function isIncomplete(item: BatchItem): boolean {
+function isIncomplete(item: BatchItemSummary): boolean {
   return item.expectedOutputs > item.archivedOutputs;
 }
 
 function BatchesView({ batches, selectedId, onSelectBatch, onUpdateBatch, updating }: {
-  batches: StudioBatch[];
+  batches: BatchSummary[];
   selectedId: string | null;
   onSelectBatch: (id: string) => void;
   onUpdateBatch: (id: string, action: "resume" | "cancel") => void;
@@ -48,8 +56,8 @@ function BatchesView({ batches, selectedId, onSelectBatch, onUpdateBatch, updati
   const done = batch.items.filter(({ status }) => status === "completed").length;
   const progressLabel = t("studio.batchSceneProgress", { done, total: batch.items.length });
   const resumableItems = batch.items.filter((item) => item.status === "needs_review" || item.status === "reconnecting");
-  const canCancel = batch.items.some((item) => item.canCancel);
-  const resumeLabel = resumableItems.every((item) => item.cancelRequested) ? "studio.batchRecheckCancellation"
+  const canCancel = batch.items.some((item) => isBatchItemCancellable(item.status));
+  const resumeLabel = batch.cancelRequested ? "studio.batchRecheckCancellation"
     : resumableItems.every(isIncomplete) ? "studio.batchRetryMissing" : "studio.batchResume";
 
   return (
@@ -76,7 +84,7 @@ function BatchesView({ batches, selectedId, onSelectBatch, onUpdateBatch, updati
               <span className="min-w-0 break-words font-medium">{item.title}</span>
               <span className={cn("shrink-0 text-right", item.status === "completed" ? "text-[var(--geist-green)]" :
                 item.status === "failed" ? "text-[var(--geist-red)]" : "text-[var(--fg-muted)]")}>
-                {t(item.cancelRequested && !STOPPED_STATUSES.has(item.status) ? "studio.batchCancelling" : STATUS_LABELS[item.status])}
+                {t(batch.cancelRequested && !STOPPED_BATCH_STATUSES.has(item.status) ? "studio.batchCancelling" : statusLabelKey(item.status))}
               </span>
             </div>
             {item.expectedOutputs > 0 ? <p className="text-[11px] tabular-nums text-[var(--fg-muted)]">
@@ -179,7 +187,7 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
     refetchOnReconnect: true,
   });
 
-  const saveBatch = async (batch: StudioBatch) => {
+  const saveBatch = async (batch: BatchSummary) => {
     setSelectedId(batch.id);
     await queryClient.cancelQueries({ queryKey: options.queryKey });
     queryClient.setQueryData(options.queryKey, (previous) => ({

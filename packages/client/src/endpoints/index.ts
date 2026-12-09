@@ -1,31 +1,20 @@
 import type { WorkbenchClient } from "../http";
-import {
-  createAssetsEndpoints,
-  type SignedAssetSummary,
-  type SignedMediaUrlsWithMask,
-  type UpdateAssetTagPayload,
-} from "./assets";
+import { createAssetsEndpoints } from "./assets";
 import { createAuthEndpoints } from "./auth";
 import { createComputeEndpoints } from "./compute";
 import { createDictionaryEndpoints, type DictionarySearchParams } from "./dictionary";
-import { createGenerationEndpoints, type BatchActionResponse } from "./generation";
+import { createGenerationEndpoints } from "./generation";
 import { createJobsEndpoints } from "./jobs";
 import { createModelsEndpoints } from "./models";
-import { createStudioMediaEndpoints, type StudioMediaImagesQuery } from "./studioMedia";
+import { createStudioIntelligenceEndpoints } from "./studioIntelligence";
+import {
+  createStudioMediaEndpoints,
+  type DeleteStudioMediaQuery,
+  type StudioMediaImagesQuery,
+} from "./studioMedia";
 import { createSystemEndpoints } from "./system";
-import {
-  createTrainingEndpoints,
-  type CreateLoraProjectPayload,
-  type PrepareLoraProjectSummary,
-  type UpdateLoraProjectItemPayload,
-  type UpsertLoraProjectItemResponse,
-} from "./training";
-import {
-  createVisionEndpoints,
-  type RecomputePalettePayload,
-  type VisionAnalyzePayload,
-  type WatermarksResponse,
-} from "./vision";
+import { createTrainingEndpoints, type CreateLoraProjectInput } from "./training";
+import { createVisionEndpoints } from "./vision";
 import { createWorkflowsEndpoints, type UpdateCollectionOptions } from "./workflows";
 
 export {
@@ -36,25 +25,17 @@ export {
   createGenerationEndpoints,
   createJobsEndpoints,
   createModelsEndpoints,
+  createStudioIntelligenceEndpoints,
   createStudioMediaEndpoints,
   createSystemEndpoints,
   createTrainingEndpoints,
   createVisionEndpoints,
   createWorkflowsEndpoints,
-  type BatchActionResponse,
-  type CreateLoraProjectPayload,
+  type CreateLoraProjectInput,
+  type DeleteStudioMediaQuery,
   type DictionarySearchParams,
-  type PrepareLoraProjectSummary,
-  type RecomputePalettePayload,
-  type SignedAssetSummary,
-  type SignedMediaUrlsWithMask,
   type StudioMediaImagesQuery,
-  type UpdateAssetTagPayload,
   type UpdateCollectionOptions,
-  type UpdateLoraProjectItemPayload,
-  type UpsertLoraProjectItemResponse,
-  type VisionAnalyzePayload,
-  type WatermarksResponse,
 };
 
 export interface WorkbenchApi {
@@ -64,6 +45,7 @@ export interface WorkbenchApi {
   readonly dictionary: ReturnType<typeof createDictionaryEndpoints>;
   readonly workflows: ReturnType<typeof createWorkflowsEndpoints>;
   readonly generation: ReturnType<typeof createGenerationEndpoints>;
+  readonly studioIntelligence: ReturnType<typeof createStudioIntelligenceEndpoints>;
   readonly studioMedia: ReturnType<typeof createStudioMediaEndpoints>;
   readonly assets: ReturnType<typeof createAssetsEndpoints>;
   readonly vision: ReturnType<typeof createVisionEndpoints>;
@@ -81,6 +63,7 @@ export function createWorkbenchApi(client: WorkbenchClient): WorkbenchApi {
     dictionary: createDictionaryEndpoints(client),
     workflows: createWorkflowsEndpoints(client),
     generation: createGenerationEndpoints(client),
+    studioIntelligence: createStudioIntelligenceEndpoints(client),
     studioMedia: createStudioMediaEndpoints(client),
     assets: createAssetsEndpoints(client),
     vision: createVisionEndpoints(client),

@@ -114,13 +114,13 @@ export function CollectionScenes({
       ...current,
       sceneFolders: current.sceneFolders?.filter((folder) => folder.id !== id),
       scenes: current.scenes.map((scene) => scene.folderId === id
-        ? { ...scene, folderId: null, updatedAt }
+        ? { ...scene, folderId: undefined, updatedAt }
         : scene),
     }));
   };
   const organizeScene = (id: string, folderId: string | null, labels?: string[]) => {
     onChange((current) => updateSceneInCollection(current, id, (scene) => ({
-      ...scene, folderId, labels: labels ?? scene.labels,
+      ...scene, folderId: folderId ?? undefined, labels: labels ?? scene.labels,
     })));
     if (folderId) setFolderOpen(folderId, true);
   };

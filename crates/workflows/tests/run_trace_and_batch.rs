@@ -78,24 +78,23 @@ fn batch_size_2_override_and_full_run_params_snapshot_on_real_workflows()
             object_info: None,
         })?;
 
-        assert_eq!(snapshot["workflowName"], json!(wf_name));
-        assert_eq!(snapshot["promptId"], json!("prompt-batch-2"));
-        assert_eq!(snapshot["batchSize"], json!(2));
-        assert_eq!(snapshot["collectionTitle"], json!("Demo Collection"));
-        assert_eq!(snapshot["sceneTitle"], json!("Scene 1"));
-        assert_eq!(snapshot["seedUsed"], json!(123_456));
-        assert!(snapshot["summary"]["checkpoint"].as_str().is_some());
-        assert!(snapshot["summary"]["width"].as_i64().is_some());
-        assert!(snapshot["summary"]["height"].as_i64().is_some());
-        assert!(snapshot["summary"]["steps"].as_i64().is_some());
-        assert!(snapshot["summary"]["cfg"].as_f64().is_some());
-        assert!(snapshot["summary"]["sampler"].as_str().is_some());
-        assert!(snapshot["summary"]["scheduler"].as_str().is_some());
-        assert!(
-            snapshot["controls"]
-                .as_array()
-                .is_some_and(|arr| !arr.is_empty())
+        assert_eq!(snapshot.workflow_name, wf_name);
+        assert_eq!(snapshot.prompt_id, "prompt-batch-2");
+        assert_eq!(snapshot.batch_size, 2);
+        assert_eq!(
+            snapshot.collection_title.as_deref(),
+            Some("Demo Collection")
         );
+        assert_eq!(snapshot.scene_title.as_deref(), Some("Scene 1"));
+        assert_eq!(snapshot.seed_used, Some(123_456));
+        assert!(snapshot.summary.checkpoint.is_some());
+        assert!(snapshot.summary.width.is_some());
+        assert!(snapshot.summary.height.is_some());
+        assert!(snapshot.summary.steps.is_some());
+        assert!(snapshot.summary.cfg.is_some());
+        assert!(snapshot.summary.sampler.is_some());
+        assert!(snapshot.summary.scheduler.is_some());
+        assert!(!snapshot.controls.is_empty());
     }
     Ok(())
 }

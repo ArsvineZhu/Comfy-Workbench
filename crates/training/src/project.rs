@@ -5,8 +5,8 @@ use workbench_assets::AssetService;
 use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_contracts::{
     AccessLevel, AgentCapability, ColorCalibrationWorkspace, DatasetAuditReport, LoraPreset,
-    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, MediaPolicy, PredictionType,
-    Principal, ResourceKind, TrainingPlanConfig, WatermarkRegionRect,
+    LoraProjectDetail, LoraProjectItemDto, LoraProjectPaths, LoraProjectSummary, MediaPolicy,
+    PredictionType, Principal, ResourceKind, TrainingPlanConfig, WatermarkRegionRect,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
 use workbench_platform::store::{StoreError, StudioStore};
@@ -435,9 +435,23 @@ impl TrainingService {
                 .flatten()
                 .map(|s| s.workspace);
 
+            let paths = if principal.is_owner() {
+                let root = self.assets.data_dir().join("lora_staging").join(clean_proj);
+                LoraProjectPaths {
+                    raw_dir: root.join("01_raw").to_string_lossy().into_owned(),
+                    dataset_dir: root.join("02_dataset").to_string_lossy().into_owned(),
+                    reports_dir: root.join("03_reports").to_string_lossy().into_owned(),
+                    output_dir: root.join("04_output").to_string_lossy().into_owned(),
+                    root: root.to_string_lossy().into_owned(),
+                }
+            } else {
+                LoraProjectPaths::default()
+            };
+
             Ok(LoraProjectDetail {
                 summary,
-                config: serde_json::to_value(&row.config)?,
+                config: row.config,
+                paths,
                 items: dtos,
                 redacted: any_redacted,
                 audit_data,

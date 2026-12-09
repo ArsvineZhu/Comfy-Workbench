@@ -4,7 +4,7 @@ use thiserror::Error;
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_compute::ComputeError;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::{ApiError, ApiErrorDetails, ErrorCode};
 use workbench_generation::GenerationError;
 use workbench_models::ModelError;
 use workbench_platform::jobs::JobError;
@@ -64,10 +64,10 @@ pub(crate) fn api_error_from_workflow(err: &WorkflowError) -> ApiError {
             field,
             message,
         } => ApiError::new(ErrorCode::ValidationError, message.clone()).with_details(
-            serde_json::json!({
-                "modeErrorCode": code,
-                "field": field,
-            }),
+            ApiErrorDetails::WorkflowModeError {
+                mode_error_code: code.clone(),
+                field: (!field.is_empty()).then(|| field.clone()),
+            },
         ),
         WorkflowError::Store(_) | WorkflowError::Io(_) | WorkflowError::Json(_) => {
             ApiError::new(ErrorCode::InternalError, err.to_string())
@@ -151,12 +151,17 @@ pub(crate) fn api_error_to_mcp_error(err: &ApiError) -> ErrorData {
     };
 
     if err.code == ErrorCode::GrantRequired
-        && let Some(Value::Object(details)) = err.details.as_ref()
+        && let Some(ApiErrorDetails::GrantRequired(details)) = err.details.as_ref()
     {
-        for key in ["resourceKind", "resourceId", "suggestedAccess"] {
-            if let Some(val) = details.get(key) {
-                data_map.insert(key.to_owned(), val.clone());
-            }
+        if let Ok(rk) = serde_json::to_value(details.resource_kind) {
+            data_map.insert("resourceKind".to_owned(), rk);
+        }
+        data_map.insert(
+            "resourceId".to_owned(),
+            Value::String(details.resource_id.clone()),
+        );
+        if let Ok(access) = serde_json::to_value(details.suggested_access) {
+            data_map.insert("suggestedAccess".to_owned(), access);
         }
     }
 

@@ -3,7 +3,8 @@ import type { AssetNsfwVerdict } from "./AssetNsfwVerdict";
 import type { AssetPalette } from "./AssetPalette";
 import type { AssetTag } from "./AssetTag";
 import type { CharacterColorDto } from "./CharacterColorDto";
+import type { ComputeReceipt } from "./ComputeReceipt";
 import type { WatermarkCandidateDto } from "./WatermarkCandidateDto";
 import type { WatermarkRegionRect } from "./WatermarkRegionRect";
 
-export type VisionAnalysisResult = { sha256: string, tags: Array<AssetTag>, palettes: Array<AssetPalette>, characterColors: Array<CharacterColorDto>, watermarkCandidates: Array<WatermarkCandidateDto>, watermarkRegions: Array<WatermarkRegionRect>, nsfw?: AssetNsfwVerdict, usedCloud: boolean, redacted: boolean, };
+export type VisionAnalysisResult = { sha256: string, tags: Array<AssetTag>, palettes: Array<AssetPalette>, characterColors: Array<CharacterColorDto>, watermarkCandidates: Array<WatermarkCandidateDto>, watermarkRegions: Array<WatermarkRegionRect>, nsfw?: AssetNsfwVerdict, usedCloud: boolean, redacted: boolean, compute?: ComputeReceipt, };

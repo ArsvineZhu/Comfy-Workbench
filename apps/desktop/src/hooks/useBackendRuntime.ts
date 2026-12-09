@@ -9,7 +9,7 @@ import {
   type AppSpace,
   type HubTab,
   type JobSummary,
-  type ModelStatus,
+  type ModelEntry,
   type StudioSettings,
   type SystemInfo,
   systemApi,
@@ -30,6 +30,8 @@ interface UseBackendRuntimeOptions {
   pingDelaysMs?: readonly number[];
   messages: {
     modelsDone: string;
+    modelVerifyOk: (name: string) => string;
+    modelVerifyFailed: (name: string, status: string) => string;
     instanceSwitched: (name: string) => string;
     instanceOffline: string;
   };
@@ -41,7 +43,7 @@ const SYSTEM_QUERY = ["runtime", "system"] as const;
 const INSTANCE_QUERY = ["runtime", "instances"] as const;
 const JOBS_QUERY = ["runtime", "jobs"] as const;
 const MODELS_QUERY = ["runtime", "local-models"] as const;
-const NO_MODELS: ModelStatus[] = [];
+const NO_MODELS: ModelEntry[] = [];
 const NO_JOBS: JobSummary[] = [];
 
 export function useBackendRuntime({
@@ -61,6 +63,7 @@ export function useBackendRuntime({
   const [connecting, setConnecting] = useState(true);
   const [spawnError, setSpawnError] = useState<string | null>(null);
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [verifyingModelId, setVerifyingModelId] = useState<string | null>(null);
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
@@ -94,7 +97,7 @@ export function useBackendRuntime({
     staleTime: 10_000,
   });
 
-  const modelsQuery = useQuery<{ models: ModelStatus[] }>({
+  const modelsQuery = useQuery<{ models: ModelEntry[] }>({
     queryKey: MODELS_QUERY,
     queryFn: systemApi.getModelsStatus,
     enabled: bootReady && !spawnError,
@@ -334,7 +337,7 @@ export function useBackendRuntime({
       const res = await selectInstance(url);
       publishInstances(res);
       onNotifyRef.current(
-        res.active.online ? messagesRef.current.instanceSwitched(res.active.name) : messagesRef.current.instanceOffline,
+        res.active?.online ? messagesRef.current.instanceSwitched(res.active.name) : messagesRef.current.instanceOffline,
       );
     } catch (err) {
       const notice = formatErrorNotice(err);
@@ -383,6 +386,29 @@ export function useBackendRuntime({
     [refreshModels],
   );
 
+  const handleVerifyModel = useCallback(
+    async (id: string): Promise<ModelEntry | null> => {
+      setVerifyingModelId(id);
+      try {
+        const verified = await systemApi.verifyModel(id);
+        await refreshModels(true);
+        if (verified.status === "OK") {
+          onNotifyRef.current(messagesRef.current.modelVerifyOk(verified.name));
+        } else {
+          onNotifyRef.current(messagesRef.current.modelVerifyFailed(verified.name, verified.status), "error");
+        }
+        return verified;
+      } catch (err) {
+        const notice = formatErrorNotice(err);
+        onNotifyRef.current(notice.message, "error", notice.detail);
+        return null;
+      } finally {
+        setVerifyingModelId(null);
+      }
+    },
+    [refreshModels],
+  );
+
   return {
     backendOnline,
     connecting,
@@ -393,6 +419,7 @@ export function useBackendRuntime({
     models,
     jobs,
     downloadingModelId,
+    verifyingModelId,
     refreshEnvironment,
     refreshCompute,
     refreshJobsList,
@@ -400,5 +427,6 @@ export function useBackendRuntime({
     handlePrefsPatch,
     handleUpdateSettings,
     handleDownloadModel,
+    handleVerifyModel,
   };
 }

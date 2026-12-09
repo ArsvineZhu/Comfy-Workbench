@@ -4,12 +4,16 @@ import type {
   AgentProposal,
   AgentProposalStatus,
   AgentTokenSummary,
+  ApplyProposalResponse,
+  AuthSessionLogoutResponse,
   AuthSessionRequest,
   AuthSessionResponse,
   CreateGrantPayload,
   CreateProposalPayload,
   MintTokenRequest,
   MintTokenResponse,
+  RevokeAllTokensResponse,
+  RevokeResourceResponse,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
 
@@ -22,8 +26,8 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<AuthSessionResponse>("/api/auth/session", payload, { signal });
     },
 
-    logoutSession(signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>("/api/auth/session", { signal });
+    logoutSession(signal?: AbortSignal): Promise<AuthSessionLogoutResponse> {
+      return client.delete<AuthSessionLogoutResponse>("/api/auth/session", { signal });
     },
 
     listTokens(signal?: AbortSignal): Promise<AgentTokenSummary[]> {
@@ -34,14 +38,15 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<MintTokenResponse>("/api/auth/tokens", payload, { signal });
     },
 
-    revokeToken(tokenId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>(`/api/auth/tokens/${encodeURIComponent(tokenId)}`, {
-        signal,
-      });
+    revokeToken(tokenId: string, signal?: AbortSignal): Promise<RevokeResourceResponse> {
+      return client.delete<RevokeResourceResponse>(
+        `/api/auth/tokens/${encodeURIComponent(tokenId)}`,
+        { signal },
+      );
     },
 
-    revokeAllTokens(signal?: AbortSignal): Promise<{ revoked: number }> {
-      return client.post<{ revoked: number }>("/api/auth/tokens/revoke-all", undefined, {
+    revokeAllTokens(signal?: AbortSignal): Promise<RevokeAllTokensResponse> {
+      return client.post<RevokeAllTokensResponse>("/api/auth/tokens/revoke-all", undefined, {
         signal,
       });
     },
@@ -57,10 +62,11 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<AgentGrant>("/api/auth/grants", payload, { signal });
     },
 
-    revokeGrant(grantId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>(`/api/auth/grants/${encodeURIComponent(grantId)}`, {
-        signal,
-      });
+    revokeGrant(grantId: string, signal?: AbortSignal): Promise<RevokeResourceResponse> {
+      return client.delete<RevokeResourceResponse>(
+        `/api/auth/grants/${encodeURIComponent(grantId)}`,
+        { signal },
+      );
     },
 
     listProposals(
@@ -77,8 +83,8 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<AgentProposal>("/api/auth/proposals", payload, { signal });
     },
 
-    applyProposal(proposalId: string, signal?: AbortSignal): Promise<AgentProposal> {
-      return client.post<AgentProposal>(
+    applyProposal(proposalId: string, signal?: AbortSignal): Promise<ApplyProposalResponse> {
+      return client.post<ApplyProposalResponse>(
         `/api/auth/proposals/${encodeURIComponent(proposalId)}/apply`,
         undefined,
         { signal },

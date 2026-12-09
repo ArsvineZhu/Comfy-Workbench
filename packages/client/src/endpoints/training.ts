@@ -1,54 +1,40 @@
 import type {
+  BatchTagsPayload,
+  BatchTagsResponse,
+  CalibrateLoraProjectPayload,
+  CalibrationOverridePayload,
   ColabReadinessReport,
+  ColabTrainPayload,
   ColorCalibrationWorkspace,
+  CreateLoraProjectPayload,
   DatasetAuditReport,
+  DeleteLoraItemsResponse,
   JobSnapshot,
-  JsonValue,
-  LoraPreset,
+  LoraBaseModelEntry,
+  LoraConfigPatch,
+  LoraProjectConfig,
   LoraProjectDetail,
   LoraProjectSummary,
-  PredictionType,
+  PlanLoraProjectPayload,
+  PrepareLoraProjectPayload,
+  PrepareLoraProjectSummary,
+  TagProjectPayload,
+  TagProjectResponse,
   TrainingPlanConfig,
-  WatermarkRegionRect,
+  UpdateLoraProjectItemPayload,
+  UpsertLoraProjectItemResponse,
+  WatermarkScanPayload,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
 
-export interface CreateLoraProjectPayload {
-  name: string;
-  preset: LoraPreset;
-  baseModel: string;
-  predictionType?: PredictionType;
-  triggerWord?: string;
-}
-
-export interface UpdateLoraProjectItemPayload {
-  groupFolder?: string;
-  captionOverride?: string | null;
-  excluded?: boolean;
-  maskRects?: WatermarkRegionRect[] | null;
-}
-
-export interface UpsertLoraProjectItemResponse {
-  updated: boolean;
-  project: string;
-  sha256: string;
-}
-
-export interface PrepareLoraProjectSummary {
-  preparedCount: number;
-  skippedExcluded: number;
-  skippedCorrupt: number;
-  downscaledCount: number;
-  maskedCount: number;
-  hasAlphaMasks: boolean;
-  datasetDir: string;
-  manifestPath: string;
-}
+export type CreateLoraProjectInput = Omit<CreateLoraProjectPayload, "config"> & {
+  config?: Partial<LoraProjectConfig>;
+};
 
 export function createTrainingEndpoints(client: WorkbenchClient) {
   return {
-    listBaseModels(signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/lora/base-models", { signal });
+    listBaseModels(signal?: AbortSignal): Promise<LoraBaseModelEntry[]> {
+      return client.get<LoraBaseModelEntry[]>("/api/lora/base-models", { signal });
     },
 
     listProjects(signal?: AbortSignal): Promise<LoraProjectSummary[]> {
@@ -56,7 +42,7 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
     },
 
     createProject(
-      payload: CreateLoraProjectPayload,
+      payload: CreateLoraProjectInput,
       signal?: AbortSignal,
     ): Promise<LoraProjectSummary> {
       return client.post<LoraProjectSummary>("/api/lora/projects", payload, { signal });
@@ -68,7 +54,11 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       });
     },
 
-    patchProject(name: string, patch: JsonValue, signal?: AbortSignal): Promise<LoraProjectDetail> {
+    patchProject(
+      name: string,
+      patch: LoraConfigPatch,
+      signal?: AbortSignal,
+    ): Promise<LoraProjectDetail> {
       return client.patch<LoraProjectDetail>(
         `/api/lora/projects/${encodeURIComponent(name)}`,
         patch,
@@ -93,8 +83,8 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       name: string,
       sha256s: string[],
       signal?: AbortSignal,
-    ): Promise<{ ok: boolean; deletedCount: number; remainingCount: number }> {
-      return client.post<{ ok: boolean; deletedCount: number; remainingCount: number }>(
+    ): Promise<DeleteLoraItemsResponse> {
+      return client.post<DeleteLoraItemsResponse>(
         `/api/lora/projects/${encodeURIComponent(name)}/delete-items`,
         { sha256s },
         { signal },
@@ -103,10 +93,10 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     batchTags(
       name: string,
-      payload: { sha256s: string[]; addTags?: string[]; removeTags?: string[] },
+      payload: Partial<BatchTagsPayload> & { sha256s: string[] },
       signal?: AbortSignal,
-    ): Promise<{ ok: boolean; updatedCount: number }> {
-      return client.post<{ ok: boolean; updatedCount: number }>(
+    ): Promise<BatchTagsResponse> {
+      return client.post<BatchTagsResponse>(
         `/api/lora/projects/${encodeURIComponent(name)}/batch-tags`,
         payload,
         { signal },
@@ -115,10 +105,10 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     tagProject(
       name: string,
-      payload?: { force?: boolean; visionCompute?: string; preferCloud?: boolean },
+      payload?: Partial<TagProjectPayload>,
       signal?: AbortSignal,
-    ): Promise<{ newlyTagged: number; cachedHits: number; failed: number }> {
-      return client.post<{ newlyTagged: number; cachedHits: number; failed: number }>(
+    ): Promise<TagProjectResponse> {
+      return client.post<TagProjectResponse>(
         `/api/lora/projects/${encodeURIComponent(name)}/tag`,
         payload ?? {},
         { signal },
@@ -133,17 +123,21 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       );
     },
 
-    prepareProject(name: string, signal?: AbortSignal): Promise<PrepareLoraProjectSummary> {
+    prepareProject(
+      name: string,
+      payload?: Partial<PrepareLoraProjectPayload>,
+      signal?: AbortSignal,
+    ): Promise<PrepareLoraProjectSummary> {
       return client.post<PrepareLoraProjectSummary>(
         `/api/lora/projects/${encodeURIComponent(name)}/prepare`,
-        undefined,
+        payload,
         { signal },
       );
     },
 
     planProject(
       name: string,
-      payload?: { preset?: LoraPreset; targetSteps?: number | null; vramGb?: number },
+      payload?: PlanLoraProjectPayload,
       signal?: AbortSignal,
     ): Promise<TrainingPlanConfig> {
       return client.post<TrainingPlanConfig>(
@@ -153,24 +147,21 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       );
     },
 
-    watermarkScan(name: string, signal?: AbortSignal): Promise<JobSnapshot> {
+    watermarkScan(
+      name: string,
+      payload?: WatermarkScanPayload,
+      signal?: AbortSignal,
+    ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>(
         `/api/lora/projects/${encodeURIComponent(name)}/watermark-scan`,
-        {},
+        payload ?? {},
         { signal },
       );
     },
 
     calibrateProject(
       name: string,
-      payload?: {
-        profileName?: string;
-        strategy?: "semantic" | "cluster";
-        clusterCount?: number;
-        force?: boolean;
-        recompute?: boolean;
-        resetOverrides?: boolean;
-      },
+      payload?: Partial<CalibrateLoraProjectPayload>,
       signal?: AbortSignal,
     ): Promise<ColorCalibrationWorkspace> {
       return client.post<ColorCalibrationWorkspace>(
@@ -182,12 +173,7 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     overrideCalibration(
       name: string,
-      payload: {
-        relPath: string;
-        regime?: string | null;
-        strategy?: "semantic" | "cluster";
-        clusterCount?: number;
-      },
+      payload: CalibrationOverridePayload,
       signal?: AbortSignal,
     ): Promise<ColorCalibrationWorkspace> {
       return client.post<ColorCalibrationWorkspace>(
@@ -211,7 +197,7 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
     colabAction(
       name: string,
       action: "push" | "setup" | "train" | "deploy" | "auto-train" | "attach",
-      payload?: JsonValue,
+      payload?: Partial<ColabTrainPayload>,
       signal?: AbortSignal,
     ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>(
@@ -223,7 +209,7 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
 
     trainProject(
       name: string,
-      payload?: JsonValue,
+      payload?: Partial<ColabTrainPayload>,
       signal?: AbortSignal,
     ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>(

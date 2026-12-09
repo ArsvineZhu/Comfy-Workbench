@@ -15,7 +15,7 @@ pub fn print_value<T: Serialize>(
     Ok(())
 }
 
-pub fn print_json_pretty(value: &serde_json::Value) -> Result<(), CliError> {
+pub fn print_json_pretty<T: Serialize>(value: &T) -> Result<(), CliError> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }

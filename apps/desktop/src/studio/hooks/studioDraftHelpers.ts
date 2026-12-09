@@ -33,11 +33,21 @@ export function toCollectionSummary(
   return {
     id: collection.id,
     title: collection.title,
+    activeSceneId: collection.activeSceneId ?? collection.scenes[0]?.id ?? "",
     sceneCount: collection.scenes.length,
-    workflowName: collection.workflowName,
-    characterLora: collection.modelBinding?.characterLora?.name ?? null,
+    workflowName: collection.workflowName ?? undefined,
+    characterLora: collection.modelBinding?.characterLora?.name,
     revision,
+    createdAt: updatedAt,
     updatedAt,
+    scenes: collection.scenes.map((scene) => ({
+      id: scene.id,
+      title: scene.title,
+      folderId: scene.folderId,
+      workflowName: scene.workflow?.workflowName ?? undefined,
+      tagCount: scene.sections.reduce((acc, sec) => acc + sec.tokens.length, 0),
+      updatedAt: scene.updatedAt,
+    })),
   };
 }
 

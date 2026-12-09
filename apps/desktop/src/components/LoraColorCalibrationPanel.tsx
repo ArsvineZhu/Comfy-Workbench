@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2, Palette, RotateCcw, Sparkles } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
 import type {
-  LoraColorCalibrationItem,
-  LoraColorCalibrationProfile,
-  LoraColorCalibrationWorkspace,
-  LoraColorRegime,
-  LoraItem,
+  ColorCalibrationItem,
+  ColorCalibrationProfile,
+  ColorCalibrationRegime,
+  ColorCalibrationWorkspace,
+  LoraProjectItemDto,
 } from "@/api/lora";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
@@ -20,8 +20,8 @@ import { cn } from "@/lib/utils";
 
 interface LoraColorCalibrationPanelProps {
   projectName: string;
-  calibration: LoraColorCalibrationWorkspace | null | undefined;
-  items: LoraItem[];
+  calibration: ColorCalibrationWorkspace | undefined;
+  items: LoraProjectItemDto[];
   busy: boolean;
   calibrating: boolean;
   onRunCalibration: (payload: {
@@ -30,7 +30,7 @@ interface LoraColorCalibrationPanelProps {
     force?: boolean;
     resetOverrides?: boolean;
   }) => Promise<void>;
-  onOverrideItem: (relPath: string, regime: string | null) => Promise<void>;
+  onOverrideItem: (sha256: string, relPath: string, regime: string | null) => Promise<void>;
 }
 
 export function LoraColorCalibrationPanel({
@@ -43,9 +43,11 @@ export function LoraColorCalibrationPanel({
   onOverrideItem,
 }: LoraColorCalibrationPanelProps) {
   const { t } = useI18n();
-  const profile: LoraColorCalibrationProfile | null = calibration?.profile ?? null;
+  const profile: ColorCalibrationProfile | null = calibration?.profile ?? null;
 
-  const [strategy, setStrategy] = useState<"semantic" | "cluster">(profile?.strategy ?? "semantic");
+  const [strategy, setStrategy] = useState<"semantic" | "cluster">(
+    profile?.strategy === "cluster" ? "cluster" : "semantic",
+  );
   const [clusterCount, setClusterCount] = useState<number>(profile?.strategy === "cluster" ? profile.clusterCount : 3);
   const [filter, setFilter] = useState<string>("all");
 
@@ -55,7 +57,7 @@ export function LoraColorCalibrationPanel({
 
   useEffect(() => {
     if (!profile) return;
-    setStrategy(profile.strategy);
+    setStrategy(profile.strategy === "cluster" ? "cluster" : "semantic");
     if (profile.strategy === "cluster") {
       setClusterCount(Math.max(2, Math.min(4, profile.clusterCount || 3)));
     }
@@ -86,7 +88,7 @@ export function LoraColorCalibrationPanel({
     return { all: calItems.length, byRegime, overridden, skipped };
   }, [calItems]);
 
-  const visibleEntries = useMemo<LoraColorCalibrationItem[]>(() => {
+  const visibleEntries = useMemo<ColorCalibrationItem[]>(() => {
     if (filter === "all") return calItems;
     if (filter === "overridden") return calItems.filter((entry) => !entry.skipped && entry.overridden);
     if (filter === "skipped") return calItems.filter((entry) => entry.skipped);
@@ -194,7 +196,7 @@ export function LoraColorCalibrationPanel({
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {profile.regimes.map((reg: LoraColorRegime) => {
+            {profile.regimes.map((reg: ColorCalibrationRegime) => {
               const selected = filter === reg.id;
               return (
                 <Card
@@ -316,18 +318,19 @@ export function LoraColorCalibrationPanel({
                   {visibleEntries.map((entry) => {
                     const loraItem = itemBySha.get(entry.sha256);
                     const loraCheck = loraItem ? nsfwCheckForAsset(loraItem.sha256) : undefined;
+                    const loraUrl = loraItem?.thumbUrl ?? loraItem?.mediaUrl;
                     const explicit = isExplicitRating(loraItem?.rating);
                     const autoLabel = entry.autoRegime ? (labelById.get(entry.autoRegime) ?? entry.autoRegime) : "";
                     const selectVal = entry.overridden && entry.effectiveRegime ? entry.effectiveRegime : "auto";
                     return (
                       <div
-                        key={entry.relPath}
+                        key={entry.sha256}
                         className="flex flex-col overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]"
                       >
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-[var(--bg-surface)]">
-                          {loraItem?.imageUrl ? (
+                          {loraUrl ? (
                             <SafeImage
-                              src={resolveBackendUrl(loraItem.imageUrl)}
+                              src={resolveBackendUrl(loraUrl)}
                               nsfwKey={loraCheck?.id}
                               check={loraCheck}
                               explicitHint={explicit}
@@ -365,7 +368,7 @@ export function LoraColorCalibrationPanel({
                                 disabled={busy}
                                 value={selectVal}
                                 onValueChange={(nextVal) =>
-                                  void onOverrideItem(entry.relPath, nextVal === "auto" ? null : nextVal)
+                                  void onOverrideItem(entry.sha256, entry.relPath, nextVal === "auto" ? null : nextVal)
                                 }
                               >
                                 <SelectTrigger className="h-7 px-2 text-[11px]">

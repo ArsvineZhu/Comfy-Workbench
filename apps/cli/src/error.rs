@@ -1,5 +1,5 @@
 use thiserror::Error;
-use workbench_contracts::{ApiError, ErrorCode, GrantRequiredDetails};
+use workbench_contracts::{ApiError, ApiErrorDetails, ErrorCode};
 
 #[derive(Debug, Error)]
 pub enum CliError {
@@ -58,11 +58,7 @@ impl CliError {
 }
 
 fn format_grant_required(status: u16, api_error: &ApiError) -> String {
-    let parsed_details = api_error
-        .details
-        .as_ref()
-        .and_then(|v| serde_json::from_value::<GrantRequiredDetails>(v.clone()).ok());
-    if let Some(details) = parsed_details {
+    if let Some(ApiErrorDetails::GrantRequired(details)) = api_error.details.as_ref() {
         format!(
             "Access denied (HTTP {status} / GRANT_REQUIRED): {}\n  Resource: {:?} `{}`\n  Suggested access: {:?}\n  Hint: ask the Workbench owner to grant this agent token access via `workbench agent grant` or the Studio Agent Access panel.",
             api_error.message, details.resource_kind, details.resource_id, details.suggested_access

@@ -4,7 +4,6 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
 use workbench_contracts::{AccessLevel, ApiError, ErrorCode, JobId, LoraPreset, ResourceKind};
 use workbench_training::{ColabTrainRequest, ColabTrainingRunner};
 
@@ -12,6 +11,7 @@ use crate::auth_ctx::{
     audit_and_map_err, lookup_job_resource_ref, ok_structured, require_meta_read,
     sanitize_job_for_principal,
 };
+use crate::envelopes::{ComputeInstancesEnvelope, JobsEnvelope, LoraProjectsEnvelope};
 use crate::error::{api_error_from_compute, api_error_from_job, api_error_from_training};
 use crate::server::WorkbenchMcpServer;
 
@@ -91,7 +91,7 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let payload = json!({ "projects": projects });
+        let payload = LoraProjectsEnvelope { projects };
         ok_structured(
             &self.services,
             &principal,
@@ -312,7 +312,7 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let payload = json!({ "instances": instances });
+        let payload = ComputeInstancesEnvelope { instances };
         ok_structured(
             &self.services,
             &principal,
@@ -401,7 +401,7 @@ impl WorkbenchMcpServer {
                 clean
             })
             .collect();
-        let payload = json!({ "jobs": jobs });
+        let payload = JobsEnvelope { jobs };
         ok_structured(
             &self.services,
             &principal,

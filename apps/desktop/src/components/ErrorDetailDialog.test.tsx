@@ -42,19 +42,15 @@ describe("ErrorDetailDialog", () => {
       status: 400,
       code: "COMFY_PROMPT_INVALID",
       details: {
+        kind: "comfyNodeErrors",
         nodeErrors: [
           {
             nodeId: "14",
             classType: "LoadImage",
-            inputName: "image",
             message: "Value not in list",
             details: "image: 'studio/pose_ref.png' not in list",
           },
         ],
-        rawDetail: JSON.stringify({
-          error: { type: "prompt_outputs_failed_validation" },
-          node_errors: { "14": { class_type: "LoadImage" } },
-        }),
       },
     });
     const notice = formatErrorNotice(apiErr);

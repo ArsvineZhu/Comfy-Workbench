@@ -284,9 +284,9 @@ pub fn sanitize_workflow(workflow: &Value, scrub_private_images: bool) -> Value 
 
 #[must_use]
 pub fn sanitize_prompt_json(
-    prompt: &Map<String, Value>,
+    prompt: &BTreeMap<String, Value>,
     scrub_private_images: bool,
-) -> Map<String, Value> {
+) -> BTreeMap<String, Value> {
     let mut cleaned = prompt.clone();
     for node in cleaned.values_mut() {
         let Some(obj) = node.as_object_mut() else {

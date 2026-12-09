@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reqwest::Url;
@@ -6,7 +7,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 use workbench_platform::network::{NetworkError, NetworkHub};
 
-use crate::error::GenerationError;
+use crate::error::{GenerationError, parse_comfy_node_errors};
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -166,8 +167,17 @@ impl ComfyClient {
     }
 
     pub async fn object_info(&self, base_url: &str) -> Result<Value, GenerationError> {
+        self.object_info_with_timeout(base_url, DEFAULT_HTTP_TIMEOUT)
+            .await
+    }
+
+    pub async fn object_info_with_timeout(
+        &self,
+        base_url: &str,
+        timeout: Duration,
+    ) -> Result<Value, GenerationError> {
         let url = format!("{}/object_info", validate_loopback_url(base_url)?);
-        self.get_json(&url, DEFAULT_HTTP_TIMEOUT).await
+        self.get_json(&url, timeout).await
     }
 
     pub async fn queue(&self, base_url: &str) -> Result<ComfyQueueSnapshot, GenerationError> {
@@ -205,14 +215,16 @@ impl ComfyClient {
     pub async fn submit_prompt(
         &self,
         base_url: &str,
-        prompt: &Map<String, Value>,
+        prompt: &BTreeMap<String, Value>,
         prompt_id: Option<&str>,
         preview_method: &str,
     ) -> Result<ComfyPromptResponse, GenerationError> {
         let clean = validate_loopback_url(base_url)?;
         let url = format!("{clean}/prompt");
+        let prompt_map: Map<String, Value> =
+            prompt.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut body = Map::new();
-        body.insert("prompt".to_owned(), Value::Object(prompt.clone()));
+        body.insert("prompt".to_owned(), Value::Object(prompt_map));
         body.insert(
             "client_id".to_owned(),
             Value::String(self.client_id.clone()),
@@ -237,6 +249,20 @@ impl ComfyClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            if let Ok(parsed_err) = serde_json::from_str::<Value>(&text) {
+                let node_errors = parse_comfy_node_errors(parsed_err.get("node_errors"));
+                if !node_errors.is_empty() {
+                    let message = parsed_err
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ComfyUI rejected workflow nodes")
+                        .to_owned();
+                    return Err(GenerationError::ComfyNodeErrors {
+                        message,
+                        node_errors,
+                    });
+                }
+            }
             return Err(GenerationError::ComfyExecution(format!(
                 "POST /prompt failed with HTTP {}: {text}",
                 status.as_u16()
@@ -246,6 +272,17 @@ impl ComfyClient {
             .json()
             .await
             .map_err(|err| GenerationError::Network(NetworkError::from_reqwest(&err)))?;
+        let node_errors_val = parsed
+            .get("node_errors")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let parsed_node_errors = parse_comfy_node_errors(Some(&node_errors_val));
+        if !parsed_node_errors.is_empty() {
+            return Err(GenerationError::ComfyNodeErrors {
+                message: "ComfyUI reported workflow node errors".to_owned(),
+                node_errors: parsed_node_errors,
+            });
+        }
         let returned_id = parsed
             .get("prompt_id")
             .and_then(Value::as_str)
@@ -257,14 +294,10 @@ impl ComfyClient {
                 )
             })?;
         let number = parsed.get("number").and_then(Value::as_i64);
-        let node_errors = parsed
-            .get("node_errors")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new()));
         Ok(ComfyPromptResponse {
             prompt_id: returned_id,
             number,
-            node_errors,
+            node_errors: node_errors_val,
         })
     }
 

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    AccessLevel, JobId, JobKind, JobSnapshot, NsfwScanSummary, Principal, ResourceKind,
-    VisionTagParams,
+    AccessLevel, JobId, JobKind, JobPayload, JobProgressSnapshot, JobResultPayload, JobSnapshot,
+    NsfwScanSummary, Principal, ResourceKind, VisionTagParams,
 };
 use workbench_platform::files::validate_sha256;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -72,7 +72,9 @@ impl NsfwScanQueue {
             label,
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({ "sha256s": clean_shas }),
+            payload: JobPayload::NsfwScan {
+                sha256s: clean_shas,
+            },
             requires_approval: false,
         })?;
         Ok(snapshot)
@@ -107,7 +109,10 @@ impl NsfwScanQueue {
             }
             let _ = self.jobs.update_progress(
                 job_id,
-                &serde_json::json!({ "current": index + 1, "total": clean_shas.len() }),
+                &JobProgressSnapshot::NsfwScan {
+                    current: index + 1,
+                    total: clean_shas.len(),
+                },
             );
 
             match self
@@ -150,7 +155,7 @@ impl NsfwScanQueue {
         };
         let _ = self
             .jobs
-            .complete(job_id, Some(&serde_json::to_value(&summary)?));
+            .complete(job_id, Some(&JobResultPayload::NsfwScan(summary.clone())));
         Ok(summary)
     }
 

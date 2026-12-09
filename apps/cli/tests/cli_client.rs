@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 use workbench_cli::client::{ConnectionConfig, DaemonClient, RUNTIME_FILENAME};
 use workbench_cli::error::CliError;
 use workbench_contracts::{
-    AccessLevel, ApiError, ErrorCode, GrantRequiredDetails, HealthResponse, ResourceKind,
-    RuntimeFileInfo, RuntimeMode,
+    AccessLevel, ApiError, ApiErrorDetails, ErrorCode, GrantRequiredDetails, HealthResponse,
+    ResourceKind, RuntimeFileInfo, RuntimeMode,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -55,12 +55,11 @@ async fn spawn_mock_server() -> Result<(SocketAddr, tokio::task::JoinHandle<()>)
                     code: ErrorCode::GrantRequired,
                     message: "Explicit grant required for collection private-col".to_owned(),
                     retryable: false,
-                    details: serde_json::to_value(GrantRequiredDetails {
+                    details: Some(ApiErrorDetails::GrantRequired(GrantRequiredDetails {
                         resource_kind: ResourceKind::Collection,
                         resource_id: "private-col".to_owned(),
                         suggested_access: AccessLevel::Read,
-                    })
-                    .ok(),
+                    })),
                 };
                 (StatusCode::FORBIDDEN, Json(err))
             }),

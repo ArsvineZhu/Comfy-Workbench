@@ -1,98 +1,30 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    AccessLevel, AssetNsfwVerdict, AssetPalette, JobSnapshot, ResourceKind, VisionAnalysisResult,
-    VisionAnalyzeRequest, WatermarkCandidateDto, WatermarkRegionRect,
+    AccessLevel, AssetPalette, CharacterColorsExtractPayload, CharacterColorsResponse,
+    DetectWatermarksPayload, DetectWatermarksResponse, ExtractedCharacterColorsResponse,
+    JobSnapshot, NsfwCheckPayload, NsfwCheckResponse, NsfwScanPayload, OkResponse,
+    RecomputePalettePayload, ResourceKind, SignedAssetSummary, VisionAnalysisResult,
+    VisionAnalyzePayload, WatermarkRegionRect, WatermarksPayload, WatermarksResponse,
 };
 use workbench_platform::files::validate_sha256;
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
-use super::media::{SignedAssetSummary, sign_asset_summary};
+use super::media::sign_asset_summary;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct VisionAnalyzePayload {
+struct WorkspaceJsonPayload {
     sha256: String,
-    #[serde(flatten)]
-    request: VisionAnalyzeRequest,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct RecomputePalettePayload {
-    sha256: String,
-    #[serde(default = "default_true")]
-    use_subject_mask: bool,
-    threshold: Option<f64>,
-    color_count: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct WatermarksPayload {
-    regions: Vec<WatermarkRegionRect>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CharacterColorsExtractPayload {
-    #[serde(default)]
-    reuse_cached: bool,
-    max_colors: Option<u32>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct DetectWatermarksPayload {
-    threshold: Option<f64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct WorkspaceJsonPayload {
-    sha256: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct NsfwScanPayload {
-    sha256s: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct NsfwCheckPayload {
-    #[serde(default)]
-    shas: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct WatermarksResponse {
-    mask_rects: Vec<WatermarkRegionRect>,
-    candidates: Vec<WatermarkCandidateDto>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct NsfwCheckResponse {
-    results: BTreeMap<String, Option<AssetNsfwVerdict>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    enqueued_job_id: Option<String>,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 pub(super) async fn list_vision_workspace(
@@ -152,24 +84,24 @@ pub(super) async fn remove_vision_workspace(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(sha): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<OkResponse>> {
     require_owner(&principal)?;
     let _ = state.services.assets.remove_from_vision_workspace(&sha)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(OkResponse { ok: true }))
 }
 
 pub(super) async fn get_character_colors(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(sha): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<CharacterColorsResponse>> {
     let cached = state
         .services
         .vision
         .get_cached_character_colors(&principal, &sha)?;
     let colors: Option<Vec<String>> =
         cached.map(|items| items.into_iter().map(|c| c.hex).collect());
-    Ok(Json(json!({ "colors": colors })))
+    Ok(Json(CharacterColorsResponse { colors }))
 }
 
 pub(super) async fn extract_character_colors(
@@ -177,7 +109,7 @@ pub(super) async fn extract_character_colors(
     AuthPrincipal(principal): AuthPrincipal,
     Path(sha): Path<String>,
     payload: Option<Json<CharacterColorsExtractPayload>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<ExtractedCharacterColorsResponse>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
     let extracted = state
         .services
@@ -191,7 +123,7 @@ pub(super) async fn extract_character_colors(
         )
         .await?;
     let colors: Vec<String> = extracted.into_iter().map(|c| c.hex).collect();
-    Ok(Json(json!({ "colors": colors })))
+    Ok(Json(ExtractedCharacterColorsResponse { colors }))
 }
 
 pub(super) async fn get_watermarks(
@@ -211,26 +143,26 @@ pub(super) async fn detect_watermarks(
     AuthPrincipal(principal): AuthPrincipal,
     Path(sha): Path<String>,
     payload: Option<Json<DetectWatermarksPayload>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<DetectWatermarksResponse>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
     let candidates = state
         .services
         .vision
         .detect_watermarks(&principal, &sha, body.threshold, CancellationToken::new())
         .await?;
-    Ok(Json(json!({ "candidates": candidates })))
+    Ok(Json(DetectWatermarksResponse { candidates }))
 }
 
 pub(super) async fn dismiss_watermark_suggestions(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(sha): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<OkResponse>> {
     state
         .services
         .vision
         .dismiss_watermark_candidates(&principal, &sha)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(OkResponse { ok: true }))
 }
 
 pub(super) async fn update_watermarks(
@@ -320,10 +252,7 @@ pub(super) async fn nsfw_check(
                 )
             })??;
 
-    Ok(Json(NsfwCheckResponse {
-        results,
-        enqueued_job_id: None,
-    }))
+    Ok(Json(NsfwCheckResponse { results }))
 }
 
 pub(super) async fn enqueue_nsfw_scan(

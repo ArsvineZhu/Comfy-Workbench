@@ -1,10 +1,9 @@
 use std::time::Duration;
 
-use serde_json::{Map, Value};
 use workbench_auth::{AuthError, EffectiveScope};
 use workbench_contracts::{
     AccessLevel, AgentCapability, BatchSummary, JobSnapshot, Principal, ResourceKind, ResourceRef,
-    RunDetail, RunOutputDto, RunSummary,
+    RunDetail, RunOutputDto, RunParamsSnapshot, RunSummary,
 };
 
 use crate::error::GenerationError;
@@ -114,8 +113,7 @@ impl GenerationService {
     ) -> Result<RunDetail, GenerationError> {
         let (row, outputs) = fetch_run_row(self.store(), submission_id)?
             .ok_or_else(|| GenerationError::NotFound(format!("run '{submission_id}'")))?;
-        let params: Value =
-            serde_json::from_str(&row.params_json).unwrap_or_else(|_| Value::Object(Map::new()));
+        let params: Option<RunParamsSnapshot> = decode_run_params(submission_id, &row.params_json);
 
         let mut any_redacted = false;
         let mut dto_outputs = Vec::with_capacity(outputs.len());
@@ -331,5 +329,24 @@ impl GenerationService {
         let (updated, _) = fetch_batch_summary(self.store(), batch_id)?
             .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
         Ok((updated, job))
+    }
+}
+
+fn decode_run_params(submission_id: &str, raw: &str) -> Option<RunParamsSnapshot> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" || trimmed == "null" {
+        return None;
+    }
+    match serde_json::from_str::<RunParamsSnapshot>(trimmed) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            workbench_platform::warn_legacy_json(
+                "runs",
+                "params_json",
+                submission_id,
+                &err.to_string(),
+            );
+            None
+        }
     }
 }

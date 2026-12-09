@@ -2,11 +2,21 @@ import type {
   ActiveInstanceRequest,
   ColabAuthCompleteParams,
   ColabAuthStartResult,
-  ColabAuthState,
+  ColabFetchModelsPayload,
+  ColabOkResult,
+  ColabSessionStopResult,
+  ColabSharePayload,
+  ColabShareResponse,
+  ColabStopPayload,
+  ColabSyncPayload,
+  ColabTunnelPayload,
+  ColabUpPayload,
+  ComputePreflightResponse,
   ComputeStatusSummary,
+  CreateSshKeyResponse,
   InstanceDescriptor,
   JobSnapshot,
-  JsonValue,
+  LocalStopResponse,
   TunnelStatus,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
@@ -33,24 +43,20 @@ export function createComputeEndpoints(client: WorkbenchClient) {
       return client.get<ComputeStatusSummary>("/api/compute/status", { signal });
     },
 
-    preflight(signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/compute/preflight", { signal });
+    preflight(signal?: AbortSignal): Promise<ComputePreflightResponse> {
+      return client.get<ComputePreflightResponse>("/api/compute/preflight", { signal });
     },
 
-    createSshKey(signal?: AbortSignal): Promise<{ ok: boolean; path?: string; ready: boolean }> {
-      return client.post<{ ok: boolean; path?: string; ready: boolean }>(
-        "/api/compute/ssh-key",
-        {},
-        { signal },
-      );
+    createSshKey(signal?: AbortSignal): Promise<CreateSshKeyResponse> {
+      return client.post<CreateSshKeyResponse>("/api/compute/ssh-key", {}, { signal });
     },
 
     startLocal(signal?: AbortSignal): Promise<InstanceDescriptor> {
       return client.post<InstanceDescriptor>("/api/compute/local/start", undefined, { signal });
     },
 
-    stopLocal(signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.post<{ ok: boolean }>("/api/compute/local/stop", undefined, { signal });
+    stopLocal(signal?: AbortSignal): Promise<LocalStopResponse> {
+      return client.post<LocalStopResponse>("/api/compute/local/stop", undefined, { signal });
     },
 
     syncLocal(signal?: AbortSignal): Promise<JobSnapshot> {
@@ -66,37 +72,46 @@ export function createComputeEndpoints(client: WorkbenchClient) {
     colabAuthComplete(
       payload: ColabAuthCompleteParams,
       signal?: AbortSignal,
-    ): Promise<ColabAuthState> {
-      return client.post<ColabAuthState>("/api/compute/colab/auth/complete", payload, { signal });
+    ): Promise<ColabOkResult> {
+      return client.post<ColabOkResult>("/api/compute/colab/auth/complete", payload, { signal });
     },
 
-    colabAuthLogout(signal?: AbortSignal): Promise<ColabAuthState> {
-      return client.post<ColabAuthState>("/api/compute/colab/auth/logout", undefined, { signal });
+    colabAuthLogout(signal?: AbortSignal): Promise<ColabOkResult> {
+      return client.post<ColabOkResult>("/api/compute/colab/auth/logout", undefined, { signal });
     },
 
-    colabUp(payload?: string | JsonValue, signal?: AbortSignal): Promise<JobSnapshot> {
-      const body = typeof payload === "string" ? { gpu: payload } : (payload ?? {});
+    colabUp(
+      payload?: string | Partial<ColabUpPayload>,
+      signal?: AbortSignal,
+    ): Promise<JobSnapshot> {
+      const body: Partial<ColabUpPayload> =
+        typeof payload === "string" ? { gpu: payload } : (payload ?? {});
       return client.post<JobSnapshot>("/api/compute/colab/up", body, { signal });
     },
 
-    colabTunnel(payload?: JsonValue, signal?: AbortSignal): Promise<TunnelStatus> {
+    colabTunnel(payload?: ColabTunnelPayload, signal?: AbortSignal): Promise<TunnelStatus> {
       return client.post<TunnelStatus>("/api/compute/colab/tunnel", payload ?? {}, { signal });
     },
 
-    colabStop(payload?: JsonValue, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.post<{ ok: boolean }>("/api/compute/colab/stop", payload ?? {}, { signal });
+    colabStop(payload?: ColabStopPayload, signal?: AbortSignal): Promise<ColabSessionStopResult> {
+      return client.post<ColabSessionStopResult>("/api/compute/colab/stop", payload ?? {}, {
+        signal,
+      });
     },
 
-    colabFetchModels(payload?: JsonValue, signal?: AbortSignal): Promise<JobSnapshot> {
+    colabFetchModels(
+      payload?: Partial<ColabFetchModelsPayload>,
+      signal?: AbortSignal,
+    ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>("/api/compute/colab/fetch-models", payload ?? {}, { signal });
     },
 
-    colabSync(payload?: JsonValue, signal?: AbortSignal): Promise<JobSnapshot> {
+    colabSync(payload?: Partial<ColabSyncPayload>, signal?: AbortSignal): Promise<JobSnapshot> {
       return client.post<JobSnapshot>("/api/compute/colab/sync", payload ?? {}, { signal });
     },
 
-    colabShare(payload?: JsonValue, signal?: AbortSignal): Promise<{ url: string }> {
-      return client.post<{ url: string }>("/api/compute/colab/share", payload ?? {}, { signal });
+    colabShare(payload?: ColabSharePayload, signal?: AbortSignal): Promise<ColabShareResponse> {
+      return client.post<ColabShareResponse>("/api/compute/colab/share", payload ?? {}, { signal });
     },
   };
 }

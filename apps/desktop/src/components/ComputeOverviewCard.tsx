@@ -1,5 +1,5 @@
 import { Download, KeyRound, ShieldCheck } from "lucide-react";
-import type { ComputePreflight, ComputeStatus } from "@/api/compute";
+import type { ComputePreflightResponse, ComputeStatusSummary } from "@/api/compute";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,8 +7,8 @@ import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 
 interface ComputeOverviewCardProps {
-  preflight: ComputePreflight | null;
-  status: ComputeStatus | null;
+  preflight: ComputePreflightResponse | null;
+  status: ComputeStatusSummary | null;
   colabCount: number;
   busy: boolean;
   jobRunning: boolean;
@@ -82,9 +82,9 @@ export function ComputeOverviewCard({
                 <Badge variant={colabCount > 0 ? "green" : "outline"}>
                   {colabCount > 0 ? t("compute.onlineCount", { count: colabCount }) : t("compute.onDemand")}
                 </Badge>
-                {status?.usage ? <Badge variant="outline">{status.usage.balance.toFixed(1)} CU</Badge> : null}
-                {status?.usage?.estimatedHours !== null && status?.usage?.estimatedHours !== undefined ? (
-                  <Badge variant="blue">{status.usage.estimatedHours} h</Badge>
+                {status?.colabUsage ? <Badge variant="outline">{status.colabUsage.balance.toFixed(1)} CU</Badge> : null}
+                {status?.colabUsage?.estimatedHours !== undefined ? (
+                  <Badge variant="blue">{status.colabUsage.estimatedHours} h</Badge>
                 ) : null}
               </div>
             </div>
@@ -97,10 +97,10 @@ export function ComputeOverviewCard({
                 <InfoTip text={t("compute.fetchModelsTip")} />
               </div>
               <span className="block text-[11px] text-[var(--fg-muted)]">
-                {status?.usage
+                {status?.colabUsage
                   ? t("compute.driveRate", {
-                      rate: status.usage.rateHourly.toFixed(2),
-                      assignments: status.usage.activeAssignments,
+                      rate: status.colabUsage.rateHourly.toFixed(2),
+                      assignments: status.colabUsage.activeAssignments,
                     })
                   : t("compute.driveCache")}
               </span>

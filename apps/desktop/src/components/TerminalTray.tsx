@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  Check,
   Copy,
   ExternalLink,
   KeyRound,
@@ -9,12 +10,21 @@ import {
   Minimize2,
   Pause,
   Play,
+  ShieldAlert,
   Square,
   Terminal,
   WrapText,
   X,
 } from "lucide-react";
-import { isJobActiveStatus, isJobCancellableStatus, isTrainJobKind, type JobSnapshot, type JobStatus, type JobSummary } from "@/api/system";
+import {
+  getTrainingProgress,
+  isJobActiveStatus,
+  isJobCancellableStatus,
+  isTrainJobKind,
+  type JobSnapshot,
+  type JobStatus,
+  type JobSummary,
+} from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,6 +74,7 @@ interface TerminalTrayProps {
   onModeChange: (mode: TerminalTrayMode) => void;
   onSelectJob: (jobId: string) => void;
   onCancel: (jobId: string) => void;
+  onApprove?: (jobId: string, approved: boolean, reason?: string) => void | Promise<void>;
   onCopy: (text: string) => void;
   onSubmitInput?: (jobId: string, text?: string, promptId?: string) => void | Promise<void>;
 }
@@ -77,6 +88,7 @@ export function TerminalTray({
   onModeChange,
   onSelectJob,
   onCancel,
+  onApprove,
   onCopy,
   onSubmitInput,
 }: TerminalTrayProps) {
@@ -96,6 +108,7 @@ export function TerminalTray({
   const [floatingHeight, setFloatingHeight] = useState(360);
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [submittingInput, setSubmittingInput] = useState(false);
+  const [submittingApproval, setSubmittingApproval] = useState(false);
 
   const jobOptions = useMemo<CoalescedJobOption[]>(() => {
     const seenIds = new Set<string>();
@@ -152,7 +165,8 @@ export function TerminalTray({
 
   useEffect(() => {
     setSubmittingInput(false);
-  }, [job?.id, job?.pendingPromptId, job?.waitingInput]);
+    setSubmittingApproval(false);
+  }, [job?.id, job?.pendingPrompt?.promptId, job?.status]);
 
   useEffect(() => {
     const nextId = job?.id ?? null;
@@ -225,7 +239,10 @@ export function TerminalTray({
   };
 
   const isTrainJob = job ? isTrainJobKind(job.kind) : false;
-  const trainProgress = isTrainJob ? (job?.trainProgress ?? null) : null;
+  const trainProgress = isTrainJob ? getTrainingProgress(job) : null;
+  const trainStep = trainProgress?.step ?? 0;
+  const trainTotalSteps = trainProgress?.totalSteps ?? 0;
+  const trainPercent = trainTotalSteps > 0 ? Math.min(100, Math.max(0, (trainStep / trainTotalSteps) * 100)) : 0;
 
   const stopTitle =
     job?.kind === "colabAttachTrain"
@@ -380,15 +397,56 @@ export function TerminalTray({
         ) : null}
       </div>
 
-      {job && !missing && (job.status === "waitingInput" || (isJobActiveStatus(job.status) && job.waitingInput)) ? (
+      {job && !missing && job.status === "awaitingApproval" && onApprove ? (
+        <div
+          role="region"
+          aria-label={t("job.status.awaitingApproval")}
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-2 text-xs shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0 text-[var(--fg-primary)]">
+            <ShieldAlert className="h-3.5 w-3.5 text-[var(--geist-amber)] shrink-0" />
+            <span className="truncate">{t("terminal.approvalPrompt")}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={submittingApproval}
+              onClick={() => {
+                setSubmittingApproval(true);
+                void Promise.resolve(onApprove(job.id, true)).finally(() => setSubmittingApproval(false));
+              }}
+            >
+              <Check className="h-3 w-3" />
+              {t("terminal.approveJob")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={submittingApproval}
+              onClick={() => {
+                setSubmittingApproval(true);
+                void Promise.resolve(onApprove(job.id, false, "Rejected in terminal")).finally(() =>
+                  setSubmittingApproval(false),
+                );
+              }}
+            >
+              <X className="h-3 w-3" />
+              {t("terminal.rejectJob")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {job && !missing && (job.status === "waitingInput" || (isJobActiveStatus(job.status) && Boolean(job.pendingPrompt))) ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--geist-amber)]/35 bg-[var(--geist-amber-soft)] px-3 py-2 text-xs shrink-0">
           <div className="flex items-center gap-2 min-w-0 text-[var(--fg-primary)]">
             <KeyRound className="h-3.5 w-3.5 text-[var(--geist-amber)] shrink-0" />
-            <span className="truncate">{job.inputPrompt || t("terminal.authPromptFallback")}</span>
+            <span className="truncate">{job.pendingPrompt?.prompt || t("terminal.authPromptFallback")}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {job.actionUrl ? (
-              <Button size="sm" variant="secondary" onClick={() => void openExternalUrl(job.actionUrl ?? "")}>
+            {job.pendingPrompt?.url ? (
+              <Button size="sm" variant="secondary" onClick={() => void openExternalUrl(job.pendingPrompt?.url ?? "")}>
                 <ExternalLink className="h-3 w-3" />
                 {t("terminal.openAuthPage")}
               </Button>
@@ -400,7 +458,7 @@ export function TerminalTray({
                 disabled={submittingInput}
                 onClick={() => {
                   setSubmittingInput(true);
-                  void Promise.resolve(onSubmitInput(job.id, "\n", job.pendingPromptId ?? "")).finally(() =>
+                  void Promise.resolve(onSubmitInput(job.id, "\n", job.pendingPrompt?.promptId ?? "")).finally(() =>
                     setSubmittingInput(false),
                   );
                 }}
@@ -422,17 +480,17 @@ export function TerminalTray({
         <div className="space-y-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 tabular-mono">
-              {trainProgress.currentEpoch !== null ? (
+              {trainProgress.epoch !== undefined ? (
                 <Badge variant="blue">
-                  Epoch {trainProgress.currentEpoch}
+                  Epoch {trainProgress.epoch}
                   {trainProgress.totalEpochs ? `/${trainProgress.totalEpochs}` : ""}
                 </Badge>
               ) : null}
               <span className="font-medium text-[var(--fg-primary)]">
                 {t("terminal.stepsProgress", {
-                  current: trainProgress.cumulativeStep,
-                  total: trainProgress.totalSteps > 0 ? ` / ${trainProgress.totalSteps}` : "",
-                  pct: trainProgress.totalSteps > 0 ? ` (${trainProgress.percent.toFixed(1)}%)` : "",
+                  current: trainStep,
+                  total: trainTotalSteps > 0 ? ` / ${trainTotalSteps}` : "",
+                  pct: trainTotalSteps > 0 ? ` (${trainPercent.toFixed(1)}%)` : "",
                 })}
               </span>
               {trainProgress.resumed ? (
@@ -440,18 +498,18 @@ export function TerminalTray({
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2 tabular-mono text-[var(--fg-secondary)]">
-              {trainProgress.secPerIt !== null ? <span>{trainProgress.secPerIt.toFixed(2)}s/it</span> : null}
-              {trainProgress.avrLoss !== null ? <span>loss {trainProgress.avrLoss.toFixed(4)}</span> : null}
-              {trainProgress.etaSeconds !== null ? (
+              {trainProgress.secPerIt !== undefined ? <span>{trainProgress.secPerIt.toFixed(2)}s/it</span> : null}
+              {trainProgress.loss !== undefined ? <span>loss {trainProgress.loss.toFixed(4)}</span> : null}
+              {trainProgress.etaSeconds !== undefined ? (
                 <span>{t("terminal.etaRemaining", { eta: formatEta(trainProgress.etaSeconds) })}</span>
               ) : null}
             </div>
           </div>
-          {trainProgress.totalSteps > 0 ? (
+          {trainTotalSteps > 0 ? (
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
               <div
                 className="h-full rounded-full bg-[var(--geist-blue)] transition-[width] duration-300"
-                style={{ width: `${trainProgress.percent.toFixed(1)}%` }}
+                style={{ width: `${trainPercent.toFixed(1)}%` }}
               />
             </div>
           ) : null}

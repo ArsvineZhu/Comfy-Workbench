@@ -2,7 +2,8 @@
 import type { JobId } from "./JobId";
 import type { JobInputPrompt } from "./JobInputPrompt";
 import type { JobKind } from "./JobKind";
+import type { JobProgressSnapshot } from "./JobProgressSnapshot";
+import type { JobResultPayload } from "./JobResultPayload";
 import type { JobStatus } from "./JobStatus";
-import type { JsonValue } from "./serde_json/JsonValue";
 
-export type JobSnapshot = { id: JobId, kind: JobKind, label: string, status: JobStatus, originPrincipalId: string, createdAt: string, startedAt?: string, finishedAt?: string, progress?: JsonValue, result?: JsonValue, error?: string, pendingPrompt?: JobInputPrompt, nextLogSeq: number, };
+export type JobSnapshot = { id: JobId, kind: JobKind, label: string, status: JobStatus, originPrincipalId: string, createdAt: string, startedAt?: string, finishedAt?: string, progress?: JobProgressSnapshot, result?: JobResultPayload, error?: string, pendingPrompt?: JobInputPrompt, nextLogSeq: number, };

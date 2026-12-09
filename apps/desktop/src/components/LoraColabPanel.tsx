@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CloudUpload, Loader2, PackageCheck, Play, RefreshCw, Rocket, Wrench } from "lucide-react";
-import type { ComfyInstance } from "@/api/compute";
-import type { LoraColabReadiness, LoraPlan } from "@/api/lora";
+import type { InstanceDescriptor } from "@/api/compute";
+import type { ColabReadinessReport, LoraPreset, TrainingPlanConfig } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
@@ -21,19 +21,19 @@ import "./LoraColabPanel.css";
 const LATEST_CHECKPOINT_VALUE = "__latest__";
 
 interface LoraColabPanelProps {
-  preset: "lora" | "locon";
+  preset: LoraPreset;
   targetSteps: number;
   gpu: GpuPreset;
-  planSummary: LoraPlan | null;
-  colabInstances: ComfyInstance[];
-  readiness: LoraColabReadiness | null;
+  planSummary: TrainingPlanConfig | null;
+  colabInstances: InstanceDescriptor[];
+  readiness: ColabReadinessReport | null;
   readinessLoading: boolean;
   activeJob: JobSnapshot | null;
   onAutoTrain: (payload: {
     gpu?: string;
     session?: string;
-    preset?: string;
-    targetSteps?: number | null;
+    preset?: LoraPreset;
+    targetSteps?: number;
     resume?: boolean;
   }) => void;
   onAttachTrain: (session: string) => void;
@@ -43,17 +43,20 @@ interface LoraColabPanelProps {
     action: "push" | "setup" | "train" | "deploy",
     payload: {
       session: string;
-      preset?: string;
-      targetSteps?: number | null;
+      preset?: LoraPreset;
+      targetSteps?: number;
       resume?: boolean;
       checkpointName?: string;
     },
   ) => void;
 }
 
-function matchesInstanceGpu(inst: ComfyInstance, gpu: GpuPreset): boolean {
+function matchesInstanceGpu(inst: InstanceDescriptor, gpu: GpuPreset): boolean {
   const needle = gpu.toLowerCase();
-  return inst.name.toLowerCase().includes(needle) || String(inst.hardware ?? "").toLowerCase().includes(needle);
+  return (
+    inst.name.toLowerCase().includes(needle)
+    || inst.hardware.some((hw) => hw.name.toLowerCase().includes(needle))
+  );
 }
 
 export function LoraColabPanel({
@@ -83,7 +86,7 @@ export function LoraColabPanel({
     setSelectedGpu(gpu);
   }, [gpu]);
 
-  const rawRemoteCheckpoints = readiness?.remote?.remoteCheckpoints;
+  const rawRemoteCheckpoints = readiness?.remoteCheckpoints;
   const remoteCheckpoints = rawRemoteCheckpoints ?? [];
   useEffect(() => {
     if (
@@ -96,8 +99,8 @@ export function LoraColabPanel({
 
   const matchedInstanceName = colabInstances.find((c) => matchesInstanceGpu(c, selectedGpu))?.name;
   const matchedReadinessName =
-    readiness?.session && readiness.session.toLowerCase().includes(selectedGpu.toLowerCase())
-      ? readiness.session
+    readiness?.sessionName && readiness.sessionName.toLowerCase().includes(selectedGpu.toLowerCase())
+      ? readiness.sessionName
       : undefined;
 
   useEffect(() => {
@@ -117,9 +120,9 @@ export function LoraColabPanel({
 
   const trimmedSession = session.trim();
   const jobRunning = isJobActiveStatus(activeJob?.status);
-  const remoteTrainRunning = Boolean(readiness?.remote?.trainRunning);
-  const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : null;
-  const sessionLabel = trimmedSession || readiness?.session || `comfy-${selectedGpu.toLowerCase()}`;
+  const remoteTrainRunning = Boolean(readiness?.trainRunning);
+  const parsedSteps = Number.isFinite(targetSteps) && targetSteps > 0 ? targetSteps : undefined;
+  const sessionLabel = trimmedSession || readiness?.sessionName || `comfy-${selectedGpu.toLowerCase()}`;
   const resumeMode = resume ? t("loraColab.resumeOn") : t("loraColab.resumeOff");
   const latestLabel =
     remoteCheckpoints.length > 0
@@ -138,15 +141,13 @@ export function LoraColabPanel({
           <div className="lora-colab-metrics">
             <MetricTile size="xs" label={t("loraColab.planImagesLabel")} value={planSummary.imageCount} />
             <MetricTile size="xs" label={t("loraColab.planBatchLabel")} value={planSummary.batchSize} />
-            <MetricTile size="xs" label={t("loraColab.planEpochsLabel")} value={planSummary.maxTrainEpochs} />
-            {planSummary.networkDim != null && planSummary.networkAlpha != null ? (
-              <MetricTile
-                size="xs"
-                label={t("loraColab.planDimLabel")}
-                value={`${planSummary.networkDim} / ${planSummary.networkAlpha}`}
-              />
-            ) : null}
-            {planSummary.preset === "locon" && planSummary.convDim != null && planSummary.convAlpha != null ? (
+            <MetricTile size="xs" label={t("loraColab.planEpochsLabel")} value={planSummary.epochs} />
+            <MetricTile
+              size="xs"
+              label={t("loraColab.planDimLabel")}
+              value={`${planSummary.networkDim} / ${planSummary.networkAlpha}`}
+            />
+            {planSummary.preset === "locon" && planSummary.convDim !== undefined && planSummary.convAlpha !== undefined ? (
               <MetricTile
                 size="xs"
                 label={t("loraColab.planConvLabel")}
@@ -164,7 +165,7 @@ export function LoraColabPanel({
             <MetricTile
               size="xs"
               label={t("loraColab.planStepsLabel")}
-              value={planSummary.totalSteps}
+              value={planSummary.maxTrainSteps}
               tone="blue"
             />
           </div>

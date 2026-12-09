@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LoraBaseModelOption } from "@/api/lora";
+import type { CreateLoraProjectInput, LoraBaseModelEntry, LoraPreset, PredictionType } from "@/api/lora";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -9,14 +9,8 @@ import { useI18n } from "@/i18n";
 interface CreateLoraProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  baseModels: LoraBaseModelOption[];
-  onCreate: (payload: {
-    name: string;
-    preset: "lora" | "locon";
-    triggerWord: string;
-    baseModel: string;
-    predictionType: "eps" | "v_prediction";
-  }) => Promise<void>;
+  baseModels: LoraBaseModelEntry[];
+  onCreate: (payload: CreateLoraProjectInput) => Promise<void>;
 }
 
 export function CreateLoraProjectDialog({
@@ -28,9 +22,9 @@ export function CreateLoraProjectDialog({
   const { t } = useI18n();
   const defaultModel = baseModels[0]?.filename ?? "waiIllustriousSDXL_v170.safetensors";
   const [name, setName] = useState("");
-  const [preset, setPreset] = useState<"lora" | "locon">("locon");
+  const [preset, setPreset] = useState<LoraPreset>("locon");
   const [baseModel, setBaseModel] = useState(defaultModel);
-  const [predictionType, setPredictionType] = useState<"eps" | "v_prediction">("eps");
+  const [predictionType, setPredictionType] = useState<PredictionType>("eps");
   const [triggerWord, setTriggerWord] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -45,7 +39,7 @@ export function CreateLoraProjectDialog({
   const handleModelChange = (filename: string) => {
     setBaseModel(filename);
     const matched = baseModels.find((m) => m.filename === filename);
-    setPredictionType(matched ? matched.predictionType : filename.toLowerCase().includes("vpred") ? "v_prediction" : "eps");
+    setPredictionType(matched ? matched.predictionType : filename.toLowerCase().includes("vpred") ? "vpred" : "eps");
   };
 
   const handleSubmit = async () => {
@@ -93,13 +87,13 @@ export function CreateLoraProjectDialog({
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-[var(--fg-secondary)]">{t("lora.create.predType")}</label>
-              <Select value={predictionType} onValueChange={(v) => setPredictionType(v as "eps" | "v_prediction")}>
+              <Select value={predictionType} onValueChange={(v) => setPredictionType(v as PredictionType)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="eps">{t("lora.create.predEps")}</SelectItem>
-                  <SelectItem value="v_prediction">{t("lora.create.predVpred")}</SelectItem>
+                  <SelectItem value="vpred">{t("lora.create.predVpred")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>

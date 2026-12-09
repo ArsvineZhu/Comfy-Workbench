@@ -99,6 +99,7 @@ describe("applyProposalPatch", () => {
       resourceId: scene.id,
       summary: "Swap tag and add lighting",
       patch: {
+        op: "patchScene",
         removeTokens: ["outdated tag"],
         addTokens: ["soft lighting", "rim light"],
         addNegative: ["blurry"],

@@ -17,53 +17,85 @@ pub mod worker_vision;
 pub mod workflows;
 
 pub use api::{
-    ActiveInstanceRequest, AuthSessionRequest, AuthSessionResponse, CreateGrantPayload,
-    CreateProposalPayload, DictionaryLintRequest, DictionaryLookupRequest, JobApprovePayload,
-    JobInputPayload, MediaSignedUrls, MintTokenRequest, MintTokenResponse, SettingsChoiceSpec,
-    SettingsMap, SettingsSchema, SystemInfoResponse, WorkflowCompileRequest,
+    ActiveInstanceRequest, AddMediaToVisionResponse, ApplyProposalResponse,
+    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, BatchJobResponse,
+    CancelBatchResponse, CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse,
+    DeleteResourceResponse, DictionaryLintRequest, DictionaryLookupRequest, JobApprovePayload,
+    JobInputPayload, LlmConnectionTestResponse, LlmSettingsView, MediaSignedUrls, MintTokenRequest,
+    MintTokenResponse, OkResponse, RevokeAllTokensResponse, RevokeResourceResponse,
+    SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload, SceneToTagsResponse,
+    SettingsChoiceSpec, SettingsMap, SettingsSchema, StageOutputPayload, StageOutputResponse,
+    StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
+    StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload, SyncMediaResponse,
+    SystemFontsResponse, SystemInfoResponse, UpdateLlmSettingsPayload, UploadMediaResponse,
+    VisionImportPayload, WorkflowCompileRequest,
 };
 pub use assets::{
     AssetDetail, AssetNsfwVerdict, AssetPalette, AssetSummary, AssetTag, AssetUserTag,
-    AssetUserTagState,
+    AssetUserTagState, SignedAssetSummary, SignedMediaUrlsResponse, UpdateAssetTagsPayload,
 };
 pub use auth::{
     AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal,
-    AgentProposalStatus, AgentTokenSummary, MediaPolicy, Principal, ResourceKind,
+    AgentProposalPatch, AgentProposalStatus, AgentTokenSummary, MediaPolicy, Principal,
+    ProposalTagSection, ResourceKind,
 };
 pub use compute::{
-    ColabAuthState, ColabUsageSummary, ComputeStatusSummary, InstanceDescriptor, InstanceHardware,
-    InstanceKind, LocalConfigSummary, SavedColabTunnel, TunnelStatus,
+    ColabAuthState, ColabFetchModelsPayload, ColabSharePayload, ColabShareResponse,
+    ColabStopPayload, ColabSyncPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary,
+    ComputePreflightResponse, ComputeStatusSummary, CreateSshKeyResponse, InstanceDescriptor,
+    InstanceHardware, InstanceKind, LocalConfigSummary, LocalStopResponse, ModelDownloadPayload,
+    PreflightGoogleAuthStatus, PreflightPathStatus, SavedColabTunnel, TunnelStatus,
 };
 pub use dictionary::{
-    DictionaryEntryDto, DictionarySearchResult, LintDiagnostic, LintSeverity, TagLookupItem,
-    TagLookupResult,
+    CustomTagEntryDto, CustomTagsResponse, DictionaryEntryDto, DictionarySearchResult,
+    LintDiagnostic, LintRule, LintRulesDocument, LintSeverity, TagGroupId, TagLookupItem,
+    TagLookupResult, WhitelistTagRequest, WhitelistTagResponse,
 };
-pub use error::{ApiError, ErrorCode, GrantRequiredDetails};
+pub use error::{ApiError, ApiErrorDetails, ComfyNodeErrorDetail, ErrorCode, GrantRequiredDetails};
 pub use events::{DomainEvent, ResourceRef, Sensitivity, TaggedEvent};
 pub use generation::{
-    BatchItemSummary, BatchSummary, RunDetail, RunOutputDto, RunSummary, SubmitBatchRequest,
-    SubmitBatchSceneItem, SubmitGenerationRequest,
+    BatchItemSummary, BatchSummary, RunActiveFlag, RunControlSnapshot, RunDetail, RunInputImageRef,
+    RunListResponse, RunOutputDto, RunParamsSnapshot, RunParamsSummary, RunSummary,
+    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest,
 };
-pub use jobs::{JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus};
+pub use jobs::{
+    ColabSyncJobPayload, ColabTrainJobPayload, ColabUpJobPayload, JobId, JobInputPrompt, JobKind,
+    JobLogEntry, JobPayload, JobProgressSnapshot, JobResultPayload, JobSnapshot, JobStatus,
+};
 pub use models::{ModelEntry, ModelInventorySummary, ModelVerifyStatus};
 pub use system::{HealthResponse, RuntimeFileInfo, RuntimeMode};
 pub use training::{
     AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
     AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,
-    ColabReadinessReport, ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
+    BatchTagsPayload, BatchTagsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
+    ColabReadinessReport, ColabStageKind, ColabStageOutcome, ColabTrainOutcome, ColabTrainPayload,
+    ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
     ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
-    ColorSkinAnchors, DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats, LoraPreset,
-    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
-    TrainingProgressSnapshot,
+    ColorSkinAnchors, CreateLoraProjectPayload, DatasetAuditIssue, DatasetAuditReport,
+    DatasetAuditSummaryStats, DeleteLoraItemsPayload, DeleteLoraItemsResponse, LoraBaseModelEntry,
+    LoraConfigPatch, LoraPreset, LoraProjectConfig, LoraProjectDetail, LoraProjectItemDto,
+    LoraProjectPaths, LoraProjectSummary, NullablePatch, PlanLoraProjectPayload, PredictionType,
+    PrepareLoraProjectPayload, PrepareLoraProjectSummary, QuickTagGroup, TagProjectPayload,
+    TagProjectResponse, TrainingPlanConfig, TrainingProgressSnapshot, UpdateLoraProjectItemPayload,
+    UpsertLoraProjectItemResponse, WatermarkScanPayload,
 };
 pub use vision::{
-    CharacterColorDto, EffectiveAssetTagItem, EffectiveAssetTags, NsfwScanSummary,
-    VisionAnalysisResult, VisionAnalyzeRequest, WatermarkCandidateDto, WatermarkRegionRect,
+    CharacterColorDto, CharacterColorsExtractPayload, CharacterColorsResponse, ComputeReceipt,
+    DetectWatermarksPayload, DetectWatermarksResponse, EffectiveAssetTagItem, EffectiveAssetTags,
+    ExtractedCharacterColorsResponse, NsfwCheckPayload, NsfwCheckResponse, NsfwScanPayload,
+    NsfwScanSummary, RecomputePalettePayload, VisionAnalysisResult, VisionAnalyzePayload,
+    VisionAnalyzeRequest, WatermarkCandidateDto, WatermarkRegionRect, WatermarksPayload,
+    WatermarksResponse,
 };
 pub use worker_colab::*;
 pub use worker_rpc::*;
 pub use worker_vision::*;
 pub use workflows::{
-    CollectionSceneSummary, CollectionSummary, OutputStageInfo, WorkflowControlField,
-    WorkflowSummary,
+    CollectionBundle, CollectionSceneSummary, CollectionShared, CollectionSummary,
+    CompiledScenePrompt, CompiledWorkflow, DetailedControlField, ExportCollectionsPayload,
+    ImportBundleResult, ImportCollectionsPayload, ImportedItem, InheritanceLayer, ItemOrigin,
+    ModelBinding, ModelSlot, OutputStageInfo, PresetSummary, PromptBasePreset, PromptCollection,
+    PromptScene, ResolvedTokenEntry, SceneFolder, SceneOverride, SceneWorkflowState, SkippedItem,
+    StoredCollection, StoredPreset, TagSection, TagToken, TokenPolarity, WardrobeMode,
+    WorkflowControlField, WorkflowSchema, WorkflowSummary,
 };

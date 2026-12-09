@@ -1,26 +1,10 @@
 import type {
   AssetDetail,
-  AssetSummary,
-  AssetUserTag,
-  AssetUserTagState,
-  MediaSignedUrls,
+  SignedAssetSummary,
+  SignedMediaUrlsResponse,
+  UpdateAssetTagsPayload,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
-
-export interface SignedAssetSummary extends AssetSummary {
-  imageUrl?: string;
-  thumbUrl?: string;
-  maskUrl?: string | null;
-}
-
-export interface SignedMediaUrlsWithMask extends MediaSignedUrls {
-  maskUrl?: string | null;
-}
-
-export interface UpdateAssetTagPayload {
-  tag: string;
-  state: AssetUserTagState;
-}
 
 export function createAssetsEndpoints(client: WorkbenchClient) {
   return {
@@ -42,8 +26,8 @@ export function createAssetsEndpoints(client: WorkbenchClient) {
       return client.get<AssetDetail>(`/api/assets/${encodeURIComponent(sha256)}`, { signal });
     },
 
-    getSignedUrls(sha256: string, signal?: AbortSignal): Promise<SignedMediaUrlsWithMask> {
-      return client.get<SignedMediaUrlsWithMask>(
+    getSignedUrls(sha256: string, signal?: AbortSignal): Promise<SignedMediaUrlsResponse> {
+      return client.get<SignedMediaUrlsResponse>(
         `/api/assets/${encodeURIComponent(sha256)}/signed-urls`,
         { signal },
       );
@@ -51,10 +35,10 @@ export function createAssetsEndpoints(client: WorkbenchClient) {
 
     updateAssetTag(
       sha256: string,
-      payload: UpdateAssetTagPayload,
+      payload: Partial<UpdateAssetTagsPayload>,
       signal?: AbortSignal,
-    ): Promise<AssetUserTag> {
-      return client.put<AssetUserTag>(
+    ): Promise<AssetDetail> {
+      return client.put<AssetDetail>(
         `/api/assets/${encodeURIComponent(sha256)}/tags`,
         payload,
         { signal },

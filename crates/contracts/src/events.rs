@@ -98,7 +98,7 @@ pub enum DomainEvent {
         action: String,
     },
     #[serde(rename_all = "camelCase")]
-    AgentProposalCreated { proposal: AgentProposal },
+    AgentProposalCreated { proposal: Box<AgentProposal> },
     #[serde(rename_all = "camelCase")]
     SettingsChanged {
         keys: Vec<String>,

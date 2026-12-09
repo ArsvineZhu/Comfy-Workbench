@@ -3,7 +3,7 @@ import { workbenchApi } from "./http";
 import { visionApi } from "./vision";
 
 describe("visionApi.checkMediaNsfw", () => {
-  it("maps bare-sha responses onto canonical item ids and keeps pending scans non-cached", async () => {
+  it("maps bare-sha responses onto canonical item ids and omits null verdicts without fabricating shims", async () => {
     const cachedSha = "a".repeat(64);
     const pendingSha = "b".repeat(64);
     const spy = vi.spyOn(workbenchApi.vision, "checkNsfw").mockResolvedValueOnce({
@@ -17,7 +17,6 @@ describe("visionApi.checkMediaNsfw", () => {
         },
         [pendingSha]: null,
       },
-      enqueuedJobId: "job-123",
     });
 
     try {
@@ -33,19 +32,16 @@ describe("visionApi.checkMediaNsfw", () => {
         level: "explicit",
         score: 0.94,
         source: "pixai",
+        updatedAt: "2026-12-08T00:00:00Z",
       });
       expect(res.results[`asset-visual:${cachedSha}`]).toEqual({
         isNsfw: true,
         level: "explicit",
         score: 0.94,
         source: "pixai",
+        updatedAt: "2026-12-08T00:00:00Z",
       });
-      expect(res.results[`asset:${pendingSha}`]).toEqual({
-        isNsfw: false,
-        level: "safe",
-        score: 0,
-        source: "unavailable",
-      });
+      expect(res.results[`asset:${pendingSha}`]).toBeUndefined();
     } finally {
       spy.mockRestore();
     }

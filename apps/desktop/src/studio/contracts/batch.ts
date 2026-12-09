@@ -1,18 +1,7 @@
+import type { BatchItemSummary, BatchSummary } from "@comfy-workbench/protocol";
 import type { WorkflowRunRequest } from "./workflow";
 
-export interface BatchSceneRequest {
-  sceneId: string;
-  title: string;
-  workflowName: string;
-  body: WorkflowRunRequest;
-}
-
-export interface CreateBatchRequest {
-  collectionId: string;
-  instanceUrl?: string;
-  requestId?: string;
-  scenes: BatchSceneRequest[];
-}
+export type { BatchItemSummary, BatchSummary };
 
 export type BatchItemStatus =
   | "queued"
@@ -27,26 +16,26 @@ export type BatchItemStatus =
   | "failed"
   | "cancelled";
 
-export interface BatchItem {
-  sceneId: string;
-  title: string;
-  submissionId: string | null;
-  promptId: string | null;
-  status: BatchItemStatus;
-  error: string | null;
-  expectedOutputs: number;
-  archivedOutputs: number;
-  canCancel: boolean;
-  cancelRequested: boolean;
+export const STOPPED_BATCH_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+export function isBatchItemCancellable(status: string): boolean {
+  return !STOPPED_BATCH_STATUSES.has(status) && status !== "needs_review";
 }
 
-export interface StudioBatch {
-  id: string;
-  collectionId: string;
+export interface BatchSceneRequest {
+  sceneId: string;
   title: string;
-  instanceName: string;
-  instanceUrl: string;
-  createdAt: string;
-  updatedAt: string;
-  items: BatchItem[];
+  workflowName: string;
+  body: WorkflowRunRequest;
+}
+
+export interface CreateBatchRequest {
+  collectionId: string;
+  instanceUrl?: string;
+  requestId?: string;
+  scenes: BatchSceneRequest[];
 }

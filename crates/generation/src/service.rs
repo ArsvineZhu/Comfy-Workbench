@@ -6,9 +6,9 @@ use uuid::Uuid;
 use workbench_assets::AssetService;
 use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, BatchSummary, DomainEvent, JobId, JobKind, JobSnapshot,
-    Principal, ResourceKind, ResourceRef, RunDetail, Sensitivity, SubmitBatchRequest,
-    SubmitGenerationRequest,
+    AccessLevel, AgentCapability, BatchSummary, DomainEvent, JobId, JobKind, JobPayload,
+    JobResultPayload, JobSnapshot, Principal, ResourceKind, ResourceRef, RunDetail, Sensitivity,
+    SubmitBatchRequest, SubmitGenerationRequest,
 };
 use workbench_platform::events::EventBus;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -397,7 +397,10 @@ impl GenerationService {
             .collect();
         let _ = self.jobs.complete(
             job_id,
-            Some(&serde_json::json!({ "batchId": batch_id, "runIds": run_ids })),
+            Some(&JobResultPayload::StudioBatch {
+                batch_id: batch_id.to_owned(),
+                run_ids,
+            }),
         );
         Ok(completed_runs)
     }
@@ -438,7 +441,9 @@ impl GenerationService {
             label: format!("Generate {title}"),
             origin_principal_id: principal.id().to_owned(),
             resource_ref,
-            payload: serde_json::json!({ "batchId": batch_id }),
+            payload: JobPayload::StudioBatch {
+                batch_id: batch_id.to_owned(),
+            },
             requires_approval,
         })?)
     }

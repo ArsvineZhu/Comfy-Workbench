@@ -26,7 +26,7 @@ export class WorkbenchHttpError extends Error {
     this.code = options.code;
     this.status = options.status;
     this.retryable = options.retryable;
-    this.details = options.details ?? null;
+    this.details = options.details;
   }
 }
 
@@ -83,18 +83,23 @@ export function parseHttpError(status: number, bodyText: string): WorkbenchHttpE
       if (isApiErrorEnvelope(parsed)) {
         const message = parsed.message.trim() || `Request failed (${status})`;
         if (parsed.code === "GRANT_REQUIRED" && isGrantRequiredDetails(parsed.details)) {
+          const grant: GrantRequiredDetails = {
+            resourceKind: parsed.details.resourceKind,
+            resourceId: parsed.details.resourceId,
+            suggestedAccess: parsed.details.suggestedAccess,
+          };
           return new GrantRequiredError(message, {
             status,
             retryable: parsed.retryable,
             details: parsed.details,
-            grant: parsed.details,
+            grant,
           });
         }
         return new WorkbenchHttpError(message, {
           code: parsed.code,
           status,
           retryable: parsed.retryable,
-          details: parsed.details ?? null,
+          details: parsed.details,
         });
       }
     } catch {
@@ -108,7 +113,6 @@ export function parseHttpError(status: number, bodyText: string): WorkbenchHttpE
     code,
     status,
     retryable,
-    details: null,
   });
 }
 

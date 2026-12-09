@@ -1,9 +1,10 @@
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use workbench_compute::ColabCallOptions;
+pub use workbench_contracts::ColabStageKind;
 use workbench_contracts::{
-    AccessLevel, ColabExecParams, ColabReadinessReport, JobId, JobKind, JobSnapshot, Principal,
+    AccessLevel, ColabExecParams, ColabReadinessReport, ColabStageOutcome,
+    ComputePreflightResponse, JobId, JobKind, JobPayload, JobResultPayload, JobSnapshot, Principal,
     ResourceKind, ResourceRef,
 };
 use workbench_platform::files::validate_safe_slug;
@@ -16,18 +17,21 @@ use crate::remote_scripts::{
 };
 use crate::runner::{ColabTrainRequest, ColabTrainingRunner, StageCtx};
 use crate::runner_poll::poll_detached_training;
+use crate::store_ops::StoredProjectRow;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ColabStageKind {
-    Push,
-    Setup,
-    Deploy,
-    Attach,
+fn stage_outcome(stage: ColabStageKind, session: String) -> ColabStageOutcome {
+    ColabStageOutcome {
+        stage,
+        session,
+        prepared_count: None,
+        ready: None,
+        completed: None,
+        deployed_checkpoint: None,
+    }
 }
 
 fn readiness_stub(
-    project_name: &str,
+    row: &StoredProjectRow,
     raw_item_count: u32,
     active_item_count: u32,
     authenticated: bool,
@@ -36,7 +40,10 @@ fn readiness_stub(
     detail: String,
 ) -> ColabReadinessReport {
     ColabReadinessReport {
-        project_name: project_name.to_owned(),
+        project_name: row.name.clone(),
+        preset: row.preset,
+        base_model: row.base_model.clone(),
+        prediction_type: row.prediction_type,
         raw_item_count,
         active_item_count,
         authenticated,
@@ -58,16 +65,24 @@ fn readiness_stub(
         train_pid: None,
         remote_checkpoints: Vec::new(),
         train_progress: None,
+        preflight: ComputePreflightResponse::default(),
         detail,
     }
 }
 
-fn probe_u32(parsed: &Value, key: &str) -> u32 {
+fn probe_bool(parsed: &Value, key: &str, default: bool) -> bool {
+    parsed.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn probe_opt_u32(parsed: &Value, key: &str) -> Option<u32> {
     parsed
         .get(key)
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0)
+}
+
+fn probe_u32(parsed: &Value, key: &str) -> u32 {
+    probe_opt_u32(parsed, key).unwrap_or(0)
 }
 
 fn parse_probe_progress(
@@ -77,30 +92,17 @@ fn parse_probe_progress(
     if !train_running {
         return None;
     }
-    let head = parsed
-        .get("trainLogHead")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let tail = parsed
-        .get("trainLogTail")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let target_epochs = parsed
-        .get("trainTargetEpochs")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok());
-    let target_steps = parsed
-        .get("trainTargetSteps")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok());
+    let head = parsed.get("trainLogHead").and_then(Value::as_str);
+    let tail = parsed.get("trainLogTail").and_then(Value::as_str);
+    let target_epochs = probe_opt_u32(parsed, "trainTargetEpochs");
+    let target_steps = probe_opt_u32(parsed, "trainTargetSteps");
 
-    let mut lines: Vec<String> = Vec::new();
-    if !head.is_empty() {
-        lines.extend(head.lines().map(ToOwned::to_owned));
-    }
-    if !tail.is_empty() {
-        lines.extend(tail.lines().map(ToOwned::to_owned));
-    }
+    let lines: Vec<String> = head
+        .into_iter()
+        .chain(tail)
+        .flat_map(str::lines)
+        .map(ToOwned::to_owned)
+        .collect();
     if let Some(progress) = crate::progress::parse_train_progress(&lines, target_epochs) {
         let mut snap = progress.to_snapshot("train");
         if snap.total_epochs.is_none() {
@@ -114,12 +116,16 @@ fn parse_probe_progress(
     if target_epochs.is_some() || target_steps.is_some() {
         return Some(workbench_contracts::TrainingProgressSnapshot {
             stage: "train".to_owned(),
+            resumed: false,
+            resume_base_step: 0,
             epoch: None,
             total_epochs: target_epochs,
             step: Some(0),
             total_steps: target_steps,
             loss: None,
             learning_rate: None,
+            sec_per_it: None,
+            eta_seconds: None,
             latest_checkpoint: None,
             updated_at: chrono::Utc::now(),
         });
@@ -128,7 +134,7 @@ fn parse_probe_progress(
 }
 
 fn readiness_from_probe(
-    project_name: &str,
+    row: &StoredProjectRow,
     raw_item_count: u32,
     active_item_count: u32,
     authenticated: bool,
@@ -136,20 +142,14 @@ fn readiness_from_probe(
     sessions: Vec<String>,
     parsed: &Value,
 ) -> ColabReadinessReport {
-    let train_running = parsed
-        .get("trainRunning")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let train_running = probe_bool(parsed, "trainRunning", false);
     let base_model_path = parsed
         .get("baseModelPath")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let base_model_ready = parsed
-        .get("baseModelReady")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| base_model_path.is_some());
+    let base_model_ready = probe_bool(parsed, "baseModelReady", base_model_path.is_some());
     let remote_checkpoints = parsed
         .get("remoteCheckpoints")
         .and_then(Value::as_array)
@@ -162,54 +162,45 @@ fn readiness_from_probe(
                 .collect()
         })
         .unwrap_or_default();
-    let train_pid = parsed
-        .get("trainPid")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok());
+    let train_pid = probe_opt_u32(parsed, "trainPid");
     let train_progress = parse_probe_progress(parsed, train_running);
 
-    ColabReadinessReport {
-        project_name: project_name.to_owned(),
+    let mut report = readiness_stub(
+        row,
         raw_item_count,
         active_item_count,
         authenticated,
-        session_available: true,
-        session_name: Some(session_name),
+        Some(session_name),
         sessions,
-        drive_mounted: parsed
-            .get("driveMounted")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        venv_ready: parsed
-            .get("venvReady")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        sd_scripts_ready: parsed
-            .get("sdScriptsReady")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        base_model_ready,
-        base_model_path,
-        gpu_name: parsed
-            .get("gpuName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned),
-        vram_used_mib: probe_u32(parsed, "vramUsedMiB"),
-        vram_free_mib: probe_u32(parsed, "vramFreeMiB"),
-        vram_total_mib: probe_u32(parsed, "vramTotalMiB"),
-        comfy_running: parsed
-            .get("comfyRunning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        comfy_queue_running: probe_u32(parsed, "comfyQueueRunning"),
-        train_running,
-        train_pid,
-        remote_checkpoints,
-        train_progress,
-        detail: "Colab runtime reachable".to_owned(),
-    }
+        "Colab runtime reachable".to_owned(),
+    );
+    report.drive_mounted = probe_bool(parsed, "driveMounted", true);
+    report.venv_ready = probe_bool(parsed, "venvReady", false);
+    report.sd_scripts_ready = parsed
+        .get("sdScriptsReady")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    report.base_model_ready = base_model_ready;
+    report.base_model_path = base_model_path;
+    report.gpu_name = parsed
+        .get("gpuName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    report.vram_used_mib = probe_u32(parsed, "vramUsedMiB");
+    report.vram_free_mib = probe_u32(parsed, "vramFreeMiB");
+    report.vram_total_mib = probe_u32(parsed, "vramTotalMiB");
+    report.comfy_running = parsed
+        .get("comfyRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    report.comfy_queue_running = probe_u32(parsed, "comfyQueueRunning");
+    report.train_running = train_running;
+    report.train_pid = train_pid;
+    report.remote_checkpoints = remote_checkpoints;
+    report.train_progress = train_progress;
+    report
 }
 
 impl ColabTrainingRunner {
@@ -219,7 +210,7 @@ impl ColabTrainingRunner {
         project_name: &str,
         kind: JobKind,
         label: impl Into<String>,
-        payload: Value,
+        payload: JobPayload,
     ) -> Result<JobSnapshot, TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let _scope = self.training.auth().check_access(
@@ -280,7 +271,7 @@ impl ColabTrainingRunner {
             }
             Err(err) => {
                 return Ok(readiness_stub(
-                    clean_proj,
+                    &row,
                     raw_item_count,
                     active_item_count,
                     false,
@@ -293,7 +284,7 @@ impl ColabTrainingRunner {
 
         let Some(session) = session_name else {
             return Ok(readiness_stub(
-                clean_proj,
+                &row,
                 raw_item_count,
                 active_item_count,
                 authenticated,
@@ -329,7 +320,7 @@ impl ColabTrainingRunner {
                 .map_err(|e| workbench_compute::ComputeError::Internal(e.to_string()))
         }) {
             Ok(parsed) => Ok(readiness_from_probe(
-                clean_proj,
+                &row,
                 raw_item_count,
                 active_item_count,
                 authenticated,
@@ -338,7 +329,7 @@ impl ColabTrainingRunner {
                 &parsed,
             )),
             Err(err) => Ok(readiness_stub(
-                clean_proj,
+                &row,
                 raw_item_count,
                 active_item_count,
                 authenticated,
@@ -354,13 +345,15 @@ impl ColabTrainingRunner {
         job_id: &JobId,
         stage: ColabStageKind,
         req: &ColabTrainRequest,
-    ) -> Result<Value, TrainingError> {
+    ) -> Result<ColabStageOutcome, TrainingError> {
         let (_, cancel) = self.jobs.mark_running(job_id)?;
         let res = self.run_stage_inner(job_id, stage, req, &cancel).await;
         match res {
-            Ok(val) => {
-                let _ = self.jobs.complete(job_id, Some(&val));
-                Ok(val)
+            Ok(outcome) => {
+                let _ = self
+                    .jobs
+                    .complete(job_id, Some(&JobResultPayload::ColabStage(outcome.clone())));
+                Ok(outcome)
             }
             Err(err) if err.is_cancelled() => {
                 let _ = self
@@ -382,7 +375,7 @@ impl ColabTrainingRunner {
         stage: ColabStageKind,
         req: &ColabTrainRequest,
         cancel: &CancellationToken,
-    ) -> Result<Value, TrainingError> {
+    ) -> Result<ColabStageOutcome, TrainingError> {
         let clean_proj = validate_safe_slug(req.project_name.trim())?;
         let drive_root = req.drive_root.as_deref().unwrap_or(DEFAULT_DRIVE_ROOT);
         let lora_root = req.lora_root.as_deref().unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
@@ -407,7 +400,9 @@ impl ColabTrainingRunner {
             ColabStageKind::Push => {
                 self.ensure_drive_mounted(&ctx).await?;
                 let prepared_count = self.prepare_and_upload_dataset(&ctx).await?;
-                Ok(json!({ "stage": "push", "session": session, "preparedCount": prepared_count }))
+                let mut out = stage_outcome(stage, session);
+                out.prepared_count = Some(prepared_count);
+                Ok(out)
             }
             ColabStageKind::Setup => {
                 self.ensure_drive_mounted(&ctx).await?;
@@ -425,39 +420,17 @@ impl ColabTrainingRunner {
                         opts,
                     )
                     .await?;
-                Ok(json!({ "stage": "setup", "session": session, "ready": true }))
+                let mut out = stage_outcome(stage, session);
+                out.ready = Some(true);
+                Ok(out)
             }
             ColabStageKind::Deploy => {
                 self.ensure_drive_mounted(&ctx).await?;
-                let res = self
-                    .colab
-                    .exec_script(
-                        ColabExecParams {
-                            session: session.clone(),
-                            script: build_deploy_lora_script(
-                                clean_proj,
-                                drive_root,
-                                lora_root,
-                                req.checkpoint_name
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty()),
-                            ),
-                            timeout_s: Some(120.0),
-                            env: None,
-                            max_retries: Some(1),
-                            stream: Some(false),
-                        },
-                        opts,
-                    )
-                    .await?;
-                let parsed = parse_marker_json(
-                    &res.output,
-                    "LORA_DEPLOY_BEGIN",
-                    "LORA_DEPLOY_END",
-                    "deploy",
-                )?;
-                Ok(json!({ "stage": "deploy", "session": session, "deploy": parsed }))
+                let deployed = self.run_deploy_stage(&ctx).await?;
+                let mut out = stage_outcome(stage, session);
+                out.completed = Some(true);
+                out.deployed_checkpoint = deployed;
+                Ok(out)
             }
             ColabStageKind::Attach => {
                 poll_detached_training(
@@ -470,8 +443,48 @@ impl ColabTrainingRunner {
                     cancel,
                 )
                 .await?;
-                Ok(json!({ "stage": "attach", "session": session, "completed": true }))
+                let mut out = stage_outcome(stage, session);
+                out.completed = Some(true);
+                Ok(out)
             }
         }
+    }
+
+    async fn run_deploy_stage(&self, ctx: &StageCtx<'_>) -> Result<Option<String>, TrainingError> {
+        let ckpt = ctx
+            .req
+            .checkpoint_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let res = self
+            .colab
+            .exec_script(
+                ColabExecParams {
+                    session: ctx.session.to_owned(),
+                    script: build_deploy_lora_script(
+                        ctx.project,
+                        ctx.drive_root,
+                        ctx.lora_root,
+                        ckpt,
+                    ),
+                    timeout_s: Some(120.0),
+                    env: None,
+                    max_retries: Some(1),
+                    stream: Some(false),
+                },
+                ctx.opts.clone(),
+            )
+            .await?;
+        let parsed = parse_marker_json(
+            &res.output,
+            "LORA_DEPLOY_BEGIN",
+            "LORA_DEPLOY_END",
+            "deploy",
+        )?;
+        Ok(parsed
+            .get("deployed")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned))
     }
 }

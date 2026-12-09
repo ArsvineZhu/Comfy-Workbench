@@ -1,5 +1,5 @@
 use workbench_contracts::{
-    AccessLevel, CharacterColorDto, EffectiveAssetTags, MediaPolicy, Principal,
+    AccessLevel, CharacterColorDto, ComputeReceipt, EffectiveAssetTags, MediaPolicy, Principal,
     VisionAnalysisResult, WatermarkCandidateDto, WatermarkRegionRect,
 };
 
@@ -62,6 +62,7 @@ impl VisionService {
         is_owner: bool,
         media_policy: MediaPolicy,
         used_cloud: bool,
+        compute: ComputeReceipt,
     ) -> Result<VisionAnalysisResult, VisionError> {
         let dictionary = self.read_dictionary()?;
         Ok(build_analysis_result(
@@ -76,6 +77,7 @@ impl VisionService {
             is_owner,
             media_policy,
             used_cloud,
+            compute,
         ))
     }
 }

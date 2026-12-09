@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use workbench_compute::{ColabCallOptions, ColabRemoteOps};
-use workbench_contracts::{ColabExecParams, JobId};
+use workbench_contracts::{ColabExecParams, JobId, JobProgressSnapshot};
 use workbench_platform::jobs::JobScheduler;
 
 use crate::error::TrainingError;
@@ -76,9 +76,7 @@ pub(crate) async fn poll_detached_training(
             }
             if let Some(parsed) = parse_train_progress(&collected_lines, None) {
                 let snap = parsed.to_snapshot("training");
-                if let Ok(val) = serde_json::to_value(&snap) {
-                    let _ = jobs.update_progress(job_id, &val);
-                }
+                let _ = jobs.update_progress(job_id, &JobProgressSnapshot::TrainingMetrics(snap));
             }
         }
 

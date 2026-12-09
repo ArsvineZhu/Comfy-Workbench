@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { RotateCcw, Save, SlidersHorizontal } from "lucide-react";
-import type { LoraProject } from "@/api/lora";
+import type { LoraConfigPatch, LoraPreset, LoraProjectConfig } from "@/api/lora";
 import { MetricTile } from "@/components/MetricTile";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -9,19 +9,13 @@ import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 
 interface LoraCapacityBarProps {
-  project: LoraProject;
-  activePreset: "lora" | "locon";
+  config: LoraProjectConfig;
+  activePreset: LoraPreset;
   busy: boolean;
-  onUpdateConfig: (patch: {
-    networkDim?: number | null;
-    networkAlpha?: number | null;
-    convDim?: number | null;
-    convAlpha?: number | null;
-    unetLr?: number | null;
-  }) => Promise<void> | void;
+  onUpdateConfig: (patch: LoraConfigPatch) => Promise<void> | void;
 }
 
-export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }: LoraCapacityBarProps) {
+export function LoraCapacityBar({ config, activePreset, busy, onUpdateConfig }: LoraCapacityBarProps) {
   const { t } = useI18n();
   const defaultDim = 32;
   const defaultAlpha = 16;
@@ -29,31 +23,31 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
   const defaultConvAlpha = 8;
   const defaultLr = activePreset === "locon" ? 0.0002 : 0.0001;
 
-  const [dimDraft, setDimDraft] = useState(String(project.networkDim ?? defaultDim));
-  const [alphaDraft, setAlphaDraft] = useState(String(project.networkAlpha ?? defaultAlpha));
-  const [convDimDraft, setConvDimDraft] = useState(String(project.convDim ?? defaultConvDim));
-  const [convAlphaDraft, setConvAlphaDraft] = useState(String(project.convAlpha ?? defaultConvAlpha));
-  const [lrDraft, setLrDraft] = useState(String(project.unetLr ?? defaultLr));
+  const [dimDraft, setDimDraft] = useState(String(config.networkDim ?? defaultDim));
+  const [alphaDraft, setAlphaDraft] = useState(String(config.networkAlpha ?? defaultAlpha));
+  const [convDimDraft, setConvDimDraft] = useState(String(config.convDim ?? defaultConvDim));
+  const [convAlphaDraft, setConvAlphaDraft] = useState(String(config.convAlpha ?? defaultConvAlpha));
+  const [lrDraft, setLrDraft] = useState(String(config.unetLr ?? defaultLr));
 
   useEffect(() => {
-    setDimDraft(String(project.networkDim ?? defaultDim));
-    setAlphaDraft(String(project.networkAlpha ?? defaultAlpha));
-    setConvDimDraft(String(project.convDim ?? defaultConvDim));
-    setConvAlphaDraft(String(project.convAlpha ?? defaultConvAlpha));
-    setLrDraft(String(project.unetLr ?? defaultLr));
-  }, [project.networkDim, project.networkAlpha, project.convDim, project.convAlpha, project.unetLr, defaultLr]);
+    setDimDraft(String(config.networkDim ?? defaultDim));
+    setAlphaDraft(String(config.networkAlpha ?? defaultAlpha));
+    setConvDimDraft(String(config.convDim ?? defaultConvDim));
+    setConvAlphaDraft(String(config.convAlpha ?? defaultConvAlpha));
+    setLrDraft(String(config.unetLr ?? defaultLr));
+  }, [config.networkDim, config.networkAlpha, config.convDim, config.convAlpha, config.unetLr, defaultLr]);
 
-  const effDim = project.networkDim ?? defaultDim;
-  const effAlpha = project.networkAlpha ?? defaultAlpha;
-  const effConvDim = project.convDim ?? defaultConvDim;
-  const effConvAlpha = project.convAlpha ?? defaultConvAlpha;
-  const effLr = project.unetLr ?? defaultLr;
+  const effDim = config.networkDim ?? defaultDim;
+  const effAlpha = config.networkAlpha ?? defaultAlpha;
+  const effConvDim = config.convDim ?? defaultConvDim;
+  const effConvAlpha = config.convAlpha ?? defaultConvAlpha;
+  const effLr = config.unetLr ?? defaultLr;
   const hasCustom =
-    project.networkDim != null ||
-    project.networkAlpha != null ||
-    project.convDim != null ||
-    project.convAlpha != null ||
-    project.unetLr != null;
+    config.networkDim !== undefined ||
+    config.networkAlpha !== undefined ||
+    config.convDim !== undefined ||
+    config.convAlpha !== undefined ||
+    config.unetLr !== undefined;
 
   const pDim = Number(dimDraft);
   const pAlpha = Number(alphaDraft);
@@ -99,11 +93,11 @@ export function LoraCapacityBar({ project, activePreset, busy, onUpdateConfig }:
 
   const handleReset = () => {
     void onUpdateConfig({
-      networkDim: null,
-      networkAlpha: null,
-      convDim: null,
-      convAlpha: null,
-      unetLr: null,
+      networkDim: defaultDim,
+      networkAlpha: defaultAlpha,
+      convDim: defaultConvDim,
+      convAlpha: defaultConvAlpha,
+      unetLr: defaultLr,
     });
   };
 

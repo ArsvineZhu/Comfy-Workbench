@@ -7,13 +7,15 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use serde::Deserialize;
-use workbench_contracts::{AssetDetail, AssetUserTagState};
+use workbench_contracts::{
+    AssetDetail, AssetUserTagState, SignedAssetSummary, UpdateAssetTagsPayload,
+};
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
 pub use self::media::media_router;
-use self::media::{SignedAssetSummary, asset_signed_urls, sign_asset_summary};
+use self::media::{asset_signed_urls, sign_asset_summary};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,19 +23,6 @@ struct ListAssetsQuery {
     #[serde(default)]
     vision_only: bool,
     limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateAssetTagsPayload {
-    #[serde(default)]
-    added: Vec<String>,
-    #[serde(default)]
-    removed: Vec<String>,
-    #[serde(default)]
-    cleared: Vec<String>,
-    tag: Option<String>,
-    state: Option<String>,
 }
 
 pub fn router() -> Router<ApiState> {

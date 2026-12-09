@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ChevronDown, Cloud, Cpu, Download, FolderOpen, Laptop, RefreshCw } from "lucide-react";
-import type { StudioInstancesResponse } from "@/api/compute";
-import type { JobSummary, ModelStatus, SystemInfo, VisionComputeMode } from "@/api/system";
+import { ChevronDown, Cloud, Cpu, Download, FolderOpen, Laptop, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import type { InstanceHardware, StudioInstancesResponse } from "@/api/compute";
+import type { JobSummary, ModelEntry, SystemInfo, VisionComputeMode } from "@/api/system";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,12 +19,14 @@ interface StudioEnvironmentPopoverProps {
   onOpenCompute: () => void;
   online: boolean;
   systemInfo: SystemInfo | null;
-  models: ModelStatus[];
+  models: ModelEntry[];
   jobs: JobSummary[];
   downloadingModelId: string | null;
+  verifyingModelId?: string | null;
   onOpenDataDir: () => void;
   onChangeVisionCompute: (mode: VisionComputeMode) => void;
   onDownloadModel: (id: string) => void;
+  onVerifyModel?: (id: string) => void;
   onOpen: () => void;
   onRefresh: () => void;
 }
@@ -35,19 +37,14 @@ const VISION_MODES: Array<{ value: VisionComputeMode; labelKey: MessageKey }> = 
   { value: "local", labelKey: "env.visionMode.local" },
 ];
 
-function formatHardwareHint(hardware: unknown): string {
-  if (!Array.isArray(hardware) || hardware.length === 0) {
-    return "";
-  }
+function formatHardwareHint(hardware: InstanceHardware[]): string {
   const first = hardware[0];
-  if (typeof first !== "object" || first === null) {
+  if (!first) {
     return "";
   }
-  const record = first as Record<string, unknown>;
-  const name = typeof record.name === "string" ? record.name : "";
-  const vramTotal = typeof record.vramTotalBytes === "number" ? record.vramTotalBytes : 0;
+  const vramTotal = first.vramTotalBytes ?? 0;
   const gb = vramTotal > 0 ? `${Math.round(vramTotal / (1024 * 1024 * 1024))} GB` : "";
-  return [name, gb].filter(Boolean).join(" · ");
+  return [first.name, gb].filter(Boolean).join(" · ");
 }
 
 export function StudioEnvironmentPopover({
@@ -59,9 +56,11 @@ export function StudioEnvironmentPopover({
   models,
   jobs,
   downloadingModelId,
+  verifyingModelId = null,
   onOpenDataDir,
   onChangeVisionCompute,
   onDownloadModel,
+  onVerifyModel,
   onOpen,
   onRefresh,
 }: StudioEnvironmentPopoverProps) {
@@ -235,33 +234,57 @@ export function StudioEnvironmentPopover({
             {models.length === 0 ? (
               <div className="py-2 text-center text-[11px] text-[var(--fg-muted)]">{t("env.noModels")}</div>
             ) : (
-              models.map((model) => (
-                <div key={model.id} className="flex items-center justify-between gap-2 text-[11px]">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-[var(--fg-primary)]">{model.name}</div>
-                    <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">
-                      {model.installed
-                        ? formatBytes(model.sizeBytes)
-                        : model.expectedBytes
-                          ? t("env.modelNeedSize", { size: formatBytes(model.expectedBytes) })
-                          : t("env.modelPending")}
+              models.map((model) => {
+                const isReady = model.status === "OK";
+                const isVerifying = verifyingModelId === model.id;
+                return (
+                  <div key={model.id} className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--fg-primary)]">{model.name}</div>
+                      <div className="tabular-mono text-[10px] text-[var(--fg-muted)]">
+                        {isReady
+                          ? model.actualBytes !== undefined
+                            ? formatBytes(model.actualBytes)
+                            : t("env.modelInstalled")
+                          : model.expectedBytes !== undefined
+                            ? t("env.modelNeedSize", { size: formatBytes(model.expectedBytes) })
+                            : t("env.modelPending")}
+                      </div>
                     </div>
+                    {isReady ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge variant="green">{t("env.modelInstalled")}</Badge>
+                        {onVerifyModel ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={t("env.modelVerifyBtnAria", { name: model.name })}
+                            disabled={isVerifying}
+                            onClick={() => onVerifyModel(model.id)}
+                          >
+                            {isVerifying ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-3 w-3" />
+                            )}
+                            {isVerifying ? t("env.modelVerifying") : t("env.modelVerify")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={downloadingModelId === model.id}
+                        onClick={() => onDownloadModel(model.id)}
+                      >
+                        <Download className="h-3 w-3" />
+                        {downloadingModelId === model.id ? t("env.modelDownloading") : t("env.modelDownload")}
+                      </Button>
+                    )}
                   </div>
-                  {model.installed ? (
-                    <Badge variant="green">{t("env.modelInstalled")}</Badge>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={downloadingModelId === model.id}
-                      onClick={() => onDownloadModel(model.id)}
-                    >
-                      <Download className="h-3 w-3" />
-                      {downloadingModelId === model.id ? t("env.modelDownloading") : t("env.modelDownload")}
-                    </Button>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

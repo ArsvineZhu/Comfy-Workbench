@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use workbench_contracts::{
-    JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus, PromptReplyParams,
-    ResourceKind, ResourceRef,
+    JobId, JobInputPrompt, JobKind, JobLogEntry, JobPayload, JobProgressSnapshot, JobResultPayload,
+    JobSnapshot, JobStatus, PromptReplyParams, ResourceKind, ResourceRef,
 };
 
 use super::JobError;
@@ -163,10 +163,10 @@ pub(super) fn select_snapshot_by_id(
     row.transpose()
 }
 
-pub(super) fn select_payload_json(
+pub(super) fn select_payload(
     conn: &rusqlite::Connection,
     job_id: &JobId,
-) -> Result<Option<serde_json::Value>, JobError> {
+) -> Result<Option<JobPayload>, JobError> {
     let raw: Option<String> = conn
         .query_row(
             "SELECT payload_json FROM jobs WHERE id = ?1",
@@ -175,10 +175,20 @@ pub(super) fn select_payload_json(
         )
         .optional()
         .map_err(StoreError::from)?;
-    raw.as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(JobError::from)
+    let Some(text) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<JobPayload>(text) {
+        Ok(payload) => Ok(Some(payload)),
+        Err(err) => {
+            tracing::warn!(
+                job_id = %job_id,
+                %err,
+                "ignoring legacy or untagged job payload_json"
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn select_logs_since(
@@ -257,6 +267,13 @@ fn row_to_snapshot(
     let next_log_seq: i64 = row.get(12)?;
 
     let parsed = (|| -> Result<JobSnapshot, JobError> {
+        let progress = decode_optional_json::<JobProgressSnapshot>(
+            &id,
+            "progress_json",
+            progress_raw.as_deref(),
+        );
+        let result =
+            decode_optional_json::<JobResultPayload>(&id, "result_json", result_raw.as_deref());
         Ok(JobSnapshot {
             id: JobId(id),
             kind: parse_job_kind(&kind_raw)?,
@@ -266,14 +283,8 @@ fn row_to_snapshot(
             created_at: parse_timestamp(&created_raw)?,
             started_at: started_raw.as_deref().map(parse_timestamp).transpose()?,
             finished_at: finished_raw.as_deref().map(parse_timestamp).transpose()?,
-            progress: progress_raw
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?,
-            result: result_raw
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?,
+            progress,
+            result,
             error,
             pending_prompt: prompt_raw
                 .as_deref()
@@ -283,6 +294,29 @@ fn row_to_snapshot(
         })
     })();
     Ok(parsed)
+}
+
+fn decode_optional_json<T: serde::de::DeserializeOwned>(
+    job_id: &str,
+    column: &str,
+    raw: Option<&str>,
+) -> Option<T> {
+    let text = raw?.trim();
+    if text.is_empty() || text == "null" {
+        return None;
+    }
+    match serde_json::from_str::<T>(text) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            tracing::warn!(
+                job_id,
+                column,
+                %err,
+                "falling back to None for legacy untagged job JSON column"
+            );
+            None
+        }
+    }
 }
 
 pub(super) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, JobError> {

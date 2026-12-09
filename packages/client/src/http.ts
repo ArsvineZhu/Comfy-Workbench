@@ -131,7 +131,6 @@ export class WorkbenchClient {
         code: "UPSTREAM_ERROR",
         status: response.status,
         retryable: false,
-        details: null,
       });
     }
   }

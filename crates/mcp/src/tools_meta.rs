@@ -6,7 +6,6 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
 use workbench_contracts::{ApiError, ErrorCode};
 use workbench_dictionary::{
     SearchOptions, TagCategory, default_lint_rules, lint_prompt, load_lint_rules,
@@ -17,6 +16,7 @@ use crate::auth_ctx::{
     audit_and_map_err, discover_workflow_files, load_workflow_json, ok_structured,
     require_meta_read,
 };
+use crate::envelopes::{HealthEnvelope, LintDiagnosticsEnvelope, WorkflowsEnvelope};
 use crate::error::{api_error_from_model, api_error_from_workflow};
 use crate::server::WorkbenchMcpServer;
 
@@ -113,13 +113,13 @@ impl WorkbenchMcpServer {
         };
         let workflow_count = discover_workflow_files(&self.services).len();
 
-        let payload = json!({
-            "status": "ok",
-            "version": env!("CARGO_PKG_VERSION"),
-            "dictionaryEntries": dict_entries,
-            "dictionaryRevision": dict_revision,
-            "workflowCount": workflow_count,
-        });
+        let payload = HealthEnvelope {
+            status: "ok",
+            version: env!("CARGO_PKG_VERSION"),
+            dictionary_entries: dict_entries,
+            dictionary_revision: dict_revision,
+            workflow_count,
+        };
         ok_structured(
             &self.services,
             &principal,
@@ -265,10 +265,10 @@ impl WorkbenchMcpServer {
             Ok(dict) => lint_prompt(&positive, &negative, &rules, Some(&dict)),
             Err(_) => lint_prompt(&positive, &negative, &rules, None),
         };
-        let payload = json!({
-            "count": diagnostics.len(),
-            "diagnostics": diagnostics,
-        });
+        let payload = LintDiagnosticsEnvelope {
+            count: diagnostics.len(),
+            diagnostics,
+        };
         ok_structured(
             &self.services,
             &principal,
@@ -309,7 +309,9 @@ impl WorkbenchMcpServer {
                 summaries.push(summary);
             }
         }
-        let payload = json!({ "workflows": summaries });
+        let payload = WorkflowsEnvelope {
+            workflows: summaries,
+        };
         ok_structured(
             &self.services,
             &principal,

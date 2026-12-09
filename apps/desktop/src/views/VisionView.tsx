@@ -210,7 +210,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     }
   };
 
-  const formatReceipt = (backend: "cloud" | "local" | "cached", session: string | null) => {
+  const formatReceipt = (backend: string, session?: string) => {
     if (backend === "cloud") {
       return { label: t("vision.receipt.cloud", { session: session ?? "" }).trim(), variant: "blue" as const };
     }
@@ -454,7 +454,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
                   )}
                 >
                   <SafeImage
-                    src={resolveBackendUrl(asset.thumbUrl || asset.imageUrl)}
+                    src={resolveBackendUrl(asset.thumbUrl ?? asset.imageUrl ?? "")}
                     crossOrigin="anonymous"
                     nsfwKey={check.id}
                     check={check}

@@ -26,6 +26,10 @@ export class MockExternalHttpServer {
     positive: ["1girl", "solo", "blue_eyes", "school_uniform"],
     negative: ["lowres", "bad_anatomy"],
   });
+  public llmInvalidJson = false;
+  public llmErrorStatus: number | null = null;
+  public modelCorruptSha = false;
+  public modelTransient500Count = 0;
 
   registerModelArtifact(urlPath: string, data: Buffer): MockModelArtifact {
     const cleanPath = urlPath.startsWith("/") ? urlPath : `/${urlPath}`;
@@ -87,6 +91,11 @@ export class MockExternalHttpServer {
         authorization: req.headers.authorization,
         body: null,
       });
+      if (this.llmErrorStatus !== null) {
+        res.writeHead(this.llmErrorStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `Simulated LLM HTTP ${this.llmErrorStatus}` } }));
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ object: "list", data: this.llmModels.map((id) => ({ id })) }));
       return;
@@ -96,9 +105,11 @@ export class MockExternalHttpServer {
       if (!this.authorizeLlm(req, res)) return;
       const bodyRaw = await readRequestBody(req);
       let parsed: unknown = null;
+      let validJson = true;
       try {
         parsed = JSON.parse(bodyRaw.toString("utf8"));
       } catch {
+        validJson = false;
         parsed = bodyRaw.toString("utf8");
       }
       this.llmRequests.push({
@@ -107,6 +118,26 @@ export class MockExternalHttpServer {
         authorization: req.headers.authorization,
         body: parsed,
       });
+
+      if (!validJson || !isValidChatCompletionBody(parsed)) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              message: "Invalid chat completion request: require non-empty 'model' and 'messages'",
+            },
+          }),
+        );
+        return;
+      }
+
+      if (this.llmErrorStatus !== null) {
+        res.writeHead(this.llmErrorStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `Simulated LLM HTTP ${this.llmErrorStatus}` } }));
+        return;
+      }
+
+      const content = this.llmInvalidJson ? "not-valid-json {{{" : this.llmResponseContent;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -115,7 +146,7 @@ export class MockExternalHttpServer {
           choices: [
             {
               index: 0,
-              message: { role: "assistant", content: this.llmResponseContent },
+              message: { role: "assistant", content },
               finish_reason: "stop",
             },
           ],
@@ -144,14 +175,35 @@ export class MockExternalHttpServer {
     res: http.ServerResponse,
     artifact: MockModelArtifact,
   ): void {
-    const total = artifact.data.length;
+    if (req.method !== "HEAD" && this.modelTransient500Count > 0) {
+      this.modelTransient500Count -= 1;
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Simulated transient model download failure" }));
+      return;
+    }
+
+    let payload = artifact.data;
+    if (this.modelCorruptSha && payload.length > 0) {
+      payload = Buffer.from(payload);
+      const lastIdx = payload.length - 1;
+      payload[lastIdx] = (payload[lastIdx] ?? 0) ^ 0xff;
+    }
+
+    const total = payload.length;
     const rangeHeader = req.headers.range;
-    if (typeof rangeHeader === "string" && rangeHeader.startsWith("bytes=")) {
-      const [startRaw = "", endRaw = ""] = rangeHeader.slice(6).split("-");
-      const start = Number.parseInt(startRaw, 10);
-      const end = endRaw ? Math.min(total - 1, Number.parseInt(endRaw, 10)) : total - 1;
-      if (Number.isFinite(start) && start >= 0 && start <= end && start < total) {
-        const slice = artifact.data.subarray(start, end + 1);
+    if (typeof rangeHeader === "string") {
+      const parsedRange = parseByteRange(rangeHeader, total);
+      if (parsedRange === "invalid") {
+        res.writeHead(416, {
+          "content-range": `bytes */${total}`,
+          "content-length": "0",
+        });
+        res.end();
+        return;
+      }
+      if (parsedRange !== null) {
+        const { start, end } = parsedRange;
+        const slice = payload.subarray(start, end + 1);
         res.writeHead(206, {
           "content-type": "application/octet-stream",
           "content-length": String(slice.length),
@@ -175,9 +227,54 @@ export class MockExternalHttpServer {
     if (req.method === "HEAD") {
       res.end();
     } else {
-      res.end(artifact.data);
+      res.end(payload);
     }
   }
+}
+
+function isValidChatCompletionBody(body: unknown): boolean {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const rec = body as Record<string, unknown>;
+  if (typeof rec.model !== "string" || !rec.model.trim()) return false;
+  if (!Array.isArray(rec.messages) || rec.messages.length === 0) return false;
+  return true;
+}
+
+function parseByteRange(
+  header: string,
+  total: number,
+): { start: number; end: number } | "invalid" | null {
+  if (!header.startsWith("bytes=")) return "invalid";
+  const spec = header.slice(6).trim();
+  if (!spec || spec.includes(",")) return "invalid";
+  const dashIdx = spec.indexOf("-");
+  if (dashIdx < 0) return "invalid";
+  const startRaw = spec.slice(0, dashIdx).trim();
+  const endRaw = spec.slice(dashIdx + 1).trim();
+
+  if (total === 0) return "invalid";
+  if (!startRaw && !endRaw) return "invalid";
+
+  if (!startRaw) {
+    if (!/^\d+$/.test(endRaw)) return "invalid";
+    const suffix = Number.parseInt(endRaw, 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return "invalid";
+    const start = Math.max(0, total - suffix);
+    return { start, end: total - 1 };
+  }
+
+  if (!/^\d+$/.test(startRaw)) return "invalid";
+  const start = Number.parseInt(startRaw, 10);
+  if (!Number.isFinite(start) || start < 0 || start >= total) return "invalid";
+
+  if (!endRaw) {
+    return { start, end: total - 1 };
+  }
+
+  if (!/^\d+$/.test(endRaw)) return "invalid";
+  const parsedEnd = Number.parseInt(endRaw, 10);
+  if (!Number.isFinite(parsedEnd) || parsedEnd < start) return "invalid";
+  return { start, end: Math.min(total - 1, parsedEnd) };
 }
 
 async function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {

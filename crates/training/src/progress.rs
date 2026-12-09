@@ -278,12 +278,16 @@ impl ParsedTrainProgress {
     pub fn to_snapshot(&self, stage: impl Into<String>) -> TrainingProgressSnapshot {
         TrainingProgressSnapshot {
             stage: stage.into(),
+            resumed: self.resumed,
+            resume_base_step: u32::try_from(self.resume_base_step).unwrap_or(u32::MAX),
             epoch: self.current_epoch,
             total_epochs: self.total_epochs,
             step: u32::try_from(self.cumulative_step).ok(),
             total_steps: u32::try_from(self.total_steps).ok(),
             loss: self.avr_loss,
             learning_rate: self.learning_rate,
+            sec_per_it: self.sec_per_it,
+            eta_seconds: self.eta_seconds,
             latest_checkpoint: self.latest_checkpoint.clone(),
             updated_at: Utc::now(),
         }

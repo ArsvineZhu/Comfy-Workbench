@@ -9,8 +9,8 @@ use workbench_auth::{
     CreateProposalRequest, MediaUrlSigner, TOKEN_PREFIX,
 };
 use workbench_contracts::{
-    AccessLevel, AgentAuditDecision, AgentCapability, AgentProposalStatus, DomainEvent, ErrorCode,
-    MediaPolicy, ResourceKind, ResourceRef, Sensitivity,
+    AccessLevel, AgentAuditDecision, AgentCapability, AgentProposalPatch, AgentProposalStatus,
+    ApiErrorDetails, DomainEvent, ErrorCode, MediaPolicy, ResourceKind, ResourceRef, Sensitivity,
 };
 use workbench_platform::events::EventBus;
 use workbench_platform::store::{StoreError, StudioStore};
@@ -100,7 +100,10 @@ fn grants_check_access_and_api_error_mapping() {
         .unwrap_err();
     let api_err = err.to_api_error();
     assert_eq!(api_err.code, ErrorCode::GrantRequired);
-    assert_eq!(api_err.details.as_ref().unwrap()["resourceId"], "scene-1");
+    assert!(matches!(
+        api_err.details.as_ref(),
+        Some(ApiErrorDetails::GrantRequired(d)) if d.resource_id == "scene-1"
+    ));
 
     // Expired grant is ignored
     auth.grant_resource(CreateGrantRequest {
@@ -179,7 +182,18 @@ async fn proposals_audit_and_event_bus_filtering() {
                 resource_kind: ResourceKind::Scene,
                 resource_id: "scene-42".to_owned(),
                 summary: "Add sunset lighting".to_owned(),
-                patch: serde_json::json!({ "addTags": ["sunset"] }),
+                patch: AgentProposalPatch::PatchScene {
+                    scene_id: Some("scene-42".to_owned()),
+                    collection_title: None,
+                    title: None,
+                    section_title: None,
+                    sections: None,
+                    positive: None,
+                    add_tokens: Some(vec!["sunset".to_owned()]),
+                    remove_tokens: None,
+                    negative: None,
+                    add_negative: None,
+                },
             },
         )
         .unwrap();
@@ -284,5 +298,44 @@ fn hmac_media_url_signer_round_trip_and_expiry() {
     assert!(matches!(
         signer.verify_at(exp + 1, &sha, "safeImagesOnly", exp, &sig),
         Err(AuthError::ExpiredSignature)
+    ));
+}
+
+#[test]
+fn legacy_untagged_proposal_patch_reads_gracefully() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(16);
+    let auth = AuthService::new(store.clone(), bus);
+    let minted = auth
+        .mint_token("legacy-agent", vec![AgentCapability::ScenePropose], None)
+        .unwrap();
+
+    store
+        .with_write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_proposals (id, token_id, resource_kind, resource_id, summary, \
+                 patch_json, status, created_at) VALUES \
+                 ('prop-legacy-1', ?1, 'collection', 'col-1', 'Old scene patch', \
+                  '{\"addTokens\":[\"golden_hour\"]}', 'pending', '2026-01-01T00:00:00Z'), \
+                 ('prop-legacy-2', ?1, 'collection', 'col-1', 'Malformed patch', \
+                  'not-json', 'pending', '2026-01-01T00:00:01Z')",
+                [&minted.summary.id],
+            )
+            .map_err(StoreError::from)
+        })
+        .unwrap();
+
+    let props = auth.list_proposals(None).unwrap();
+    assert_eq!(props.len(), 2);
+    let migrated = props.iter().find(|p| p.id == "prop-legacy-1").unwrap();
+    assert!(matches!(
+        &migrated.patch,
+        AgentProposalPatch::PatchScene { add_tokens: Some(tokens), .. }
+            if tokens == &vec!["golden_hour".to_owned()]
+    ));
+    let fallback = props.iter().find(|p| p.id == "prop-legacy-2").unwrap();
+    assert!(matches!(
+        &fallback.patch,
+        AgentProposalPatch::PatchScene { .. }
     ));
 }

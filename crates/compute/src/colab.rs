@@ -26,7 +26,7 @@ use workbench_platform::process::{
 
 use crate::provider::{
     BoxFuture, ColabCallOptions, ColabRemoteOps, ComputeError, ComputeProvider, LogCallback,
-    PromptCallback, probe_loopback_system_stats,
+    PromptCallback, probe_loopback_model_counts, probe_loopback_system_stats,
 };
 use crate::ssh_tunnel::SshTunnelManager;
 
@@ -473,12 +473,16 @@ impl ComputeProvider for ColabProvider {
         Box::pin(async move {
             let status = self.tunnel.status().await;
             let session = status.session.unwrap_or_else(|| "colab".to_owned());
-            let probed =
-                probe_loopback_system_stats(&self.network, &target_url, PROBE_TIMEOUT).await;
-            let (online, hardware) = match probed {
-                Some(hw) => (true, hw),
-                None => (false, Vec::new()),
-            };
+            let (online, hardware, checkpoint_count, lora_count) =
+                match probe_loopback_system_stats(&self.network, &target_url, PROBE_TIMEOUT).await {
+                    Some(hw) => {
+                        let (ckpts, loras) =
+                            probe_loopback_model_counts(&self.network, &target_url, PROBE_TIMEOUT)
+                                .await;
+                        (true, hw, ckpts, loras)
+                    }
+                    None => (false, Vec::new(), None, None),
+                };
             Ok(InstanceDescriptor {
                 id: format!("colab:{session}"),
                 kind: InstanceKind::Colab,
@@ -488,6 +492,8 @@ impl ComputeProvider for ColabProvider {
                 managed: status.active,
                 session_name: Some(session),
                 hardware,
+                checkpoint_count,
+                lora_count,
             })
         })
     }

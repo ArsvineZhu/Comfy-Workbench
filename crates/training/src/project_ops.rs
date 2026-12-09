@@ -1,10 +1,9 @@
 use chrono::Utc;
-use serde::Deserialize;
-use serde_json::json;
 use workbench_auth::{AuthError, CreateProposalRequest};
 use workbench_contracts::{
-    AccessLevel, AgentProposal, AgentProposalStatus, AssetUserTagState, DatasetAuditReport,
-    LoraPreset, LoraProjectDetail, PredictionType, Principal, ResourceKind, TrainingPlanConfig,
+    AccessLevel, AgentProposal, AgentProposalPatch, AgentProposalStatus, AssetUserTagState,
+    DatasetAuditReport, LoraConfigPatch, LoraPreset, LoraProjectDetail, Principal, ResourceKind,
+    TrainingPlanConfig,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
 use workbench_platform::store::{StoreError, params};
@@ -15,7 +14,6 @@ use crate::prepare::{
     PrepareItemInput, PrepareSummary, export_project_toml_artifact, prepare_dataset_artifacts,
 };
 use crate::project::{TrainingService, UpdateProjectRequest};
-use crate::quick_tags::QuickTagGroup;
 use crate::store_mutations::{to_audit_config, update_item_caption_row};
 use crate::store_ops::{
     StoredProjectRow, fetch_asset_tags_by_category, fetch_asset_user_tag_revisions,
@@ -24,29 +22,7 @@ use crate::store_ops::{
 };
 use crate::train_builder::{BuiltTrainPlan, TrainPlanRequest, build_train_plan_artifacts};
 
-#[derive(Debug, Default, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatchProjectRequest {
-    pub preset: Option<LoraPreset>,
-    pub base_model: Option<String>,
-    pub prediction_type: Option<PredictionType>,
-    pub trigger_word: Option<String>,
-    pub target_steps: Option<u32>,
-    pub effective_batch: Option<u32>,
-    pub general_threshold: Option<f64>,
-    pub min_short_side_warn: Option<u32>,
-    pub max_long_side: Option<u32>,
-    pub dhash_max_distance: Option<u32>,
-    pub char_quota_warn_pct: Option<f64>,
-    pub extra_blacklist: Option<Vec<String>>,
-    pub keep_tags: Option<Vec<String>>,
-    pub network_dim: Option<u32>,
-    pub network_alpha: Option<u32>,
-    pub conv_dim: Option<u32>,
-    pub conv_alpha: Option<u32>,
-    pub unet_lr: Option<f64>,
-    pub quick_tag_groups: Option<Vec<QuickTagGroup>>,
-}
+pub type PatchProjectRequest = LoraConfigPatch;
 
 impl TrainingService {
     pub(crate) fn load_prepare_inputs(
@@ -402,12 +378,11 @@ impl TrainingService {
     ) -> Result<AgentProposal, TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let sha = validate_sha256(sha256.trim())?;
-        let patch = json!({
-            "op": "setCaptionOverride",
-            "projectName": clean_proj,
-            "sha256": sha,
-            "captionOverride": caption_override,
-        });
+        let patch = AgentProposalPatch::SetCaptionOverride {
+            project_name: clean_proj.to_owned(),
+            sha256: sha.to_owned(),
+            caption_override: caption_override.to_owned(),
+        };
         Ok(self.auth().create_proposal(
             principal,
             CreateProposalRequest {
@@ -433,28 +408,20 @@ impl TrainingService {
         let resolved = self
             .auth()
             .resolve_proposal(proposal_id, AgentProposalStatus::Applied)?;
-        let project_name = resolved
-            .patch
-            .get("projectName")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                TrainingError::InvalidInput("proposal missing projectName".to_owned())
-            })?;
-        let sha = resolved
-            .patch
-            .get("sha256")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| TrainingError::InvalidInput("proposal missing sha256".to_owned()))?;
-        let caption = resolved
-            .patch
-            .get("captionOverride")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                TrainingError::InvalidInput("proposal missing captionOverride".to_owned())
-            })?;
+        let AgentProposalPatch::SetCaptionOverride {
+            project_name,
+            sha256,
+            caption_override,
+        } = &resolved.patch
+        else {
+            return Err(TrainingError::InvalidInput(
+                "proposal patch is not setCaptionOverride".to_owned(),
+            ));
+        };
         let now_str = Utc::now().to_rfc3339();
-        self.store()
-            .with_write(|tx| update_item_caption_row(tx, project_name, sha, caption, &now_str))?;
+        self.store().with_write(|tx| {
+            update_item_caption_row(tx, project_name, sha256, caption_override, &now_str)
+        })?;
         Ok(resolved)
     }
 }

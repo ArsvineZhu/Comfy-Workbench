@@ -14,7 +14,7 @@ describe("parseHttpError", () => {
         code: "CONFLICT",
         message: "Collection revision mismatch",
         retryable: false,
-        details: { expectedRevision: "r1", currentRevision: "r2" },
+        details: { kind: "workflowModeError", modeErrorCode: "REVISION_MISMATCH", field: "revision" },
       }),
     );
 
@@ -24,7 +24,11 @@ describe("parseHttpError", () => {
     expect(err.status).toBe(409);
     expect(err.retryable).toBe(false);
     expect(err.message).toBe("Collection revision mismatch");
-    expect(err.details).toEqual({ expectedRevision: "r1", currentRevision: "r2" });
+    expect(err.details).toEqual({
+      kind: "workflowModeError",
+      modeErrorCode: "REVISION_MISMATCH",
+      field: "revision",
+    });
   });
 
   it("constructs GrantRequiredError for GRANT_REQUIRED responses", () => {
@@ -35,6 +39,7 @@ describe("parseHttpError", () => {
         message: "Agent needs explicit access to scene",
         retryable: false,
         details: {
+          kind: "grantRequired",
           resourceKind: "scene",
           resourceId: "scene-42",
           suggestedAccess: "read",
@@ -61,7 +66,7 @@ describe("parseHttpError", () => {
     expect(err.code).toBe("BAD_REQUEST");
     expect(err.status).toBe(400);
     expect(err.message).toBe(raw);
-    expect(err.details).toBeNull();
+    expect(err.details).toBeUndefined();
   });
 
   it("maps non-JSON HTTP failures to status-derived codes and retryability", () => {
@@ -82,7 +87,12 @@ describe("formatErrorNotice", () => {
     const err = new GrantRequiredError("Access required", {
       status: 403,
       retryable: false,
-      details: { resourceKind: "run", resourceId: "run-9", suggestedAccess: "read" },
+      details: {
+        kind: "grantRequired",
+        resourceKind: "run",
+        resourceId: "run-9",
+        suggestedAccess: "read",
+      },
       grant: { resourceKind: "run", resourceId: "run-9", suggestedAccess: "read" },
     });
 
@@ -97,12 +107,12 @@ describe("formatErrorNotice", () => {
     expect(notice.detail).toContain("run-9");
   });
 
-  it("pretty-prints structured details and omits empty detail objects", () => {
+  it("pretty-prints structured details and omits undefined details", () => {
     const rich = new WorkbenchHttpError("Validation failed", {
       code: "VALIDATION_ERROR",
       status: 422,
       retryable: false,
-      details: { field: "steps", reason: "must be positive" },
+      details: { kind: "workflowModeError", modeErrorCode: "INVALID_STEPS", field: "steps" },
     });
     const richNotice = formatErrorNotice(rich);
     expect(richNotice.code).toBe("VALIDATION_ERROR");
@@ -112,7 +122,6 @@ describe("formatErrorNotice", () => {
       code: "NOT_FOUND",
       status: 404,
       retryable: false,
-      details: {},
     });
     expect(formatErrorNotice(minimal)).toEqual({
       message: "Not found",

@@ -1,8 +1,9 @@
 use chrono::Utc;
 use uuid::Uuid;
 use workbench_contracts::{
-    AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentProposal, AgentProposalStatus,
-    DomainEvent, Principal, ResourceKind, ResourceRef, Sensitivity, TaggedEvent,
+    AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentProposal, AgentProposalPatch,
+    AgentProposalStatus, DomainEvent, Principal, ResourceKind, ResourceRef, Sensitivity,
+    TaggedEvent,
 };
 use workbench_platform::events::EventGrantChecker;
 use workbench_platform::store::{OptionalExtension, StoreError, params};
@@ -19,7 +20,7 @@ pub struct CreateProposalRequest {
     pub resource_kind: ResourceKind,
     pub resource_id: String,
     pub summary: String,
-    pub patch: serde_json::Value,
+    pub patch: AgentProposalPatch,
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +88,7 @@ impl AuthService {
             }),
             Sensitivity::UserContent,
             DomainEvent::AgentProposalCreated {
-                proposal: proposal.clone(),
+                proposal: Box::new(proposal.clone()),
             },
         );
         Ok(proposal)

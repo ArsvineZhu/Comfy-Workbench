@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -11,8 +12,9 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::Value;
 use workbench_contracts::{
-    CollectionSummary, DomainEvent, ErrorCode, ResourceKind, ResourceRef, Sensitivity,
-    WorkflowCompileRequest, WorkflowSummary,
+    CollectionSummary, DeleteResourceResponse, DomainEvent, ErrorCode, ExportCollectionsPayload,
+    ImportCollectionsPayload, ResourceKind, ResourceRef, Sensitivity, WorkflowCompileRequest,
+    WorkflowSummary,
 };
 use workbench_core::AppServices;
 use workbench_platform::files::validate_safe_slug;
@@ -25,6 +27,7 @@ use workbench_workflows::{
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_meta_read};
+use crate::routes_generation::resolve_target;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,23 +37,8 @@ struct RevisionQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportCollectionsPayload {
-    #[serde(default)]
-    preset_ids: Vec<String>,
-    #[serde(default)]
-    collection_ids: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportCollectionsPayload {
-    bundle: CollectionBundle,
-    #[serde(default = "default_collisions")]
-    collisions: String,
-}
-
-fn default_collisions() -> String {
-    "copy".to_owned()
+struct WorkflowSchemaQuery {
+    instance: Option<String>,
 }
 
 pub fn router() -> Router<ApiState> {
@@ -204,17 +192,26 @@ async fn workflow_schema(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
+    Query(query): Query<WorkflowSchemaQuery>,
 ) -> ApiResult<Json<WorkflowSchema>> {
     require_meta_read(&principal)?;
     let (canonical, wf) = load_workflow_json(&state.services, &name)?;
     let empty_state = BTreeMap::new();
     let profiles = discover_calibration_profiles(&state.services);
+    let target = resolve_target(&state, &principal, query.instance.as_deref()).await;
+    let object_info = state
+        .services
+        .generation
+        .comfy_client()
+        .object_info_with_timeout(&target.url, Duration::from_secs(2))
+        .await
+        .ok();
     Ok(Json(build_workflow_schema_with_profiles(
         &canonical,
         &wf,
         &empty_state,
         None,
-        None,
+        object_info.as_ref(),
         Some(&profiles),
     )?))
 }
@@ -302,12 +299,16 @@ async fn delete_collection(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<DeleteResourceResponse>> {
     state
         .services
         .workflows
         .delete_collection(&principal, &id)?;
-    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+    Ok(Json(DeleteResourceResponse {
+        ok: true,
+        deleted: true,
+        id,
+    }))
 }
 
 async fn compile_scene_route(
@@ -411,9 +412,13 @@ async fn delete_preset(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<DeleteResourceResponse>> {
     state.services.workflows.delete_preset(&principal, &id)?;
-    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+    Ok(Json(DeleteResourceResponse {
+        ok: true,
+        deleted: true,
+        id,
+    }))
 }
 
 fn resolve_expected_revision(query_rev: Option<&str>, headers: &HeaderMap) -> Option<String> {
@@ -427,7 +432,7 @@ fn resolve_expected_revision(query_rev: Option<&str>, headers: &HeaderMap) -> Op
         .filter(|s| !s.is_empty())
 }
 
-fn emit_collection_updated(services: &AppServices, stored: &StoredCollection) {
+pub(crate) fn emit_collection_updated(services: &AppServices, stored: &StoredCollection) {
     services.events.publish(
         Some(ResourceRef {
             kind: ResourceKind::Collection,

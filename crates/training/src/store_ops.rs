@@ -1,94 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+pub use workbench_contracts::LoraProjectConfig;
 use workbench_contracts::{
     LoraPreset, LoraProjectSummary, PredictionType, WatermarkCandidateDto, WatermarkRegionRect,
 };
 use workbench_platform::store::{Connection, OptionalExtension, StoreError, Transaction, params};
 
 use crate::error::TrainingError;
-use crate::quick_tags::QuickTagGroup;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoraProjectConfig {
-    #[serde(default = "default_target_steps")]
-    pub target_steps: u32,
-    #[serde(default = "default_effective_batch")]
-    pub effective_batch: u32,
-    #[serde(default = "default_general_threshold")]
-    pub general_threshold: f64,
-    #[serde(default = "default_min_short_side_warn")]
-    pub min_short_side_warn: u32,
-    #[serde(default = "default_max_long_side")]
-    pub max_long_side: u32,
-    #[serde(default = "default_dhash_max_distance")]
-    pub dhash_max_distance: u32,
-    #[serde(default = "default_char_quota_warn_pct")]
-    pub char_quota_warn_pct: f64,
-    #[serde(default)]
-    pub extra_blacklist: Vec<String>,
-    #[serde(default)]
-    pub keep_tags: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_dim: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_alpha: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conv_dim: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conv_alpha: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unet_lr: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quick_tag_groups: Option<Vec<QuickTagGroup>>,
-}
-
-const fn default_target_steps() -> u32 {
-    1800
-}
-const fn default_effective_batch() -> u32 {
-    4
-}
-const fn default_general_threshold() -> f64 {
-    0.35
-}
-const fn default_min_short_side_warn() -> u32 {
-    512
-}
-const fn default_max_long_side() -> u32 {
-    1536
-}
-const fn default_dhash_max_distance() -> u32 {
-    6
-}
-const fn default_char_quota_warn_pct() -> f64 {
-    25.0
-}
-
-impl Default for LoraProjectConfig {
-    fn default() -> Self {
-        Self {
-            target_steps: default_target_steps(),
-            effective_batch: default_effective_batch(),
-            general_threshold: default_general_threshold(),
-            min_short_side_warn: default_min_short_side_warn(),
-            max_long_side: default_max_long_side(),
-            dhash_max_distance: default_dhash_max_distance(),
-            char_quota_warn_pct: default_char_quota_warn_pct(),
-            extra_blacklist: Vec::new(),
-            keep_tags: Vec::new(),
-            network_dim: None,
-            network_alpha: None,
-            conv_dim: None,
-            conv_alpha: None,
-            unet_lr: None,
-            quick_tag_groups: None,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct StoredProjectRow {
@@ -179,7 +100,18 @@ pub(crate) fn fetch_project_row(
     let config: LoraProjectConfig = if cfg_json.trim().is_empty() || cfg_json.trim() == "{}" {
         LoraProjectConfig::default()
     } else {
-        serde_json::from_str(&cfg_json)?
+        match serde_json::from_str::<LoraProjectConfig>(&cfg_json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                workbench_platform::warn_legacy_json(
+                    "lora_projects",
+                    "config_json",
+                    &name,
+                    &err.to_string(),
+                );
+                LoraProjectConfig::default()
+            }
+        }
     };
     Ok(Some(StoredProjectRow {
         name,

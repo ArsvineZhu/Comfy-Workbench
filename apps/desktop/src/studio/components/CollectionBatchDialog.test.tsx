@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { I18nProvider } from "@/i18n";
-import type { CreateBatchRequest, StudioBatch } from "@/studio/contracts/batch";
+import type { BatchSummary, CreateBatchRequest } from "@/studio/contracts/batch";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { createCollection, createScene, createToken } from "@/studio/document/model";
 import { CollectionBatchDialog } from "./CollectionBatchDialog";
@@ -27,20 +27,23 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
   collection.scenes.push(second);
 
   const controls: WorkflowControlField[] = [{
-    key: "sampler:seed", nodeId: "sampler", inputName: "seed", label: "Seed", group: "Sampler", scope: "scene",
+    key: "sampler:seed", nodeId: "sampler", inputName: "seed", label: "Seed", labelEn: "Seed", group: "Sampler", scope: "scene",
     kind: "int", defaultValue: 5, value: 5, advanced: false, bindingKey: "seed",
   }];
   const getControls = vi.fn(async () => controls);
-  let savedBatches: StudioBatch[] = [];
+  let savedBatches: BatchSummary[] = [];
   listBatches.mockImplementation(async () => ({ batches: savedBatches }));
   createBatch.mockImplementation(async (data: CreateBatchRequest) => {
-    const batch: StudioBatch = {
-      id: data.requestId ?? "batch-fixture", collectionId: data.collectionId, title: collection.title, instanceUrl,
-      instanceName: "Synthetic backend", createdAt: "2026-12-05T06:01:00Z", updatedAt: "2026-12-05T06:02:00Z",
-      items: data.scenes.map((scene) => ({
-        sceneId: scene.sceneId, title: scene.title, submissionId: "remote-run-id", promptId: "remote-run-id",
+    const batchId = data.requestId ?? "batch-fixture";
+    const batch: BatchSummary = {
+      id: batchId, kind: "batch", collectionId: data.collectionId, title: collection.title, instanceKind: "local",
+      instanceUrl, instanceName: "Synthetic backend", cancelRequested: false,
+      createdAt: "2026-12-05T06:01:00Z", updatedAt: "2026-12-05T06:02:00Z",
+      items: data.scenes.map((scene, index) => ({
+        id: `item-${index}`, batchId, position: index, sceneId: scene.sceneId, title: scene.title,
+        workflowName: scene.workflowName, submissionId: "remote-run-id", promptId: "remote-run-id",
         status: "needs_review", expectedOutputs: 2, archivedOutputs: 1, error: "A download was interrupted",
-        canCancel: false, cancelRequested: false,
+        archived: false, attempts: 1,
       })),
     };
     savedBatches = [batch];
@@ -49,9 +52,9 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
   updateBatch.mockImplementation(async (id: string) => {
     const existing = savedBatches.find((batch) => batch.id === id);
     if (!existing) throw new Error("Missing batch");
-    const completed: StudioBatch = {
+    const completed: BatchSummary = {
       ...existing,
-      items: existing.items.map((item) => ({ ...item, status: "completed", archivedOutputs: 2, error: null })),
+      items: existing.items.map((item) => ({ ...item, status: "completed", archived: true, archivedOutputs: 2, error: "" })),
     };
     savedBatches = [completed];
     return completed;
@@ -76,7 +79,10 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
       <QueryClientProvider client={client}>
         <I18nProvider locale="en-US">
           <CollectionBatchDialog collection={collection} preset={null} instanceUrl={instanceUrl} ready
-            workflows={[{ name: "default.json", title: "Default" }, { name: "alternate.json", title: "Alternate" }]}
+            workflows={[
+              { name: "default.json", title: "Default", controlCount: 1, outputStages: [{ nodeId: "9", stage: "final" }] },
+              { name: "alternate.json", title: "Alternate", controlCount: 1, outputStages: [{ nodeId: "9", stage: "final" }] },
+            ]}
             getControls={getControls} onNotify={() => undefined} />
         </I18nProvider>
       </QueryClientProvider>,

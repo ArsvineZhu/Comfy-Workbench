@@ -1,74 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use workbench_contracts::{LintDiagnostic, LintSeverity};
+use workbench_contracts::LintDiagnostic;
+pub use workbench_contracts::{LintRule, LintRulesDocument, LintSeverity};
 use workbench_platform::store::{OptionalExtension, StudioStore, params};
 
 use crate::index::DictionaryIndex;
 pub use crate::lint_defaults::default_lint_rules;
 use crate::model::{DictionaryError, has_balanced_delimiters, normalize_space_tag, strip_weight};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum LintRule {
-    MutuallyExclusive {
-        id: String,
-        label: String,
-        severity: LintSeverity,
-        tags: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        #[serde(default = "default_true")]
-        enabled: bool,
-    },
-    Contradiction {
-        id: String,
-        label: String,
-        severity: LintSeverity,
-        left: Vec<String>,
-        right: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        #[serde(default = "default_true")]
-        enabled: bool,
-    },
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-impl LintRule {
-    pub fn id(&self) -> &str {
-        match self {
-            Self::MutuallyExclusive { id, .. } | Self::Contradiction { id, .. } => id,
-        }
-    }
-
-    pub fn label(&self) -> &str {
-        match self {
-            Self::MutuallyExclusive { label, .. } | Self::Contradiction { label, .. } => label,
-        }
-    }
-
-    pub fn enabled(&self) -> bool {
-        match self {
-            Self::MutuallyExclusive { enabled, .. } | Self::Contradiction { enabled, .. } => {
-                *enabled
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LintRulesDocument {
-    pub version: u32,
-    #[serde(default)]
-    pub exempt_patterns: Vec<String>,
-    pub rules: Vec<LintRule>,
-}
 
 pub fn validate_lint_rules(doc: &LintRulesDocument) -> Result<LintRulesDocument, DictionaryError> {
     let mut seen_ids = HashSet::new();

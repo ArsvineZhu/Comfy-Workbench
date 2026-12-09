@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import IO
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, UnidentifiedImageError
 
 from . import sim_state
 from .rpc import (
@@ -25,6 +25,12 @@ from .rpc import (
 from .vision.oklab import analyze_image
 from .vision.u2net import SubjectMask
 
+_WATERMARK_CANDIDATES: list[dict[str, float]] = [
+    {"x": 0.05, "y": 0.80, "w": 0.25, "h": 0.15, "confidence": 0.92},
+    {"x": 0.72, "y": 0.84, "w": 0.22, "h": 0.12, "confidence": 0.68},
+    {"x": 0.04, "y": 0.04, "w": 0.18, "h": 0.10, "confidence": 0.41},
+]
+
 
 def _existing_file(raw: str, label: str) -> Path:
     path = Path(raw)
@@ -33,9 +39,45 @@ def _existing_file(raw: str, label: str) -> Path:
     return path
 
 
-def _maybe_inject_crash() -> None:
+def _open_decoded_image(image_path: Path) -> tuple[Image.Image, dict[str, str]]:
+    try:
+        img = Image.open(image_path)
+        img.load()
+    except (OSError, UnidentifiedImageError, ValueError) as exc:
+        raise WorkerRpcError(
+            f"Failed to decode image {image_path}: {exc}",
+            error_code="INVALID_INPUT",
+            code=INVALID_PARAMS,
+        ) from exc
+    meta = {str(k): str(v) for k, v in img.info.items()}
+    return img, meta
+
+
+def _maybe_inject_crash(method: str) -> None:
     state = sim_state.load_state()
-    should_crash = sim_state.consume_bool_flag("crashVisionOnce") or bool(state.get("crashVisionAlways", False))
+    inject_target = sim_state.as_str(state.get("injectCrashMethod"), "").strip()
+    crash_always = bool(state.get("crashVisionAlways", False))
+    crash_once = bool(state.get("crashVisionOnce", False))
+
+    should_crash = False
+    if inject_target:
+        matches = inject_target in {"all", method, f"vision.{method}"}
+        if matches:
+            if crash_always:
+                should_crash = True
+            elif crash_once:
+                should_crash = sim_state.consume_bool_flag("crashVisionOnce")
+            else:
+                # One-shot method-targeted crash when injectCrashMethod is set directly.
+                def _clear(s: dict[str, object]) -> None:
+                    if sim_state.as_str(s.get("injectCrashMethod"), "").strip() == inject_target:
+                        s["injectCrashMethod"] = None
+
+                sim_state.mutate_state(_clear)
+                should_crash = True
+    elif method == "tag":
+        should_crash = sim_state.consume_bool_flag("crashVisionOnce") or crash_always
+
     if should_crash:
         msg = sim_state.as_str(state.get("crashVisionStderr"), "simulated onnxruntime fatal crash")
         sys.stderr.write(f"{msg}\n")
@@ -43,15 +85,101 @@ def _maybe_inject_crash() -> None:
         os._exit(2)
 
 
-def _is_nsfw(image_path: Path) -> bool:
+def _parse_extra_tags(raw: str | None) -> dict[str, float]:
+    if not raw:
+        return {}
+    parsed: dict[str, float] = {}
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" in item:
+            name, raw_score = item.rsplit(":", 1)
+            try:
+                score = max(0.01, min(0.99, float(raw_score.strip())))
+            except ValueError:
+                score = 0.82
+            clean_name = name.strip()
+            if clean_name:
+                parsed[clean_name] = score
+        else:
+            parsed[item] = 0.82
+    return parsed
+
+
+def _filter_tags(tags: dict[str, float], threshold: float) -> dict[str, float]:
+    return {name: score for name, score in tags.items() if score >= threshold}
+
+
+def _build_categories(
+    meta: dict[str, str],
+    *,
+    raw_threshold: float,
+    general_threshold: float | None,
+    character_threshold: float | None,
+) -> dict[str, dict[str, float]]:
     state = sim_state.load_state()
-    if state.get("visionForceNsfw"):
-        return True
-    try:
-        with Image.open(image_path) as img:
-            return str(img.info.get("e2e_nsfw", "")).strip() == "1"
-    except OSError:
-        return False
+    nsfw = bool(state.get("visionForceNsfw")) or meta.get("e2e_nsfw", "").strip() == "1"
+    if nsfw:
+        rating = {"explicit": 0.96}
+        general = {
+            "nsfw": 0.94,
+            "1girl": 0.92,
+            "blue_hair": 0.85,
+            "lingerie": 0.68,
+            "blush": 0.45,
+            "indoors": 0.26,
+        }
+        character = {"test_char": 0.89, "alt_char": 0.38}
+    else:
+        rating = {"general": 0.96}
+        general = {
+            "1girl": 0.95,
+            "solo": 0.91,
+            "blue_hair": 0.84,
+            "school_uniform": 0.72,
+            "looking_at_viewer": 0.61,
+            "smile": 0.48,
+            "outdoors": 0.34,
+            "depth_of_field": 0.21,
+        }
+        character = {"test_char": 0.88, "alt_char": 0.42}
+
+    general.update(_parse_extra_tags(meta.get("e2e_tags")))
+    character.update(_parse_extra_tags(meta.get("e2e_character_tags")))
+
+    gen_cut = max(raw_threshold, general_threshold) if general_threshold is not None else raw_threshold
+    char_cut = max(raw_threshold, character_threshold) if character_threshold is not None else raw_threshold
+    return {
+        "rating": _filter_tags(rating, raw_threshold),
+        "general": _filter_tags(general, gen_cut),
+        "character": _filter_tags(character, char_cut),
+    }
+
+
+def _watermark_boxes_for_image(meta: dict[str, str], threshold: float) -> list[dict[str, float]]:
+    state = sim_state.load_state()
+    mode = meta.get("e2e_watermarks", "").strip().lower()
+    if not mode:
+        mode = sim_state.as_str(state.get("visionWatermarkMode"), "default").strip().lower() or "default"
+
+    if mode in {"0", "clean", "none"}:
+        candidates: list[dict[str, float]] = []
+    elif mode in {"multi", "many"}:
+        candidates = list(_WATERMARK_CANDIDATES)
+    elif mode.isdigit():
+        count = max(0, min(len(_WATERMARK_CANDIDATES), int(mode)))
+        candidates = list(_WATERMARK_CANDIDATES[:count])
+    else:
+        candidates = [_WATERMARK_CANDIDATES[0]]
+
+    return [box for box in candidates if box["confidence"] >= threshold]
+
+
+def _optional_threshold(params: JsonDict, key: str) -> float | None:
+    if params.get(key) is None:
+        return None
+    return optional_float(params, key, 0.0)
 
 
 def build_vision_server(
@@ -65,20 +193,18 @@ def build_vision_server(
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         _ = _existing_file(require_str(params, "modelPath"), "PixAI model")
         _ = _existing_file(require_str(params, "configPath"), "PixAI config")
+        raw_threshold = optional_float(params, "rawThreshold", 0.10)
+        general_threshold = _optional_threshold(params, "generalThreshold")
+        character_threshold = _optional_threshold(params, "characterThreshold")
         ctx.check_cancelled()
-        _maybe_inject_crash()
-        categories = (
-            {
-                "rating": {"explicit": 0.96},
-                "general": {"nsfw": 0.94, "1girl": 0.92, "blue_hair": 0.85},
-                "character": {"test_char": 0.89},
-            }
-            if _is_nsfw(image_path)
-            else {
-                "rating": {"general": 0.96},
-                "general": {"1girl": 0.95, "solo": 0.91, "blue_hair": 0.84},
-                "character": {"test_char": 0.88},
-            }
+        _maybe_inject_crash("tag")
+        img, meta = _open_decoded_image(image_path)
+        img.close()
+        categories = _build_categories(
+            meta,
+            raw_threshold=raw_threshold,
+            general_threshold=general_threshold,
+            character_threshold=character_threshold,
         )
         return {"categories": categories, "providersUsed": ["CPUExecutionProvider"]}
 
@@ -87,8 +213,12 @@ def build_vision_server(
         _ = _existing_file(require_str(params, "modelPath"), "U2Net model")
         output_mask_path = Path(require_str(params, "outputMaskPath"))
         ctx.check_cancelled()
-        with Image.open(image_path) as img:
+        _maybe_inject_crash("subject_mask")
+        img, _ = _open_decoded_image(image_path)
+        try:
             width, height = img.size
+        finally:
+            img.close()
         mask_img = Image.new("L", (width, height), 0)
         draw = ImageDraw.Draw(mask_img)
         draw.rectangle(
@@ -101,11 +231,14 @@ def build_vision_server(
         return {"outputMaskPath": str(output_mask_path), "width": width, "height": height}
 
     def handle_detect_watermarks(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        _ = _existing_file(require_str(params, "imagePath"), "Image")
+        image_path = _existing_file(require_str(params, "imagePath"), "Image")
         _ = _existing_file(require_str(params, "modelPath"), "Watermark model")
         threshold = optional_float(params, "threshold", 0.25)
         ctx.check_cancelled()
-        boxes = [{"x": 0.05, "y": 0.80, "w": 0.25, "h": 0.15, "confidence": 0.92}] if threshold <= 0.95 else []
+        _maybe_inject_crash("detect_watermarks")
+        img, meta = _open_decoded_image(image_path)
+        img.close()
+        boxes = _watermark_boxes_for_image(meta, threshold)
         return {"boxes": boxes, "providersUsed": ["CPUExecutionProvider"]}
 
     def handle_oklab(params: JsonDict, ctx: RequestContext) -> JsonDict:
@@ -118,8 +251,12 @@ def build_vision_server(
             mask_file = _existing_file(mask_raw, "Subject mask")
             mask = SubjectMask.from_png_bytes(mask_file.read_bytes())
         ctx.check_cancelled()
-        with Image.open(image_path) as image:
+        _maybe_inject_crash("oklab")
+        image, _ = _open_decoded_image(image_path)
+        try:
             analysis = analyze_image(image, mask=mask, threshold=threshold, color_count=color_count)
+        finally:
+            image.close()
         return {
             "isSubject": analysis.is_subject,
             "coverage": analysis.coverage,

@@ -6,6 +6,7 @@ import {
   formatErrorNotice as formatClientErrorNotice,
   type ErrorNotice as ClientErrorNotice,
 } from "@comfy-workbench/client";
+import type { ApiErrorDetails, ComfyNodeErrorDetail } from "@comfy-workbench/protocol";
 import { getBackendConfig, getCachedBackendConfigSync, isTauriRuntime, readBrowserBootstrapToken } from "@/lib/platform";
 
 export { GrantRequiredError };
@@ -14,18 +15,18 @@ export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
   readonly retryable: boolean;
-  readonly details: Record<string, unknown>;
+  readonly details?: ApiErrorDetails;
 
   constructor(
     message: string,
-    options: { code?: string; status?: number; retryable?: boolean; details?: Record<string, unknown> } = {},
+    options: { code?: string; status?: number; retryable?: boolean; details?: ApiErrorDetails } = {},
   ) {
     super(message);
     this.name = "ApiError";
     this.code = options.code ?? "API_ERROR";
     this.status = options.status ?? 400;
     this.retryable = options.retryable ?? false;
-    this.details = options.details ?? {};
+    this.details = options.details;
   }
 }
 
@@ -70,134 +71,51 @@ function toApiError(err: unknown): unknown {
     return err;
   }
   if (err instanceof WorkbenchHttpError) {
-    const details =
-      err.details !== null && typeof err.details === "object" && !Array.isArray(err.details)
-        ? (err.details as Record<string, unknown>)
-        : {};
     return new ApiError(err.message, {
       code: err.code,
       status: err.status,
       retryable: err.retryable,
-      details,
+      details: err.details,
     });
   }
   return err;
 }
 
-function prettyFormatUnknown(value: unknown): string {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return "";
-    }
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      try {
-        return JSON.stringify(JSON.parse(trimmed), null, 2);
-      } catch {
-        return trimmed;
+function formatNodeErrorEntry(entry: ComfyNodeErrorDetail): string {
+  const header = entry.classType
+    ? `节点 ${entry.nodeId} (${entry.classType})`
+    : `节点 ${entry.nodeId}`;
+  const bodyParts: string[] = [];
+  if (entry.message.trim()) bodyParts.push(entry.message.trim());
+  if (entry.details?.trim() && entry.details.trim() !== entry.message.trim()) {
+    bodyParts.push(entry.details.trim());
+  }
+  const body = bodyParts.join(" — ");
+  return body ? `${header}: ${body}` : header;
+}
+
+function formatRichDetails(message: string, details?: ApiErrorDetails): ErrorNotice {
+  const sections: string[] = [];
+  if (details) {
+    switch (details.kind) {
+      case "comfyNodeErrors": {
+        const lines = details.nodeErrors.map(formatNodeErrorEntry).filter(Boolean);
+        if (lines.length > 0) sections.push(lines.join("\n"));
+        break;
+      }
+      case "workflowModeError": {
+        const parts = [details.modeErrorCode];
+        if (details.field) parts.push(`field: ${details.field}`);
+        sections.push(parts.join(" — "));
+        break;
+      }
+      case "grantRequired": {
+        sections.push(
+          `${details.resourceKind}:${details.resourceId} (${details.suggestedAccess})`,
+        );
+        break;
       }
     }
-    return trimmed;
-  }
-  if (value === null || value === undefined) {
-    return "";
-  }
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function readStringField(rec: Record<string, unknown>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const val = rec[key];
-    if (typeof val === "string" && val.trim()) {
-      return val.trim();
-    }
-    if (typeof val === "number" && Number.isFinite(val)) {
-      return String(val);
-    }
-  }
-  return "";
-}
-
-function formatNodeErrorEntry(entry: unknown): string {
-  if (typeof entry === "string") {
-    return entry.trim();
-  }
-  if (typeof entry !== "object" || entry === null) {
-    return "";
-  }
-  const rec = entry as Record<string, unknown>;
-  const nodeId = readStringField(rec, ["nodeId", "node_id", "id"]);
-  const classType = readStringField(rec, ["classType", "class_type", "nodeType", "node_type"]);
-  const header = nodeId
-    ? classType
-      ? `节点 ${nodeId} (${classType})`
-      : `节点 ${nodeId}`
-    : classType
-      ? `节点 (${classType})`
-      : "";
-
-  if (Array.isArray(rec.errors) && rec.errors.length > 0) {
-    const nested = rec.errors
-      .map((item) => {
-        if (typeof item === "string") return item.trim();
-        if (typeof item !== "object" || item === null) return "";
-        const sub = item as Record<string, unknown>;
-        const msg = readStringField(sub, ["message", "type", "error"]);
-        const det = readStringField(sub, ["details", "detail"]);
-        const input = readStringField(sub, ["inputName", "input_name"]);
-        return [msg, input ? `${input}: ${det}` : det].filter(Boolean).join(" — ");
-      })
-      .filter(Boolean);
-    if (nested.length > 0) {
-      return header ? `${header}: ${nested.join("；")}` : nested.join("；");
-    }
-  }
-
-  const msg = readStringField(rec, ["message", "error", "type"]);
-  const inputName = readStringField(rec, ["inputName", "input_name", "field"]);
-  const details = readStringField(rec, ["details", "detail"]);
-  const extra =
-    typeof rec.extraInfo === "object" && rec.extraInfo !== null
-      ? readStringField(rec.extraInfo as Record<string, unknown>, ["input_name", "received_value"])
-      : "";
-  const bodyParts: string[] = [];
-  if (msg) bodyParts.push(msg);
-  const detailText =
-    inputName && details
-      ? details.startsWith(`${inputName}:`)
-        ? details
-        : `${inputName}: ${details}`
-      : details || inputName;
-  if (detailText && detailText !== msg) bodyParts.push(detailText);
-  if (extra && !bodyParts.some((p) => p.includes(extra))) bodyParts.push(extra);
-  const body = bodyParts.join(" — ");
-  if (header && body) return `${header}: ${body}`;
-  return body || header || prettyFormatUnknown(rec);
-}
-
-function formatRichDetails(message: string, details: Record<string, unknown>): ErrorNotice {
-  const sections: string[] = [];
-  if (Array.isArray(details.nodeErrors) && details.nodeErrors.length > 0) {
-    const lines = details.nodeErrors.map(formatNodeErrorEntry).filter(Boolean);
-    if (lines.length > 0) sections.push(lines.join("\n"));
-  }
-  if (details.comfyError !== undefined && details.comfyError !== null) {
-    const comfyText = prettyFormatUnknown(details.comfyError);
-    if (comfyText && comfyText !== message.trim()) sections.push(`ComfyUI 错误:\n${comfyText}`);
-  }
-  if (details.rawDetail !== undefined && details.rawDetail !== null) {
-    const rawText = prettyFormatUnknown(details.rawDetail);
-    if (rawText && rawText !== message.trim() && !sections.some((s) => s.includes(rawText))) {
-      sections.push(`原始响应:\n${rawText}`);
-    }
-  }
-  if (sections.length === 0 && Object.keys(details).length > 0) {
-    const extraText = prettyFormatUnknown(details);
-    if (extraText && extraText !== "{}") sections.push(extraText);
   }
   const detail = sections.length > 0 ? sections.join("\n\n") : message.length > 80 ? message : undefined;
   return { message, ...(detail ? { detail } : {}) };
@@ -211,9 +129,8 @@ export function formatErrorNotice(err: unknown): ErrorNotice {
     return formatRichDetails(err.message, err.details);
   }
   if (err instanceof WorkbenchHttpError) {
-    if (err.details !== null && typeof err.details === "object" && !Array.isArray(err.details)) {
-      const rich = formatRichDetails(err.message, err.details as Record<string, unknown>);
-      return { ...rich, code: err.code };
+    if (err.details) {
+      return { ...formatRichDetails(err.message, err.details), code: err.code };
     }
     return formatClientErrorNotice(err);
   }
@@ -248,13 +165,6 @@ export function resolveBackendUrl(path: string): string {
   }
   const cfg = getCachedBackendConfigSync();
   return path.startsWith("/") && cfg?.baseUrl ? `${cfg.baseUrl}${path}` : path;
-}
-
-export function uploadImage<T>(path: string, image: Blob): Promise<T> {
-  const contentType = image.type.startsWith("image/") ? image.type : "application/octet-stream";
-  return workbenchClient.uploadBinary<T>(path, image, contentType).catch((err) => {
-    throw toApiError(err);
-  });
 }
 
 export async function fetchBlob(url: string, init?: RequestInit): Promise<Blob> {

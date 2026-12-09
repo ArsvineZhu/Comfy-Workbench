@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use workbench_contracts::{CustomTagEntryDto, CustomTagsResponse};
 use workbench_platform::files::{atomic_write_text, sha256_bytes};
 
 use crate::model::{DictionaryError, TagCategory, normalize_under_tag};
@@ -27,6 +28,8 @@ pub struct CustomTagEntry {
 #[serde(rename_all = "camelCase")]
 pub struct CustomTagOverlay {
     pub revision: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub entries: Vec<CustomTagEntry>,
 }
 
@@ -34,7 +37,29 @@ impl CustomTagOverlay {
     pub fn empty() -> Self {
         Self {
             revision: "empty".to_owned(),
+            files: Vec::new(),
             entries: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_response(&self, directory: Option<String>) -> CustomTagsResponse {
+        CustomTagsResponse {
+            revision: self.revision.clone(),
+            files: self.files.clone(),
+            entries: self
+                .entries
+                .iter()
+                .map(|entry| CustomTagEntryDto {
+                    canonical: entry.canonical.clone(),
+                    translation: entry.translation.clone(),
+                    category: entry.category.map(|c| c.as_str().to_owned()),
+                    post_count: entry.post_count,
+                    aliases: entry.aliases.clone(),
+                    wiki: entry.wiki.clone(),
+                })
+                .collect(),
+            directory,
         }
     }
 }
@@ -318,8 +343,10 @@ pub fn load_custom_tags(tags_dir: &Path) -> Result<CustomTagOverlay, DictionaryE
     let mut merged: HashMap<String, MergedRecord> = HashMap::new();
     let mut insertion_order: Vec<String> = Vec::new();
     let mut stamp = String::new();
+    let mut file_names = Vec::with_capacity(files.len());
 
     for (name, path, mtime_ns, size) in files {
+        file_names.push(name.clone());
         let _ = write!(stamp, "{name}:{mtime_ns}:{size};");
         let Ok(bytes) = fs::read(&path) else {
             continue;
@@ -376,7 +403,11 @@ pub fn load_custom_tags(tags_dir: &Path) -> Result<CustomTagOverlay, DictionaryE
 
     stamp.push_str(&entries.len().to_string());
     let revision = sha256_bytes(stamp.as_bytes())[..16].to_owned();
-    Ok(CustomTagOverlay { revision, entries })
+    Ok(CustomTagOverlay {
+        revision,
+        files: file_names,
+        entries,
+    })
 }
 
 /// Atomically append a tag to `<tags_dir>/user_whitelist.csv` and reload the merged overlay.

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use workbench_contracts::{
-    AgentCapability, DomainEvent, JobInputPrompt, JobKind, JobStatus, Principal, PromptReplyParams,
-    ResourceKind, ResourceRef, Sensitivity,
+    AgentCapability, DomainEvent, JobInputPrompt, JobKind, JobPayload, JobResultPayload, JobStatus,
+    Principal, PromptReplyParams, ResourceKind, ResourceRef, Sensitivity,
 };
 use workbench_platform::events::{EventBus, EventGrantChecker};
 use workbench_platform::jobs::{EnqueueJobRequest, JobError, JobScheduler};
@@ -116,7 +116,7 @@ async fn job_scheduler_approval_input_and_completion() {
             label: "Launch L4".to_owned(),
             origin_principal_id: "tok-agent-1".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({ "gpu": "L4" }),
+            payload: JobPayload::LocalSync,
             requires_approval: true,
         })
         .unwrap();
@@ -172,7 +172,12 @@ async fn job_scheduler_approval_input_and_completion() {
     let done = scheduler
         .complete(
             &snap.id,
-            Some(&serde_json::json!({ "url": "http://127.0.0.1:8188" })),
+            Some(&JobResultPayload::ColabUp {
+                session: "s1".to_owned(),
+                tunnel_active: true,
+                online: true,
+                url: Some("http://127.0.0.1:8188".to_owned()),
+            }),
         )
         .unwrap();
     assert_eq!(done.status, JobStatus::Succeeded);
@@ -192,7 +197,7 @@ async fn job_scheduler_validates_and_resolves_prompt_id() {
             label: "Drive auth".to_owned(),
             origin_principal_id: "owner".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();
@@ -254,7 +259,7 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
             label: "Done job".to_owned(),
             origin_principal_id: "owner".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();
@@ -268,7 +273,7 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
             label: "Download model".to_owned(),
             origin_principal_id: "owner".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();
@@ -284,11 +289,11 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
     // 2. Boot orphan reconciliation fails active jobs but preserves AwaitingApproval & Succeeded
     let orphan = scheduler
         .enqueue(EnqueueJobRequest {
-            kind: JobKind::LoraTag,
+            kind: JobKind::VisionAnalyze,
             label: "Tagging".to_owned(),
             origin_principal_id: "owner".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();
@@ -299,7 +304,7 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
             label: "Train".to_owned(),
             origin_principal_id: "tok-agent-1".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: true,
         })
         .unwrap();
@@ -323,4 +328,56 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
         restarted.snapshot(&completed.id).unwrap().unwrap().status,
         JobStatus::Succeeded
     );
+}
+
+#[test]
+fn legacy_untagged_job_json_falls_back_gracefully_and_cancel_reason_persists() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(32);
+    let scheduler = JobScheduler::new(store.clone(), bus);
+
+    // Insert historical untagged progress_json, result_json, and payload_json directly
+    store
+        .with_write(|tx| {
+            tx.execute(
+                "INSERT INTO jobs (id, kind, label, status, origin_principal_id, created_at, \
+                 updated_at, payload_json, progress_json, result_json) \
+                 VALUES ('legacy-job-1', 'colabSync', 'Legacy', 'succeeded', 'owner', \
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', \
+                 '{\"untagged\":true}', '{\"step\":3}', '{\"ok\":true}')",
+                [],
+            )
+            .map_err(workbench_platform::store::StoreError::from)
+        })
+        .unwrap();
+
+    let snap = scheduler
+        .snapshot(&workbench_contracts::JobId::from("legacy-job-1"))
+        .unwrap()
+        .expect("legacy job snapshot should load without error");
+    assert!(snap.progress.is_none());
+    assert!(snap.result.is_none());
+    assert!(
+        scheduler
+            .payload(&workbench_contracts::JobId::from("legacy-job-1"))
+            .unwrap()
+            .is_none()
+    );
+
+    // Rejection reason persists when cancelling an awaitingApproval job
+    let pending = scheduler
+        .enqueue(EnqueueJobRequest {
+            kind: JobKind::ColabTrain,
+            label: "Needs review".to_owned(),
+            origin_principal_id: "tok-1".to_owned(),
+            resource_ref: None,
+            payload: JobPayload::LocalSync,
+            requires_approval: true,
+        })
+        .unwrap();
+    let rejected = scheduler
+        .cancel_with_reason(&pending.id, Some("Budget limit exceeded".to_owned()))
+        .unwrap();
+    assert_eq!(rejected.status, JobStatus::Cancelled);
+    assert_eq!(rejected.error.as_deref(), Some("Budget limit exceeded"));
 }

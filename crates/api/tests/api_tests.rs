@@ -9,8 +9,9 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use workbench_api::{ApiConfig, build_router};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, CreateGrantPayload, CreateProposalPayload, MediaPolicy,
-    MintTokenRequest, MintTokenResponse, ResourceKind,
+    AccessLevel, AgentCapability, AgentProposalPatch, AgentProposalStatus, ApplyProposalResponse,
+    CreateGrantPayload, CreateProposalPayload, MediaPolicy, MintTokenRequest, MintTokenResponse,
+    ResourceKind,
 };
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_workflows::{CollectionShared, ModelBinding, PromptCollection};
@@ -202,6 +203,21 @@ async fn health_cookie_session_and_query_token_rejection() {
     );
 }
 
+fn title_only_patch(title: &str) -> AgentProposalPatch {
+    AgentProposalPatch::PatchScene {
+        scene_id: None,
+        collection_title: Some(title.to_owned()),
+        title: None,
+        section_title: None,
+        sections: None,
+        positive: None,
+        add_tokens: None,
+        remove_tokens: None,
+        negative: None,
+        add_negative: None,
+    }
+}
+
 #[tokio::test]
 async fn owner_vs_agent_redaction_grants_and_proposals() {
     let srv = spawn_test_server().await;
@@ -273,7 +289,7 @@ async fn owner_vs_agent_redaction_grants_and_proposals() {
             resource_kind: ResourceKind::Collection,
             resource_id: cid,
             summary: "Suggest tag polish".to_owned(),
-            patch: serde_json::json!({ "op": "noop" }),
+            patch: title_only_patch("Polished Collection"),
         })
         .send()
         .await
@@ -283,24 +299,19 @@ async fn owner_vs_agent_redaction_grants_and_proposals() {
         .unwrap();
     let prop_id = prop["id"].as_str().unwrap();
 
+    let apply_url = format!("{}/api/auth/proposals/{prop_id}/apply", srv.base_url);
     let bad_apply = srv
         .client
-        .post(format!(
-            "{}/api/auth/proposals/{prop_id}/apply",
-            srv.base_url
-        ))
+        .post(&apply_url)
         .header("authorization", &agent_auth)
         .send()
         .await
         .unwrap();
     assert_eq!(bad_apply.status(), 403);
 
-    let applied: serde_json::Value = srv
+    let applied: ApplyProposalResponse = srv
         .client
-        .post(format!(
-            "{}/api/auth/proposals/{prop_id}/apply",
-            srv.base_url
-        ))
+        .post(&apply_url)
         .header("authorization", &owner_auth)
         .send()
         .await
@@ -308,7 +319,11 @@ async fn owner_vs_agent_redaction_grants_and_proposals() {
         .json()
         .await
         .unwrap();
-    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied.proposal.status, AgentProposalStatus::Applied);
+    assert_eq!(
+        applied.collection.unwrap().collection.title,
+        "Polished Collection"
+    );
 }
 
 #[tokio::test]

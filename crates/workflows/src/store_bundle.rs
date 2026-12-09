@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use workbench_contracts::Principal;
+pub use workbench_contracts::{ImportBundleResult, ImportedItem, SkippedItem};
 
 use crate::documents::{CollectionBundle, validate_uuid};
 use crate::error::WorkflowError;
@@ -12,28 +12,6 @@ use crate::store::WorkflowDocumentStore;
 pub enum ImportCollisionStrategy {
     Copy,
     Skip,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportedItem {
-    pub kind: String,
-    pub source_id: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkippedItem {
-    pub kind: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportBundleResult {
-    pub imported: Vec<ImportedItem>,
-    pub skipped: Vec<SkippedItem>,
 }
 
 fn validate_bundle_header_and_ids(bundle: &CollectionBundle) -> Result<(), WorkflowError> {

@@ -1,7 +1,22 @@
+mod documents;
+mod schema;
+
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+pub use documents::{
+    CollectionBundle, CollectionShared, ExportCollectionsPayload, ImportBundleResult,
+    ImportCollectionsPayload, ImportedItem, ItemOrigin, ModelBinding, ModelSlot, PresetSummary,
+    PromptBasePreset, PromptCollection, PromptScene, SceneFolder, SceneOverride,
+    SceneWorkflowState, SkippedItem, StoredCollection, StoredPreset, TagSection, TagToken,
+    WardrobeMode,
+};
+pub use schema::{
+    CompiledScenePrompt, CompiledWorkflow, DetailedControlField, InheritanceLayer,
+    ResolvedTokenEntry, TokenPolarity, WorkflowSchema,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

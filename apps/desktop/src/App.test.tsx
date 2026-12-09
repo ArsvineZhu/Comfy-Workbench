@@ -8,9 +8,9 @@ import { App } from "./App";
 const state = vi.hoisted(() => ({ online: false }));
 vi.mock("@/hooks/useBackendRuntime", () => ({ useBackendRuntime: () => ({
   backendOnline: state.online, connecting: !state.online, spawnError: null, systemInfo: null,
-  instancesState: null, computeStatus: null, models: [], jobs: [], downloadingModelId: null,
+  instancesState: null, computeStatus: null, models: [], jobs: [], downloadingModelId: null, verifyingModelId: null,
   refreshEnvironment: vi.fn(), refreshCompute: vi.fn(), refreshJobsList: vi.fn(),
-  handleSelectInstance: vi.fn(), handleUpdateSettings: vi.fn(), handleDownloadModel: vi.fn(), handlePrefsPatch: vi.fn(),
+  handleSelectInstance: vi.fn(), handleUpdateSettings: vi.fn(), handleDownloadModel: vi.fn(), handleVerifyModel: vi.fn(), handlePrefsPatch: vi.fn(),
 }) }));
 vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents: () => () => undefined }));
 vi.mock("@/components/StudioEnvironmentPopover", () => ({ StudioEnvironmentPopover: () => null }));

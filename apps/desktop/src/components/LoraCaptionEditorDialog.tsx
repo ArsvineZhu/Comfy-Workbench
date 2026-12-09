@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraItem, LoraQuickTagGroup } from "@/api/lora";
+import { loraItemLabel, type LoraProjectItemDto, type QuickTagGroup } from "@/api/lora";
 import type { ImageRegion } from "@/api/vision";
 import { LoraCaptionTagList } from "@/components/LoraCaptionTagList";
 import { LoraQuickTagBar } from "@/components/LoraQuickTagBar";
@@ -32,18 +32,18 @@ import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
 
 interface LoraCaptionEditorDialogProps {
   open: boolean;
-  item: LoraItem | null;
+  item: LoraProjectItemDto | null;
   itemIndex: number;
   totalCount: number;
   busy: boolean;
-  quickTagGroups: LoraQuickTagGroup[] | null;
+  quickTagGroups: QuickTagGroup[] | null;
   onOpenChange: (open: boolean) => void;
   onNavigate: (delta: -1 | 1) => void;
   onSaveCaption: (sha256: string, captionOverride: string | null) => Promise<void>;
   onSaveMasks: (sha256: string, maskRects: ImageRegion[]) => Promise<void>;
-  onSaveQuickTagGroups: (next: LoraQuickTagGroup[] | null) => Promise<boolean>;
-  onToggleExclude: (relPath: string, excluded: boolean) => Promise<void>;
-  onDeleteItem: (item: LoraItem) => Promise<void>;
+  onSaveQuickTagGroups: (next: QuickTagGroup[] | null) => Promise<boolean>;
+  onToggleExclude: (sha256: string, excluded: boolean, label?: string) => Promise<void>;
+  onDeleteItem: (item: LoraProjectItemDto) => Promise<void>;
   onAddToBlacklist: (tag: string) => Promise<void> | void;
   onNotify?: (msg: string, tone?: "default" | "error") => void;
 }
@@ -90,7 +90,10 @@ export function LoraCaptionEditorDialog({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const savedMasks = useMemo(() => item?.maskRects ?? [], [item?.maskRects]);
-  const savedCaptionList = useMemo(() => item?.tags ?? item?.tagsPreview ?? [], [item]);
+  const savedCaptionList = useMemo(
+    () => (item ? splitTags(item.effectiveCaption) : []),
+    [item],
+  );
 
   useEffect(() => {
     if (open && item) {
@@ -204,6 +207,8 @@ export function LoraCaptionEditorDialog({
   if (!item) {
     return null;
   }
+  const itemDisplayLabel = loraItemLabel(item);
+  const itemImageUrl = item.mediaUrl ?? item.thumbUrl ?? "";
 
   const removeSingleTag = (indexToRemove: number) => {
     setDraftText(draftTags.filter((_, idx) => idx !== indexToRemove).join(", "));
@@ -281,14 +286,14 @@ export function LoraCaptionEditorDialog({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-2">
               <div className="min-w-0 truncate text-xs font-medium text-[var(--fg-primary)]">
-                {item.relPath || item.sha256.slice(0, 12)}
+                {itemDisplayLabel}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {item.groupFolder && item.groupFolder !== "_root" && !item.relPath.startsWith(`${item.groupFolder}/`) ? (
+                {item.groupFolder && item.groupFolder !== "_root" ? (
                   <Badge variant="outline">{item.groupFolder}</Badge>
                 ) : null}
-                <Badge variant={item.captionOverride !== null ? "blue" : "default"}>
-                  {item.captionOverride !== null ? t("lora.editor.manualTag") : t("lora.editor.autoTag")}
+                <Badge variant={item.captionOverride !== undefined ? "blue" : "default"}>
+                  {item.captionOverride !== undefined ? t("lora.editor.manualTag") : t("lora.editor.autoTag")}
                 </Badge>
                 {item.excluded ? <Badge variant="amber">{t("lora.editor.excludedTag")}</Badge> : null}
               </div>
@@ -297,8 +302,8 @@ export function LoraCaptionEditorDialog({
             <WatermarkRegionEditor
               key={item.sha256}
               sha256={item.sha256}
-              imageUrl={resolveBackendUrl(item.imageUrl)}
-              alt={item.relPath}
+              imageUrl={resolveBackendUrl(itemImageUrl)}
+              alt={itemDisplayLabel}
               rects={draftMasks}
               disabled={disabled}
               explicitHint={isExplicitRating(item.rating)}
@@ -322,26 +327,24 @@ export function LoraCaptionEditorDialog({
                 </Button>
               </div>
               <div className="flex items-center gap-1.5">
-                {item.relPath ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() => void onToggleExclude(item.relPath, !item.excluded)}
-                  >
-                    {item.excluded ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-                        {t("lora.gallery.restore")}
-                      </>
-                    ) : (
-                      <>
-                        <Ban className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
-                        {t("lora.gallery.exclude")}
-                      </>
-                    )}
-                  </Button>
-                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => void onToggleExclude(item.sha256, !item.excluded, itemDisplayLabel)}
+                >
+                  {item.excluded ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
+                      {t("lora.gallery.restore")}
+                    </>
+                  ) : (
+                    <>
+                      <Ban className="h-3.5 w-3.5 text-[var(--geist-amber)]" />
+                      {t("lora.gallery.exclude")}
+                    </>
+                  )}
+                </Button>
                 <Button size="sm" variant="destructive" disabled={disabled} onClick={() => setConfirmDeleteOpen(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
                   {t("lora.editor.removeImg")}
@@ -470,7 +473,7 @@ export function LoraCaptionEditorDialog({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={disabled || item.captionOverride === null}
+                disabled={disabled || item.captionOverride === undefined}
                 onClick={() => void handleRevert()}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -502,7 +505,7 @@ export function LoraCaptionEditorDialog({
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
           title={t("lora.editor.deleteTitle")}
-          description={t("lora.editor.deleteDesc", { name: item.relPath || item.sha256.slice(0, 12) })}
+          description={t("lora.editor.deleteDesc", { name: itemDisplayLabel })}
           confirmLabel={t("lora.gallery.confirmRemove")}
           onConfirm={() => void onDeleteItem(item)}
         />

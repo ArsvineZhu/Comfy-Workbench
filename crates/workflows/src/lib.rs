@@ -16,6 +16,7 @@ pub mod stages;
 pub mod store;
 pub mod store_bundle;
 pub mod store_presets;
+pub mod store_proposals;
 
 pub use compiler::{CompileOptions, CompiledWorkflow, compile_workflow};
 pub use controls::{DetailedControlField, extract_controls, extract_detailed_controls};

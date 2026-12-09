@@ -475,6 +475,8 @@ pub(crate) fn merge_untracked_colab_sessions(
                 managed: sess.is_tracked,
                 session_name: Some(sess.name),
                 hardware,
+                checkpoint_count: None,
+                lora_count: None,
             });
         }
     }

@@ -166,10 +166,24 @@ pub(crate) fn fetch_batch_summary(
         };
 
         let items = fetch_batch_item_summaries(conn, &id)?;
+        let job_cancelling: bool = conn
+            .query_row(
+                "SELECT EXISTS( \
+                    SELECT 1 FROM jobs \
+                    WHERE kind = 'studioBatch' \
+                      AND status IN ('cancelling', 'cancelled') \
+                      AND json_extract(payload_json, '$.batchId') = ?1 \
+                 )",
+                params![&id],
+                |r| Ok(r.get::<_, i64>(0)? != 0),
+            )
+            .unwrap_or(false);
+        let cancel_requested =
+            job_cancelling || items.iter().any(|item| item.status == "cancelled");
         let target = ComfyTarget {
             kind: instance_kind.clone(),
             name: instance_name.clone(),
-            url: instance_url,
+            url: instance_url.clone(),
         };
         Ok(Some((
             BatchSummary {
@@ -179,6 +193,8 @@ pub(crate) fn fetch_batch_summary(
                 title,
                 instance_kind,
                 instance_name,
+                instance_url,
+                cancel_requested,
                 created_at: parse_timestamp(&created_raw)?,
                 updated_at: parse_timestamp(&updated_raw)?,
                 items,
@@ -194,8 +210,10 @@ fn fetch_batch_item_summaries(
 ) -> Result<Vec<BatchItemSummary>, GenerationError> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, batch_id, position, scene_id, title, workflow_name, status, seed, error, archived, attempts \
-             FROM batch_items WHERE batch_id = ?1 ORDER BY position ASC",
+            "SELECT bi.id, bi.batch_id, bi.position, bi.scene_id, bi.title, bi.workflow_name, \
+                    bi.status, bi.seed, bi.error, bi.archived, bi.attempts, bi.request_json, \
+                    (SELECT COUNT(*) FROM run_outputs ro WHERE ro.run_id = bi.id AND ro.asset_sha256 IS NOT NULL) \
+             FROM batch_items bi WHERE bi.batch_id = ?1 ORDER BY bi.position ASC",
         )
         .map_err(StoreError::from)?;
     let rows = stmt
@@ -212,6 +230,8 @@ fn fetch_batch_item_summaries(
                 r.get::<_, String>(8)?,
                 r.get::<_, i64>(9)? != 0,
                 r.get::<_, i64>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, i64>(12)?,
             ))
         })
         .map_err(StoreError::from)?
@@ -233,18 +253,30 @@ fn fetch_batch_item_summaries(
                 error,
                 archived,
                 attempts,
-            )| BatchItemSummary {
-                id,
-                batch_id,
-                position: u32::try_from(position.max(0)).unwrap_or(0),
-                scene_id,
-                title,
-                workflow_name,
-                status,
-                seed: seed.map(|s| s as u64),
-                error,
-                archived,
-                attempts: u32::try_from(attempts.max(0)).unwrap_or(0),
+                request_json,
+                archived_outputs,
+            )| {
+                let expected_outputs = serde_json::from_str::<Value>(&request_json)
+                    .ok()
+                    .and_then(|v| v.get("batchSize").and_then(Value::as_u64))
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n >= 1)
+                    .unwrap_or(1);
+                BatchItemSummary {
+                    id,
+                    batch_id,
+                    position: u32::try_from(position.max(0)).unwrap_or(0),
+                    scene_id,
+                    title,
+                    workflow_name,
+                    status,
+                    seed: seed.map(|s| s as u64),
+                    error,
+                    archived,
+                    attempts: u32::try_from(attempts.max(0)).unwrap_or(0),
+                    expected_outputs,
+                    archived_outputs: u32::try_from(archived_outputs.max(0)).unwrap_or(0),
+                }
             },
         )
         .collect())

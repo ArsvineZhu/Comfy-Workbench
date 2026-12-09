@@ -169,6 +169,8 @@ function AppShell({
     onNotify: notify,
     messages: {
       modelsDone: t("env.modelsDone"),
+      modelVerifyOk: (name) => t("env.modelVerifyOk", { name }),
+      modelVerifyFailed: (name, status) => t("env.modelVerifyFailed", { name, status }),
       instanceSwitched: (name) => t("instance.switched", { name }),
       instanceOffline: t("instance.offline"),
     },
@@ -329,6 +331,7 @@ function AppShell({
               models={runtime.models}
               jobs={runtime.jobs}
               downloadingModelId={runtime.downloadingModelId}
+              verifyingModelId={runtime.verifyingModelId}
               onOpenDataDir={() => {
                 if (canOpenLocalPath() && runtime.systemInfo?.dataDir) {
                   void openLocalPath(runtime.systemInfo.dataDir);
@@ -338,6 +341,7 @@ function AppShell({
                 void runtime.handleUpdateSettings({ visionCompute: mode })
               }
               onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
+              onVerifyModel={(id) => void runtime.handleVerifyModel(id)}
               onOpen={() => void runtime.refreshEnvironment()}
               onRefresh={() => void runtime.refreshEnvironment(true)}
             />
@@ -434,7 +438,7 @@ function AppShell({
                 {StudioWorkspace ? (
                   <StudioWorkspace
                     railToggleTick={studioRailToggleTick}
-                    activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
+                    activeInstanceUrl={runtime.instancesState?.active?.online ? runtime.instancesState.active.url : ""}
                     inboundDraft={inboundDraft}
                     onConsumeInboundDraft={() => setInboundDraft(null)}
                     onSendToVision={sendToVision}
@@ -452,7 +456,7 @@ function AppShell({
                   sidebarOpen={sidebarOpen}
                   systemInfo={runtime.systemInfo}
                   computeStatus={runtime.computeStatus}
-                  activeInstanceUrl={runtime.instancesState?.active.online ? runtime.instancesState.active.url : ""}
+                  activeInstanceUrl={runtime.instancesState?.active?.online ? runtime.instancesState.active.url : ""}
                   inboundVisionSha={inboundVisionSha}
                   onConsumeVisionSelection={consumeVisionSelection}
                   onSendToVision={sendToVision}
@@ -481,7 +485,7 @@ function AppShell({
                   ? t("status.connecting")
                   : t("status.offline")}
             </span>
-            {runtime.instancesState?.active.online ? (
+            {runtime.instancesState?.active?.online ? (
               <span className="app-status__instance">
                 <Cpu aria-hidden="true" />
                 <span>{runtime.instancesState.active.name}</span>
@@ -516,6 +520,19 @@ function AppShell({
             void systemApi
               .cancelJob(id)
               .then(() => runtime.refreshJobsList())
+              .catch((e) => {
+                const notice = formatErrorNotice(e);
+                notify(notice.message, "error", notice.detail);
+              })
+          }
+          onApprove={(id, approved, reason) =>
+            systemApi
+              .approveJob(id, reason ? { approved, reason } : { approved })
+              .then((updated) => {
+                jobPoller.attachJob(updated);
+                notify(t(approved ? "terminal.jobApproved" : "terminal.jobRejected"));
+                void runtime.refreshJobsList();
+              })
               .catch((e) => {
                 const notice = formatErrorNotice(e);
                 notify(notice.message, "error", notice.detail);

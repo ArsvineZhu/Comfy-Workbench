@@ -17,6 +17,11 @@ export const environmentZh = {
   "env.modelPending": "待下载",
   "env.modelDownloading": "下载中",
   "env.modelDownload": "下载",
+  "env.modelVerify": "校验",
+  "env.modelVerifying": "校验中",
+  "env.modelVerifyBtnAria": "校验模型 {name}",
+  "env.modelVerifyOk": "模型校验通过：{name}",
+  "env.modelVerifyFailed": "模型校验异常（{status}）：{name}",
   "env.recentJobs": "最近后台任务",
   "env.modelsDone": "模型下载完成",
 } as const;
@@ -40,6 +45,11 @@ export const environmentEn: Record<keyof typeof environmentZh, string> = {
   "env.modelPending": "Pending",
   "env.modelDownloading": "Downloading",
   "env.modelDownload": "Download",
+  "env.modelVerify": "Verify",
+  "env.modelVerifying": "Verifying",
+  "env.modelVerifyBtnAria": "Verify model {name}",
+  "env.modelVerifyOk": "Model verified: {name}",
+  "env.modelVerifyFailed": "Model verification failed ({status}): {name}",
   "env.recentJobs": "Recent Jobs",
   "env.modelsDone": "Model download complete",
 };

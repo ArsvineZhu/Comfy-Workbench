@@ -475,3 +475,21 @@ async fn analyze_returns_model_missing_without_downloading() -> TestResult {
     assert!(matches!(err, Err(VisionError::ModelMissing(_))));
     Ok(())
 }
+
+#[test]
+fn fast_nsfw_batch_preserves_authoritative_pixai_verdict() -> TestResult {
+    let h = TestHarness::new(false)?;
+    h.assets
+        .set_nsfw_verdict(&h.nsfw_sha, true, "explicit", 0.97, "pixai")?;
+    let batch = h
+        .vision
+        .evaluate_fast_nsfw_batch(std::slice::from_ref(&h.nsfw_sha))?;
+    let verdict = batch
+        .get(&h.nsfw_sha)
+        .and_then(Option::as_ref)
+        .ok_or("missing verdict")?;
+    assert!(verdict.is_nsfw);
+    assert_eq!(verdict.source, "pixai");
+    assert!(h.assets.is_nsfw(&h.nsfw_sha)?);
+    Ok(())
+}

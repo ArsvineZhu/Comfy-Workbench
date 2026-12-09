@@ -113,7 +113,21 @@ pub(crate) fn build_model_service(env: &BootstrapEnv, infra: &PlatformInfra) -> 
         .filter(|s| !s.trim().is_empty())
         .map_or_else(|| env.data_dir.join("models"), PathBuf::from);
     let vision_models_root = env.data_dir.join("vision_models");
-    ModelService::new(
+    let mut external_roots = Vec::new();
+    if let Some(comfy_root) = env
+        .local_overrides
+        .local
+        .comfy_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let comfy_models = PathBuf::from(comfy_root).join("models");
+        if comfy_models != models_root {
+            external_roots.push(comfy_models);
+        }
+    }
+    let service = ModelService::new(
         env.manifest.clone(),
         models_root,
         vision_models_root,
@@ -122,7 +136,12 @@ pub(crate) fn build_model_service(env: &BootstrapEnv, infra: &PlatformInfra) -> 
         infra.transfer.clone(),
         Arc::clone(&infra.secrets),
     )
-    .with_hf_endpoint(env.local_overrides.models.hf_endpoint.clone())
+    .with_hf_endpoint(env.local_overrides.models.hf_endpoint.clone());
+    if external_roots.is_empty() {
+        service
+    } else {
+        service.with_external_roots(external_roots)
+    }
 }
 
 pub(crate) fn build_compute_stack(

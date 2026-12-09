@@ -1,3 +1,4 @@
+import type { JsonValue } from "@comfy-workbench/protocol";
 import type { ControlValue } from "@/api/history";
 import { defaultTranslate, type Translate } from "@/i18n/catalog";
 import type {
@@ -55,8 +56,14 @@ export interface RestoreRunPayload {
   batchSize?: number;
 }
 
-function hasOwn(record: Record<string, ControlValue> | undefined, key: string): boolean {
-  return Boolean(record && Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined);
+function asControlValue(value: JsonValue | undefined): ControlValue | undefined {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+    ? value
+    : undefined;
+}
+
+function hasOwn(record: Record<string, JsonValue> | undefined, key: string): boolean {
+  return Boolean(record && Object.prototype.hasOwnProperty.call(record, key) && asControlValue(record[key]) !== undefined);
 }
 
 function isValidSceneBatchSize(value: unknown): value is number {
@@ -90,16 +97,16 @@ function indexControls(controls: readonly WorkflowControlField[]) {
 }
 
 function lookupOverrideValue(
-  record: Record<string, ControlValue> | undefined,
+  record: Record<string, JsonValue> | undefined,
   control: WorkflowControlField | undefined,
   fallbackKey?: string,
 ): ControlValue | undefined {
   if (!record) return undefined;
   if (control) {
-    if (hasOwn(record, control.key)) return record[control.key];
-    if (control.bindingKey && hasOwn(record, control.bindingKey)) return record[control.bindingKey];
+    if (hasOwn(record, control.key)) return asControlValue(record[control.key]);
+    if (control.bindingKey && hasOwn(record, control.bindingKey)) return asControlValue(record[control.bindingKey]);
   }
-  return fallbackKey && hasOwn(record, fallbackKey) ? record[fallbackKey] : undefined;
+  return fallbackKey && hasOwn(record, fallbackKey) ? asControlValue(record[fallbackKey]) : undefined;
 }
 
 function modelBindingFallbackValue(
@@ -161,17 +168,22 @@ export function resolveEffectiveWorkflowValues(
       provenanceByKey[control.key] = "collection";
       continue;
     }
-    values[control.key] = control.defaultValue;
+    const defaultVal = asControlValue(control.defaultValue);
+    if (defaultVal !== undefined) {
+      values[control.key] = defaultVal;
+    }
     provenanceByKey[control.key] = "default";
   }
 
-  for (const [k, v] of Object.entries(collection?.workflowParams ?? {})) {
+  for (const [k, raw] of Object.entries(collection?.workflowParams ?? {})) {
+    const v = asControlValue(raw);
     if (!claimedKeys.has(k) && v !== undefined) {
       values[k] = v;
       provenanceByKey[k] = "collection";
     }
   }
-  for (const [k, v] of Object.entries(scene?.workflow?.overrides ?? {})) {
+  for (const [k, raw] of Object.entries(scene?.workflow?.overrides ?? {})) {
+    const v = asControlValue(raw);
     if (!claimedKeys.has(k) && v !== undefined) {
       values[k] = v;
       provenanceByKey[k] = "scene";
@@ -193,14 +205,14 @@ export function resolveEffectiveWorkflowValues(
 }
 
 function syncLoraSlot(
-  existing: { name: string; strength: number } | null | undefined,
+  existing: { name: string; strength: number } | undefined,
   loraCtrl: WorkflowControlField | undefined,
   strCtrl: WorkflowControlField | undefined,
   loraAlias: string,
   strAlias: string,
-  nextWorkflowParams: Record<string, ControlValue>,
+  nextWorkflowParams: Record<string, JsonValue>,
   touchedKeys: ReadonlySet<string>,
-): { name: string; strength: number } | null | undefined {
+): { name: string; strength: number } | undefined {
   const loraTouched = touchedKeys.has(loraAlias) || Boolean(loraCtrl && touchedKeys.has(loraCtrl.key));
   const strTouched = touchedKeys.has(strAlias) || Boolean(strCtrl && touchedKeys.has(strCtrl.key));
   if (!loraTouched && !strTouched) return existing;
@@ -211,13 +223,13 @@ function syncLoraSlot(
   const fallbackStrength = existing?.strength ?? (typeof strCtrl?.defaultValue === "number" ? strCtrl.defaultValue : 1);
   const strength = isFiniteNumber(rawStrength) ? rawStrength : fallbackStrength;
   if (isNonEmptyModelName(rawName)) return { name: rawName, strength };
-  return loraTouched ? null : existing;
+  return loraTouched ? undefined : existing;
 }
 
 function syncModelBinding(
   collection: PromptCollection,
   controls: readonly WorkflowControlField[],
-  nextWorkflowParams: Record<string, ControlValue>,
+  nextWorkflowParams: Record<string, JsonValue>,
   touchedKeys: ReadonlySet<string>,
 ): PromptCollection["modelBinding"] {
   const ckptCtrl = findCheckpointControl(controls);
@@ -225,7 +237,7 @@ function syncModelBinding(
 
   if (touchedKeys.has("checkpoint") || Boolean(ckptCtrl && touchedKeys.has(ckptCtrl.key))) {
     const val = lookupOverrideValue(nextWorkflowParams, ckptCtrl, "checkpoint");
-    nextBinding.checkpoint = isNonEmptyModelName(val) ? val : null;
+    nextBinding.checkpoint = isNonEmptyModelName(val) ? val : undefined;
   }
   nextBinding.characterLora = syncLoraSlot(
     nextBinding.characterLora,
@@ -264,7 +276,7 @@ export function applyWorkflowPatchToCollection(
     const ctrl = byKey.get(rawKey) ?? byBinding.get(rawKey);
     const canonicalKey = ctrl ? ctrl.key : rawKey;
     const scope: "collection" | "scene" =
-      ctrl?.kind === "image" ? "scene" : (options?.targetScope ?? ctrl?.scope ?? "scene");
+      ctrl?.kind === "image" ? "scene" : (options?.targetScope ?? (ctrl?.scope === "collection" ? "collection" : "scene"));
 
     if (scope === "collection") {
       collectionPatch[canonicalKey] = value;
@@ -275,7 +287,7 @@ export function applyWorkflowPatchToCollection(
     if (ctrl?.bindingKey && ctrl.bindingKey !== canonicalKey) aliasesToClear.add(ctrl.bindingKey);
   }
 
-  const nextWorkflowParams: Record<string, ControlValue> = { ...(collection.workflowParams ?? {}) };
+  const nextWorkflowParams: Record<string, JsonValue> = { ...(collection.workflowParams ?? {}) };
   const touchedCollectionKeys = new Set<string>();
   for (const [k, v] of Object.entries(collectionPatch)) {
     nextWorkflowParams[k] = v;
@@ -302,7 +314,7 @@ export function applyWorkflowPatchToCollection(
   const nextScenes = collection.scenes.map((scene) => {
     if (scene.id !== targetSceneId) return scene;
     const baseWf = scene.workflow ?? emptySceneWorkflow();
-    const nextOverrides: Record<string, ControlValue> = { ...baseWf.overrides };
+    const nextOverrides: Record<string, JsonValue> = { ...baseWf.overrides };
     const nextInputAssets: Record<string, string> = { ...(baseWf.inputAssets ?? {}) };
 
     for (const k of aliasesToClear) delete nextOverrides[k];
@@ -337,7 +349,7 @@ export function resetControlOverride(
   const canonicalKey = ctrl ? ctrl.key : key;
 
   if (layer === "collection") {
-    const nextWorkflowParams: Record<string, ControlValue> = { ...(collection.workflowParams ?? {}) };
+    const nextWorkflowParams: Record<string, JsonValue> = { ...(collection.workflowParams ?? {}) };
     delete nextWorkflowParams[canonicalKey];
     const touched = new Set<string>([canonicalKey]);
     if (ctrl?.bindingKey) {
@@ -426,7 +438,7 @@ export function buildSwappedCharacterCollection(
     ),
   );
 
-  const nextWorkflowParams: Record<string, ControlValue> = { ...(cloned.workflowParams ?? {}) };
+  const nextWorkflowParams: Record<string, JsonValue> = { ...(cloned.workflowParams ?? {}) };
   const loraKey = charLoraCtrl?.key ?? "characterLora";
   const cleanLora = opts.characterLora.trim();
 
@@ -454,7 +466,7 @@ export function buildSwappedCharacterCollection(
   cloned.workflowParams = nextWorkflowParams;
   cloned.modelBinding = {
     ...cloned.modelBinding,
-    characterLora: isNonEmptyModelName(cleanLora) ? { name: cleanLora, strength: effectiveStrength } : null,
+    characterLora: isNonEmptyModelName(cleanLora) ? { name: cleanLora, strength: effectiveStrength } : undefined,
   };
 
   const ts = nowIso();

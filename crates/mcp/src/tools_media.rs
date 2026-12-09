@@ -6,13 +6,15 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use workbench_contracts::{
-    ApiError, ErrorCode, InstanceKind, ResourceKind, SubmitGenerationRequest, VisionAnalyzeRequest,
+    ApiError, BatchJobResponse, ErrorCode, InstanceKind, ResourceKind, SubmitGenerationRequest,
+    VisionAnalyzeRequest,
 };
 use workbench_generation::ComfyTarget;
 
 use crate::auth_ctx::{audit_and_map_err, load_workflow_json, ok_structured};
+use crate::envelopes::RunsEnvelope;
 use crate::error::{api_error_from_asset, api_error_from_generation, api_error_from_vision};
 use crate::server::WorkbenchMcpServer;
 
@@ -116,7 +118,7 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let payload = json!({ "runs": runs });
+        let payload = RunsEnvelope { runs };
         ok_structured(
             &self.services,
             &principal,
@@ -285,13 +287,14 @@ impl WorkbenchMcpServer {
                 let _ = generation.execute_batch_job(&job_id, &batch_id).await;
             });
         }
-        let payload = json!({ "batch": batch, "job": job });
+        let batch_id = batch.id.clone();
+        let payload = BatchJobResponse { batch, job };
         ok_structured(
             &self.services,
             &principal,
             "generation_submit",
             Some(ResourceKind::Run),
-            Some(&batch.id),
+            Some(&batch_id),
             false,
             &payload,
         )

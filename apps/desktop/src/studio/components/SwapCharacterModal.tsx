@@ -74,10 +74,10 @@ export function SwapCharacterModal({
   const loraOptions = useMemo<LoraOption[]>(() => {
     const map = new Map<string, LoraOption>();
     for (const item of catalog?.items ?? []) {
-      map.set(item.relativePath, {
-        value: item.relativePath,
-        label: item.name,
-        triggerWords: item.triggerWords,
+      map.set(item.name, {
+        value: item.name,
+        label: shortModelName(item.name) || item.name,
+        triggerWords: [],
       });
     }
     const charLoraCtrl = findCharacterLoraControl(controls);

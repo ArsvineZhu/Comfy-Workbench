@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardCheck, FolderOpen, FolderSync, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles } from "lucide-react";
+import { ClipboardCheck, FolderOpen, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles } from "lucide-react";
 import { hubQueries } from "@/api/hubQueries";
-import type { LoraItem } from "@/api/lora";
+import type { LoraProjectItemDto } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, type JobSnapshot, type VisionComputeMode } from "@/api/system";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";
@@ -104,7 +104,7 @@ export function LoraView({
   const editingItem = detail?.items.find((i) => i.sha256 === editingSha) ?? null;
   const editingIndex = editingSha ? activeOrder.indexOf(editingSha) : -1;
 
-  const quickTagGroups = detail?.project.quickTagGroups ?? null;
+  const quickTagGroups = detail?.config.quickTagGroups ?? null;
 
   const navigateInspector = (delta: -1 | 1) => {
     if (editingIndex < 0) {
@@ -116,7 +116,7 @@ export function LoraView({
     }
   };
 
-  const handleDeleteItems = async (targets: LoraItem[]) => {
+  const handleDeleteItems = async (targets: LoraProjectItemDto[]) => {
     const removedSet = new Set(targets.map((item) => item.sha256));
     let nextSha: string | null = editingSha;
     if (editingSha && removedSet.has(editingSha)) {
@@ -190,7 +190,7 @@ export function LoraView({
 
         {detail ? (
           <div className="hidden xl:flex items-center gap-1 shrink-0">
-            <Badge variant="blue">{detail.project.preset.toUpperCase()}</Badge>
+            <Badge variant="blue">{detail.summary.preset.toUpperCase()}</Badge>
             <Badge variant="outline">{t("lora.itemCount", { count: detail.items.length })}</Badge>
           </div>
         ) : null}
@@ -272,11 +272,6 @@ export function LoraView({
                       {scanningWatermarks ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
                       {t(scanningWatermarks ? "lora.mask.scanningProject" : "lora.mask.scanProject")}
                     </Button>
-
-                    <Button size="sm" variant="outline" disabled={anyBusy} onClick={() => void lora.syncRaw()}>
-                      <FolderSync className="h-3.5 w-3.5" />
-                      {t("lora.samples.scanDisk")}
-                    </Button>
                   </div>
 
                   <div className="flex items-center gap-2 text-[11px] text-[var(--fg-secondary)]">
@@ -291,19 +286,19 @@ export function LoraView({
 
               <div className="grid gap-4 lg:grid-cols-2 items-start">
                 <LoraTagFilterBar
-                  key={detail.project.name}
-                  generalThreshold={detail.project.generalThreshold ?? 0.26}
-                  extraBlacklist={detail.project.extraBlacklist ?? []}
-                  keepTags={detail.project.keepTags ?? []}
+                  key={detail.summary.name}
+                  generalThreshold={detail.config.generalThreshold}
+                  extraBlacklist={detail.config.extraBlacklist}
+                  keepTags={detail.config.keepTags}
                   busy={anyBusy}
                   onUpdateConfig={lora.patchConfig}
                 />
 
                 <LoraQuickTagEditor
-                  key={detail.project.name}
+                  key={detail.summary.name}
                   groups={quickTagGroups}
                   busy={anyBusy}
-                  onSave={(next) => lora.patchConfig({ quickTagGroups: next })}
+                  onSave={(next) => lora.patchConfig({ quickTagGroups: next ?? undefined })}
                 />
               </div>
 
@@ -316,7 +311,7 @@ export function LoraView({
                 onChangeImportGroup={setImportGroup}
                 onPickFiles={() => filesInputRef.current?.click()}
                 onPickFolder={() => folderInputRef.current?.click()}
-                onToggleExclude={(relPath, excluded) => void lora.toggleExclude(relPath, excluded)}
+                onToggleExclude={(sha256, excluded) => void lora.toggleExclude(sha256, excluded)}
                 onDeleteItems={handleDeleteItems}
                 onBatchUpdateTags={lora.batchUpdateTags}
                 onSelectItem={(item, visibleItems) => {
@@ -340,9 +335,9 @@ export function LoraView({
               </Card>
 
               <LoraAuditDashboard
-                auditData={detail.auditData}
+                auditData={detail.auditData ?? null}
                 items={detail.items}
-                onToggleExclude={(relPath, excluded) => void lora.toggleExclude(relPath, excluded, true)}
+                onToggleExclude={(sha256, excluded, label) => void lora.toggleExclude(sha256, excluded, label, true)}
               />
             </div>
           ) : null}
@@ -367,7 +362,7 @@ export function LoraView({
                 preset={preset}
                 targetSteps={targetSteps}
                 gpu={defaultGpu}
-                planSummary={detail.planSummary}
+                planSummary={detail.planSummary ?? null}
                 colabInstances={colabInstances}
                 readiness={lora.readiness}
                 readinessLoading={lora.readinessLoading}
@@ -381,7 +376,7 @@ export function LoraView({
 
               <div className="space-y-4">
                 <LoraProjectToolbar
-                  project={detail.project}
+                  project={detail.summary}
                   baseModels={lora.baseModels}
                   preset={preset}
                   targetSteps={targetSteps}
@@ -397,7 +392,7 @@ export function LoraView({
                 />
 
                 <LoraCapacityBar
-                  project={detail.project}
+                  config={detail.config}
                   activePreset={preset}
                   busy={anyBusy}
                   onUpdateConfig={(patch) => void lora.patchConfig(patch)}
@@ -426,8 +421,8 @@ export function LoraView({
         onNavigate={navigateInspector}
         onSaveCaption={lora.saveCaption}
         onSaveMasks={lora.saveMasks}
-        onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next })}
-        onToggleExclude={(relPath, excluded) => lora.toggleExclude(relPath, excluded, true)}
+        onSaveQuickTagGroups={(next) => lora.patchConfig({ quickTagGroups: next ?? undefined })}
+        onToggleExclude={(sha256, excluded, label) => lora.toggleExclude(sha256, excluded, label, true)}
         onDeleteItem={(target) => handleDeleteItems([target])}
         onAddToBlacklist={lora.addToBlacklist}
         onNotify={onNotify}

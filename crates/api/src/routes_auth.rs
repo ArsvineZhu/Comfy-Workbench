@@ -5,13 +5,15 @@ use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use workbench_auth::{CreateGrantRequest, CreateProposalRequest};
 use workbench_contracts::{
-    AgentAuditEntry, AgentGrant, AgentProposal, AgentProposalStatus, AgentTokenSummary,
-    CreateGrantPayload, CreateProposalPayload, MintTokenRequest, MintTokenResponse, Principal,
-    ResourceKind,
+    AgentAuditEntry, AgentGrant, AgentProposal, AgentProposalPatch, AgentProposalStatus,
+    AgentTokenSummary, ApplyProposalResponse, CreateGrantPayload, CreateProposalPayload,
+    MintTokenRequest, MintTokenResponse, Principal, ResourceKind, RevokeAllTokensResponse,
+    RevokeResourceResponse,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
+use crate::routes_workflows::emit_collection_updated;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,23 +83,25 @@ async fn revoke_token(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<RevokeResourceResponse>> {
     require_owner(&principal)?;
     let revoked = state.services.auth.revoke_token(&id)?;
-    Ok(Json(
-        serde_json::json!({ "ok": revoked, "revoked": revoked, "id": id }),
-    ))
+    Ok(Json(RevokeResourceResponse {
+        ok: revoked,
+        revoked,
+        id,
+    }))
 }
 
 async fn revoke_all_tokens(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<RevokeAllTokensResponse>> {
     require_owner(&principal)?;
     let count = state.services.auth.revoke_all_tokens()?;
-    Ok(Json(
-        serde_json::json!({ "revoked": count, "revokedCount": count }),
-    ))
+    Ok(Json(RevokeAllTokensResponse {
+        revoked: u32::try_from(count).unwrap_or(u32::MAX),
+    }))
 }
 
 async fn list_grants(
@@ -132,12 +136,14 @@ async fn revoke_grant(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<RevokeResourceResponse>> {
     require_owner(&principal)?;
     let revoked = state.services.auth.revoke_grant(&id)?;
-    Ok(Json(
-        serde_json::json!({ "ok": revoked, "revoked": revoked, "id": id }),
-    ))
+    Ok(Json(RevokeResourceResponse {
+        ok: revoked,
+        revoked,
+        id,
+    }))
 }
 
 async fn list_proposals(
@@ -173,7 +179,7 @@ async fn apply_proposal(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<AgentProposal>> {
+) -> ApiResult<Json<ApplyProposalResponse>> {
     require_owner(&principal)?;
     let existing = state
         .services
@@ -182,22 +188,54 @@ async fn apply_proposal(
         .into_iter()
         .find(|p| p.id == id);
 
-    if let Some(prop) = existing
-        && prop.resource_kind == ResourceKind::LoraProject
-        && prop.patch.get("op").and_then(serde_json::Value::as_str) == Some("setCaptionOverride")
-    {
-        let resolved = state
-            .services
-            .training
-            .apply_caption_proposal(&principal, &id)?;
-        return Ok(Json(resolved));
+    if let Some(prop) = existing {
+        match &prop.patch {
+            AgentProposalPatch::SetCaptionOverride { .. }
+                if prop.resource_kind == ResourceKind::LoraProject =>
+            {
+                let proposal = state
+                    .services
+                    .training
+                    .apply_caption_proposal(&principal, &id)?;
+                return Ok(Json(ApplyProposalResponse {
+                    proposal,
+                    collection: None,
+                }));
+            }
+            AgentProposalPatch::PatchScene { .. }
+                if matches!(
+                    prop.resource_kind,
+                    ResourceKind::Collection | ResourceKind::Scene
+                ) =>
+            {
+                let stored = state.services.workflows.apply_scene_proposal_patch(
+                    &principal,
+                    prop.resource_kind,
+                    &prop.resource_id,
+                    &prop.patch,
+                )?;
+                emit_collection_updated(&state.services, &stored);
+                let proposal = state
+                    .services
+                    .auth
+                    .resolve_proposal(&id, AgentProposalStatus::Applied)?;
+                return Ok(Json(ApplyProposalResponse {
+                    proposal,
+                    collection: Some(stored),
+                }));
+            }
+            _ => {}
+        }
     }
 
-    let resolved = state
+    let proposal = state
         .services
         .auth
         .resolve_proposal(&id, AgentProposalStatus::Applied)?;
-    Ok(Json(resolved))
+    Ok(Json(ApplyProposalResponse {
+        proposal,
+        collection: None,
+    }))
 }
 
 async fn discard_proposal(

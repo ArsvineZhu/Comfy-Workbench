@@ -1,16 +1,16 @@
 import { useState } from "react";
-import type { ArchivedRunOutput } from "@/api/history";
+import type { RunOutputDto } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
 import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
 import { Eye, ZoomIn } from "lucide-react";
 import { useI18n } from "@/i18n";
-import { isProductOutput, orderedRunOutputs, outputDimensions, outputImageUrl, outputProtection } from "@/lib/runOutputs";
+import { isProductOutput, normalizeOutputStage, orderedRunOutputs, outputDimensions, outputImageUrl, outputProtection } from "@/lib/runOutputs";
 import "./RunOutputGallery.css";
 
 export function RunOutputGallery({ outputs, prompt, onSendToVision, sendingToVision = false }: {
-  outputs: ArchivedRunOutput[];
+  outputs: RunOutputDto[];
   prompt: string;
   onSendToVision: (source: VisionSource) => Promise<boolean>;
   sendingToVision?: boolean;
@@ -21,9 +21,9 @@ export function RunOutputGallery({ outputs, prompt, onSendToVision, sendingToVis
   const product = ordered.find((output) => isProductOutput(output) && outputImageUrl(output));
   const remaining = ordered.filter((output) => output !== product);
 
-  const renderOutput = (output: ArchivedRunOutput, large: boolean) => {
+  const renderOutput = (output: RunOutputDto, large: boolean) => {
     const url = outputImageUrl(output);
-    const label = t(`prompts.output.${output.stage}`);
+    const label = t(`prompts.output.${normalizeOutputStage(output.stage)}`);
     const dimensions = outputDimensions(output);
     const viewerImage = url ? { src: url, alt: `${label} · ${output.filename}`, ...outputProtection(output, prompt) } : null;
     const width = large && output.width && output.height
@@ -49,9 +49,9 @@ export function RunOutputGallery({ outputs, prompt, onSendToVision, sendingToVis
         <figcaption className="mt-1.5 flex flex-wrap items-baseline gap-x-2 text-xs">
           <span className="font-medium">{label}</span>
           {dimensions ? <span className="tabular-mono text-[var(--fg-muted)]">{dimensions}</span> : null}
-          {output.localSha256 ? (
+          {output.assetSha256 ? (
             <Button size="sm" variant="ghost" disabled={sendingToVision}
-              onClick={() => void onSendToVision({ sha256: output.localSha256! })}>
+              onClick={() => void onSendToVision({ sha256: output.assetSha256! })}>
               <Eye className="h-3 w-3" /> {t("studio.sendToVision")}
             </Button>
           ) : null}

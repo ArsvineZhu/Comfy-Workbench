@@ -1,10 +1,13 @@
 import type {
+  CustomTagsResponse,
   DictionaryLintRequest,
   DictionaryLookupRequest,
   DictionarySearchResult,
-  JsonValue,
   LintDiagnostic,
+  LintRulesDocument,
   TagLookupResult,
+  WhitelistTagRequest,
+  WhitelistTagResponse,
 } from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
 
@@ -44,16 +47,27 @@ export function createDictionaryEndpoints(client: WorkbenchClient) {
       return client.post<LintDiagnostic[]>("/api/dictionary/lint", body, { signal });
     },
 
-    getLintRules(signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/dictionary/lint-rules", { signal });
+    getLintRules(signal?: AbortSignal): Promise<LintRulesDocument> {
+      return client.get<LintRulesDocument>("/api/dictionary/lint-rules", { signal });
     },
 
-    updateLintRules(payload: JsonValue, signal?: AbortSignal): Promise<JsonValue> {
-      return client.put<JsonValue>("/api/dictionary/lint-rules", payload, { signal });
+    updateLintRules(
+      payload: LintRulesDocument,
+      signal?: AbortSignal,
+    ): Promise<LintRulesDocument> {
+      return client.put<LintRulesDocument>("/api/dictionary/lint-rules", payload, { signal });
     },
 
-    addWhitelistTag(tag: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.post<{ ok: boolean }>("/api/dictionary/whitelist", { tag }, { signal });
+    getCustomTags(signal?: AbortSignal): Promise<CustomTagsResponse> {
+      return client.get<CustomTagsResponse>("/api/dictionary/custom-tags", { signal });
+    },
+
+    addWhitelistTag(
+      payload: string | WhitelistTagRequest,
+      signal?: AbortSignal,
+    ): Promise<WhitelistTagResponse> {
+      const body: WhitelistTagRequest = typeof payload === "string" ? { tag: payload } : payload;
+      return client.post<WhitelistTagResponse>("/api/dictionary/whitelist", body, { signal });
     },
   };
 }

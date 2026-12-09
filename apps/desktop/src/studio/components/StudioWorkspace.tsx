@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Boxes, FileText, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, Sparkles } from "lucide-react";
-import type { ControlValue } from "@/api/history";
+import { type ControlValue, extractControlOverrides } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { Button } from "@/components/ui/button";
@@ -9,10 +9,9 @@ import { Sidebar } from "@/components/ui/sidebar";
 import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/utils";
-import type { StudioInboundDraft, TagToken } from "@/studio/contracts/document";
+import type { StudioInboundDraft } from "@/studio/contracts/document";
 import type { SceneToTagsResponse } from "@/studio/contracts/intelligence";
 import { createSection, createToken, tokensFromRaw } from "@/studio/document/model";
-import { normalizeTokenKey } from "@/studio/document/raw";
 import { usePromptIntelligence } from "@/studio/hooks/usePromptIntelligence";
 import { useStudioState } from "@/studio/hooks/useStudioState";
 import { useWorkflowRunner } from "@/studio/hooks/useWorkflowRunner";
@@ -170,25 +169,6 @@ export function StudioWorkspace({
       return { ...scene, sections: [{ ...first, tokens: [...first.tokens, ...additions] }, ...scene.sections.slice(1)] };
     });
     onNotify(t("studio.tagsInserted", { count: cleanTags.length }));
-  };
-
-  const insertTriggerWordsToCollection = (rawTags: string[]) => {
-    const cleanTags = rawTags.map((tag) => tag.trim()).filter(Boolean);
-    if (cleanTags.length === 0 || !studio.activeCollection) return;
-    const existingKeys = new Set(studio.activeCollection.shared.triggers.map((tok) => normalizeTokenKey(tok.raw)).filter(Boolean));
-    const additions: TagToken[] = [];
-    for (const raw of cleanTags) {
-      const key = normalizeTokenKey(raw);
-      if (key && existingKeys.has(key)) continue;
-      if (key) existingKeys.add(key);
-      additions.push(createToken(raw, { kind: "model-trigger", modelName: "studio" }));
-    }
-    if (additions.length === 0) {
-      onNotify(t("studio.triggersExist"));
-      return;
-    }
-    studio.updateCollection((cur) => ({ ...cur, shared: { ...cur.shared, triggers: [...cur.shared.triggers, ...additions] } }));
-    onNotify(t("studio.triggersAdded", { count: additions.length }));
   };
 
   const applySceneGroups = (res: SceneToTagsResponse) => {
@@ -377,7 +357,6 @@ export function StudioWorkspace({
                 setSubView("compose");
                 onNotify(t("studio.imagePromptAppended"));
               }}
-              onRestoreRunParams={handleRestoreRun}
               onUseAsWorkflowInput={(val, sha256) => {
                 const imgField = runner.controls.find((c) => c.kind === "image" && !runner.inputAssets[c.key] && !String(runner.values[c.key] ?? "").trim())
                   ?? runner.controls.find((c) => c.kind === "image");
@@ -395,7 +374,6 @@ export function StudioWorkspace({
           {subView === "models" && NativeModelLibrary ? (
             <NativeModelLibrary
               activeInstanceUrl={activeInstanceUrl}
-              onInsertTags={insertTriggerWordsToCollection}
               onBindModelToWorkflow={(target, relPath) => {
                 if (target === "checkpoint") {
                   runner.setBindingValue("checkpoint", relPath, { targetScope: "collection" });
@@ -447,7 +425,7 @@ export function StudioWorkspace({
             positive: runner.lastRunTrace?.positive ?? studio.compiled?.positive ?? "",
             negative: runner.lastRunTrace?.negative ?? studio.compiled?.negative ?? "",
             workflowName: params.workflowName || null,
-            overrides: params.overrides,
+            overrides: extractControlOverrides(params.overrides),
             inputAssets: params.inputAssets,
             seedUsed: typeof params.seedUsed === "number" ? params.seedUsed : undefined,
             batchSize: params.batchSize,

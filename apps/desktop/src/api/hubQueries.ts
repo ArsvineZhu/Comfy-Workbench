@@ -38,11 +38,11 @@ export const hubQueries = {
   }),
   preflight: () => queryOptions({
     queryKey: ["compute", "preflight"],
-    queryFn: computeApi.getPreflight,
+    queryFn: ({ signal }) => computeApi.getPreflight(signal),
   }),
   computeStatus: () => queryOptions({
     queryKey: ["runtime", "compute"],
-    queryFn: computeApi.getStatus,
+    queryFn: ({ signal }) => computeApi.getStatus(signal),
     staleTime: 15_000,
   }),
 };

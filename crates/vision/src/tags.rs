@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use workbench_contracts::{
-    AssetNsfwVerdict, AssetPalette, AssetTag, AssetUserTagState, CharacterColorDto,
+    AssetNsfwVerdict, AssetPalette, AssetTag, AssetUserTagState, CharacterColorDto, ComputeReceipt,
     EffectiveAssetTagItem, EffectiveAssetTags, MediaPolicy, VisionAnalysisResult,
     WatermarkCandidateDto, WatermarkRegionRect,
 };
@@ -123,6 +123,7 @@ pub(crate) fn build_analysis_result(
     is_owner: bool,
     media_policy: MediaPolicy,
     used_cloud: bool,
+    compute: ComputeReceipt,
 ) -> VisionAnalysisResult {
     let is_nsfw = nsfw.as_ref().is_some_and(|v| v.is_nsfw);
     let restrict_nsfw = !is_owner && media_policy != MediaPolicy::IncludeNsfw;
@@ -152,5 +153,6 @@ pub(crate) fn build_analysis_result(
         nsfw,
         used_cloud,
         redacted,
+        compute: Some(compute),
     }
 }

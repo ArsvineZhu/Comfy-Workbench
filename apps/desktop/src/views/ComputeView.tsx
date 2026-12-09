@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cloud, RefreshCw } from "lucide-react";
-import { type ComputeStatus, computeApi } from "@/api/compute";
+import { type ComputeStatusSummary, computeApi } from "@/api/compute";
 import { hubQueries } from "@/api/hubQueries";
 import { type ComputeTarget, type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot, type StudioSettings } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
@@ -20,7 +20,8 @@ import { errorMessage } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
 
 interface ComputeViewProps {
-  status: ComputeStatus | null;
+  status: ComputeStatusSummary | null;
+  settings: StudioSettings | null;
   activeJob: JobSnapshot | null;
   onRefreshStatus: () => Promise<void>;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
@@ -36,6 +37,7 @@ const TARGET_OPTIONS: Array<{ value: ComputeTarget; labelKey: MessageKey }> = [
 
 export function ComputeView({
   status,
+  settings,
   activeJob,
   onRefreshStatus,
   onUpdateSettings,
@@ -44,8 +46,8 @@ export function ComputeView({
   onNotify,
 }: ComputeViewProps) {
   const { t } = useI18n();
-  const [gpu, setGpu] = useState<GpuPreset>(status?.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu);
-  const [profile, setProfile] = useState(status?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile);
+  const [gpu, setGpu] = useState<GpuPreset>(settings?.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu);
+  const [profile, setProfile] = useState(settings?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile);
   const [sessionName, setSessionName] = useState("");
   const sessionTouchedRef = useRef(false);
   const profileTouchedRef = useRef(false);
@@ -62,20 +64,19 @@ export function ComputeView({
   };
 
   useEffect(() => {
-    if (!status) {
-      return;
+    if (settings) {
+      setGpu(settings.defaultGpu);
+      if (!profileTouchedRef.current) {
+        setProfile(settings.defaultStageProfile);
+      }
     }
-    setGpu(status.defaultGpu);
-    if (!profileTouchedRef.current) {
-      setProfile(status.defaultStageProfile);
-    }
-    if (!sessionTouchedRef.current) {
+    if (status && !sessionTouchedRef.current) {
       const firstColab = status.instances.find((i) => i.kind === "colab");
       if (firstColab) {
         setSessionName(firstColab.sessionName || firstColab.name);
       }
     }
-  }, [status]);
+  }, [settings, status]);
 
   const effectiveSession = sessionName.trim() || `comfy-${gpu.toLowerCase()}`;
   const colabInstances = (status?.instances ?? []).filter((i) => i.kind === "colab");
@@ -105,7 +106,7 @@ export function ComputeView({
           variant="toolbar"
           kind="selection"
           aria-label={t("compute.target.label")}
-          value={status?.defaultTarget ?? "cloud"}
+          value={settings?.computeTarget ?? DEFAULT_COMPUTE.computeTarget}
           onValueChange={(value) => void onUpdateSettings({ computeTarget: value })}
           options={TARGET_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
         />
@@ -185,10 +186,11 @@ export function ComputeView({
                 onReconnectTunnel={() =>
                   void runAction("tunnel", async () => {
                     const res = await computeApi.colabTunnel({ session: effectiveSession });
+                    const url = res.url ?? "";
                     onNotify(
                       res.online
-                        ? t("compute.tunnelOnline", { url: res.url })
-                        : t("compute.tunnelPending", { url: res.url }),
+                        ? t("compute.tunnelOnline", { url })
+                        : t("compute.tunnelPending", { url }),
                     );
                   })
                 }
@@ -225,10 +227,16 @@ export function ComputeView({
                 void runAction("local-start", async () => {
                   const res = await computeApi.localStart();
                   onNotify(
-                    res.alreadyRunning
-                      ? t("compute.localRunning", { url: res.url })
-                      : t("compute.localStarted", { url: res.url }),
+                    res.online
+                      ? t("compute.localStarted", { url: res.url })
+                      : t("compute.localRunning", { url: res.url }),
                   );
+                })
+              }
+              onStopLocal={() =>
+                void runAction("local-stop", async () => {
+                  await computeApi.localStop();
+                  onNotify(t("compute.localStopped"));
                 })
               }
               onSyncLocal={() =>
@@ -265,10 +273,10 @@ export function ComputeView({
         onConfirm={() => {
           if (confirmAction === "down") {
             void runAction("down", async () => {
-              const res = await computeApi.colabDown({ session: effectiveSession });
+              const res = await computeApi.colabStop({ session: effectiveSession });
               onNotify(
-                res.stopped.length > 0
-                  ? t("compute.downStopped", { sessions: res.stopped.join(", ") })
+                res.stopped
+                  ? t("compute.downStopped", { sessions: effectiveSession })
                   : t("compute.downNone"),
               );
             });

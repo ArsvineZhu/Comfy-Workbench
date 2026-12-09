@@ -364,6 +364,13 @@ pub(crate) fn evaluate_fast_nsfw_batch(
 
     for ((sha, _), eval_opt) in uncached.into_iter().zip(computed) {
         if let Some(eval) = eval_opt {
+            if eval.source == "fast_visual"
+                && let Some(existing) = load_nsfw_verdict(store, &sha)?
+                && existing.source != "fast_visual"
+            {
+                results.insert(sha, Some(existing));
+                continue;
+            }
             let verdict =
                 assets.set_nsfw_verdict(&sha, eval.is_nsfw, eval.level, eval.score, eval.source)?;
             results.insert(sha, Some(verdict));

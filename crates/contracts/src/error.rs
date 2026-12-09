@@ -29,7 +29,37 @@ pub struct GrantRequiredDetails {
     pub suggested_access: AccessLevel,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComfyNodeErrorDetail {
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub class_type: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub details: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ApiErrorDetails {
+    GrantRequired(GrantRequiredDetails),
+    #[serde(rename_all = "camelCase")]
+    WorkflowModeError {
+        mode_error_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        field: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ComfyNodeErrors {
+        node_errors: Vec<ComfyNodeErrorDetail>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiError {
     pub code: ErrorCode,
@@ -37,7 +67,7 @@ pub struct ApiError {
     pub retryable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub details: Option<serde_json::Value>,
+    pub details: Option<ApiErrorDetails>,
 }
 
 impl ApiError {
@@ -55,7 +85,7 @@ impl ApiError {
         self
     }
 
-    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+    pub fn with_details(mut self, details: ApiErrorDetails) -> Self {
         self.details = Some(details);
         self
     }
@@ -65,7 +95,7 @@ impl ApiError {
             code: ErrorCode::GrantRequired,
             message: message.into(),
             retryable: false,
-            details: serde_json::to_value(details).ok(),
+            details: Some(ApiErrorDetails::GrantRequired(details.clone())),
         }
     }
 }

@@ -355,7 +355,6 @@ export class WorkbenchEventStream {
         code: "UPSTREAM_ERROR",
         status: response.status,
         retryable: true,
-        details: null,
       });
     }
 

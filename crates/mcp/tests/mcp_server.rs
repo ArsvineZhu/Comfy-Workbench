@@ -229,7 +229,7 @@ async fn mcp_http_proposals_training_approval_and_audit() -> Result<(), Box<dyn 
                     "resourceKind": "collection",
                     "resourceId": fx.collection_id,
                     "summary": "Add lighting tag",
-                    "patch": { "op": "addTag", "tag": "cinematic_lighting" }
+                    "patch": { "op": "patchScene", "addTokens": ["cinematic_lighting"] }
                 }),
             )
             .await?,

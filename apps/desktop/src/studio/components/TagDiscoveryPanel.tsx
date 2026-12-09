@@ -11,17 +11,18 @@ import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { formatTagCount } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
 import type {
-  LlmSettingsPatch,
-  LlmSettingsPublic,
+  LlmConnectionTestResponse,
+  LlmSettingsView,
   SceneToTagsResponse,
   TagCategory,
+  UpdateLlmSettingsPayload,
 } from "@/studio/contracts/intelligence";
 import { useI18n } from "@/i18n";
 
 interface TagDiscoveryPanelProps {
-  llmSettings: LlmSettingsPublic | null;
-  onSaveLlmSettings: (patch: LlmSettingsPatch) => Promise<LlmSettingsPublic>;
-  onTestLlm: () => Promise<{ ok: boolean; latencyMs: number; message: string }>;
+  llmSettings: LlmSettingsView | null;
+  onSaveLlmSettings: (patch: UpdateLlmSettingsPayload) => Promise<LlmSettingsView>;
+  onTestLlm: () => Promise<LlmConnectionTestResponse>;
   onSceneToTags: (description: string, includeSensitive: boolean, useLlm: boolean) => Promise<SceneToTagsResponse>;
   onInsertTags: (tags: string[], targetTitle?: string) => void;
   onApplySceneGroups: (res: SceneToTagsResponse) => void;

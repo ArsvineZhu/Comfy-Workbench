@@ -8,13 +8,13 @@ use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    DomainEvent, JobId, JobInputPrompt, JobKind, JobLogEntry, JobSnapshot, JobStatus,
-    PromptReplyParams, ResourceRef, Sensitivity,
+    DomainEvent, JobId, JobInputPrompt, JobKind, JobLogEntry, JobPayload, JobProgressSnapshot,
+    JobResultPayload, JobSnapshot, JobStatus, PromptReplyParams, ResourceRef, Sensitivity,
 };
 
 use self::codec::{
     fetch_job_meta, insert_log_tx, reconcile_orphans_tx, select_job_list, select_logs_since,
-    select_payload_json, select_snapshot_by_id, serialize_resource_ref,
+    select_payload, select_snapshot_by_id, serialize_resource_ref,
 };
 use crate::events::EventBus;
 use crate::store::{StoreError, StudioStore, params};
@@ -51,7 +51,7 @@ pub struct EnqueueJobRequest {
     pub label: String,
     pub origin_principal_id: String,
     pub resource_ref: Option<ResourceRef>,
-    pub payload: serde_json::Value,
+    pub payload: JobPayload,
     pub requires_approval: bool,
 }
 
@@ -264,6 +264,17 @@ impl JobScheduler {
     }
 
     pub fn cancel(&self, job_id: &JobId) -> Result<JobSnapshot, JobError> {
+        self.cancel_with_reason(job_id, None)
+    }
+
+    pub fn cancel_with_reason(
+        &self,
+        job_id: &JobId,
+        reason: Option<String>,
+    ) -> Result<JobSnapshot, JobError> {
+        let clean_reason = reason
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty());
         let now_str = Utc::now().to_rfc3339();
         let (next_status, kind, resource_ref) = self.store.with_write(|tx| {
             let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
@@ -273,18 +284,18 @@ impl JobScheduler {
             let next = match current {
                 JobStatus::Queued | JobStatus::AwaitingApproval => {
                     tx.execute(
-                        "UPDATE jobs SET status = 'cancelled', pending_prompt_json = NULL, \
-                         finished_at = ?1, updated_at = ?1 WHERE id = ?2",
-                        params![&now_str, job_id.as_str()],
+                        "UPDATE jobs SET status = 'cancelled', error = COALESCE(?1, error), \
+                         pending_prompt_json = NULL, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
+                        params![clean_reason.as_deref(), &now_str, job_id.as_str()],
                     )
                     .map_err(StoreError::from)?;
                     JobStatus::Cancelled
                 }
                 JobStatus::Running | JobStatus::WaitingInput | JobStatus::Reconciling => {
                     tx.execute(
-                        "UPDATE jobs SET status = 'cancelling', pending_prompt_json = NULL, \
-                         updated_at = ?1 WHERE id = ?2",
-                        params![&now_str, job_id.as_str()],
+                        "UPDATE jobs SET status = 'cancelling', error = COALESCE(?1, error), \
+                         pending_prompt_json = NULL, updated_at = ?2 WHERE id = ?3",
+                        params![clean_reason.as_deref(), &now_str, job_id.as_str()],
                     )
                     .map_err(StoreError::from)?;
                     JobStatus::Cancelling
@@ -320,14 +331,14 @@ impl JobScheduler {
             });
         }
 
-        self.emit_state_changed(job_id, kind, next_status, None, None, resource_ref);
+        self.emit_state_changed(job_id, kind, next_status, clean_reason, None, resource_ref);
         self.require_snapshot(job_id)
     }
 
     pub fn complete(
         &self,
         job_id: &JobId,
-        result: Option<&serde_json::Value>,
+        result: Option<&JobResultPayload>,
     ) -> Result<JobSnapshot, JobError> {
         self.finish_job(job_id, JobStatus::Succeeded, result, None)
     }
@@ -348,7 +359,7 @@ impl JobScheduler {
         &self,
         job_id: &JobId,
         status: JobStatus,
-        result: Option<&serde_json::Value>,
+        result: Option<&JobResultPayload>,
         error: Option<String>,
     ) -> Result<JobSnapshot, JobError> {
         let now_str = Utc::now().to_rfc3339();
@@ -381,7 +392,7 @@ impl JobScheduler {
     pub fn update_progress(
         &self,
         job_id: &JobId,
-        progress: &serde_json::Value,
+        progress: &JobProgressSnapshot,
     ) -> Result<(), JobError> {
         let now_str = Utc::now().to_rfc3339();
         let encoded = serde_json::to_string(&progress)?;
@@ -431,9 +442,8 @@ impl JobScheduler {
             .with_read(|conn| select_snapshot_by_id(conn, job_id))
     }
 
-    pub fn payload(&self, job_id: &JobId) -> Result<Option<serde_json::Value>, JobError> {
-        self.store
-            .with_read(|conn| select_payload_json(conn, job_id))
+    pub fn payload(&self, job_id: &JobId) -> Result<Option<JobPayload>, JobError> {
+        self.store.with_read(|conn| select_payload(conn, job_id))
     }
 
     pub fn logs_since(&self, job_id: &JobId, since_seq: i64) -> Result<Vec<JobLogEntry>, JobError> {

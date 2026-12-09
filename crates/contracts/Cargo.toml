@@ -11,7 +11,7 @@ workspace = true
 
 [[bin]]
 name = "export-contracts"
-path = "src/bin/export_contracts.rs"
+path = "src/bin/export_contracts/main.rs"
 
 [dependencies]
 chrono.workspace = true

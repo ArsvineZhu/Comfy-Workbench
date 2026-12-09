@@ -34,7 +34,15 @@ vi.mock("@/lib/platform", () => ({ getBackendConfig: async () => ({ spawnError: 
 
 function status(name: string, port: number): StudioInstancesResponse {
   return {
-    active: { name, url: `http://127.0.0.1:${port}`, kind: "local", online: true, hardware: [] },
+    active: {
+      id: `local:${port}`,
+      name,
+      url: `http://127.0.0.1:${port}`,
+      kind: "local",
+      online: true,
+      managed: true,
+      hardware: [],
+    },
     instances: [],
   };
 }
@@ -49,11 +57,11 @@ it("keeps the selected instance when a pre-selection lookup finishes later", asy
     const runtime = useBackendRuntime({
       space: "studio", hubTab: "vision", prefs, onPrefsChange: setPrefs,
       activeJobIdRef: useRef(null), onDiscoverRunningJob: () => undefined, onNotify: () => undefined,
-      messages: { modelsDone: "", instanceSwitched: () => "", instanceOffline: "" },
+      messages: { modelsDone: "", modelVerifyOk: () => "", modelVerifyFailed: () => "", instanceSwitched: () => "", instanceOffline: "" },
     });
     return (
       <>
-        <output>{runtime.instancesState?.active.name}</output>
+        <output>{runtime.instancesState?.active?.name}</output>
         <button onClick={() => void runtime.handleSelectInstance("http://127.0.0.1:8195")}>Select</button>
         <button onClick={() => void runtime.refreshEnvironment()}>Refresh environment</button>
       </>
@@ -95,7 +103,7 @@ it("sets spawnError without firing queries when browser backend is unreachable",
       onDiscoverRunningJob: () => undefined,
       onNotify: () => undefined,
       pingDelaysMs: [0, 0],
-      messages: { modelsDone: "", instanceSwitched: () => "", instanceOffline: "" },
+      messages: { modelsDone: "", modelVerifyOk: () => "", modelVerifyFailed: () => "", instanceSwitched: () => "", instanceOffline: "" },
     });
     return (
       <>

@@ -12,8 +12,8 @@ use uuid::Uuid;
 use workbench_api::{ApiConfig, build_router};
 use workbench_contracts::{
     AgentCapability, DictionaryLintRequest, DictionaryLookupRequest, DomainEvent,
-    JobApprovePayload, JobKind, JobStatus, MintTokenRequest, MintTokenResponse, ResourceKind,
-    ResourceRef, Sensitivity, SettingsMap,
+    JobApprovePayload, JobKind, JobPayload, JobStatus, MintTokenRequest, MintTokenResponse,
+    ResourceKind, ResourceRef, Sensitivity, SettingsMap,
 };
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -212,7 +212,11 @@ async fn jobs_approval_and_mcp_auth_middleware_work() {
             label: "needs approval".to_owned(),
             origin_principal_id: "tok-x".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::ModelDownload {
+                model_id: "demo-model".to_owned(),
+                override_url: None,
+                use_loopback_client: false,
+            },
             requires_approval: true,
         })
         .unwrap();

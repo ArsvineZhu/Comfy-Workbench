@@ -2,9 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::extract::State;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
-use workbench_contracts::{DictionaryEntryDto, ErrorCode};
+use workbench_contracts::{
+    DictionaryEntryDto, ErrorCode, SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload,
+    SceneToTagsResponse,
+};
 use workbench_dictionary::{DictionaryIndex, SearchOptions};
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -22,53 +25,23 @@ const GROUP_SPECS: &[(&str, &str)] = &[
     ("scene-lighting", "场景与光影"),
 ];
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SceneToTagsPayload {
-    description: String,
-    #[serde(default)]
-    include_sensitive: bool,
-    #[serde(default = "default_true")]
-    use_llm: bool,
+#[derive(Serialize)]
+struct OpenAiMessage<'a> {
+    role: &'a str,
+    content: &'a str,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SceneToTagsMatch {
-    id: String,
-    canonical: String,
-    display_text: String,
-    category: u8,
-    score: f64,
-    source_query: String,
-    match_kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    translation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    count: Option<u64>,
-    alternatives: Vec<String>,
+#[derive(Serialize)]
+struct OpenAiResponseFormat<'a> {
+    r#type: &'a str,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SceneToTagsGroup {
-    group_key: String,
-    group_title: String,
-    items: Vec<SceneToTagsMatch>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SceneToTagsResponse {
-    engine: String,
-    groups: Vec<SceneToTagsGroup>,
-    negative: Vec<SceneToTagsMatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fallback_reason: Option<String>,
-}
-
-const fn default_true() -> bool {
-    true
+#[derive(Serialize)]
+struct OpenAiChatRequest<'a> {
+    model: &'a str,
+    temperature: f32,
+    response_format: OpenAiResponseFormat<'a>,
+    messages: [OpenAiMessage<'a>; 2],
 }
 
 pub(super) async fn scene_to_tags(
@@ -183,18 +156,23 @@ async fn request_llm_decomposition(
     } else {
         cfg.model.as_str()
     };
-    let body = serde_json::json!({
-        "model": model,
-        "temperature": 0.2,
-        "response_format": { "type": "json_object" },
-        "messages": [
-            {
-                "role": "system",
-                "content": "Return JSON {\"positive\": [\"danbooru_tag\"], \"negative\": [\"danbooru_tag\"]} only."
+    let body = OpenAiChatRequest {
+        model,
+        temperature: 0.2,
+        response_format: OpenAiResponseFormat {
+            r#type: "json_object",
+        },
+        messages: [
+            OpenAiMessage {
+                role: "system",
+                content: "Return JSON {\"positive\": [\"danbooru_tag\"], \"negative\": [\"danbooru_tag\"]} only.",
             },
-            { "role": "user", "content": description }
-        ]
-    });
+            OpenAiMessage {
+                role: "user",
+                content: description,
+            },
+        ],
+    };
     let resp = state
         .services
         .network

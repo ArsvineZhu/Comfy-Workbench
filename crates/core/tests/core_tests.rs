@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use tempfile::tempdir;
 use workbench_contracts::{
-    AgentCapability, DomainEvent, ErrorCode, JobKind, JobStatus, Principal, SettingsMap,
+    AgentCapability, DomainEvent, ErrorCode, JobKind, JobPayload, JobStatus, Principal, SettingsMap,
 };
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_platform::events::DefaultEventGrantChecker;
@@ -32,7 +32,7 @@ async fn boot_startup_reconciles_orphans_and_shuts_down_cleanly() {
             label: "orphan download".to_owned(),
             origin_principal_id: "owner".to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();

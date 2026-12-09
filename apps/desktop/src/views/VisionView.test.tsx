@@ -23,8 +23,8 @@ vi.mock("@/components/VisionSubjectCanvas", () => ({ VisionSubjectCanvas: () => 
 vi.mock("@/components/ScreenCropModal", () => ({ ScreenCropModal: () => null }));
 vi.mock("./VisionGalleryPicker", () => ({ VisionGalleryPicker: () => null }));
 
-const asset = { sha256: "a".repeat(64), sourcePath: "sample.png", width: 600, height: 900,
-  mimeType: "image/png", sizeBytes: 42, createdAt: "", updatedAt: "", imageUrl: "/sample", maskUrl: null };
+const asset = { sha256: "a".repeat(64), width: 600, height: 900,
+  mimeType: "image/png", sizeBytes: 42, createdAt: "", updatedAt: "", inVisionWorkspace: true, imageUrl: "/sample" };
 const palette = { isSubject: false, coverage: 1, averageHex: "#123456", selectedAverageHex: "#123456",
   swatches: [{ hex: "#123456", r: 18, g: 52, b: 86, fraction: 1 }] };
 

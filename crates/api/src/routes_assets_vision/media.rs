@@ -9,8 +9,11 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use workbench_contracts::{AccessLevel, AssetSummary, MediaSignedUrls, Principal, ResourceKind};
+use serde::Deserialize;
+use workbench_contracts::{
+    AccessLevel, AssetSummary, MediaSignedUrls, Principal, ResourceKind, SignedAssetSummary,
+    SignedMediaUrlsResponse,
+};
 use workbench_platform::files::mask_path;
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -18,28 +21,6 @@ use crate::middleware::{ApiState, AuthPrincipal, has_forbidden_query_token};
 
 pub(crate) const SIGNED_MEDIA_TTL: Duration = Duration::from_mins(15);
 const DEFAULT_THUMB_DIM: u32 = 384;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SignedAssetSummary {
-    #[serde(flatten)]
-    pub summary: AssetSummary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thumb_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mask_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SignedMediaUrlsResponse {
-    #[serde(flatten)]
-    pub urls: MediaSignedUrls,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mask_url: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 struct SignedMediaQuery {
@@ -229,16 +210,12 @@ async fn serve_media_thumb(
     Query(query): Query<SignedMediaQuery>,
 ) -> ApiResult<Response> {
     let claims = verify_signed_media(&state, &uri, &sha, &query)?;
-    let _ = state
-        .services
-        .assets
-        .read_bytes_signed(&claims.sha256, claims.media_policy)?;
     let max_dim = query.max_dim.unwrap_or(DEFAULT_THUMB_DIM).clamp(32, 2048);
-    let (bytes, mime) =
-        state
-            .services
-            .assets
-            .thumbnail_bytes(&Principal::Owner, &claims.sha256, max_dim)?;
+    let (bytes, mime) = state.services.assets.thumbnail_bytes_signed(
+        &claims.sha256,
+        claims.media_policy,
+        max_dim,
+    )?;
     Ok(binary_media_response(bytes, &mime))
 }
 
@@ -250,10 +227,10 @@ async fn serve_media_mask(
 ) -> ApiResult<Response> {
     let claims = verify_signed_media(&state, &uri, &sha, &query)?;
     // Enforce signed MediaPolicy + NSFW gating BEFORE reading or exposing subject mask PNG bytes.
-    let _ = state
+    state
         .services
         .assets
-        .read_bytes_signed(&claims.sha256, claims.media_policy)?;
+        .check_signed_media_access(&claims.sha256, claims.media_policy)?;
     let path = mask_path(&state.services.data_dir, &claims.sha256)?;
     if !path.is_file() {
         return Err(ApiResponseError::not_found(format!(

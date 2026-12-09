@@ -24,11 +24,26 @@ DEFAULT_STATE: dict[str, object] = {
     "clearedSshCount": 0,
     "trainPollStep": 0,
     "trainStopped": False,
+    "trainRunning": False,
+    "trainResumed": False,
+    "trainFailExitCode": None,
+    "baseModelReady": True,
+    "remoteCheckpoints": {},
+    "deployedLoras": [],
     "crashVisionOnce": False,
     "crashVisionAlways": False,
     "crashVisionStderr": "simulated onnxruntime fatal crash",
+    "injectCrashMethod": None,
     "visionForceNsfw": False,
+    "visionWatermarkMode": "default",
+    "cvStrictColors": False,
     "uploadCount": 0,
+    "uploadSshFallback": False,
+    "invalidOauthCode": None,
+    "usageError": None,
+    "visionBatchPartialFail": [],
+    "tunnelInvocations": [],
+    "tunnelDropAfterSeconds": 0.0,
     "execScripts": [],
 }
 
@@ -54,7 +69,7 @@ def _state_lock(path: Path):
             break
         except FileExistsError:
             try:
-                if time.monotonic() - lock_path.stat().st_mtime > 5.0:
+                if time.time() - lock_path.stat().st_mtime > 5.0:
                     lock_path.unlink(missing_ok=True)
                     continue
             except OSError:
@@ -121,6 +136,18 @@ def mutate_state(fn: Callable[[dict[str, object]], None]) -> dict[str, object]:
         fn(state)
         _write_unlocked(path, state)
         return state
+
+
+def append_list_item(key: str, item: object, *, max_items: int = 200) -> None:
+    def _update(state: dict[str, object]) -> None:
+        cur = state.get(key)
+        items = list(cast(list[object], cur)) if isinstance(cur, list) else []
+        items.append(item)
+        if len(items) > max_items:
+            items = items[-max_items:]
+        state[key] = items
+
+    mutate_state(_update)
 
 
 def consume_int_decrement(key: str) -> int:

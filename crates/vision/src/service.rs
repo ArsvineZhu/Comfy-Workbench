@@ -14,10 +14,9 @@ use workbench_contracts::{
 };
 use workbench_dictionary::DictionaryIndex;
 use workbench_models::ModelService;
-use workbench_platform::files::{atomic_replace_file, mask_path, validate_sha256};
+use workbench_platform::files::{mask_path, validate_sha256};
 use workbench_platform::store::StudioStore;
 
-use crate::cloud::run_cloud_vision_batch;
 use crate::error::VisionError;
 use crate::nsfw_eval::evaluate_tags_nsfw;
 use crate::nsfw_fast::{evaluate_fast_nsfw_batch as eval_fast_batch, resolve_stored_or_tag_nsfw};
@@ -74,6 +73,12 @@ impl VisionService {
         self
     }
 
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+    pub(crate) fn colab(&self) -> Option<&Arc<dyn ColabRemoteOps>> {
+        self.colab.as_ref()
+    }
     pub(crate) fn store(&self) -> &StudioStore {
         &self.store
     }
@@ -120,7 +125,7 @@ impl VisionService {
         Ok((valid_sha, scope.is_owner, scope.media_policy))
     }
 
-    fn resolve_existing_blob(&self, valid_sha: &str) -> Result<String, VisionError> {
+    pub(crate) fn resolve_existing_blob(&self, valid_sha: &str) -> Result<String, VisionError> {
         let image_path = self.assets.blob_disk_path(valid_sha)?;
         if !image_path.is_file() {
             return Err(VisionError::NotFound(valid_sha.to_owned()));
@@ -142,7 +147,7 @@ impl VisionService {
             self.authorize_asset(principal, sha256, AccessLevel::Read)?;
         let image_path_str = self.resolve_existing_blob(valid_sha)?;
 
-        let (used_cloud, tagged_via_cloud, palette_via_cloud) = self
+        let (used_cloud, tagged_via_cloud, palette_via_cloud, compute) = self
             .maybe_run_cloud(valid_sha, &image_path_str, req, cancel.clone())
             .await?;
 
@@ -183,63 +188,7 @@ impl VisionService {
                 .await?;
         }
 
-        self.load_analysis_result(valid_sha, is_owner, media_policy, used_cloud)
-    }
-
-    async fn maybe_run_cloud(
-        &self,
-        valid_sha: &str,
-        image_path_str: &str,
-        req: &VisionAnalyzeRequest,
-        cancel: CancellationToken,
-    ) -> Result<(bool, bool, bool), VisionError> {
-        if !(req.prefer_cloud && (req.tag || req.palette)) {
-            return Ok((false, false, false));
-        }
-        let Some(ref colab) = self.colab else {
-            return Ok((false, false, false));
-        };
-        let batch_res = match run_cloud_vision_batch(
-            colab,
-            &self.models,
-            &self.data_dir,
-            valid_sha,
-            image_path_str,
-            req,
-            cancel.clone(),
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
-                return Err(VisionError::Cancelled);
-            }
-            Err(_) => return Ok((false, false, false)),
-        };
-
-        let mut tagged = false;
-        let mut paletted = false;
-        if let Some(item) = batch_res.results.get(valid_sha) {
-            if req.tag {
-                self.persist_categories_and_nsfw(valid_sha, &item.categories)?;
-                tagged = true;
-            }
-            if req.palette
-                && let Some(ref pal) = item.palette
-            {
-                let _ = upsert_asset_palette(&self.store, valid_sha, pal)?;
-                paletted = true;
-            }
-            if let Some(ref src_str) = item.mask_path {
-                let src = Path::new(src_str);
-                let dest = mask_path(&self.data_dir, valid_sha)?;
-                if src != dest.as_path() && src.is_file() {
-                    atomic_replace_file(src, &dest)
-                        .map_err(workbench_platform::files::FileError::Io)?;
-                }
-            }
-        }
-        Ok((true, tagged, paletted))
+        self.load_analysis_result(valid_sha, is_owner, media_policy, used_cloud, compute)
     }
 
     async fn run_local_tag(

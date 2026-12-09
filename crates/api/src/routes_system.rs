@@ -9,8 +9,8 @@ use axum::http::header::{HeaderValue, SET_COOKIE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use workbench_contracts::{
-    AuthSessionRequest, AuthSessionResponse, HealthResponse, Principal, SettingsMap,
-    SettingsSchema, SystemInfoResponse,
+    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, HealthResponse, Principal,
+    SettingsMap, SettingsSchema, SystemFontsResponse, SystemInfoResponse,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -66,7 +66,11 @@ async fn create_session(
 }
 
 async fn delete_session() -> Response {
-    let mut resp = Json(serde_json::json!({ "ok": true, "authenticated": false })).into_response();
+    let mut resp = Json(AuthSessionLogoutResponse {
+        ok: true,
+        authenticated: false,
+    })
+    .into_response();
     let cookie = format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(SET_COOKIE, val);
@@ -105,12 +109,12 @@ async fn system_info(
 
 async fn system_fonts(
     AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<SystemFontsResponse>> {
     require_meta_read(&principal)?;
     let fonts = INSTALLED_FONTS_CACHE
         .get_or_init(enumerate_installed_fonts)
         .clone();
-    Ok(Json(serde_json::json!({ "fonts": fonts })))
+    Ok(Json(SystemFontsResponse { fonts }))
 }
 
 async fn settings_schema(

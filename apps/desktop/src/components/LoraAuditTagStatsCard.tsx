@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import type { LoraAuditData, LoraItem } from "@/api/lora";
+import type { DatasetAuditReport, LoraProjectItemDto } from "@/api/lora";
 import type { TagGroupId } from "@/api/vision";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -14,11 +14,12 @@ import {
   TAG_GROUP_ORDER,
   resolveTagGroup,
 } from "@/lib/tagGroups";
+import { splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 
 interface LoraAuditTagStatsCardProps {
-  auditData: LoraAuditData;
-  items: LoraItem[];
+  auditData: DatasetAuditReport;
+  items: LoraProjectItemDto[];
 }
 
 interface ComputedTagStat {
@@ -46,13 +47,16 @@ export function LoraAuditTagStatsCard({ auditData, items }: LoraAuditTagStatsCar
   const [freqExpanded, setFreqExpanded] = useState(false);
 
   const activeTaggedItems = useMemo(
-    () => items.filter((item) => !item.excluded && (item.tags?.length ?? 0) > 0),
+    () => items
+      .filter((item) => !item.excluded)
+      .map((item) => ({ item, tags: splitTags(item.effectiveCaption) }))
+      .filter(({ tags }) => tags.length > 0),
     [items],
   );
 
   const folders = useMemo(() => {
     const set = new Set<string>();
-    for (const item of activeTaggedItems) {
+    for (const { item } of activeTaggedItems) {
       if (item.groupFolder) {
         set.add(item.groupFolder);
       }
@@ -65,15 +69,15 @@ export function LoraAuditTagStatsCard({ auditData, items }: LoraAuditTagStatsCar
   const { baseStats, avgTags } = useMemo(() => {
     if (activeTaggedItems.length === 0) {
       return {
-        baseStats: (auditData.tagStats ?? []) as ComputedTagStat[],
-        avgTags: auditData.summary.avgTagsPerImage ?? 0,
+        baseStats: auditData.tagStats,
+        avgTags: auditData.summary.avgTagsPerImage,
       };
     }
 
     const scoped =
       activeFolder === "all"
         ? activeTaggedItems
-        : activeTaggedItems.filter((item) => item.groupFolder === activeFolder);
+        : activeTaggedItems.filter(({ item }) => item.groupFolder === activeFolder);
 
     if (scoped.length === 0) {
       return { baseStats: [] as ComputedTagStat[], avgTags: 0 };
@@ -82,9 +86,9 @@ export function LoraAuditTagStatsCard({ auditData, items }: LoraAuditTagStatsCar
     const counts = new Map<string, { name: string; count: number }>();
     let totalInstances = 0;
 
-    for (const item of scoped) {
+    for (const { tags } of scoped) {
       const seenInImage = new Set<string>();
-      for (const raw of item.tags ?? []) {
+      for (const raw of tags) {
         const trimmed = raw.trim();
         if (!trimmed) {
           continue;

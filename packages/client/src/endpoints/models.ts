@@ -1,5 +1,6 @@
 import type {
   JobSnapshot,
+  ModelDownloadPayload,
   ModelEntry,
   ModelInventorySummary,
 } from "@comfy-workbench/protocol";
@@ -19,10 +20,14 @@ export function createModelsEndpoints(client: WorkbenchClient) {
       );
     },
 
-    downloadModel(modelId: string, signal?: AbortSignal): Promise<JobSnapshot> {
+    downloadModel(
+      modelId: string,
+      payload?: Partial<ModelDownloadPayload>,
+      signal?: AbortSignal,
+    ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>(
         `/api/models/${encodeURIComponent(modelId)}/download`,
-        undefined,
+        payload,
         { signal },
       );
     },

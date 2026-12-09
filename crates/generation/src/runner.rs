@@ -188,7 +188,12 @@ impl GenerationService {
                 continue;
             }
             let (bytes, mime) = self.assets().read_bytes(&Principal::Owner, trimmed_sha)?;
-            let filename = format!("wb_{}.png", &trimmed_sha[..16.min(trimmed_sha.len())]);
+            let ext = match mime.as_str() {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => "png",
+            };
+            let filename = format!("wb_{}.{ext}", &trimmed_sha[..16.min(trimmed_sha.len())]);
             let uploaded = self
                 .comfy_client()
                 .upload_image(target_url, &filename, bytes, &mime, "", true)
@@ -234,7 +239,7 @@ impl GenerationService {
             },
             object_info,
         )?;
-        let mut params_val = build_run_params_snapshot(&RunParamsSnapshotInput {
+        let mut params_snapshot = build_run_params_snapshot(&RunParamsSnapshotInput {
             workflow_name: &item.workflow_name,
             workflow: workflow_json,
             overrides: &req.overrides,
@@ -250,13 +255,8 @@ impl GenerationService {
             input_assets: &req.input_assets,
             object_info,
         })?;
-        if let Some(obj) = params_val.as_object_mut() {
-            obj.insert(
-                "previewMethod".to_owned(),
-                Value::String(preview_method.to_owned()),
-            );
-        }
-        let params_json = serde_json::to_string(&params_val)?;
+        params_snapshot.preview_method = Some(preview_method.to_owned());
+        let params_json = serde_json::to_string(&params_snapshot)?;
 
         // Arm-before-submit in SQLite BEFORE calling POST /prompt
         arm_item_and_stage_run(

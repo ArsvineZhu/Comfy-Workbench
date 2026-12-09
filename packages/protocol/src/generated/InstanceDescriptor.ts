@@ -5,4 +5,4 @@ import type { InstanceKind } from "./InstanceKind";
 /**
  * Public/scoped ComfyUI instance descriptor. Never includes host absolute paths or secrets.
  */
-export type InstanceDescriptor = { id: string, kind: InstanceKind, name: string, url: string, online: boolean, managed: boolean, sessionName?: string, hardware: Array<InstanceHardware>, };
+export type InstanceDescriptor = { id: string, kind: InstanceKind, name: string, url: string, online: boolean, managed: boolean, sessionName?: string, hardware: Array<InstanceHardware>, checkpointCount?: number, loraCount?: number, };

@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions, skipToken } from "@tanstack/react-query";
 import { studioApi } from "@/studio/api";
-import type { GalleryItem } from "@/studio/contracts/media";
+import type { StudioMediaItem } from "@/studio/contracts/media";
+import { mediaItemId, mediaItemPath, mediaItemScope } from "@/studio/lib/media";
 import { studioKeys } from "@/studio/queryKeys";
 
 const models = ["studio", "models"] as const;
@@ -33,23 +34,23 @@ export const studioQueries = {
     queryKey: [...models, instanceUrl, kind],
     queryFn: () => studioApi.listModels(kind, "", false, instanceUrl),
   }),
-  recentReferences: (scope: GalleryItem["scope"], source: "stored" | "remote", limit: number, instanceUrl = "") => queryOptions({
+  recentReferences: (scope: "output" | "input", source: "stored" | "remote", limit: number, instanceUrl = "") => queryOptions({
     queryKey: [...studioKeys.media(scope), "recent", source, limit, instanceUrl],
     queryFn: () => studioApi.listRecentReferenceImages(scope, source, limit, instanceUrl),
     staleTime: 5_000,
   }),
-  gallery: (scope: GalleryItem["scope"], search: string, instanceUrl: string, source: "all" | "stored" | "remote" = "all") => infiniteQueryOptions({
+  gallery: (scope: "output" | "input", search: string, instanceUrl: string, source: "all" | "stored" | "remote" = "all") => infiniteQueryOptions({
     queryKey: [...studioKeys.media(scope), "gallery", instanceUrl, search, source],
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => studioApi.listGalleryImages(scope, search, pageParam, GALLERY_PAGE_SIZE, { signal, source, instance: instanceUrl }),
-    getNextPageParam: (lastPage) => lastPage.nextOffset,
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.offset + lastPage.limit : undefined),
   }),
-  metadata: (item: GalleryItem | null, instanceUrl: string) => queryOptions({
-    queryKey: ["studio", "metadata", item?.source === "remote" ? instanceUrl : "", item?.id, item?.modifiedAt, item?.localSha256],
+  metadata: (item: StudioMediaItem | null, instanceUrl: string) => queryOptions({
+    queryKey: ["studio", "metadata", item?.source === "remote" ? instanceUrl : "", item ? mediaItemId(item) : "", item?.updatedAt, item?.sha256],
     queryFn: item
-      ? ({ signal }) => studioApi.getImageMetadata(item.scope, item.relativePath, {
-        sha256: item.localSha256,
-        instance: item.remote?.instance,
+      ? ({ signal }) => studioApi.getImageMetadata(mediaItemScope(item), mediaItemPath(item), {
+        sha256: item.sha256,
+        instance: item.source === "remote" ? instanceUrl || undefined : undefined,
         signal,
       })
       : skipToken,

@@ -1,36 +1,13 @@
+import type {
+  DetailedControlField,
+  WorkflowSummary,
+} from "@comfy-workbench/protocol";
 import type { ControlValue } from "@/api/history";
 
-export interface WorkflowSummary {
-  name: string;
-  title: string;
-}
-
-export interface WorkflowControlField {
-  key: string;
-  nodeId: string;
-  inputName: string;
-  label: string;
-  labelEn?: string;
-  group: string;
-  scope: "collection" | "scene";
-  kind: "image" | "boolean" | "combo" | "int" | "float" | "string";
-  defaultValue: ControlValue;
-  value: ControlValue;
-  advanced: boolean;
-  bindingKey?: string;
-  enabledBy?: string | null;
-  options?: string[];
-  min?: number;
-  max?: number;
-  step?: number;
-}
-
-export interface WorkflowSchemaResponse {
-  summary: WorkflowSummary;
-  controls: WorkflowControlField[];
-  state: Record<string, ControlValue>;
-  updatedAt: string | null;
-}
+export type {
+  DetailedControlField as WorkflowControlField,
+  WorkflowSummary,
+};
 
 export interface WorkflowRunRequest {
   positive: string;

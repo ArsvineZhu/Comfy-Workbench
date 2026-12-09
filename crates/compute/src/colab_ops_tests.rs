@@ -10,8 +10,8 @@ use workbench_contracts::{
     ColabKernelListResult, ColabKernelStartBgParams, ColabKernelStartBgResult,
     ColabSessionCreateParams, ColabSessionCreateResult, ColabSessionInfo, ColabSessionStopParams,
     ColabSessionStopResult, ColabSessionsListResult, ColabUploadChunkedParams,
-    ColabUploadChunkedResult, ColabVisionBatchParams, ColabVisionBatchResult, JobKind, Principal,
-    RpcError, RpcErrorData, WorkerErrorCode,
+    ColabUploadChunkedResult, ColabVisionBatchParams, ColabVisionBatchResult, JobKind, JobPayload,
+    Principal, RpcError, RpcErrorData, WorkerErrorCode,
 };
 use workbench_platform::events::EventBus;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -180,7 +180,7 @@ async fn create_session_retries_http_503_and_exhausts_cleanly() {
             label: "Test Colab".to_owned(),
             origin_principal_id: Principal::Owner.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({}),
+            payload: JobPayload::LocalSync,
             requires_approval: false,
         })
         .unwrap();

@@ -2,7 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use workbench_contracts::{ColabDriveParams, JobId, JobKind, JobSnapshot, Principal, TunnelStatus};
+use workbench_contracts::{
+    ColabDriveParams, ColabSyncJobPayload, ColabUpJobPayload, JobId, JobKind, JobPayload,
+    JobResultPayload, JobSnapshot, Principal, TunnelStatus,
+};
 use workbench_platform::jobs::EnqueueJobRequest;
 
 use crate::colab::job_prompt_callback;
@@ -37,25 +40,25 @@ impl ComputeService {
             label: format!("Start Colab session '{}'", req.session),
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({
-                "session": req.session,
-                "gpu": req.gpu,
-                "driveRoot": req.drive_root,
-                "remoteComfyRoot": req.remote_comfy_root,
-                "remoteNvmeModels": req.remote_nvme_models,
-                "localPort": req.local_port,
-                "remotePort": req.remote_port,
-                "keyPath": req.key_path,
-                "colabExe": req.colab_exe,
-                "stageProfile": req.stage_profile,
-                "stageSource": req.stage_source,
-                "ephemeral": req.ephemeral,
-                "pinCommits": req.pin_commits,
-                "sshConnectTimeout": req.ssh_connect_timeout,
-                "sshStartupTimeout": req.ssh_startup_timeout,
-                "mountDrive": req.mount_drive,
-                "deployComfyui": req.deploy_comfyui,
-                "openTunnel": req.open_tunnel,
+            payload: JobPayload::ColabUp(ColabUpJobPayload {
+                session: req.session.clone(),
+                gpu: req.gpu.clone(),
+                drive_root: req.drive_root.clone(),
+                remote_comfy_root: req.remote_comfy_root.clone(),
+                remote_nvme_models: req.remote_nvme_models.clone(),
+                local_port: req.local_port,
+                remote_port: req.remote_port,
+                key_path: req.key_path.to_string_lossy().into_owned(),
+                colab_exe: req.colab_exe.clone(),
+                stage_profile: req.stage_profile.clone(),
+                stage_source: req.stage_source.clone(),
+                ephemeral: req.ephemeral,
+                pin_commits: req.pin_commits,
+                ssh_connect_timeout: req.ssh_connect_timeout,
+                ssh_startup_timeout: req.ssh_startup_timeout,
+                mount_drive: req.mount_drive,
+                deploy_comfyui: req.deploy_comfyui,
+                open_tunnel: req.open_tunnel,
             }),
             requires_approval,
         })?;
@@ -72,12 +75,12 @@ impl ComputeService {
             Ok(tunnel_status) => {
                 let _ = self.jobs.complete(
                     job_id,
-                    Some(&serde_json::json!({
-                        "session": req.session,
-                        "tunnelActive": tunnel_status.active,
-                        "online": tunnel_status.online,
-                        "url": tunnel_status.url,
-                    })),
+                    Some(&JobResultPayload::ColabUp {
+                        session: req.session.clone(),
+                        tunnel_active: tunnel_status.active,
+                        online: tunnel_status.online,
+                        url: tunnel_status.url.clone(),
+                    }),
                 );
                 Ok(tunnel_status)
             }
@@ -107,12 +110,15 @@ impl ComputeService {
             label: format!("Sync Colab workspace ({})", req.session),
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({
-                "session": req.session,
-                "sshKeyPath": req.ssh_key_path,
-                "workflowsOnly": req.workflows_only,
-                "pluginsOnly": req.plugins_only,
-                "restart": req.restart,
+            payload: JobPayload::ColabSync(ColabSyncJobPayload {
+                session: req.session.clone(),
+                ssh_key_path: req
+                    .ssh_key_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                workflows_only: req.workflows_only,
+                plugins_only: req.plugins_only,
+                restart: req.restart,
             }),
             requires_approval,
         })?;
@@ -167,12 +173,12 @@ impl ComputeService {
             Ok((workflows, bundled_counts, restarted)) => {
                 let _ = self.jobs.complete(
                     job_id,
-                    Some(&serde_json::json!({
-                        "session": req.session,
-                        "workflows": workflows,
-                        "bundledNodes": bundled_counts,
-                        "restarted": restarted,
-                    })),
+                    Some(&JobResultPayload::ColabSync {
+                        session: req.session.clone(),
+                        workflows,
+                        bundled_nodes: bundled_counts,
+                        restarted,
+                    }),
                 );
                 Ok(())
             }
@@ -207,10 +213,10 @@ impl ComputeService {
             label: format!("Fetch Colab models ({label_target})"),
             origin_principal_id: principal.id().to_owned(),
             resource_ref: None,
-            payload: serde_json::json!({
-                "session": req.session,
-                "verify": req.verify,
-            }),
+            payload: JobPayload::ColabFetchModels {
+                session: req.session.clone(),
+                verify: req.verify,
+            },
             requires_approval,
         })?;
         Ok(snap)
@@ -239,10 +245,10 @@ impl ComputeService {
             Ok((session_used, count)) => {
                 let _ = self.jobs.complete(
                     job_id,
-                    Some(&serde_json::json!({
-                        "session": session_used,
-                        "modelCount": count,
-                    })),
+                    Some(&JobResultPayload::ColabFetchModels {
+                        session: session_used,
+                        model_count: count,
+                    }),
                 );
                 Ok(())
             }

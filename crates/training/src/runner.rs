@@ -2,14 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use workbench_compute::{ColabCallOptions, ColabRemoteOps, PromptCallback};
+pub use workbench_contracts::ColabTrainJobPayload as ColabTrainRequest;
+pub use workbench_contracts::ColabTrainOutcome;
 use workbench_contracts::{
     AccessLevel, ColabDriveParams, ColabExecParams, ColabKernelStartBgParams,
-    ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobInputPrompt, JobKind,
-    JobSnapshot, LoraPreset, Principal, PromptReplyParams, ResourceKind, ResourceRef,
+    ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobInputPrompt, JobKind, JobPayload,
+    JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, PromptReplyParams, ResourceKind,
+    ResourceRef,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -24,31 +26,6 @@ use crate::remote_scripts::{
 };
 use crate::runner_poll::poll_detached_training;
 use crate::store_ops::preset_to_str;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ColabTrainRequest {
-    pub project_name: String,
-    pub session: Option<String>,
-    pub gpu: String,
-    pub preset: Option<LoraPreset>,
-    pub resume: bool,
-    pub target_steps: Option<u32>,
-    pub auto_deploy: bool,
-    pub drive_root: Option<String>,
-    pub lora_root: Option<String>,
-    pub allow_untagged: bool,
-    #[serde(default)]
-    pub checkpoint_name: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ColabTrainOutcome {
-    pub session: String,
-    pub prepared_count: usize,
-    pub deployed_checkpoint: Option<String>,
-}
 
 pub(crate) struct StageCtx<'a> {
     pub job_id: &'a JobId,
@@ -114,7 +91,7 @@ impl ColabTrainingRunner {
                 kind: ResourceKind::LoraProject,
                 id: clean_proj.to_owned(),
             }),
-            payload: serde_json::to_value(req)?,
+            payload: JobPayload::ColabTrain(req.clone()),
             requires_approval: !principal.is_owner(),
         })?)
     }
@@ -180,13 +157,28 @@ impl ColabTrainingRunner {
         Ok(created.session.name)
     }
 
+    fn report_stage(
+        &self,
+        job_id: &JobId,
+        stage: &str,
+        session: Option<&str>,
+        prepared_count: Option<usize>,
+    ) {
+        let _ = self.jobs.update_progress(
+            job_id,
+            &JobProgressSnapshot::TrainingStage {
+                stage: stage.to_owned(),
+                session: session.map(ToOwned::to_owned),
+                prepared_count,
+            },
+        );
+    }
+
     pub(crate) async fn ensure_drive_mounted(
         &self,
         ctx: &StageCtx<'_>,
     ) -> Result<(), TrainingError> {
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "mount_drive"}));
+        self.report_stage(ctx.job_id, "mount_drive", Some(ctx.session), None);
         let drive = self
             .colab
             .check_drive(
@@ -216,9 +208,7 @@ impl ColabTrainingRunner {
         &self,
         ctx: &StageCtx<'_>,
     ) -> Result<usize, TrainingError> {
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "prepare"}));
+        self.report_stage(ctx.job_id, "prepare", Some(ctx.session), None);
         let staging_dir = self.staging_base_dir.join(ctx.project);
         let prep = self.training.prepare_project(
             &Principal::Owner,
@@ -234,9 +224,12 @@ impl ColabTrainingRunner {
             &tar_path,
         )?;
 
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "upload_chunked"}));
+        self.report_stage(
+            ctx.job_id,
+            "upload_chunked",
+            Some(ctx.session),
+            Some(prep.prepared_count),
+        );
         let remote_tar = format!("/content/lora_work/{}/dataset_bundle.tar.gz", ctx.project);
         let _ = self
             .colab
@@ -272,9 +265,7 @@ impl ColabTrainingRunner {
     }
 
     async fn probe_setup_and_launch(&self, ctx: &StageCtx<'_>) -> Result<(), TrainingError> {
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "runtime_probe"}));
+        self.report_stage(ctx.job_id, "runtime_probe", Some(ctx.session), None);
         let (row, _) = self.training.load_prepare_inputs(ctx.project)?;
         let probe_res = self
             .colab
@@ -310,9 +301,7 @@ impl ColabTrainingRunner {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !(venv_ready && sd_ready) {
-            let _ = self
-                .jobs
-                .update_progress(ctx.job_id, &json!({"stage": "setup_train_env"}));
+            self.report_stage(ctx.job_id, "setup_train_env", Some(ctx.session), None);
             let _ = self
                 .colab
                 .exec_script(
@@ -329,9 +318,7 @@ impl ColabTrainingRunner {
                 .await?;
         }
 
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "start_bg_kernel"}));
+        self.report_stage(ctx.job_id, "start_bg_kernel", Some(ctx.session), None);
         let eff_preset = preset_to_str(ctx.req.preset.unwrap_or(row.preset));
         let kernel_code = build_kernel_train_code(
             ctx.project,
@@ -361,9 +348,7 @@ impl ColabTrainingRunner {
         if !ctx.req.auto_deploy {
             return Ok(None);
         }
-        let _ = self
-            .jobs
-            .update_progress(ctx.job_id, &json!({"stage": "deploy_lora"}));
+        self.report_stage(ctx.job_id, "deploy_lora", Some(ctx.session), None);
         let dep_res = self
             .colab
             .exec_script(
@@ -411,8 +396,9 @@ impl ColabTrainingRunner {
         let outcome = self.run_stages(job_id, req, &cancel).await;
         match outcome {
             Ok(res) => {
-                let val = serde_json::to_value(&res)?;
-                let _ = self.jobs.complete(job_id, Some(&val));
+                let _ = self
+                    .jobs
+                    .complete(job_id, Some(&JobResultPayload::ColabTrain(res.clone())));
                 Ok(res)
             }
             Err(err) if err.is_cancelled() => {
@@ -444,9 +430,7 @@ impl ColabTrainingRunner {
             on_log: None,
         };
 
-        let _ = self
-            .jobs
-            .update_progress(job_id, &json!({"stage": "ensure_session"}));
+        self.report_stage(job_id, "ensure_session", None, None);
         let session = self.ensure_session(req, cancel, &opts).await?;
         let ctx = StageCtx {
             job_id,

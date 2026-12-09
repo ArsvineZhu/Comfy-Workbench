@@ -8,7 +8,10 @@ use workbench_platform::process::{
     ProcessOwnership, ProcessSupervisor, SpawnConfig, SupervisedChild,
 };
 
-use crate::provider::{BoxFuture, ComputeError, ComputeProvider, probe_loopback_system_stats};
+use crate::provider::{
+    BoxFuture, ComputeError, ComputeProvider, probe_loopback_model_counts,
+    probe_loopback_system_stats,
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -91,7 +94,15 @@ impl LocalProvider {
             probe_loopback_system_stats(&self.network, &url, PROBE_TIMEOUT).await
         {
             let managed = self.is_managed_running().await;
-            return Ok(self.build_descriptor(true, managed, hardware));
+            let (checkpoint_count, lora_count) =
+                probe_loopback_model_counts(&self.network, &url, PROBE_TIMEOUT).await;
+            return Ok(self.build_descriptor(
+                true,
+                managed,
+                hardware,
+                checkpoint_count,
+                lora_count,
+            ));
         }
 
         let Some(mut spawn_cfg) = self.config.launch_config.clone() else {
@@ -112,7 +123,15 @@ impl LocalProvider {
             if let Some(hardware) =
                 probe_loopback_system_stats(&self.network, &url, Duration::from_millis(500)).await
             {
-                return Ok(self.build_descriptor(true, true, hardware));
+                let (checkpoint_count, lora_count) =
+                    probe_loopback_model_counts(&self.network, &url, PROBE_TIMEOUT).await;
+                return Ok(self.build_descriptor(
+                    true,
+                    true,
+                    hardware,
+                    checkpoint_count,
+                    lora_count,
+                ));
             }
             if !self.is_managed_running().await {
                 return Err(ComputeError::Internal(
@@ -150,6 +169,8 @@ impl LocalProvider {
         online: bool,
         managed: bool,
         hardware: Vec<workbench_contracts::InstanceHardware>,
+        checkpoint_count: Option<u32>,
+        lora_count: Option<u32>,
     ) -> InstanceDescriptor {
         InstanceDescriptor {
             id: format!("local:{}", self.config.port),
@@ -160,6 +181,8 @@ impl LocalProvider {
             managed,
             session_name: None,
             hardware,
+            checkpoint_count,
+            lora_count,
         }
     }
 }
@@ -182,9 +205,14 @@ impl ComputeProvider for LocalProvider {
             let managed = self.is_managed_running().await;
             let probed =
                 probe_loopback_system_stats(&self.network, &target_url, PROBE_TIMEOUT).await;
-            let (online, hardware) = match probed {
-                Some(hw) => (true, hw),
-                None => (false, Vec::new()),
+            let (online, hardware, checkpoint_count, lora_count) = match probed {
+                Some(hw) => {
+                    let (ckpts, loras) =
+                        probe_loopback_model_counts(&self.network, &target_url, PROBE_TIMEOUT)
+                            .await;
+                    (true, hw, ckpts, loras)
+                }
+                None => (false, Vec::new(), None, None),
             };
             Ok(InstanceDescriptor {
                 id: format!("local:{}", self.config.port),
@@ -195,6 +223,8 @@ impl ComputeProvider for LocalProvider {
                 managed,
                 session_name: None,
                 hardware,
+                checkpoint_count,
+                lora_count,
             })
         })
     }

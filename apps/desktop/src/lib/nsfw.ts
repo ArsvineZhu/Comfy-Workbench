@@ -1,10 +1,9 @@
-type NsfwLevel = "safe" | "questionable" | "explicit";
-
 export interface NsfwVerdict {
   isNsfw: boolean;
-  level: NsfwLevel;
+  level: string;
   score: number;
   source: string;
+  updatedAt?: string;
 }
 
 export interface RemoteStudioMedia {

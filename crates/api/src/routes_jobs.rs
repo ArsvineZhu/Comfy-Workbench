@@ -101,7 +101,10 @@ async fn approve_job(
         crate::job_dispatch::spawn_approved_job(state.services.clone(), &approved);
         approved
     } else {
-        state.services.jobs.cancel(&job_id)?
+        state
+            .services
+            .jobs
+            .cancel_with_reason(&job_id, payload.reason)?
     };
     Ok(Json(snap))
 }

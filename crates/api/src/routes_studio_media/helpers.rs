@@ -1,9 +1,45 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::error::{ApiResponseError, ApiResult};
+
+pub(super) fn ext_for_mime(mime: &str) -> &'static str {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        _ => "png",
+    }
+}
+
+pub(super) fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+pub(super) fn build_remote_view_url(scope: &str, rel_path: &str, instance: Option<&str>) -> String {
+    let mut url = format!(
+        "/api/studio/media/remote-view?scope={}&path={}",
+        encode_query_component(scope),
+        encode_query_component(rel_path),
+    );
+    if let Some(inst) = instance.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str("&instance=");
+        url.push_str(&encode_query_component(inst));
+    }
+    url
+}
 
 pub(super) fn extract_comfy_model_names(
     object_info: &Value,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ArchivedRunOutput, type ControlValue, type RunParamsSnapshot, historyApi } from "@/api/history";
+import { type ControlValue, historyApi, type RunOutputDto, type RunParamsSnapshot } from "@/api/history";
 import { ApiError, formatErrorNotice } from "@/api/http";
 import { hubKeys } from "@/api/hubQueries";
 import { subscribeStudioEvents } from "@/api/studioEvents";
@@ -9,7 +9,7 @@ import { isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOut
 import { studioApi } from "@/studio/api";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
-import type { BatchItem } from "@/studio/contracts/batch";
+import type { BatchItemSummary } from "@/studio/contracts/batch";
 import { studioQueries } from "@/studio/queries";
 import { useSamplingPreview } from "@/studio/hooks/useSamplingPreview";
 import { invalidateStudioMedia } from "@/studio/queryKeys";
@@ -55,14 +55,14 @@ export function useWorkflowRunner(options: {
 
   const [submitting, setSubmitting] = useState(false);
   const [activeRun, setActiveRun] = useState<{ submissionId: string; promptId: string } | null>(null);
-  const [task, setTask] = useState<BatchItem | null>(null);
+  const [task, setTask] = useState<BatchItemSummary | null>(null);
   const restoringCompleted = useRef(false);
   const submittedScene = useRef<{ scene: PromptScene; controls: WorkflowControlField[] } | null>(null);
   const activeRunRef = useRef(activeRun);
   const submittingRef = useRef(false);
   const [sseConnected, setSseConnected] = useState(false);
   const { progress, livePreviewUrl, onSamplingEvent, resetPreview } = useSamplingPreview();
-  const [completedImages, setCompletedImages] = useState<ArchivedRunOutput[]>([]);
+  const [completedImages, setCompletedImages] = useState<RunOutputDto[]>([]);
   const [lastRunTrace, setLastRunTrace] = useState<RunTraceState | null>(null);
 
   const selectedWorkflow = resolveWorkflowName(workflows, options.activeCollection, options.activeScene);
@@ -121,11 +121,7 @@ export function useWorkflowRunner(options: {
         }
       },
       onComfy: (event) => {
-        if (event.type === "instance") {
-          return;
-        }
-        const promptId = event.type === "preview" ? event.promptId : event.data.prompt_id;
-        if (!activeRunRef.current || promptId !== activeRunRef.current.promptId) {
+        if (!activeRunRef.current || event.promptId !== activeRunRef.current.promptId) {
           return;
         }
         onSamplingEvent(event);
@@ -144,7 +140,17 @@ export function useWorkflowRunner(options: {
           const latest = await historyApi.getRun(batch.id, controller.signal).catch(() => null);
           if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !latest) return;
           if (latest.params) {
-            setLastRunTrace({ ...latest, promptId: batch.id, params: latest.params });
+            setLastRunTrace({
+              submissionId: latest.summary.submissionId,
+              promptId: batch.id,
+              state: latest.summary.state,
+              createdAt: latest.summary.createdAt,
+              updatedAt: latest.summary.updatedAt,
+              title: latest.summary.title,
+              positive: latest.positive,
+              negative: latest.negative,
+              params: latest.params,
+            });
           }
           const images = orderedRunOutputs(latest.outputs).filter(outputImageUrl);
           if (images.length) {
@@ -199,7 +205,17 @@ export function useWorkflowRunner(options: {
           if (run) {
             lastArchived = item.archivedOutputs;
             if (run.params) {
-              setLastRunTrace({ ...run, promptId: batch.id, params: run.params });
+              setLastRunTrace({
+                submissionId: run.summary.submissionId,
+                promptId: batch.id,
+                state: run.summary.state,
+                createdAt: run.summary.createdAt,
+                updatedAt: run.summary.updatedAt,
+                title: run.summary.title,
+                positive: run.positive,
+                negative: run.negative,
+                params: run.params,
+              });
               const source = submittedScene.current;
               if (source) {
                 submittedScene.current = null;
@@ -267,8 +283,8 @@ export function useWorkflowRunner(options: {
 
     void syncOnce();
     const unsubscribe = subscribeStudioEvents({
-      onBatchStatus: ({ id }) => {
-        if (id === activeRun.submissionId) {
+      onBatchStatus: ({ batchId }) => {
+        if (batchId === activeRun.submissionId) {
           void syncOnce();
         }
       },

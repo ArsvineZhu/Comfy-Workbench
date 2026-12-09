@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraItem } from "@/api/lora";
+import { loraItemLabel, type LoraProjectItemDto } from "@/api/lora";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 export type GalleryFilter = "all" | "auto" | "masked" | "review" | "excluded";
 
 interface LoraRawGalleryProps {
-  items: LoraItem[];
+  items: LoraProjectItemDto[];
   filter: GalleryFilter;
   importGroup: string;
   busy: boolean;
@@ -37,10 +37,10 @@ interface LoraRawGalleryProps {
   onChangeImportGroup: (group: string) => void;
   onPickFiles: () => void;
   onPickFolder: () => void;
-  onToggleExclude: (relPath: string, excluded: boolean) => void;
-  onDeleteItems: (items: LoraItem[]) => Promise<void>;
+  onToggleExclude: (sha256: string, excluded: boolean) => void;
+  onDeleteItems: (items: LoraProjectItemDto[]) => Promise<void>;
   onBatchUpdateTags: (sha256s: string[], addTags: string[], removeTags: string[]) => Promise<void>;
-  onSelectItem: (item: LoraItem, visibleItems: LoraItem[]) => void;
+  onSelectItem: (item: LoraProjectItemDto, visibleItems: LoraProjectItemDto[]) => void;
 }
 
 export function LoraRawGallery({
@@ -61,7 +61,7 @@ export function LoraRawGallery({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedShas, setSelectedShas] = useState<string[]>([]);
   const [batchTagInput, setBatchTagInput] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<LoraItem[] | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<LoraProjectItemDto[] | null>(null);
   const [failedShas, setFailedShas] = useState<Set<string>>(() => new Set());
 
   const parsedBatchTags = useMemo(() => splitTags(batchTagInput, true), [batchTagInput]);
@@ -88,9 +88,9 @@ export function LoraRawGallery({
   const counts = useMemo(
     () => ({
       all: items.length,
-      auto: items.filter((i) => !i.excluded && i.captionOverride === null).length,
-      masked: items.filter((i) => (i.maskRects?.length ?? 0) > 0).length,
-      review: items.filter((i) => (i.watermarkCandidates ?? 0) > 0).length,
+      auto: items.filter((i) => !i.excluded && i.captionOverride === undefined).length,
+      masked: items.filter((i) => i.maskRects.length > 0).length,
+      review: items.filter((i) => i.watermarkCandidates > 0).length,
       excluded: items.filter((i) => i.excluded).length,
     }),
     [items],
@@ -98,13 +98,13 @@ export function LoraRawGallery({
 
   const visibleItems = useMemo(() => {
     if (filter === "auto") {
-      return items.filter((i) => !i.excluded && i.captionOverride === null);
+      return items.filter((i) => !i.excluded && i.captionOverride === undefined);
     }
     if (filter === "masked") {
-      return items.filter((i) => (i.maskRects?.length ?? 0) > 0);
+      return items.filter((i) => i.maskRects.length > 0);
     }
     if (filter === "review") {
-      return items.filter((i) => (i.watermarkCandidates ?? 0) > 0);
+      return items.filter((i) => i.watermarkCandidates > 0);
     }
     if (filter === "excluded") {
       return items.filter((i) => i.excluded);
@@ -268,8 +268,11 @@ export function LoraRawGallery({
             {visibleItems.map((item) => {
               const selected = selectedSet.has(item.sha256);
               const imgFailed = failedShas.has(item.sha256);
-              const maskCount = item.maskRects?.length ?? 0;
+              const maskCount = item.maskRects.length;
               const itemCheck = nsfwCheckForAsset(item.sha256);
+              const itemUrl = item.thumbUrl ?? item.mediaUrl;
+              const label = loraItemLabel(item);
+              const tagCount = splitTags(item.effectiveCaption).length;
               return (
                 <div
                   key={item.sha256}
@@ -296,20 +299,20 @@ export function LoraRawGallery({
                   )}
                 >
                   <div className="relative h-28 w-full overflow-hidden bg-[var(--bg-surface)]">
-                    {imgFailed || !item.imageUrl ? (
+                    {imgFailed || !itemUrl ? (
                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[10px] text-[var(--fg-muted)]">
                         <ImageOff className="h-5 w-5" />
                         <span>{t("lora.gallery.missingImg")}</span>
                       </div>
                     ) : (
                       <SafeImage
-                        src={resolveBackendUrl(item.imageUrl)}
+                        src={resolveBackendUrl(itemUrl)}
                         nsfwKey={itemCheck.id}
                         check={itemCheck}
                         explicitHint={isExplicitRating(item.rating)}
                         allowReveal
                         loading="lazy"
-                        alt={item.relPath}
+                        alt={label}
                         onError={() =>
                           setFailedShas((prev) => {
                             const next = new Set(prev);
@@ -330,24 +333,22 @@ export function LoraRawGallery({
                       </span>
                     ) : (
                       <div className="absolute right-1.5 top-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                        {item.relPath ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleExclude(item.relPath, !item.excluded);
-                            }}
-                            className="rounded bg-black/75 p-1 text-white cursor-pointer"
-                            title={item.excluded ? t("lora.gallery.restore") : t("lora.gallery.exclude")}
-                          >
-                            {item.excluded ? (
-                              <CheckCircle2 className="h-3 w-3 text-[var(--geist-green)]" />
-                            ) : (
-                              <Ban className="h-3 w-3 text-[var(--geist-amber)]" />
-                            )}
-                          </button>
-                        ) : null}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleExclude(item.sha256, !item.excluded);
+                          }}
+                          className="rounded bg-black/75 p-1 text-white cursor-pointer"
+                          title={item.excluded ? t("lora.gallery.restore") : t("lora.gallery.exclude")}
+                        >
+                          {item.excluded ? (
+                            <CheckCircle2 className="h-3 w-3 text-[var(--geist-green)]" />
+                          ) : (
+                            <Ban className="h-3 w-3 text-[var(--geist-amber)]" />
+                          )}
+                        </button>
                         <button
                           type="button"
                           disabled={busy}
@@ -365,10 +366,10 @@ export function LoraRawGallery({
                   </div>
                   <div className="space-y-1 p-1.5">
                     <div
-                      title={item.relPath || item.sha256}
+                      title={label}
                       className="truncate text-[10px] font-medium text-[var(--fg-primary)]"
                     >
-                      {item.relPath || item.sha256.slice(0, 8)}
+                      {label}
                     </div>
                     <div className="scroll-x-hidden flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap">
                       {maskCount > 0 ? (
@@ -376,16 +377,16 @@ export function LoraRawGallery({
                           {t("lora.gallery.maskBadge", { count: maskCount })}
                         </Badge>
                       ) : null}
-                      {(item.watermarkCandidates ?? 0) > 0 ? (
-                        <Badge variant="amber" className="shrink-0">{t("lora.mask.candidateBadge", { count: item.watermarkCandidates ?? 0 })}</Badge>
+                      {item.watermarkCandidates > 0 ? (
+                        <Badge variant="amber" className="shrink-0">{t("lora.mask.candidateBadge", { count: item.watermarkCandidates })}</Badge>
                       ) : null}
-                      {item.captionOverride !== null ? (
+                      {item.captionOverride !== undefined ? (
                         <Badge variant="blue" className="shrink-0">
                           {t("lora.gallery.manualBadge")}
                         </Badge>
                       ) : null}
                       <span className="ml-auto shrink-0 tabular-mono text-[10px] text-[var(--fg-muted)]">
-                        {t("lora.gallery.wordsCount", { count: item.tagCount ?? item.tagsPreview.length })}
+                        {t("lora.gallery.wordsCount", { count: tagCount })}
                       </span>
                     </div>
                   </div>
@@ -407,9 +408,9 @@ export function LoraRawGallery({
         description={(() => {
           const single = pendingDelete?.length === 1 ? pendingDelete[0] : undefined;
           if (single) {
-            return t("lora.gallery.deleteSingleDesc", { name: single.relPath || single.sha256.slice(0, 12) });
+            return t("lora.gallery.deleteSingleDesc", { name: loraItemLabel(single) });
           }
-          const preview = pendingDelete?.slice(0, 3).map((i) => i.relPath || i.sha256.slice(0, 8)).join(", ") ?? "";
+          const preview = pendingDelete?.slice(0, 3).map((i) => loraItemLabel(i)).join(", ") ?? "";
           return t("lora.gallery.deleteBatchDesc", { count: pendingDelete?.length ?? 0, preview });
         })()}
         confirmLabel={t("lora.gallery.confirmRemove")}

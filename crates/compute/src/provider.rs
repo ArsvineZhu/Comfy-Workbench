@@ -218,3 +218,58 @@ pub fn parse_hardware_from_stats(stats: &Value) -> Vec<InstanceHardware> {
         })
         .collect()
 }
+
+/// Probes ComfyUI `/object_info` with a short timeout to extract checkpoint and LoRA counts.
+/// Returns `(None, None)` when ComfyUI is unreachable or `/object_info` is unavailable.
+pub async fn probe_loopback_model_counts(
+    network: &NetworkHub,
+    base_url: &str,
+    timeout: Duration,
+) -> (Option<u32>, Option<u32>) {
+    let url = format!("{}/object_info", base_url.trim_end_matches('/'));
+    let Ok(resp) = network.loopback().get(&url).timeout(timeout).send().await else {
+        return (None, None);
+    };
+    if !resp.status().is_success() {
+        return (None, None);
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return (None, None);
+    };
+    parse_model_counts_from_object_info(&body)
+}
+
+pub fn parse_model_counts_from_object_info(info: &Value) -> (Option<u32>, Option<u32>) {
+    let Some(map) = info.as_object() else {
+        return (None, None);
+    };
+    let count_choices = |node_names: &[&str], input_key: &str| -> Option<u32> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut found_node = false;
+        for node_name in node_names {
+            let Some(node) = map.get(*node_name) else {
+                continue;
+            };
+            found_node = true;
+            for section in ["required", "optional"] {
+                if let Some(arr) = node
+                    .pointer(&format!("/input/{section}/{input_key}/0"))
+                    .and_then(Value::as_array)
+                {
+                    for item in arr {
+                        if let Some(s) = item.as_str().map(str::trim)
+                            && !s.is_empty()
+                            && !s.eq_ignore_ascii_case("none")
+                        {
+                            names.insert(s.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        found_node.then(|| u32::try_from(names.len()).unwrap_or(u32::MAX))
+    };
+    let checkpoints = count_choices(&["CheckpointLoaderSimple", "CheckpointLoader"], "ckpt_name");
+    let loras = count_choices(&["LoraLoader", "LoraLoaderModelOnly"], "lora_name");
+    (checkpoints, loras)
+}

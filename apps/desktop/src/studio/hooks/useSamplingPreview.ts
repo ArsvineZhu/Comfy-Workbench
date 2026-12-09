@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioComfyEvent } from "@/api/studioEvents";
 
-type SamplingEvent = Exclude<StudioComfyEvent, { type: "instance" }>;
-
 function createStream() {
   return {
     pending: new Map<string, string>(),
@@ -44,23 +42,18 @@ export function useSamplingPreview() {
     });
   }, []);
 
-  const onSamplingEvent = useCallback((event: SamplingEvent) => {
+  const onSamplingEvent = useCallback((event: StudioComfyEvent) => {
     const current = stream.current;
-    if (event.type === "executing") {
-      current.pending.clear();
-      setProgress(null);
-      return;
-    }
-    if (event.type === "preview") {
+    if (event.type === "comfy_preview") {
       if (event.dataUrl) current.pending.set(event.nodeId ?? "", event.dataUrl);
       return;
     }
-    const { value, max, node } = event.data;
-    if (typeof value !== "number" || typeof max !== "number" || !Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return;
+    const { value, max, nodeId } = event;
+    if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return;
     setProgress({ value, max });
 
     // ComfyUI sends the node's binary preview before the progress for that step.
-    const key = node ?? "";
+    const key = nodeId ?? "";
     const source = current.pending.get(key) ?? current.pending.get("");
     current.pending.delete(key);
     current.pending.delete("");

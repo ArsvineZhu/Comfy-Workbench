@@ -162,10 +162,49 @@ impl TrainingService {
         cluster_count: Option<u32>,
         export_dirs: &[PathBuf],
     ) -> Result<ColorCalibrationWorkspace, TrainingError> {
+        let clean_rel = rel_path.trim();
+        if clean_rel.is_empty() {
+            return Err(TrainingError::InvalidInput(
+                "relPath must be non-empty".to_owned(),
+            ));
+        }
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            clean_rel.to_owned(),
+            regime
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(ToOwned::to_owned),
+        );
+        self.override_calibration_batch(
+            principal,
+            project_name,
+            &overrides,
+            strategy,
+            cluster_count,
+            export_dirs,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn override_calibration_batch(
+        &self,
+        principal: &Principal,
+        project_name: &str,
+        overrides: &BTreeMap<String, Option<String>>,
+        strategy: Option<&str>,
+        cluster_count: Option<u32>,
+        export_dirs: &[PathBuf],
+    ) -> Result<ColorCalibrationWorkspace, TrainingError> {
         if !principal.is_owner() {
             return Err(TrainingError::Auth(AuthError::Forbidden(
                 "Only Owner may save calibration overrides".to_owned(),
             )));
+        }
+        if overrides.is_empty() {
+            return Err(TrainingError::InvalidInput(
+                "at least one calibration override target is required".to_owned(),
+            ));
         }
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let key = format!("lora_calibration:{clean_proj}");
@@ -190,20 +229,36 @@ impl TrainingService {
                 .ok_or_else(|| TrainingError::NotFound(clean_proj.to_owned()))?
         };
 
-        let clean_rel = rel_path.trim();
-        if clean_rel.is_empty() {
-            return Err(TrainingError::InvalidInput(
-                "relPath must be non-empty".to_owned(),
-            ));
-        }
-        match regime.map(str::trim).filter(|r| !r.is_empty()) {
-            Some(next_regime) => {
-                stored
-                    .overrides
-                    .insert(clean_rel.to_owned(), next_regime.to_owned());
+        for (target_key, regime_opt) in overrides {
+            let trimmed = target_key.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            None => {
-                stored.overrides.remove(clean_rel);
+            let resolved_rel = if stored.features_by_rel.contains_key(trimmed) {
+                trimmed.to_owned()
+            } else if let Some(found) = stored
+                .workspace
+                .items
+                .iter()
+                .find(|it| it.sha256.eq_ignore_ascii_case(trimmed))
+            {
+                found.rel_path.clone()
+            } else {
+                trimmed.to_owned()
+            };
+            match regime_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
+                Some(next_regime) => {
+                    stored
+                        .overrides
+                        .insert(resolved_rel, next_regime.to_owned());
+                }
+                None => {
+                    stored.overrides.remove(&resolved_rel);
+                }
             }
         }
 

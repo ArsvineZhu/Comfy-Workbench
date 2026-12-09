@@ -1,5 +1,5 @@
-import { ExternalLink, FolderSync, Play, Server } from "lucide-react";
-import type { ComfyInstance, ComputeStatus } from "@/api/compute";
+import { ExternalLink, FolderSync, Play, Server, Square } from "lucide-react";
+import type { ComputeStatusSummary, InstanceDescriptor } from "@/api/compute";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,12 +8,13 @@ import { useI18n } from "@/i18n";
 import { getCachedBackendConfigSync } from "@/lib/platform";
 
 interface ComputeSidebarCardsProps {
-  status: ComputeStatus | null;
-  instances: ComfyInstance[];
+  status: ComputeStatusSummary | null;
+  instances: InstanceDescriptor[];
   isBusy: boolean;
   isJobRunning: boolean;
   onOpenUrl: (url: string) => void;
   onStartLocal: () => void;
+  onStopLocal: () => void;
   onSyncLocal: () => void;
 }
 
@@ -32,10 +33,14 @@ export function ComputeSidebarCards({
   isJobRunning,
   onOpenUrl,
   onStartLocal,
+  onStopLocal,
   onSyncLocal,
 }: ComputeSidebarCardsProps) {
   const { t } = useI18n();
   const webUrl = resolveWebShortcutUrl();
+  const localRunning = Boolean(
+    status?.localManagedRunning || instances.some((inst) => inst.kind === "local" && inst.online),
+  );
 
   return (
     <div className="space-y-4 min-w-0">
@@ -79,11 +84,11 @@ export function ComputeSidebarCards({
                   <Badge variant={inst.online ? "green" : "outline"}>
                     {inst.online ? t("compute.online") : t("compute.offline")}
                   </Badge>
-                  {inst.online ? (
-                    <>
-                      <Badge variant="outline">Checkpoint {inst.checkpoints.length}</Badge>
-                      <Badge variant="outline">LoRA {inst.loras.length}</Badge>
-                    </>
+                  {inst.online && inst.checkpointCount !== undefined ? (
+                    <Badge variant="outline">Checkpoint {inst.checkpointCount}</Badge>
+                  ) : null}
+                  {inst.online && inst.loraCount !== undefined ? (
+                    <Badge variant="outline">LoRA {inst.loraCount}</Badge>
                   ) : null}
                   {inst.url ? (
                     <code className="truncate tabular-mono text-[10px] text-[var(--fg-muted)]">{inst.url}</code>
@@ -146,6 +151,17 @@ export function ComputeSidebarCards({
               <Play className="h-3.5 w-3.5" />
               {t("compute.startLocal")}
             </Button>
+            {localRunning ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={isBusy}
+                onClick={onStopLocal}
+              >
+                <Square className="h-3.5 w-3.5" />
+                {t("compute.stopLocal")}
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="outline"

@@ -1,8 +1,8 @@
 use clap::Subcommand;
-use serde_json::{Value, json};
 use workbench_contracts::{
     AccessLevel, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal, AgentTokenSummary,
-    MediaPolicy, MintTokenRequest, ResourceKind,
+    ApplyProposalResponse, CreateGrantPayload, MediaPolicy, MintTokenRequest, MintTokenResponse,
+    ResourceKind, RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
 use crate::client::DaemonClient;
@@ -90,21 +90,23 @@ pub async fn run_agent(
                     })
                     .transpose()?,
             };
-            let res: Value = client.post_json("/api/auth/tokens", Some(&body)).await?;
+            let res: MintTokenResponse = client.post_json("/api/auth/tokens", Some(&body)).await?;
             print_json_pretty(&res)
         }
         AgentCmd::TokenList => list_tokens(client, as_json).await,
         AgentCmd::TokenRevoke { token_id } => {
-            let res: Value = client
+            let res: RevokeResourceResponse = client
                 .delete_json(&format!("/api/auth/tokens/{token_id}"))
                 .await?;
             print_value(&res, as_json, |_| format!("Revoked token {token_id}."))
         }
         AgentCmd::TokenRevokeAll => {
-            let res: Value = client
-                .post_json::<Value, Value>("/api/auth/tokens/revoke-all", None)
+            let res: RevokeAllTokensResponse = client
+                .post_json::<(), RevokeAllTokensResponse>("/api/auth/tokens/revoke-all", None)
                 .await?;
-            print_value(&res, as_json, |_| "Revoked all agent tokens.".to_owned())
+            print_value(&res, as_json, |r| {
+                format!("Revoked {} agent token(s).", r.revoked)
+            })
         }
         AgentCmd::Grant {
             token_id,
@@ -128,17 +130,17 @@ pub async fn run_agent(
         }
         AgentCmd::Grants { token_id } => list_grants(client, token_id, as_json).await,
         AgentCmd::GrantRevoke { grant_id } => {
-            let res: Value = client
+            let res: RevokeResourceResponse = client
                 .delete_json(&format!("/api/auth/grants/{grant_id}"))
                 .await?;
             print_value(&res, as_json, |_| format!("Revoked grant {grant_id}."))
         }
         AgentCmd::Proposals { status } => list_proposals(client, status, as_json).await,
         AgentCmd::ProposalApply { proposal_id } => {
-            resolve_proposal(client, &proposal_id, "apply", "Applied", as_json).await
+            apply_proposal(client, &proposal_id, as_json).await
         }
         AgentCmd::ProposalDiscard { proposal_id } => {
-            resolve_proposal(client, &proposal_id, "discard", "Discarded", as_json).await
+            discard_proposal(client, &proposal_id, as_json).await
         }
         AgentCmd::Audit { limit } => list_audit(client, limit, as_json).await,
     }
@@ -176,14 +178,22 @@ async fn create_grant(
     expires_at: Option<String>,
     as_json: bool,
 ) -> Result<(), CliError> {
-    let body = json!({
-        "tokenId": token_id,
-        "resourceKind": parse_resource_kind(kind)?,
-        "resourceId": resource_id,
-        "accessLevel": parse_access_level(access)?,
-        "mediaPolicy": parse_media_policy(media_policy)?,
-        "expiresAt": expires_at,
-    });
+    let parsed_expires = expires_at
+        .as_deref()
+        .map(|raw| {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .map_err(|err| CliError::Usage(format!("invalid --expires-at: {err}")))
+        })
+        .transpose()?;
+    let body = CreateGrantPayload {
+        token_id: token_id.to_owned(),
+        resource_kind: parse_resource_kind(kind)?,
+        resource_id: resource_id.to_owned(),
+        access_level: parse_access_level(access)?,
+        media_policy: parse_media_policy(media_policy)?,
+        expires_at: parsed_expires,
+    };
     let grant: AgentGrant = client.post_json("/api/auth/grants", Some(&body)).await?;
     print_value(&grant, as_json, |g| {
         format!(
@@ -305,21 +315,35 @@ async fn list_proposals(
     })
 }
 
-async fn resolve_proposal(
+async fn apply_proposal(
     client: &DaemonClient,
     proposal_id: &str,
-    action: &str,
-    verb: &str,
     as_json: bool,
 ) -> Result<(), CliError> {
-    let p: AgentProposal = client
-        .post_json::<Value, AgentProposal>(
-            &format!("/api/auth/proposals/{proposal_id}/{action}"),
+    let resp: ApplyProposalResponse = client
+        .post_json::<(), ApplyProposalResponse>(
+            &format!("/api/auth/proposals/{proposal_id}/apply"),
             None,
         )
         .await?;
+    print_value(&resp, as_json, |item| {
+        format!(
+            "Applied proposal {} ({:?})",
+            item.proposal.id, item.proposal.status
+        )
+    })
+}
+
+async fn discard_proposal(
+    client: &DaemonClient,
+    proposal_id: &str,
+    as_json: bool,
+) -> Result<(), CliError> {
+    let p: AgentProposal = client
+        .post_json::<(), AgentProposal>(&format!("/api/auth/proposals/{proposal_id}/discard"), None)
+        .await?;
     print_value(&p, as_json, |item| {
-        format!("{verb} proposal {} ({:?})", item.id, item.status)
+        format!("Discarded proposal {} ({:?})", item.id, item.status)
     })
 }
 

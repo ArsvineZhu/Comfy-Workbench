@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
+use workbench_contracts::{
+    RunActiveFlag, RunControlSnapshot, RunInputImageRef, RunParamsSnapshot, RunParamsSummary,
+};
 
 use crate::controls::{DetailedControlField, extract_detailed_controls};
 use crate::error::WorkflowError;
@@ -11,7 +14,7 @@ pub struct RunParamsSnapshotInput<'a> {
     pub workflow_name: &'a str,
     pub workflow: &'a Value,
     pub overrides: &'a BTreeMap<String, Value>,
-    pub compiled: &'a Map<String, Value>,
+    pub compiled: &'a BTreeMap<String, Value>,
     pub seed_used: Option<u64>,
     pub random_seed: bool,
     pub batch_size: u32,
@@ -35,8 +38,8 @@ struct ExtractedSummaryFields {
     sampler: Option<String>,
     scheduler: Option<String>,
     denoise: Option<f64>,
-    input_images: Vec<Value>,
-    active_flags: Vec<Value>,
+    input_images: Vec<RunInputImageRef>,
+    active_flags: Vec<RunActiveFlag>,
 }
 
 fn is_scalar_value(val: &Value) -> bool {
@@ -125,7 +128,7 @@ fn push_unique_lora(loras: &mut Vec<String>, candidate: &str) {
 }
 
 fn resolve_compiled_scalar<'a>(
-    compiled: &'a Map<String, Value>,
+    compiled: &'a BTreeMap<String, Value>,
     raw: &'a Value,
 ) -> Option<&'a Value> {
     if is_scalar_value(raw) {
@@ -209,27 +212,28 @@ fn collect_control_field(
             .and_then(|ek| value_by_key.get(ek))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let mut entry = Map::new();
-        entry.insert("key".to_owned(), json!(field.key));
-        entry.insert("label".to_owned(), json!(field.label));
-        entry.insert("labelEn".to_owned(), json!(field.label_en));
-        entry.insert("value".to_owned(), json!(s));
-        entry.insert("enabled".to_owned(), json!(enabled));
-        if let Some(sha) = input_assets.get(&field.key).filter(|v| !v.is_empty()) {
-            entry.insert("sha256".to_owned(), json!(sha));
-        }
-        out.input_images.push(Value::Object(entry));
+        out.input_images.push(RunInputImageRef {
+            key: field.key.clone(),
+            label: field.label.clone(),
+            label_en: field.label_en.clone(),
+            value: s.to_owned(),
+            enabled,
+            sha256: input_assets
+                .get(&field.key)
+                .filter(|v| !v.is_empty())
+                .cloned(),
+        });
     } else if field.kind == "boolean" && val.as_bool() == Some(true) {
-        out.active_flags.push(json!({
-            "key": field.key,
-            "label": field.label,
-            "labelEn": field.label_en,
-            "value": true,
-        }));
+        out.active_flags.push(RunActiveFlag {
+            key: field.key.clone(),
+            label: field.label.clone(),
+            label_en: field.label_en.clone(),
+            value: true,
+        });
     }
 }
 
-fn fill_compiled_fallbacks(compiled: &Map<String, Value>, out: &mut ExtractedSummaryFields) {
+fn fill_compiled_fallbacks(compiled: &BTreeMap<String, Value>, out: &mut ExtractedSummaryFields) {
     let mut sorted_keys: Vec<&String> = compiled.keys().collect();
     sorted_keys.sort();
 
@@ -317,7 +321,7 @@ fn fill_compiled_fallbacks(compiled: &Map<String, Value>, out: &mut ExtractedSum
 
 pub fn build_run_params_snapshot(
     input: &RunParamsSnapshotInput<'_>,
-) -> Result<Value, WorkflowError> {
+) -> Result<RunParamsSnapshot, WorkflowError> {
     let mut clean_overrides: BTreeMap<String, Value> = input
         .overrides
         .iter()
@@ -372,48 +376,53 @@ pub fn build_run_params_snapshot(
         {
             exact_overrides.insert(field.key.clone(), val.clone());
         }
-        control_snapshots.push(json!({
-            "key": field.key,
-            "label": field.label,
-            "labelEn": field.label_en,
-            "group": field.group,
-            "kind": field.kind,
-            "value": val_opt.cloned().unwrap_or_else(|| json!("")),
-            "defaultValue": default_opt.cloned().unwrap_or_else(|| json!("")),
-            "changed": val_opt != default_opt,
-        }));
+        control_snapshots.push(RunControlSnapshot {
+            key: field.key.clone(),
+            label: field.label.clone(),
+            label_en: field.label_en.clone(),
+            group: field.group.clone(),
+            kind: field.kind.clone(),
+            value: val_opt
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+            default_value: default_opt
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+            changed: val_opt != default_opt,
+        });
         collect_control_field(field, &value_by_key, &clean_assets, &mut extracted);
     }
 
     fill_compiled_fallbacks(input.compiled, &mut extracted);
 
-    Ok(json!({
-        "workflowName": input.workflow_name,
-        "promptId": input.prompt_id,
-        "seedUsed": input.seed_used,
-        "randomSeed": input.random_seed,
-        "batchSize": input.batch_size.max(1),
-        "collectionId": input.collection_id,
-        "collectionTitle": input.collection_title,
-        "sceneId": input.scene_id,
-        "sceneTitle": input.scene_title,
-        "durationMs": Value::Null,
-        "errorMessage": Value::Null,
-        "summary": {
-            "checkpoint": extracted.checkpoint,
-            "loras": extracted.loras,
-            "width": extracted.width,
-            "height": extracted.height,
-            "steps": extracted.steps,
-            "cfg": extracted.cfg,
-            "sampler": extracted.sampler,
-            "scheduler": extracted.scheduler,
-            "denoise": extracted.denoise,
-            "inputImages": extracted.input_images,
-            "activeFlags": extracted.active_flags,
+    Ok(RunParamsSnapshot {
+        workflow_name: input.workflow_name.to_owned(),
+        prompt_id: input.prompt_id.to_owned(),
+        seed_used: input.seed_used,
+        random_seed: input.random_seed,
+        batch_size: input.batch_size.max(1),
+        collection_id: input.collection_id.map(ToOwned::to_owned),
+        collection_title: input.collection_title.map(ToOwned::to_owned),
+        scene_id: input.scene_id.map(ToOwned::to_owned),
+        scene_title: input.scene_title.map(ToOwned::to_owned),
+        preview_method: None,
+        duration_ms: None,
+        error_message: None,
+        summary: RunParamsSummary {
+            checkpoint: extracted.checkpoint,
+            loras: extracted.loras,
+            width: extracted.width,
+            height: extracted.height,
+            steps: extracted.steps,
+            cfg: extracted.cfg,
+            sampler: extracted.sampler,
+            scheduler: extracted.scheduler,
+            denoise: extracted.denoise,
+            input_images: extracted.input_images,
+            active_flags: extracted.active_flags,
         },
-        "controls": control_snapshots,
-        "overrides": exact_overrides,
-        "inputAssets": clean_assets,
-    }))
+        controls: control_snapshots,
+        overrides: exact_overrides,
+        input_assets: clean_assets,
+    })
 }

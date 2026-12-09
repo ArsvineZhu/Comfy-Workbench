@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use workbench_contracts::{
     AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal,
-    AgentProposalStatus, AgentTokenSummary, MediaPolicy, ResourceKind,
+    AgentProposalPatch, AgentProposalStatus, AgentTokenSummary, MediaPolicy, ResourceKind,
 };
 use workbench_platform::store::StoreError;
 
@@ -222,17 +222,51 @@ pub(crate) fn decode_proposal(raw: RawProposalRow) -> Result<AgentProposal, Auth
         created_raw,
         resolved_raw,
     ) = raw;
+    let patch = decode_proposal_patch(&id, &patch_raw);
     Ok(AgentProposal {
         id,
         token_id,
         resource_kind: parse_resource_kind(&kind_raw)?,
         resource_id,
         summary,
-        patch: serde_json::from_str(&patch_raw)?,
+        patch,
         status: parse_proposal_status(&status_raw)?,
         created_at: parse_timestamp(&created_raw)?,
         resolved_at: resolved_raw.as_deref().map(parse_timestamp).transpose()?,
     })
+}
+
+fn decode_proposal_patch(proposal_id: &str, raw: &str) -> AgentProposalPatch {
+    if let Ok(parsed) = serde_json::from_str::<AgentProposalPatch>(raw) {
+        return parsed;
+    }
+    if let Ok(mut obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw) {
+        obj.entry("op".to_owned())
+            .or_insert_with(|| serde_json::Value::String("patchScene".to_owned()));
+        if let Ok(migrated) =
+            serde_json::from_value::<AgentProposalPatch>(serde_json::Value::Object(obj))
+        {
+            return migrated;
+        }
+    }
+    workbench_platform::warn_legacy_json(
+        "agent_proposals",
+        "patch_json",
+        proposal_id,
+        "legacy untagged patch fallback",
+    );
+    AgentProposalPatch::PatchScene {
+        scene_id: None,
+        collection_title: None,
+        title: None,
+        section_title: None,
+        sections: None,
+        positive: None,
+        add_tokens: None,
+        remove_tokens: None,
+        negative: None,
+        add_negative: None,
+    }
 }
 
 pub(crate) fn decode_audit(raw: RawAuditRow) -> Result<AgentAuditEntry, AuthError> {

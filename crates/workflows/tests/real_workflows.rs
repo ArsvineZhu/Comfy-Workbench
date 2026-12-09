@@ -77,9 +77,9 @@ fn compile_cunnylite_ex_v1_end_to_end() -> Result<(), Box<dyn std::error::Error>
         input_assets: &empty_assets,
         object_info: None,
     })?;
-    assert_eq!(snapshot["summary"]["width"], json!(896));
-    assert_eq!(snapshot["seedUsed"], json!(424_242));
-    assert_eq!(snapshot["overrides"]["width"], json!(896));
+    assert_eq!(snapshot.summary.width, Some(896));
+    assert_eq!(snapshot.seed_used, Some(424_242));
+    assert_eq!(snapshot.overrides.get("width"), Some(&json!(896)));
     Ok(())
 }
 

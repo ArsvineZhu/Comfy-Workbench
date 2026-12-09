@@ -6,13 +6,13 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use workbench_contracts::{
-    BatchSummary, ErrorCode, JobId, JobStatus, RunDetail, SubmitBatchRequest,
-    SubmitGenerationRequest,
+    BatchJobResponse, BatchSummary, CancelBatchResponse, DeleteResourceResponse, JobId, JobStatus,
+    RunDetail, RunListResponse, SubmitBatchRequest, SubmitGenerationRequest,
 };
 use workbench_generation::{ComfyTarget, SubmissionMeta};
 use workbench_platform::store::{OptionalExtension, StoreError, params};
 
-use crate::error::{ApiResponseError, ApiResult};
+use crate::error::ApiResult;
 use crate::middleware::{ApiState, AuthPrincipal};
 use crate::routes_workflows::load_workflow_json;
 
@@ -91,7 +91,7 @@ async fn submit_generation(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Json(req): Json<SubmitGenerationRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<BatchJobResponse>> {
     let (_, workflow) = load_workflow_json(&state.services, &req.workflow_name)?;
     let target = resolve_target(&state, &principal, req.instance_url.as_deref()).await;
     let mut meta = SubmissionMeta::default();
@@ -131,17 +131,14 @@ async fn submit_generation(
         });
     }
 
-    Ok(Json(serde_json::json!({
-        "batch": batch,
-        "job": job,
-    })))
+    Ok(Json(BatchJobResponse { batch, job }))
 }
 
 async fn submit_batch(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Json(req): Json<SubmitBatchRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<BatchJobResponse>> {
     let mut workflows = BTreeMap::new();
     for scene in &req.scenes {
         if !workflows.contains_key(&scene.workflow_name) {
@@ -164,30 +161,26 @@ async fn submit_batch(
         });
     }
 
-    Ok(Json(serde_json::json!({
-        "batch": batch,
-        "job": job,
-    })))
+    Ok(Json(BatchJobResponse { batch, job }))
 }
 
 async fn list_runs(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<RunsQuery>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<RunListResponse>> {
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    let value = if query.detail {
-        let details = state
-            .services
-            .generation
-            .list_run_details(&principal, limit)?;
-        serde_json::to_value(details)
+    let resp = if query.detail {
+        RunListResponse::Details(
+            state
+                .services
+                .generation
+                .list_run_details(&principal, limit)?,
+        )
     } else {
-        let summaries = state.services.generation.list_runs(&principal, limit)?;
-        serde_json::to_value(summaries)
-    }
-    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))?;
-    Ok(Json(value))
+        RunListResponse::Summaries(state.services.generation.list_runs(&principal, limit)?)
+    };
+    Ok(Json(resp))
 }
 
 async fn get_run(
@@ -202,13 +195,13 @@ async fn delete_run(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<DeleteResourceResponse>> {
     let deleted = state.services.generation.delete_run(&principal, &id)?;
-    Ok(Json(serde_json::json!({
-        "ok": deleted,
-        "deleted": deleted,
-        "id": id,
-    })))
+    Ok(Json(DeleteResourceResponse {
+        ok: deleted,
+        deleted,
+        id,
+    }))
 }
 
 async fn list_batches(
@@ -241,7 +234,7 @@ async fn cancel_batch(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<CancelBatchResponse>> {
     let _batch = state.services.generation.get_batch(&principal, &id)?;
     let job_id: Option<String> = state.services.store.with_read(|conn| {
         conn.query_row(
@@ -284,19 +277,19 @@ async fn cancel_batch(
 
     let updated_batch = state.services.generation.get_batch(&principal, &id)?;
 
-    Ok(Json(serde_json::json!({
-        "batchId": id,
-        "cancelled": cancelled_job.is_some() || updated_items > 0,
-        "job": cancelled_job,
-        "batch": updated_batch,
-    })))
+    Ok(Json(CancelBatchResponse {
+        batch_id: id,
+        cancelled: cancelled_job.is_some() || updated_items > 0,
+        job: cancelled_job,
+        batch: updated_batch,
+    }))
 }
 
 async fn resume_batch(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<BatchJobResponse>> {
     let (batch, job) = state.services.generation.resume_batch(&principal, &id)?;
     if job.status == JobStatus::Queued {
         let generation = state.services.generation.clone();
@@ -306,8 +299,5 @@ async fn resume_batch(
             let _ = generation.execute_batch_job(&job_id, &batch_id).await;
         });
     }
-    Ok(Json(serde_json::json!({
-        "batch": batch,
-        "job": job,
-    })))
+    Ok(Json(BatchJobResponse { batch, job }))
 }

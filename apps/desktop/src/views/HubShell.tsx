@@ -1,5 +1,5 @@
 import { Cloud, Eye, History, Sparkles } from "lucide-react";
-import type { ComputeStatus } from "@/api/compute";
+import type { ComputeStatusSummary } from "@/api/compute";
 import type { VisionSource } from "@/api/vision";
 import type {
   HubTab,
@@ -33,7 +33,7 @@ interface HubShellProps {
   isVisible?: boolean;
   sidebarOpen: boolean;
   systemInfo: SystemInfo | null;
-  computeStatus: ComputeStatus | null;
+  computeStatus: ComputeStatusSummary | null;
   activeInstanceUrl?: string;
   inboundVisionSha: string | null;
   onConsumeVisionSelection: () => void;
@@ -169,6 +169,7 @@ function HubWorkspace({
         ) : hubTab === "compute" && ComputeView ? (
           <ComputeView
             status={computeStatus}
+            settings={systemInfo?.settings ?? null}
             activeJob={activeJob}
             onRefreshStatus={onRefreshAll}
             onUpdateSettings={onUpdateSettings}

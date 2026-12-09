@@ -3,7 +3,10 @@ use std::time::Duration;
 use workbench_contracts::{InstanceDescriptor, InstanceKind};
 use workbench_platform::network::NetworkHub;
 
-use crate::provider::{BoxFuture, ComputeError, ComputeProvider, probe_loopback_system_stats};
+use crate::provider::{
+    BoxFuture, ComputeError, ComputeProvider, probe_loopback_model_counts,
+    probe_loopback_system_stats,
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -37,9 +40,14 @@ impl ComputeProvider for ExternalComfyProvider {
             for ep in &self.endpoints {
                 let probed =
                     probe_loopback_system_stats(&self.network, &ep.url, PROBE_TIMEOUT).await;
-                let (online, hardware) = match probed {
-                    Some(hw) => (true, hw),
-                    None => (false, Vec::new()),
+                let (online, hardware, checkpoint_count, lora_count) = match probed {
+                    Some(hw) => {
+                        let (ckpts, loras) =
+                            probe_loopback_model_counts(&self.network, &ep.url, PROBE_TIMEOUT)
+                                .await;
+                        (true, hw, ckpts, loras)
+                    }
+                    None => (false, Vec::new(), None, None),
                 };
                 out.push(InstanceDescriptor {
                     id: ep.id.clone(),
@@ -50,6 +58,8 @@ impl ComputeProvider for ExternalComfyProvider {
                     managed: false,
                     session_name: None,
                     hardware,
+                    checkpoint_count,
+                    lora_count,
                 });
             }
             Ok(out)
@@ -64,9 +74,13 @@ impl ComputeProvider for ExternalComfyProvider {
                 .iter()
                 .find(|ep| ep.url.trim_end_matches('/') == target);
             let probed = probe_loopback_system_stats(&self.network, &target, PROBE_TIMEOUT).await;
-            let (online, hardware) = match probed {
-                Some(hw) => (true, hw),
-                None => (false, Vec::new()),
+            let (online, hardware, checkpoint_count, lora_count) = match probed {
+                Some(hw) => {
+                    let (ckpts, loras) =
+                        probe_loopback_model_counts(&self.network, &target, PROBE_TIMEOUT).await;
+                    (true, hw, ckpts, loras)
+                }
+                None => (false, Vec::new(), None, None),
             };
             Ok(InstanceDescriptor {
                 id: matched.map_or_else(|| format!("external:{target}"), |ep| ep.id.clone()),
@@ -77,6 +91,8 @@ impl ComputeProvider for ExternalComfyProvider {
                 managed: false,
                 session_name: None,
                 hardware,
+                checkpoint_count,
+                lora_count,
             })
         })
     }

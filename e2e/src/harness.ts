@@ -7,39 +7,22 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { MockComfyServer } from "../sim/mock_comfy_server.ts";
-import { makeSyntheticPng, sha256Hex } from "../sim/png.ts";
+import { makeMultiColorPng, makeSyntheticPng, sha256Hex } from "../sim/png.ts";
 import { MockExternalHttpServer, type MockModelArtifact } from "../sim/mock_external_http.ts";
+import {
+  DEFAULT_SIM_STATE,
+  readLockedSimState,
+  updateLockedSimState,
+  writeFileAtomic,
+  type SimStateSnapshot,
+  type TunnelInvocationRecord,
+} from "../sim/sim_state.ts";
+
+export type { SimStateSnapshot, TunnelInvocationRecord };
 
 const execFileAsync = promisify(execFile);
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
-
-export interface SimStateSnapshot {
-  authenticated: boolean;
-  account: string | null;
-  sessions: Array<{
-    name: string;
-    endpoint: string;
-    hardware: string;
-    shape: string;
-    variant: string;
-    isTracked: boolean;
-  }>;
-  driveMounted: boolean;
-  createFail503Count: number;
-  createBlockSeconds: number;
-  mountPromptOnce: boolean;
-  mountPromptReplies: string[];
-  fail429Once: boolean;
-  clearedSshCount: number;
-  trainPollStep: number;
-  trainStopped: boolean;
-  crashVisionOnce: boolean;
-  crashVisionAlways: boolean;
-  crashVisionStderr: string;
-  visionForceNsfw: boolean;
-  uploadCount: number;
-}
 
 export interface ApiRequestOptions {
   method?: string;
@@ -49,25 +32,11 @@ export interface ApiRequestOptions {
   token?: string | null;
 }
 
-const DEFAULT_SIM_STATE: SimStateSnapshot = {
-  authenticated: true,
-  account: "e2e-user@example.com",
-  sessions: [],
-  driveMounted: false,
-  createFail503Count: 0,
-  createBlockSeconds: 0,
-  mountPromptOnce: false,
-  mountPromptReplies: [],
-  fail429Once: false,
-  clearedSshCount: 0,
-  trainPollStep: 0,
-  trainStopped: false,
-  crashVisionOnce: false,
-  crashVisionAlways: false,
-  crashVisionStderr: "simulated onnxruntime fatal crash",
-  visionForceNsfw: false,
-  uploadCount: 0,
-};
+export interface TempFileResult {
+  filePath: string;
+  bytes: Buffer;
+  sha256: string;
+}
 
 function toTomlPath(p: string): string {
   return p.replace(/\\/g, "/");
@@ -203,6 +172,7 @@ export class WorkbenchE2EHarness {
     await fsp.mkdir(this.fakeComfyDir, { recursive: true });
 
     await this.mockComfy.start();
+    this.mockComfy.attachSimStateFile(this.simControlFile);
     await this.mockExternal.start();
     this.localComfyPort = await reserveFreePort();
     this.colabTunnelPort = await reserveFreePort();
@@ -217,7 +187,7 @@ export class WorkbenchE2EHarness {
     await fsp.copyFile(path.join(REPO_ROOT, "e2e", "sim", "fake_local_comfy.py"), path.join(this.fakeComfyDir, "main.py"));
     await fsp.writeFile(this.sshKeyPath, "MOCK_ED25519_PRIVATE_KEY\n", "utf-8");
     await this.writeSshWrapper();
-    await fsp.writeFile(this.simControlFile, JSON.stringify(DEFAULT_SIM_STATE, null, 2), "utf-8");
+    await writeFileAtomic(this.simControlFile, JSON.stringify(DEFAULT_SIM_STATE, null, 2));
     await this.writeManifestAndLocalConfig();
 
     await this.spawnServer();
@@ -425,31 +395,119 @@ export class WorkbenchE2EHarness {
   }
 
   public async readSimState(): Promise<SimStateSnapshot> {
-    const raw = await fsp.readFile(this.simControlFile, "utf-8");
-    return JSON.parse(raw) as SimStateSnapshot;
+    return await readLockedSimState(this.simControlFile);
   }
 
   public async updateSimState(patch: Partial<SimStateSnapshot>): Promise<SimStateSnapshot> {
-    const current = await this.readSimState();
-    const next = { ...current, ...patch };
-    await fsp.writeFile(this.simControlFile, JSON.stringify(next, null, 2), "utf-8");
-    return next;
+    return await updateLockedSimState(this.simControlFile, patch);
+  }
+
+  private async writeTempBytes(filename: string, bytes: Buffer): Promise<TempFileResult> {
+    const filePath = path.join(this.tmpRoot, filename);
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    await fsp.writeFile(filePath, bytes);
+    return { filePath, bytes, sha256: sha256Hex(bytes) };
   }
 
   public async createTempPngFile(
     filename: string,
-    opts?: { width?: number; height?: number; rgba?: [number, number, number, number]; nsfw?: boolean },
-  ): Promise<{ filePath: string; bytes: Buffer; sha256: string }> {
+    opts?: { width?: number; height?: number; rgba?: readonly [number, number, number, number]; nsfw?: boolean },
+  ): Promise<TempFileResult> {
     const bytes = makeSyntheticPng({
       width: opts?.width ?? 64,
       height: opts?.height ?? 64,
       rgba: opts?.rgba ?? [56, 132, 224, 255],
       textChunks: opts?.nsfw ? { e2e_nsfw: "1" } : undefined,
     });
-    const filePath = path.join(this.tmpRoot, filename);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, bytes);
-    return { filePath, bytes, sha256: sha256Hex(bytes) };
+    return await this.writeTempBytes(filename, bytes);
+  }
+
+  public async createMultiColorPngFile(
+    filename: string,
+    opts?: {
+      width?: number;
+      height?: number;
+      bands?: ReadonlyArray<readonly [number, number, number, number]>;
+      layout?: "horizontal" | "vertical" | "quadrants";
+      textChunks?: Readonly<Record<string, string>>;
+    },
+  ): Promise<TempFileResult> {
+    const bytes = makeMultiColorPng(opts);
+    return await this.writeTempBytes(filename, bytes);
+  }
+
+  public async createLowResPngFile(
+    filename: string,
+    opts?: {
+      width?: number;
+      height?: number;
+      rgba?: readonly [number, number, number, number];
+      textChunks?: Readonly<Record<string, string>>;
+    },
+  ): Promise<TempFileResult> {
+    const bytes = makeSyntheticPng({
+      width: opts?.width ?? 128,
+      height: opts?.height ?? 128,
+      rgba: opts?.rgba ?? [96, 140, 200, 255],
+      textChunks: opts?.textChunks,
+    });
+    return await this.writeTempBytes(filename, bytes);
+  }
+
+  public async createCorruptFile(
+    filename: string,
+    contents?: Buffer | string,
+  ): Promise<TempFileResult> {
+    const bytes =
+      contents === undefined
+        ? Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef])
+        : typeof contents === "string"
+          ? Buffer.from(contents, "utf-8")
+          : contents;
+    return await this.writeTempBytes(filename, bytes);
+  }
+
+  public async createTaggedPngFile(
+    filename: string,
+    opts: {
+      width?: number;
+      height?: number;
+      rgba?: readonly [number, number, number, number];
+      bands?: ReadonlyArray<readonly [number, number, number, number]>;
+      layout?: "horizontal" | "vertical" | "quadrants";
+      nsfw?: boolean;
+      watermarkMode?: "clean" | "default" | "multi" | number;
+      tags?: ReadonlyArray<string>;
+      characterTags?: ReadonlyArray<string>;
+      lighting?: string;
+      extraText?: Readonly<Record<string, string>>;
+    } = {},
+  ): Promise<TempFileResult> {
+    const textChunks: Record<string, string> = { ...(opts.extraText ?? {}) };
+    if (opts.nsfw) textChunks.e2e_nsfw = "1";
+    if (opts.watermarkMode !== undefined) textChunks.e2e_watermarks = String(opts.watermarkMode);
+    if (opts.tags && opts.tags.length > 0) textChunks.e2e_tags = opts.tags.join(",");
+    if (opts.characterTags && opts.characterTags.length > 0) {
+      textChunks.e2e_character_tags = opts.characterTags.join(",");
+    }
+    if (opts.lighting) textChunks.e2e_lighting = opts.lighting;
+
+    const bytes =
+      opts.bands && opts.bands.length > 0
+        ? makeMultiColorPng({
+            width: opts.width ?? 128,
+            height: opts.height ?? 128,
+            bands: opts.bands,
+            layout: opts.layout,
+            textChunks,
+          })
+        : makeSyntheticPng({
+            width: opts.width ?? 128,
+            height: opts.height ?? 128,
+            rgba: opts.rgba ?? [72, 136, 214, 255],
+            textChunks,
+          });
+    return await this.writeTempBytes(filename, bytes);
   }
 
   public getLogs(): string {

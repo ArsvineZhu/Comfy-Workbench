@@ -8,8 +8,9 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use workbench_contracts::ErrorCode;
+use workbench_contracts::{
+    ErrorCode, LlmConnectionTestResponse, LlmSettingsView, UpdateLlmSettingsPayload,
+};
 use workbench_platform::store::{OptionalExtension, StoreError, params};
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -28,25 +29,6 @@ pub(super) struct StoredLlmConfig {
     pub base_url: String,
     #[serde(default)]
     pub model: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LlmSettingsView {
-    enabled: bool,
-    base_url: String,
-    model: String,
-    has_api_key: bool,
-    api_key_preview: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateLlmSettingsPayload {
-    enabled: Option<bool>,
-    base_url: Option<String>,
-    model: Option<String>,
-    api_key: Option<String>,
 }
 
 pub fn router() -> Router<ApiState> {
@@ -126,16 +108,16 @@ async fn put_llm_settings(
 async fn test_llm_settings(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<LlmConnectionTestResponse>> {
     require_owner(&principal)?;
     let cfg = load_llm_config(&state)?;
     if cfg.base_url.trim().is_empty() {
-        return Ok(Json(serde_json::json!({
-            "ok": false,
-            "latencyMs": 0,
-            "model": cfg.model,
-            "message": "LLM Base URL is not configured",
-        })));
+        return Ok(Json(LlmConnectionTestResponse {
+            ok: false,
+            latency_ms: 0,
+            model: cfg.model,
+            message: "LLM Base URL is not configured".to_owned(),
+        }));
     }
     let key = load_llm_api_key(&state);
     let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
@@ -152,24 +134,24 @@ async fn test_llm_settings(
     let response = req.send().await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match response {
-        Ok(resp) if resp.status().is_success() => Ok(Json(serde_json::json!({
-            "ok": true,
-            "latencyMs": latency_ms,
-            "model": cfg.model,
-            "message": "Connected successfully",
-        }))),
-        Ok(resp) => Ok(Json(serde_json::json!({
-            "ok": false,
-            "latencyMs": latency_ms,
-            "model": cfg.model,
-            "message": format!("HTTP {}", resp.status().as_u16()),
-        }))),
-        Err(err) => Ok(Json(serde_json::json!({
-            "ok": false,
-            "latencyMs": latency_ms,
-            "model": cfg.model,
-            "message": format!("Connection failed: {err}"),
-        }))),
+        Ok(resp) if resp.status().is_success() => Ok(Json(LlmConnectionTestResponse {
+            ok: true,
+            latency_ms,
+            model: cfg.model,
+            message: "Connected successfully".to_owned(),
+        })),
+        Ok(resp) => Ok(Json(LlmConnectionTestResponse {
+            ok: false,
+            latency_ms,
+            model: cfg.model,
+            message: format!("HTTP {}", resp.status().as_u16()),
+        })),
+        Err(err) => Ok(Json(LlmConnectionTestResponse {
+            ok: false,
+            latency_ms,
+            model: cfg.model,
+            message: format!("Connection failed: {err}"),
+        })),
     }
 }
 

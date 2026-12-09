@@ -1,4 +1,16 @@
-import type { JsonValue } from "@comfy-workbench/protocol";
+import type {
+  AddMediaToVisionResponse,
+  DeleteMediaFileResponse,
+  StageOutputPayload,
+  StageOutputResponse,
+  StudioMediaListResponse,
+  StudioMediaMetadataResponse,
+  StudioMediaModelsResponse,
+  SyncMediaPayload,
+  SyncMediaResponse,
+  UploadMediaResponse,
+  VisionImportPayload,
+} from "@comfy-workbench/protocol";
 import type { WorkbenchClient } from "../http";
 
 export interface StudioMediaImagesQuery {
@@ -11,10 +23,19 @@ export interface StudioMediaImagesQuery {
   refresh?: boolean;
 }
 
+export interface DeleteStudioMediaQuery {
+  scope?: "output" | "input";
+  path?: string;
+  sha256?: string;
+}
+
 export function createStudioMediaEndpoints(client: WorkbenchClient) {
   return {
-    listImages(query: StudioMediaImagesQuery, signal?: AbortSignal): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/studio/media/images", {
+    listImages(
+      query: StudioMediaImagesQuery,
+      signal?: AbortSignal,
+    ): Promise<StudioMediaListResponse> {
+      return client.get<StudioMediaListResponse>("/api/studio/media/images", {
         query: {
           scope: query.scope,
           q: query.q ?? "",
@@ -31,8 +52,8 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
     getMetadata(
       params: { scope: "output" | "input"; path: string; sha256?: string | null; instance?: string },
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/studio/media/metadata", {
+    ): Promise<StudioMediaMetadataResponse> {
+      return client.get<StudioMediaMetadataResponse>("/api/studio/media/metadata", {
         query: {
           scope: params.scope,
           path: params.path,
@@ -43,15 +64,25 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
       });
     },
 
-    deleteFile(scope: "output" | "input", path: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-      return client.delete<{ ok: boolean }>("/api/studio/media/file", {
-        query: { scope, path },
+    deleteFile(
+      params: DeleteStudioMediaQuery,
+      signal?: AbortSignal,
+    ): Promise<DeleteMediaFileResponse> {
+      return client.delete<DeleteMediaFileResponse>("/api/studio/media/file", {
+        query: {
+          scope: params.scope,
+          path: params.path,
+          sha256: params.sha256,
+        },
         signal,
       });
     },
 
-    stageOutput(payload: JsonValue, signal?: AbortSignal): Promise<JsonValue> {
-      return client.post<JsonValue>("/api/studio/media/stage-output", payload, { signal });
+    stageOutput(
+      payload: StageOutputPayload,
+      signal?: AbortSignal,
+    ): Promise<StageOutputResponse> {
+      return client.post<StageOutputResponse>("/api/studio/media/stage-output", payload, { signal });
     },
 
     upload(
@@ -59,22 +90,27 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
       contentType?: string,
       instance?: string,
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.uploadBinary<JsonValue>("/api/studio/media/upload", bytes, contentType, {
+    ): Promise<UploadMediaResponse> {
+      return client.uploadBinary<UploadMediaResponse>("/api/studio/media/upload", bytes, contentType, {
         query: instance ? { instance } : undefined,
         signal,
       });
     },
 
-    sync(instance?: string, signal?: AbortSignal): Promise<JsonValue> {
-      return client.post<JsonValue>("/api/studio/media/sync", { instance }, { signal });
+    sync(
+      payload?: string | SyncMediaPayload,
+      signal?: AbortSignal,
+    ): Promise<SyncMediaResponse> {
+      const body: SyncMediaPayload =
+        typeof payload === "string" ? { instance: payload } : (payload ?? {});
+      return client.post<SyncMediaResponse>("/api/studio/media/sync", body, { signal });
     },
 
     listModels(
       params: { kind: "lora" | "checkpoint"; q?: string; refresh?: boolean; instance?: string },
       signal?: AbortSignal,
-    ): Promise<JsonValue> {
-      return client.get<JsonValue>("/api/studio/media/models", {
+    ): Promise<StudioMediaModelsResponse> {
+      return client.get<StudioMediaModelsResponse>("/api/studio/media/models", {
         query: {
           kind: params.kind,
           q: params.q ?? "",
@@ -83,6 +119,13 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
         },
         signal,
       });
+    },
+
+    addToVision(
+      payload: VisionImportPayload,
+      signal?: AbortSignal,
+    ): Promise<AddMediaToVisionResponse> {
+      return client.post<AddMediaToVisionResponse>("/api/studio/media/vision", payload, { signal });
     },
   };
 }

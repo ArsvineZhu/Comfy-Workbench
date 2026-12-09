@@ -1,28 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use workbench_contracts::WorkflowSchema;
 use workbench_contracts::WorkflowSummary;
 
-use crate::controls::{DetailedControlField, extract_controls, extract_detailed_controls};
+use crate::controls::{extract_controls, extract_detailed_controls};
 use crate::error::WorkflowError;
 use crate::graph::{iter_workflow_nodes, normalize_workflow_state, trace_binding_map};
 use crate::spec::{node_specs, workflow_modes_spec};
 use crate::stages::list_output_stages;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkflowSchema {
-    pub summary: WorkflowSummary,
-    pub has_prompt_node: bool,
-    pub has_modes_node: bool,
-    pub is_vpred: bool,
-    pub bindings: BTreeMap<String, String>,
-    pub controls: Vec<DetailedControlField>,
-    pub state: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-}
 
 pub fn summarize_workflow(
     name: &str,

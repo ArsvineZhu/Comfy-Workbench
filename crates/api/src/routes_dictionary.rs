@@ -4,12 +4,12 @@ use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use workbench_contracts::{
-    DictionaryLintRequest, DictionaryLookupRequest, DictionarySearchResult, ErrorCode,
-    LintDiagnostic, TagLookupResult,
+    CustomTagsResponse, DictionaryLintRequest, DictionaryLookupRequest, DictionarySearchResult,
+    ErrorCode, LintDiagnostic, TagLookupResult, WhitelistTagRequest, WhitelistTagResponse,
 };
 use workbench_dictionary::{
     LintRulesDocument, SearchOptions, TagCategory, append_whitelist_tag, lint_prompt,
-    load_lint_rules, save_lint_rules,
+    load_custom_tags, load_lint_rules, save_lint_rules,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -24,14 +24,6 @@ struct SearchQuery {
     category: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WhitelistPayload {
-    tag: String,
-    category: Option<String>,
-    translation: Option<String>,
-}
-
 pub fn router() -> Router<ApiState> {
     Router::new()
         .route("/api/dictionary/search", get(search_tags))
@@ -41,6 +33,7 @@ pub fn router() -> Router<ApiState> {
             "/api/dictionary/lint-rules",
             get(get_lint_rules).put(put_lint_rules),
         )
+        .route("/api/dictionary/custom-tags", get(list_custom_tags))
         .route("/api/dictionary/whitelist", post(add_whitelist_tag))
 }
 
@@ -126,29 +119,44 @@ async fn put_lint_rules(
     Ok(Json(save_lint_rules(&state.services.store, &doc)?))
 }
 
+async fn list_custom_tags(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<CustomTagsResponse>> {
+    require_meta_read(&principal)?;
+    let tags_dir = state.services.data_dir.join("tags");
+    let overlay = load_custom_tags(&tags_dir)?;
+    let directory = principal
+        .is_owner()
+        .then(|| tags_dir.to_string_lossy().into_owned());
+    Ok(Json(overlay.to_response(directory)))
+}
+
 async fn add_whitelist_tag(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Json(payload): Json<WhitelistPayload>,
-) -> ApiResult<Json<serde_json::Value>> {
+    Json(payload): Json<WhitelistTagRequest>,
+) -> ApiResult<Json<WhitelistTagResponse>> {
     require_owner(&principal)?;
     let category = payload
         .category
         .as_deref()
         .and_then(TagCategory::parse_flexible);
     let tags_dir = state.services.data_dir.join("tags");
-    let inserted = append_whitelist_tag(
+    let _inserted = append_whitelist_tag(
         &tags_dir,
         &payload.tag,
         category,
         payload.translation.as_deref(),
     )?;
     state.services.reload_dictionary()?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "added": inserted,
-        "tag": payload.tag.trim(),
-    })))
+    let overlay = load_custom_tags(&tags_dir)?;
+    Ok(Json(WhitelistTagResponse {
+        ok: true,
+        tag: payload.tag.trim().to_owned(),
+        revision: overlay.revision,
+        entry_count: overlay.entries.len(),
+    }))
 }
 
 fn split_prompt_tags(raw: &str) -> Vec<String> {
