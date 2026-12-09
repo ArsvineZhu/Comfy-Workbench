@@ -15,16 +15,20 @@ const UI_FONT_STACKS: Record<Exclude<UiFontPreset, "custom">, string> = {
   system: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif',
   inter: '"Inter", "Geist", "PingFang SC", "Microsoft YaHei UI", sans-serif',
   noto: '"Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", sans-serif',
-  serif: '"Noto Serif SC", "Source Han Serif SC", Georgia, "Times New Roman", serif',
+  serif: '"Noto Serif SC", "Source Han Serif SC", "Source Han Serif CN", "Songti SC", Georgia, "Times New Roman", "Microsoft YaHei UI", serif',
 };
 
-const MONO_FONT_STACKS: Record<Exclude<MonoFontPreset, "custom">, string> = {
-  system: '"SF Mono", "Geist Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace',
-  jetbrains: '"JetBrains Mono", "Cascadia Mono", ui-monospace, monospace',
-  cascadia: '"Cascadia Code", "Cascadia Mono", ui-monospace, monospace',
-  fira: '"Fira Code", "JetBrains Mono", ui-monospace, monospace',
-  sarasa: '"Sarasa Mono SC", "Sarasa Term SC", "Cascadia Mono", ui-monospace, monospace',
+const MONO_FONT_BASE: Record<Exclude<MonoFontPreset, "custom">, string> = {
+  system: '"SF Mono", "Geist Mono", "Cascadia Mono", "Consolas"',
+  jetbrains: '"JetBrains Mono", "Cascadia Mono"',
+  cascadia: '"Cascadia Code", "Cascadia Mono"',
+  fira: '"Fira Code", "JetBrains Mono"',
+  sarasa: '"Sarasa Mono SC", "Sarasa Term SC", "Cascadia Mono"',
 };
+
+const MONO_CJK_SANS = '"PingFang SC", "Noto Sans SC", "Microsoft YaHei UI"';
+const MONO_CJK_SERIF =
+  '"Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI"';
 
 const UI_ROOT_SIZES: Record<UiFontSize, string> = {
   compact: "15px",
@@ -75,12 +79,22 @@ export function applyAppearance(prefs: AppearanceSettings): void {
       ? `${quoteCustomFont(prefs.uiFontCustom)}, ${UI_FONT_STACKS.system}`
       : UI_FONT_STACKS[prefs.uiFont === "custom" ? "system" : prefs.uiFont];
 
-  const monoStack =
+  const monoCjkFallback =
+    prefs.uiFont === "serif"
+      ? MONO_CJK_SERIF
+      : prefs.uiFont === "custom" && quoteCustomFont(prefs.uiFontCustom)
+        ? `${quoteCustomFont(prefs.uiFontCustom)}, ${MONO_CJK_SANS}`
+        : MONO_CJK_SANS;
+
+  const monoBase =
     prefs.monoFont === "custom" && quoteCustomFont(prefs.monoFontCustom)
-      ? `${quoteCustomFont(prefs.monoFontCustom)}, ${MONO_FONT_STACKS.system}`
-      : MONO_FONT_STACKS[prefs.monoFont === "custom" ? "system" : prefs.monoFont];
+      ? `${quoteCustomFont(prefs.monoFontCustom)}, ${MONO_FONT_BASE.system}`
+      : MONO_FONT_BASE[prefs.monoFont === "custom" ? "system" : prefs.monoFont];
+
+  const monoStack = `${monoBase}, ${monoCjkFallback}, ui-monospace, monospace`;
 
   root.style.setProperty("--font-ui", uiStack);
+  root.style.setProperty("--font-display", uiStack);
   root.style.setProperty("--font-mono", monoStack);
   root.style.setProperty("--root-font-size", UI_ROOT_SIZES[prefs.uiFontSize]);
   root.style.setProperty("--font-mono-size", `${prefs.monoFontSize}px`);
@@ -94,7 +108,7 @@ export function applyAppearance(prefs: AppearanceSettings): void {
   } else if (tagFont === "inter") {
     tagStack = UI_FONT_STACKS.inter;
   } else if (tagFont !== "ui" && tagFont !== "custom") {
-    tagStack = `${MONO_FONT_STACKS[tagFont]}, ${uiStack}`;
+    tagStack = `${MONO_FONT_BASE[tagFont]}, ${uiStack}`;
   }
   root.style.setProperty("--font-tag", tagStack);
   root.style.setProperty("--font-tag-size", `${prefs.tagFontSize}px`);

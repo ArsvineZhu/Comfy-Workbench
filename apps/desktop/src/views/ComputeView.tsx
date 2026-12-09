@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cloud, RefreshCw } from "lucide-react";
 import { type ComputeStatusSummary, computeApi } from "@/api/compute";
@@ -47,10 +47,20 @@ export function ComputeView({
 }: ComputeViewProps) {
   const { t } = useI18n();
   const [gpu, setGpu] = useState<GpuPreset>(settings?.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu);
-  const [profile, setProfile] = useState(settings?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile);
+  const [profile, setProfile] = useState(
+    settings?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile,
+  );
+  const [stageInclude, setStageInclude] = useState<string[]>(() =>
+    (settings?.defaultStageInclude ?? DEFAULT_COMPUTE.defaultStageInclude)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const [stageDriveLoras, setStageDriveLoras] = useState<boolean>(
+    (settings?.defaultStageDriveLoras ?? DEFAULT_COMPUTE.defaultStageDriveLoras) !== "off",
+  );
   const [sessionName, setSessionName] = useState("");
   const sessionTouchedRef = useRef(false);
-  const profileTouchedRef = useRef(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const preflightQuery = useQuery(hubQueries.preflight());
   const preflight = preflightQuery.data ?? null;
@@ -66,9 +76,14 @@ export function ComputeView({
   useEffect(() => {
     if (settings) {
       setGpu(settings.defaultGpu);
-      if (!profileTouchedRef.current) {
-        setProfile(settings.defaultStageProfile);
-      }
+      setProfile(settings.defaultStageProfile);
+      setStageInclude(
+        settings.defaultStageInclude
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      setStageDriveLoras(settings.defaultStageDriveLoras !== "off");
     }
     if (status && !sessionTouchedRef.current) {
       const firstColab = status.instances.find((i) => i.kind === "colab");
@@ -77,6 +92,26 @@ export function ComputeView({
       }
     }
   }, [settings, status]);
+
+  const stageCatalog = status?.stageCatalog;
+  const effectiveProfile = useMemo(() => {
+    if (stageCatalog && stageCatalog.profiles.length > 0) {
+      if (stageCatalog.profiles.some((item) => item.id === profile)) {
+        return profile;
+      }
+      return stageCatalog.defaultProfile;
+    }
+    return profile;
+  }, [profile, stageCatalog]);
+
+  const dedupedStageInclude = useMemo(() => {
+    const baseOption = stageCatalog?.profiles.find((item) => item.id === effectiveProfile);
+    if (!baseOption) {
+      return stageInclude;
+    }
+    const baseSet = new Set(baseOption.modelIds);
+    return stageInclude.filter((id) => !baseSet.has(id));
+  }, [effectiveProfile, stageCatalog?.profiles, stageInclude]);
 
   const effectiveSession = sessionName.trim() || `comfy-${gpu.toLowerCase()}`;
   const colabInstances = (status?.instances ?? []).filter((i) => i.kind === "colab");
@@ -150,7 +185,9 @@ export function ComputeView({
               <ComputeColabCard
                 status={status}
                 gpu={gpu}
-                profile={profile}
+                profile={effectiveProfile}
+                stageInclude={dedupedStageInclude}
+                stageDriveLoras={stageDriveLoras}
                 sessionName={sessionName}
                 shareUrl={shareUrl}
                 busyKey={busy}
@@ -159,14 +196,25 @@ export function ComputeView({
                 hasColabInstances={colabInstances.length > 0}
                 onChangeGpu={setGpu}
                 onChangeProfile={(val) => {
-                  profileTouchedRef.current = true;
-                  setProfile(val);
-                }}
-                onCommitProfile={() => {
-                  profileTouchedRef.current = false;
-                  if (profile.trim()) {
-                    void onUpdateSettings({ defaultStageProfile: profile.trim() });
+                  const next = val.trim() || "wai";
+                  setProfile(next);
+                  if (next === "none" && stageDriveLoras) {
+                    setStageDriveLoras(false);
+                    void onUpdateSettings({
+                      defaultStageProfile: next,
+                      defaultStageDriveLoras: "off",
+                    });
+                  } else {
+                    void onUpdateSettings({ defaultStageProfile: next });
                   }
+                }}
+                onChangeInclude={(next) => {
+                  setStageInclude(next);
+                  void onUpdateSettings({ defaultStageInclude: next.join(",") });
+                }}
+                onChangeDriveLoras={(enabled) => {
+                  setStageDriveLoras(enabled);
+                  void onUpdateSettings({ defaultStageDriveLoras: enabled ? "on" : "off" });
                 }}
                 onChangeSessionName={(val) => {
                   sessionTouchedRef.current = true;
@@ -178,7 +226,9 @@ export function ComputeView({
                     const { job } = await computeApi.colabUp({
                       gpu,
                       session: effectiveSession,
-                      profile: profile.trim() || undefined,
+                      stageProfile: effectiveProfile,
+                      stageInclude: dedupedStageInclude,
+                      stageDriveLoras: effectiveProfile === "all" ? true : stageDriveLoras,
                     });
                     onStartJob(job);
                   })

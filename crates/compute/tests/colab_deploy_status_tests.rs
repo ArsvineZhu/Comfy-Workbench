@@ -12,8 +12,9 @@ use tokio_util::sync::CancellationToken;
 use workbench_auth::AuthService;
 use workbench_compute::remote_scripts::{
     RemoteDeploySpec, build_fetch_models_script, build_link_start_script,
-    build_live_sync_extract_script, build_setup_script, extract_share_url,
+    build_live_sync_extract_script, build_setup_script, extract_share_url, resolve_stage_models,
 };
+use workbench_compute::stage_catalog::build_stage_catalog;
 use workbench_compute::{
     ColabProvider, ColabRuntimeContext, ColabWorkerConfig, ComputeService, ExternalComfyProvider,
     LocalComfyConfig, LocalProvider, SshTunnelManager, SshTunnelSpec, load_last_colab_tunnel,
@@ -68,7 +69,9 @@ fn remote_script_builders_render_manifest_payloads_and_share_urls() {
         remote_comfy_root: "/content/ComfyUI".to_owned(),
         remote_nvme_models: "/content/models_nvme".to_owned(),
         pin_commits: true,
-        stage_profile: "cunnylite".to_owned(),
+        stage_profile: "wai".to_owned(),
+        stage_include: vec!["noobai_vpred_10".to_owned()],
+        stage_drive_loras: true,
         stage_source: "auto".to_owned(),
         ephemeral_output: false,
         remote_port: 8188,
@@ -76,11 +79,36 @@ fn remote_script_builders_render_manifest_payloads_and_share_urls() {
         restart_comfyui: false,
     };
 
+    let catalog = build_stage_catalog(&manifest, &overrides);
+    assert_eq!(catalog.default_profile, "wai");
+    let wai_opt = catalog.profiles.iter().find(|p| p.id == "wai").unwrap();
+    assert_eq!(wai_opt.model_count, 22);
+    assert!(wai_opt.model_ids.contains(&"wai".to_owned()));
+    assert!(wai_opt.model_ids.contains(&"si_illustrious".to_owned()));
+    assert!(!wai_opt.model_ids.contains(&"noobai_vpred_10".to_owned()));
+
+    let noob_opt = catalog.profiles.iter().find(|p| p.id == "noobai").unwrap();
+    assert!(!noob_opt.model_ids.contains(&"wai".to_owned()));
+    assert!(noob_opt.model_ids.contains(&"noobai_vpred_10".to_owned()));
+    assert!(noob_opt.model_ids.contains(&"noob_tile_fp16".to_owned()));
+
+    let invalid_err =
+        resolve_stage_models(&manifest, &overrides, "wai", &["missing_model".to_owned()])
+            .unwrap_err();
+    assert!(invalid_err.to_string().contains("Unknown stage model"));
+
     let setup_cfg = decode_injected_cfg(&build_setup_script(&manifest, &overrides, &spec).unwrap());
     assert_eq!(setup_cfg["comfyui_repo"], manifest.comfyui.repo);
-    assert_eq!(setup_cfg["stage_profile"], "cunnylite");
+    assert_eq!(setup_cfg["stage_profile"], "wai");
+    assert_eq!(setup_cfg["stage_drive_loras"], true);
     let stage_models = setup_cfg["stage_models"].as_array().unwrap();
-    assert!(!stage_models.is_empty());
+    assert_eq!(stage_models.len(), 23);
+    assert!(
+        stage_models
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .any(|id| id == "noobai_vpred_10")
+    );
     let first_rel = stage_models[0]["rel"].as_str().unwrap();
     assert!(!first_rel.starts_with("models/"));
     assert!(
@@ -93,6 +121,7 @@ fn remote_script_builders_render_manifest_payloads_and_share_urls() {
     let link_cfg =
         decode_injected_cfg(&build_link_start_script(&manifest, &overrides, &spec).unwrap());
     assert_eq!(link_cfg["remote_port"], 8188);
+    assert_eq!(link_cfg["stage_drive_loras"], true);
 
     let fetch_cfg = decode_injected_cfg(
         &build_fetch_models_script(&manifest, &overrides, &spec.drive_root, true).unwrap(),

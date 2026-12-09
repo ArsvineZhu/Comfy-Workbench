@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { FileSliders, Share2 } from "lucide-react";
 import type { LoraBaseModelEntry, LoraPreset, LoraProjectSummary, PredictionType } from "@/api/lora";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
@@ -19,6 +19,7 @@ interface LoraProjectToolbarProps {
   onPlan: () => void;
   onPatchConfig: (patch: { baseModel?: string; predictionType?: PredictionType }) => void;
   onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  footer?: ReactNode;
 }
 
 export function LoraProjectToolbar({
@@ -32,6 +33,7 @@ export function LoraProjectToolbar({
   onPlan,
   onPatchConfig,
   onNotify,
+  footer,
 }: LoraProjectToolbarProps) {
   const { t } = useI18n();
   const [shareOpen, setShareOpen] = useState(false);
@@ -136,6 +138,8 @@ export function LoraProjectToolbar({
           </Button>
         </div>
       </CardContent>
+
+      {footer}
 
       <ShareWithAgentDialog
         open={shareOpen}

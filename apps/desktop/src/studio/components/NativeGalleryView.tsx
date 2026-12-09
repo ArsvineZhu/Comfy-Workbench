@@ -253,7 +253,7 @@ export function NativeGalleryView({
                       className="h-full w-full object-cover"
                     />
                     {srcTag && item.source !== "local" ? (
-                      <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[9px] text-white/90 backdrop-blur-xs">
+                      <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/90 backdrop-blur-xs">
                         {srcTag}
                       </span>
                     ) : null}

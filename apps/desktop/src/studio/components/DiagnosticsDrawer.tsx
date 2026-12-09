@@ -149,7 +149,7 @@ function DiagnosticsPanelBody({
                             {tr && !entry.token.redacted ? (
                               <span className="text-[10px] text-[var(--fg-muted)]">{tr}</span>
                             ) : null}
-                            <span className="rounded bg-[var(--bg-elevated)] px-1 py-px text-[9px] text-[var(--fg-muted)]">
+                            <span className="rounded bg-[var(--bg-elevated)] px-1 py-px text-[11px] text-[var(--fg-muted)]">
                               {entry.sourceLabel}
                             </span>
                           </button>

@@ -32,15 +32,15 @@ use workbench_contracts::{
     QuickTagGroup, RecomputePalettePayload, ResolvedTokenEntry, RunActiveFlag, RunControlSnapshot,
     RunDetail, RunInputImageRef, RunListResponse, RunOutputDto, RunParamsSnapshot,
     RunParamsSummary, RunSummary, SavedColabTunnel, SceneFolder, SceneOverride, SceneWorkflowState,
-    SignedAssetSummary, SignedMediaUrlsResponse, SkippedItem, StoredCollection, StoredPreset,
-    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest, TagGroupId, TagLookupItem,
-    TagLookupResult, TagProjectPayload, TagProjectResponse, TagSection, TagToken, TokenPolarity,
-    TrainingPlanConfig, TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload,
-    UpdateLoraProjectItemPayload, UpsertLoraProjectItemResponse, VisionAnalysisResult,
-    VisionAnalyzePayload, VisionAnalyzeRequest, WardrobeMode, WatermarkCandidateDto,
-    WatermarkRegionRect, WatermarkScanPayload, WatermarksPayload, WatermarksResponse,
-    WhitelistTagRequest, WhitelistTagResponse, WorkflowControlField, WorkflowSchema,
-    WorkflowSummary,
+    SignedAssetSummary, SignedMediaUrlsResponse, SkippedItem, StageCatalog, StageModelCategory,
+    StageModelOption, StageProfileOption, StoredCollection, StoredPreset, SubmitBatchRequest,
+    SubmitBatchSceneItem, SubmitGenerationRequest, TagGroupId, TagLookupItem, TagLookupResult,
+    TagProjectPayload, TagProjectResponse, TagSection, TagToken, TokenPolarity, TrainingPlanConfig,
+    TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload, UpdateLoraProjectItemPayload,
+    UpsertLoraProjectItemResponse, VisionAnalysisResult, VisionAnalyzePayload,
+    VisionAnalyzeRequest, WardrobeMode, WatermarkCandidateDto, WatermarkRegionRect,
+    WatermarkScanPayload, WatermarksPayload, WatermarksResponse, WhitelistTagRequest,
+    WhitelistTagResponse, WorkflowControlField, WorkflowSchema, WorkflowSummary,
 };
 
 use super::export_ts_type;
@@ -165,6 +165,10 @@ fn export_generation_and_compute(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<SavedColabTunnel>(cfg)?;
     export_ts_type::<ColabUsageSummary>(cfg)?;
     export_ts_type::<LocalConfigSummary>(cfg)?;
+    export_ts_type::<StageModelCategory>(cfg)?;
+    export_ts_type::<StageModelOption>(cfg)?;
+    export_ts_type::<StageProfileOption>(cfg)?;
+    export_ts_type::<StageCatalog>(cfg)?;
     export_ts_type::<ComputeStatusSummary>(cfg)?;
     export_ts_type::<PreflightPathStatus>(cfg)?;
     export_ts_type::<PreflightGoogleAuthStatus>(cfg)?;

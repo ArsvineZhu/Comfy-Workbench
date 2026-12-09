@@ -251,7 +251,7 @@ export class WorkbenchE2EHarness {
       'gpu = "L4"',
       'session = "comfy-l4"',
       `local_port = ${this.colabTunnelPort}`,
-      'stage_profile = "cunnylite"',
+      'stage_profile = "wai"',
       'stage_source = "auto"',
       `ssh_key_path = "${toTomlPath(this.sshKeyPath)}"`,
       "ssh_connect_timeout = 8",

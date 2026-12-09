@@ -28,8 +28,10 @@ export const loraZh = {
   "lora.config.generatePlan": "生成训练配置",
 
   "lora.capacity.title": "网络容量与学习率",
+  "lora.capacity.custom": "自定义",
+  "lora.capacity.mainNetwork": "主网络容量",
+  "lora.capacity.convLayer": "卷积层容量",
   "lora.capacity.unetLr": "UNet 学习率",
-  "lora.capacity.hint": "LoCon 预设默认已提升至 Dim 32 / Alpha 16 / Conv 16 / ConvAlpha 8 / UNet LR 0.0002",
   "lora.capacity.reset": "恢复预设默认",
   "lora.capacity.save": "保存容量配置",
 
@@ -265,8 +267,10 @@ export const loraEn: Record<keyof typeof loraZh, string> = {
   "lora.config.generatePlan": "Generate Plan",
 
   "lora.capacity.title": "Network Capacity & LR",
+  "lora.capacity.custom": "Custom",
+  "lora.capacity.mainNetwork": "Base Rank",
+  "lora.capacity.convLayer": "Conv Rank",
   "lora.capacity.unetLr": "UNet LR",
-  "lora.capacity.hint": "LoCon defaults updated to Dim 32 / Alpha 16 / Conv 16 / ConvAlpha 8 / UNet LR 0.0002",
   "lora.capacity.reset": "Reset Defaults",
   "lora.capacity.save": "Save Capacity",
 

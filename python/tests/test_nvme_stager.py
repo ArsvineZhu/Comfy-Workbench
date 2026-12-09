@@ -1,0 +1,56 @@
+"""Offline tests for remote NVMe model pre-warming and Drive LoRA promotion."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from workbench_worker.colab.remote import nvme_stager
+
+
+class NvmeStagerTests(unittest.TestCase):
+    def test_stage_drive_loras_promotes_only_custom_loras_and_respects_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drive_models = root / "drive" / "models"
+            nvme_models = root / "nvme_models"
+            (drive_models / "loras").mkdir(parents=True)
+            (drive_models / "checkpoints").mkdir(parents=True)
+
+            custom_lora = drive_models / "loras" / "my_locon_v1.safetensors"
+            extra_ckpt = drive_models / "checkpoints" / "other_ckpt.safetensors"
+            custom_lora.write_bytes(b"locon-weights")
+            extra_ckpt.write_bytes(b"ckpt-weights")
+
+            cfg_none_off: dict[str, object] = {
+                "drive_models": str(drive_models),
+                "nvme_models": str(nvme_models),
+                "stage_profile": "none",
+                "stage_drive_loras": False,
+                "stage_source": "drive",
+                "stage_models": [],
+            }
+            self.assertEqual(nvme_stager.stage_models(cfg_none_off), 0)
+            self.assertTrue((nvme_models / "loras" / "my_locon_v1.safetensors").is_symlink())
+            self.assertTrue((nvme_models / "checkpoints" / "other_ckpt.safetensors").is_symlink())
+
+            cfg_drive_loras: dict[str, object] = {
+                "drive_models": str(drive_models),
+                "nvme_models": str(nvme_models),
+                "stage_profile": "none",
+                "stage_drive_loras": True,
+                "stage_source": "drive",
+                "stage_models": [],
+            }
+            self.assertEqual(nvme_stager.stage_models(cfg_drive_loras), 0)
+            staged_lora = nvme_models / "loras" / "my_locon_v1.safetensors"
+            staged_ckpt = nvme_models / "checkpoints" / "other_ckpt.safetensors"
+            self.assertFalse(staged_lora.is_symlink())
+            self.assertTrue(staged_lora.is_file())
+            self.assertEqual(staged_lora.read_bytes(), b"locon-weights")
+            self.assertTrue(staged_ckpt.is_symlink())
+
+
+if __name__ == "__main__":
+    unittest.main()

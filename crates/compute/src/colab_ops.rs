@@ -307,6 +307,8 @@ pub(crate) async fn run_colab_deploy_steps(
         remote_nvme_models: req.remote_nvme_models.clone(),
         pin_commits: req.pin_commits,
         stage_profile,
+        stage_include: req.stage_include.clone(),
+        stage_drive_loras: req.stage_drive_loras,
         stage_source,
         ephemeral_output: req.ephemeral,
         remote_port: req.remote_port,

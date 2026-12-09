@@ -15,9 +15,9 @@ use workbench_contracts::{
     ModelVerifyStatus, NullablePatch, OutputStageInfo, PredictionType, Principal,
     PromptReplyParams, QuickTagGroup, ResourceKind, RpcError, RpcErrorData, RpcId, RpcNotification,
     RpcRequest, RpcResponse, RunParamsSnapshot, Sensitivity, SettingsChoiceSpec, SettingsMap,
-    SettingsSchema, SubmitGenerationRequest, SystemInfoResponse, TaggedEvent, TunnelStatus,
-    UpdateLoraProjectItemPayload, VisionAnalyzeRequest, VisionDetectWatermarksResult, WatermarkBox,
-    WorkerErrorCode, WorkflowCompileRequest, WorkflowSummary,
+    SettingsSchema, StageCatalog, SubmitGenerationRequest, SystemInfoResponse, TaggedEvent,
+    TunnelStatus, UpdateLoraProjectItemPayload, VisionAnalyzeRequest, VisionDetectWatermarksResult,
+    WatermarkBox, WorkerErrorCode, WorkflowCompileRequest, WorkflowSummary,
 };
 
 #[test]
@@ -265,6 +265,7 @@ fn compute_vision_and_training_dtos_round_trip() {
         colab_usage_error: None,
         local_config: None,
         local_managed_running: false,
+        stage_catalog: StageCatalog::default(),
     };
     let s_json = serde_json::to_value(&summary).unwrap();
     assert_eq!(s_json["active"]["kind"], "local");

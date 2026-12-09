@@ -26,6 +26,7 @@ describe("ComputeSidebarCards", () => {
                 localManagedRunning: true,
                 tunnel: { active: false, online: false },
                 colabAuth: { authenticated: false },
+                stageCatalog: { defaultProfile: "wai", profiles: [], models: [] },
                 localConfig: {
                   mode: "managed",
                   installed: true,

@@ -151,6 +151,8 @@ fn spawn_colab_up(services: Arc<AppServices>, job_id: JobId, payload: ColabUpJob
     req.remote_port = payload.remote_port;
     req.colab_exe = colab_exe;
     req.stage_profile = payload.stage_profile;
+    req.stage_include = payload.stage_include;
+    req.stage_drive_loras = payload.stage_drive_loras;
     req.stage_source = payload.stage_source;
     req.ephemeral = payload.ephemeral;
     req.pin_commits = payload.pin_commits;

@@ -147,9 +147,25 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     const gpuSelect = main.getByRole("combobox").first();
     await gpuSelect.click();
     await authedPage.getByRole("option", { name: /NVIDIA L4/ }).click();
-    const profileInput = main.getByPlaceholder("cunnylite");
-    await profileInput.fill("cunnylite");
-    await profileInput.blur();
+
+    const stageSelect = main.getByRole("combobox", { name: "启动模型预热" });
+    await stageSelect.click();
+    await authedPage.getByRole("option", { name: /NoobAI 预设/ }).click();
+    await stageSelect.click();
+    await authedPage.getByRole("option", { name: /WAI 主力/ }).click();
+
+    await main.getByRole("button", { name: /补充预热/ }).click();
+    const extraCkpt = main.getByRole("checkbox", { name: /NoobAI-XL V-Pred 1\.0/ });
+    await extraCkpt.click();
+    await expect(extraCkpt).toHaveAttribute("aria-checked", "true");
+    await expect(main.getByText("已补充 1 项")).toBeVisible();
+    const driveLorasSwitch = main.getByRole("switch", { name: "自动预热 Drive 已部署 LoRA / LoCon" });
+    await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "true");
+    await driveLorasSwitch.click();
+    await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "false");
+    await driveLorasSwitch.click();
+    await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "true");
+
     const sessionInput = main.getByPlaceholder("comfy-l4");
     await sessionInput.fill("comfy-l4");
 

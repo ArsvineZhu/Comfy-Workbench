@@ -1,6 +1,7 @@
 import { Cloud, Copy, ExternalLink, FolderSync, Link2, Loader2, Play, PowerOff, Share2 } from "lucide-react";
 import type { ComputeStatusSummary } from "@/api/compute";
 import type { GpuPreset, StudioSettings } from "@/api/system";
+import { ComputeStageProfileRow } from "@/components/ComputeStageProfileRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,6 +16,8 @@ interface ComputeColabCardProps {
   status: ComputeStatusSummary | null;
   gpu: GpuPreset;
   profile: string;
+  stageInclude: string[];
+  stageDriveLoras: boolean;
   sessionName: string;
   shareUrl: string | null;
   busyKey: string | null;
@@ -23,7 +26,8 @@ interface ComputeColabCardProps {
   hasColabInstances: boolean;
   onChangeGpu: (gpu: GpuPreset) => void;
   onChangeProfile: (profile: string) => void;
-  onCommitProfile: () => void;
+  onChangeInclude: (include: string[]) => void;
+  onChangeDriveLoras: (enabled: boolean) => void;
   onChangeSessionName: (name: string) => void;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
   onStartColab: () => void;
@@ -39,6 +43,8 @@ export function ComputeColabCard({
   status,
   gpu,
   profile,
+  stageInclude,
+  stageDriveLoras,
   sessionName,
   shareUrl,
   busyKey,
@@ -47,7 +53,8 @@ export function ComputeColabCard({
   hasColabInstances,
   onChangeGpu,
   onChangeProfile,
-  onCommitProfile,
+  onChangeInclude,
+  onChangeDriveLoras,
   onChangeSessionName,
   onUpdateSettings,
   onStartColab,
@@ -105,16 +112,15 @@ export function ComputeColabCard({
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-4 px-3 py-2">
-            <span className="text-xs text-[var(--fg-secondary)]">Stage Profile</span>
-            <Input
-              value={profile}
-              onChange={(e) => onChangeProfile(e.target.value)}
-              onBlur={onCommitProfile}
-              placeholder="cunnylite"
-              className="w-44"
-            />
-          </div>
+          <ComputeStageProfileRow
+            catalog={status?.stageCatalog}
+            profile={profile}
+            stageInclude={stageInclude}
+            stageDriveLoras={stageDriveLoras}
+            onSelectProfile={onChangeProfile}
+            onChangeInclude={onChangeInclude}
+            onChangeDriveLoras={onChangeDriveLoras}
+          />
 
           <div className="flex items-center justify-between gap-4 px-3 py-2">
             <span className="text-xs text-[var(--fg-secondary)]">{t("compute.sessionName")}</span>

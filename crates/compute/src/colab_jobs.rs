@@ -241,6 +241,8 @@ async fn restart_remote_comfy(
             .pin_commits
             .unwrap_or(ctx.manifest.colab_defaults.pin_commits),
         stage_profile: profile,
+        stage_include: Vec::new(),
+        stage_drive_loras: false,
         stage_source: source,
         ephemeral_output: ctx
             .local_overrides

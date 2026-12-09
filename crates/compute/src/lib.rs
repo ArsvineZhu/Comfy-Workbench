@@ -11,6 +11,7 @@ pub mod remote_scripts;
 pub mod service;
 mod service_jobs;
 pub mod ssh_tunnel;
+pub mod stage_catalog;
 pub mod state;
 
 pub use bundled_sync::{

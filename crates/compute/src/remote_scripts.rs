@@ -1,12 +1,13 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde_json::{Value, json};
-use workbench_platform::config::{LocalOverrides, Manifest, ModelProfileSpec, ModelSpec};
+use workbench_platform::config::{LocalOverrides, Manifest, ModelSpec};
 
 use crate::provider::ComputeError;
+use crate::stage_catalog::{merged_profiles, resolve_profile_selection};
 
 pub const SETUP_PY: &str = include_str!("../../../python/workbench_worker/colab/remote/setup.py");
 pub const NVME_STAGER_PY: &str =
@@ -30,6 +31,8 @@ pub struct RemoteDeploySpec {
     pub remote_nvme_models: String,
     pub pin_commits: bool,
     pub stage_profile: String,
+    pub stage_include: Vec<String>,
+    pub stage_drive_loras: bool,
     pub stage_source: String,
     pub ephemeral_output: bool,
     pub remote_port: u16,
@@ -48,17 +51,6 @@ pub fn render_remote_script(template: &str, payload: &Value) -> Result<String, C
         .map_err(|err| ComputeError::Internal(format!("Serialize remote payload: {err}")))?;
     let encoded = BASE64_STD.encode(raw_json);
     Ok(template.replacen(INJECT_MARKER, &format!("_CFG_B64 = \"{encoded}\""), 1))
-}
-
-fn merged_profiles(
-    manifest: &Manifest,
-    overrides: &LocalOverrides,
-) -> BTreeMap<String, ModelProfileSpec> {
-    let mut profiles = manifest.profiles.clone();
-    for (name, spec) in &overrides.profiles {
-        profiles.insert(name.clone(), spec.clone());
-    }
-    profiles
 }
 
 pub fn resolve_stage_options(
@@ -112,24 +104,14 @@ pub fn resolve_stage_models(
     manifest: &Manifest,
     overrides: &LocalOverrides,
     profile_name: &str,
+    extra_include: &[String],
 ) -> Result<Vec<Value>, ComputeError> {
-    let profiles = merged_profiles(manifest, overrides);
-    let profile = profiles.get(profile_name).ok_or_else(|| {
-        ComputeError::InvalidInput(format!("Unknown stage profile '{profile_name}'"))
-    })?;
-    let group_set: BTreeSet<&str> = profile.groups.iter().map(String::as_str).collect();
-    let include_set: BTreeSet<&str> = profile.include.iter().map(String::as_str).collect();
-    let exclude_set: BTreeSet<&str> = profile.exclude.iter().map(String::as_str).collect();
+    let (selected, include_set) =
+        resolve_profile_selection(manifest, overrides, profile_name, extra_include)?;
     let hf_endpoint = overrides.models.hf_endpoint.as_deref();
 
-    let mut rows: Vec<(u8, u64, String, Value)> = Vec::new();
-    for model in &manifest.models {
-        if exclude_set.contains(model.id.as_str()) {
-            continue;
-        }
-        if !group_set.contains(model.group.as_str()) && !include_set.contains(model.id.as_str()) {
-            continue;
-        }
+    let mut rows: Vec<(u8, u64, String, Value)> = Vec::with_capacity(selected.len());
+    for model in selected {
         let sub_dest = model
             .dest
             .trim_matches('/')
@@ -186,7 +168,7 @@ pub fn build_setup_script(
         Some(&spec.stage_source),
     )?;
     let stage_models = if spec.include_stager {
-        resolve_stage_models(manifest, overrides, &profile)?
+        resolve_stage_models(manifest, overrides, &profile, &spec.stage_include)?
     } else {
         Vec::new()
     };
@@ -208,6 +190,7 @@ pub fn build_setup_script(
         "remote_nvme_models": spec.remote_nvme_models,
         "pin_commits": spec.pin_commits,
         "stage_profile": profile,
+        "stage_drive_loras": spec.stage_drive_loras,
         "stage_source": source,
         "stage_models": stage_models,
         "stager_script": if spec.include_stager { NVME_STAGER_PY } else { "" },
@@ -232,7 +215,7 @@ pub fn build_link_start_script(
         Some(&spec.stage_source),
     )?;
     let stage_models = if spec.include_stager {
-        resolve_stage_models(manifest, overrides, &profile)?
+        resolve_stage_models(manifest, overrides, &profile, &spec.stage_include)?
     } else {
         Vec::new()
     };
@@ -241,6 +224,7 @@ pub fn build_link_start_script(
         "remote_comfy_root": spec.remote_comfy_root,
         "remote_nvme_models": spec.remote_nvme_models,
         "stage_profile": profile,
+        "stage_drive_loras": spec.stage_drive_loras,
         "stage_source": source,
         "stage_models": stage_models,
         "stager_script": if spec.include_stager { NVME_STAGER_PY } else { "" },

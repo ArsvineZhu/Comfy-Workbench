@@ -196,8 +196,7 @@ def download_hf_multistream(
     opener = _build_opener()
     origin_host = urlparse(url).netloc.lower()
     part_path.parent.mkdir(parents=True, exist_ok=True)
-    if part_path.exists():
-        part_path.unlink()
+    part_path.unlink(missing_ok=True)
     try:
         probe_req = urllib.request.Request(
             url, headers=_headers_for_url(url, origin_host=origin_host, hf_token=hf_token, byte_range="bytes=0-0")
@@ -285,13 +284,10 @@ def download_hf_multistream(
         finally:
             os.close(fd)
         return _verify_staged_file(part_path, expected_bytes, expected_sha256)
-    except urllib.error.HTTPError as exc:
-        with contextlib.suppress(OSError):
-            exc.close()
-        with contextlib.suppress(OSError):
-            part_path.unlink(missing_ok=True)
-        raise
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            with contextlib.suppress(OSError):
+                exc.close()
         with contextlib.suppress(OSError):
             part_path.unlink(missing_ok=True)
         raise
@@ -300,8 +296,7 @@ def download_hf_multistream(
 def copy_from_drive(src: pathlib.Path, part_path: pathlib.Path, expected_bytes: int = 0) -> int:
     target_bytes = expected_bytes if expected_bytes > 0 else src.stat().st_size
     part_path.parent.mkdir(parents=True, exist_ok=True)
-    if part_path.exists():
-        part_path.unlink()
+    part_path.unlink(missing_ok=True)
     written = 0
     try:
         with open(src, "rb") as src_fh, open(part_path, "wb") as dst_fh:
@@ -339,11 +334,18 @@ def write_status(status_path: pathlib.Path, data: dict[str, object]) -> None:
     os.replace(tmp_path, status_path)
 
 
-def _expand_all_drive_models(drive_models: pathlib.Path, planned: list[dict[str, object]]) -> list[dict[str, object]]:
+def _expand_drive_models(
+    drive_models: pathlib.Path,
+    planned: list[dict[str, object]],
+    *,
+    subdirs: tuple[str, ...] | None = None,
+) -> list[dict[str, object]]:
     out = list(planned)
     seen = {_as_str(item["rel"], "rel") for item in planned}
     extras: list[dict[str, object]] = []
     for src, rel_dir, fn in _iter_drive_models(drive_models):
+        if subdirs is not None and (not rel_dir.parts or rel_dir.parts[0] not in subdirs):
+            continue
         rel_posix = (rel_dir / fn).as_posix()
         if rel_posix not in seen:
             extras.append(
@@ -465,16 +467,23 @@ class _StagerCoordinator:
 def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
     drive_models = pathlib.Path(_as_str(cfg["drive_models"], "drive_models"))
     nvme_models = pathlib.Path(_as_str(cfg["nvme_models"], "nvme_models"))
-    profile = str(cfg.get("stage_profile", "cunnylite"))
+    profile = str(cfg.get("stage_profile", "wai"))
     stage_source = str(cfg.get("stage_source", "auto")).lower()
+    stage_drive_loras = bool(cfg.get("stage_drive_loras", False))
     raw_items = _as_stage_models(cfg.get("stage_models"))
     hf_token = os.environ.get("HF_TOKEN", "").strip()
 
     real_initial, link_initial = ensure_symlink_skeleton(drive_models, nvme_models)
-    print(
-        f"[stager] Symlink skeleton ready: {link_initial} symlink(s), {real_initial} cached NVMe file(s).", flush=True
-    )
-    if skeleton_only or profile == "none":
+    print(f"[stager] Symlink skeleton: {link_initial} symlink(s), {real_initial} cached NVMe file(s).", flush=True)
+    if skeleton_only:
+        return 0
+    if profile == "all":
+        plan = _expand_drive_models(drive_models, raw_items)
+    elif stage_drive_loras:
+        plan = _expand_drive_models(drive_models, raw_items, subdirs=("loras",))
+    else:
+        plan = list(raw_items)
+    if not plan:
         return 0
     lock_fd = acquire_lock(nvme_models.parent / LOCK_FILENAME)
     if lock_fd is None:
@@ -482,13 +491,11 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
         return 0
     try:
         t0 = time.monotonic()
-        plan = _expand_all_drive_models(drive_models, raw_items) if profile == "all" else list(raw_items)
         staging_dir = nvme_models.parent / STAGING_DIR_NAME
-        if staging_dir.exists():
-            for leftover in staging_dir.glob("*.part"):
-                with contextlib.suppress(OSError):
-                    leftover.unlink()
         staging_dir.mkdir(parents=True, exist_ok=True)
+        for leftover in staging_dir.glob("*.part"):
+            with contextlib.suppress(OSError):
+                leftover.unlink()
         status_path = nvme_models.parent / STATUS_FILENAME
         pending: list[dict[str, object]] = []
         cached_count, cached_bytes, total_target_bytes = 0, 0, 0

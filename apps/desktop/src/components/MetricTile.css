@@ -32,8 +32,8 @@
   }
 
   .metric-tile__label {
-    font-size: 10px;
-    line-height: 1.2;
+    font-size: 11px;
+    line-height: 1.25;
     font-weight: 400;
     color: var(--fg-muted);
     white-space: nowrap;
@@ -55,7 +55,7 @@
   }
 
   .metric-tile--xs .metric-tile__value {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .metric-tile__value--green {
@@ -71,8 +71,8 @@
   }
 
   .metric-tile__hint {
-    font-size: 10px;
-    line-height: 1.2;
+    font-size: 11px;
+    line-height: 1.25;
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
     white-space: nowrap;

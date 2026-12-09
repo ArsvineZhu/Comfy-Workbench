@@ -83,7 +83,7 @@ export function WorkflowInspector({
       <span className="inline-flex shrink-0 items-center gap-1">
         <span
           className={cn(
-            "rounded px-1 py-0.5 text-[9px] font-medium leading-none",
+            "rounded px-1 py-0.5 text-[11px] font-medium leading-none",
             provenance === "scene"
               ? "bg-[var(--geist-blue-soft)] text-[var(--geist-blue)]"
               : "bg-[var(--bg-elevated)] text-[var(--fg-muted)]",

@@ -12,6 +12,9 @@ import type {
   InstanceDescriptor,
   InstanceHardware,
   LocalStopResponse,
+  StageCatalog,
+  StageModelOption,
+  StageProfileOption,
   TunnelStatus,
 } from "@comfy-workbench/protocol";
 import { workbenchApi } from "./http";
@@ -25,6 +28,9 @@ export type {
   InstanceDescriptor,
   InstanceHardware,
   LocalStopResponse,
+  StageCatalog,
+  StageModelOption,
+  StageProfileOption,
 };
 
 export interface StudioInstancesResponse {

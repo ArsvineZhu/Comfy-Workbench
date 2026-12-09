@@ -265,6 +265,10 @@ async fn colab_up(
         .or(body.profile)
         .or_else(|| overrides.stage_profile.clone())
         .or_else(|| Some(defaults.stage_profile.clone()));
+    req.stage_include = body.stage_include;
+    req.stage_drive_loras = body
+        .stage_drive_loras
+        .unwrap_or_else(|| req.stage_profile.as_deref() != Some("none"));
     req.stage_source = body
         .stage_source
         .or_else(|| overrides.stage_source.clone())

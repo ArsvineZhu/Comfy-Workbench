@@ -44,7 +44,8 @@ pub use compute::{
     ColabStopPayload, ColabSyncPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary,
     ComputePreflightResponse, ComputeStatusSummary, CreateSshKeyResponse, InstanceDescriptor,
     InstanceHardware, InstanceKind, LocalConfigSummary, LocalStopResponse, ModelDownloadPayload,
-    PreflightGoogleAuthStatus, PreflightPathStatus, SavedColabTunnel, TunnelStatus,
+    PreflightGoogleAuthStatus, PreflightPathStatus, SavedColabTunnel, StageCatalog,
+    StageModelCategory, StageModelOption, StageProfileOption, TunnelStatus,
 };
 pub use dictionary::{
     CustomTagEntryDto, CustomTagsResponse, DictionaryEntryDto, DictionarySearchResult,

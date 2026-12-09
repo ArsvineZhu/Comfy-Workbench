@@ -6,7 +6,7 @@
   --font-tag-size: 11px;
   --font-ui: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-display: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-  --font-mono: "SF Mono", "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+  --font-mono: "SF Mono", "Geist Mono", "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Consolas", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", ui-monospace, monospace;
   --font-tag: var(--font-ui);
   --motion-quick: 140ms;
   --motion-standard: 200ms;

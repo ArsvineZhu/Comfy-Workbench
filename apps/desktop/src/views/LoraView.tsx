@@ -385,13 +385,14 @@ export function LoraView({
                   onPlan={() => void lora.planProject()}
                   onPatchConfig={(patch) => void lora.patchConfig(patch)}
                   onNotify={onNotify}
-                />
-
-                <LoraCapacityBar
-                  config={detail.config}
-                  activePreset={preset}
-                  busy={anyBusy}
-                  onUpdateConfig={(patch) => void lora.patchConfig(patch)}
+                  footer={(
+                    <LoraCapacityBar
+                      config={detail.config}
+                      activePreset={preset}
+                      busy={anyBusy}
+                      onUpdateConfig={(patch) => void lora.patchConfig(patch)}
+                    />
+                  )}
                 />
               </div>
             </div>

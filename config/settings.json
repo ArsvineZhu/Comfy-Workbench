@@ -3,7 +3,9 @@
     "computeTarget": {"default": "cloud", "choices": {"cloud": true, "local": true}},
     "visionCompute": {"default": "auto", "choices": {"auto": true, "cloud": true, "local": true}},
     "defaultGpu": {"default": "L4", "choices": {"L4": true, "A100": true, "T4": true}},
-    "defaultStageProfile": {"default": "cunnylite"}
+    "defaultStageProfile": {"default": "wai"},
+    "defaultStageInclude": {"default": ""},
+    "defaultStageDriveLoras": {"default": "on", "choices": {"on": true, "off": true}}
   },
   "appearance": {
     "locale": {"default": "zh-CN", "choices": {"zh-CN": true, "en-US": true}},

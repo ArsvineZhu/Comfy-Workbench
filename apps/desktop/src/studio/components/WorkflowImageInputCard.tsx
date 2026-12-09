@@ -260,7 +260,7 @@ function ImageSlotControl({
           className="h-full w-full object-cover"
         />
       ) : (
-        <div className="flex flex-col items-center justify-center gap-0.5 text-[9px] text-[var(--fg-muted)]">
+        <div className="flex flex-col items-center justify-center gap-0.5 text-[11px] text-[var(--fg-muted)]">
           <ImageIcon className="h-3.5 w-3.5 opacity-60" />
           <span>{t("studio.notUploaded")}</span>
         </div>
@@ -308,7 +308,7 @@ function ImageSlotControl({
           <span className="truncate text-[10px] font-medium text-[var(--fg-secondary)]" title={field.label}>
             {field.label}
           </span>
-          {disabledHint ? <span className="shrink-0 text-[9px] text-[var(--fg-muted)]">{t("studio.off")}</span> : null}
+          {disabledHint ? <span className="shrink-0 text-[11px] text-[var(--fg-muted)]">{t("studio.off")}</span> : null}
         </div>
         {thumbBox}
         <div className="flex w-full items-center justify-between gap-1">
@@ -340,7 +340,7 @@ function ImageSlotControl({
         <div className="flex shrink-0 items-center gap-1">
           {headerExtra}
           {disabledHint ? (
-            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9px] text-[var(--fg-muted)]">
+            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)]">
               {t("studio.notEnabled")}
             </span>
           ) : null}

@@ -232,17 +232,25 @@ test.describe("10 LoRA Dataset Audit, Multi-Regime Calibration, Plan/Capacity & 
     await expect(shareDlg.getByText("共享给外部 Agent")).toBeVisible({ timeout: 5_000 });
     await shareDlg.getByRole("button", { name: "关闭" }).first().click();
 
-    // LoraCapacityBar: expand, edit Dim/Alpha/Conv/LR, save, verify tile, reset default
-    await main.getByRole("button", { name: /网络容量与学习率/ }).click();
+    // LoraCapacityBar (Scheme A inside LoraProjectToolbar): expand, edit Dim/Alpha/Conv/LR, save, collapse & reset
+    const capacityToggle = main.getByRole("button", { name: /网络容量与学习率/ });
+    await capacityToggle.click();
     await main.locator("#lora-cap-dim").fill("64");
     await main.locator("#lora-cap-alpha").fill("32");
     await main.locator("#lora-cap-conv-dim").fill("32");
     await main.locator("#lora-cap-conv-alpha").fill("16");
+    await main.getByRole("button", { name: "1e-4", exact: true }).click();
+    await expect(main.locator("#lora-cap-lr")).toHaveValue("0.0001");
     await main.locator("#lora-cap-lr").fill("0.00015");
     await main.getByRole("button", { name: "保存容量配置" }).click();
-    await expect(main.locator(".metric-tile", { hasText: "64 / 32" }).first()).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("自定义", { exact: true })).toBeVisible({ timeout: 10_000 });
+    await capacityToggle.click();
+    await expect(main.getByText("64 / 32")).toBeVisible();
+    await capacityToggle.click();
     await main.getByRole("button", { name: "恢复预设默认" }).click();
-    await expect(main.locator(".metric-tile", { hasText: "32 / 16" }).first()).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText("自定义", { exact: true })).toBeHidden({ timeout: 10_000 });
+    await capacityToggle.click();
+    await expect(main.getByText("32 / 16")).toBeVisible();
 
     // Generate Plan
     await main.locator("#lora-target-steps").fill("1200");

@@ -3,6 +3,7 @@ import type { ColabAuthState } from "./ColabAuthState";
 import type { ColabUsageSummary } from "./ColabUsageSummary";
 import type { InstanceDescriptor } from "./InstanceDescriptor";
 import type { LocalConfigSummary } from "./LocalConfigSummary";
+import type { StageCatalog } from "./StageCatalog";
 import type { TunnelStatus } from "./TunnelStatus";
 
-export type ComputeStatusSummary = { active?: InstanceDescriptor, instances: Array<InstanceDescriptor>, tunnel: TunnelStatus, colabAuth: ColabAuthState, colabUsage?: ColabUsageSummary, colabUsageError?: string, localConfig?: LocalConfigSummary, localManagedRunning: boolean, };
+export type ComputeStatusSummary = { active?: InstanceDescriptor, instances: Array<InstanceDescriptor>, tunnel: TunnelStatus, colabAuth: ColabAuthState, colabUsage?: ColabUsageSummary, colabUsageError?: string, localConfig?: LocalConfigSummary, localManagedRunning: boolean, stageCatalog: StageCatalog, };

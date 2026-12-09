@@ -18,6 +18,10 @@ pub struct ColabUpJobPayload {
     pub colab_exe: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_profile: Option<String>,
+    #[serde(default)]
+    pub stage_include: Vec<String>,
+    #[serde(default)]
+    pub stage_drive_loras: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_source: Option<String>,
     #[serde(default)]

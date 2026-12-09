@@ -23,6 +23,7 @@ use crate::external::ExternalComfyProvider;
 use crate::local::LocalProvider;
 use crate::provider::{ColabRemoteOps, ComputeError, ComputeProvider};
 use crate::ssh_tunnel::{SshTunnelManager, SshTunnelSpec};
+use crate::stage_catalog::build_stage_catalog;
 use crate::state::{
     clear_active_url, clear_last_colab_tunnel, load_active_url, load_last_colab_tunnel,
     save_active_url,
@@ -43,6 +44,8 @@ pub struct ColabUpRequest {
     pub key_path: PathBuf,
     pub colab_exe: String,
     pub stage_profile: Option<String>,
+    pub stage_include: Vec<String>,
+    pub stage_drive_loras: bool,
     pub stage_source: Option<String>,
     pub ephemeral: bool,
     pub pin_commits: bool,
@@ -67,6 +70,8 @@ impl ColabUpRequest {
             key_path: key_path.into(),
             colab_exe: "colab".to_owned(),
             stage_profile: None,
+            stage_include: Vec::new(),
+            stage_drive_loras: true,
             stage_source: None,
             ephemeral: false,
             pin_commits: true,
@@ -286,6 +291,13 @@ impl ComputeService {
             .context
             .as_ref()
             .map(|ctx| build_local_config_summary(ctx, principal));
+        let stage_catalog = if let Some(ctx) = self.context.as_ref() {
+            build_stage_catalog(&ctx.manifest, &ctx.local_overrides)
+        } else {
+            let fallback_manifest = ColabRuntimeContext::fallback_manifest()?;
+            let fallback_overrides = workbench_platform::config::LocalOverrides::default();
+            build_stage_catalog(&fallback_manifest, &fallback_overrides)
+        };
 
         Ok(ComputeStatusSummary {
             active,
@@ -296,6 +308,7 @@ impl ComputeService {
             colab_usage_error,
             local_config,
             local_managed_running,
+            stage_catalog,
         })
     }
 

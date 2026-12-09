@@ -117,6 +117,7 @@ def _ensure_models_and_stager(
             "drive_models": str(drive_root / "models"),
             "nvme_models": str(nvme_models_dir),
             "stage_profile": str(cfg.get("stage_profile", "none")),
+            "stage_drive_loras": bool(cfg.get("stage_drive_loras", False)),
             "stage_source": str(cfg.get("stage_source", "auto")),
             "stage_models": cfg.get("stage_models", []),
         }
@@ -130,7 +131,11 @@ def _ensure_models_and_stager(
         return drive_root / "models"
 
     subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
-    if stager_payload.get("stage_profile", "none") != "none" and stager_payload.get("stage_models"):
+    if (
+        bool(stager_payload.get("stage_models"))
+        or bool(stager_payload.get("stage_drive_loras"))
+        or stager_payload.get("stage_profile") == "all"
+    ):
         log_path = work_dir / "nvme_stager.log"
         with open(log_path, "a", encoding="utf-8") as log_fh:
             subprocess.Popen(

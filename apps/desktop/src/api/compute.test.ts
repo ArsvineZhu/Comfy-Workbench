@@ -61,6 +61,7 @@ describe("computeApi protocol pass-through", () => {
       colabUsage: { balance: 42.5, rateHourly: 2.0, activeAssignments: 1, estimatedHours: 21.3 },
       localConfig: { mode: "managed", comfyRoot: "C:/ComfyUI", port: 8188, listen: "127.0.0.1", installed: true },
       localManagedRunning: true,
+      stageCatalog: { defaultProfile: "wai", profiles: [], models: [] },
     });
 
     const status = await computeApi.getStatus();

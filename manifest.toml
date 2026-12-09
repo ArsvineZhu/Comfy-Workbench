@@ -135,21 +135,18 @@ remote_nvme_models = "/content/models_nvme"
 ssh_key_path = "~/.ssh/colab_ed25519"
 ssh_connect_timeout = 90
 ssh_startup_timeout = 120
-stage_profile = "cunnylite"
+stage_profile = "wai"
 stage_source = "auto"
 ephemeral_output = false
 pin_commits = true
 
-[profiles.cunnylite]
-groups = ["core", "extra_loras"]
-include = ["noobai_vpred_10"]
-
-[profiles.cunnylite-min]
+[profiles.wai]
 groups = ["core"]
 
 [profiles.noobai]
-groups = ["core", "extra_loras"]
-include = ["noobai_vpred_10", "noobai_eps_11", "noob_tile_fp16"]
+groups = ["core"]
+include = ["noobai_vpred_10", "noob_tile_fp16"]
+exclude = ["wai"]
 
 [profiles.all]
 groups = ["core", "extra_loras", "extra"]
@@ -382,7 +379,7 @@ id = "cunnystyle"
 dest = "models/loras"
 save_as = "CunnystyleV9.2.safetensors"
 source = "github_release"
-group = "core"
+group = "extra_loras"
 release_asset = "lora_CunnystyleV9.2.safetensors"
 bytes = 170732516
 sha256 = "2ea64e0435cc540f5f7a5bf22d2637ef3d50b61ec4661928412c2ffe6863de82"
@@ -402,7 +399,7 @@ id = "lindverne_epoch10"
 dest = "models/loras"
 save_as = "Lindverne_Sunbringer_illustrious_3425623_epoch_10.safetensors"
 source = "github_release"
-group = "core"
+group = "extra_loras"
 release_asset = "lora_Lindverne_Sunbringer_illustrious_3425623_epoch_10.safetensors"
 bytes = 228466660
 sha256 = "5ad94d401db6b3c308c0d28d1a50f4a69855327ef1f785fa2922230e6b420724"

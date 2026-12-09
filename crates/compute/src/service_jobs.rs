@@ -51,6 +51,8 @@ impl ComputeService {
                 key_path: req.key_path.to_string_lossy().into_owned(),
                 colab_exe: req.colab_exe.clone(),
                 stage_profile: req.stage_profile.clone(),
+                stage_include: req.stage_include.clone(),
+                stage_drive_loras: req.stage_drive_loras,
                 stage_source: req.stage_source.clone(),
                 ephemeral: req.ephemeral,
                 pin_commits: req.pin_commits,

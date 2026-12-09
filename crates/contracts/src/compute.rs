@@ -114,6 +114,44 @@ pub struct LocalConfigSummary {
     pub installed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StageModelCategory {
+    Checkpoint,
+    Lora,
+    Controlnet,
+    Utility,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageModelOption {
+    pub id: String,
+    pub save_as: String,
+    pub dest: String,
+    pub group: String,
+    pub category: StageModelCategory,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageProfileOption {
+    pub id: String,
+    pub model_ids: Vec<String>,
+    pub model_count: u32,
+    pub total_bytes: u64,
+    pub includes_all_drive_models: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StageCatalog {
+    pub default_profile: String,
+    pub profiles: Vec<StageProfileOption>,
+    pub models: Vec<StageModelOption>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputeStatusSummary {
@@ -133,6 +171,8 @@ pub struct ComputeStatusSummary {
     #[ts(optional)]
     pub local_config: Option<LocalConfigSummary>,
     pub local_managed_running: bool,
+    #[serde(default)]
+    pub stage_catalog: StageCatalog,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -223,6 +263,11 @@ pub struct ColabUpPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stage_profile: Option<String>,
+    #[serde(default)]
+    pub stage_include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stage_drive_loras: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stage_source: Option<String>,

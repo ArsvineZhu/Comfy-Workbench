@@ -299,7 +299,7 @@ export function RunParamsCard({
                       <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--fg-primary)]">
                         <span className="truncate">{labelFor(img)}</span>
                         {disabled ? (
-                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[9px] text-[var(--fg-muted)]">
+                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[11px] text-[var(--fg-muted)]">
                             {t("run.params.disabled")}
                           </span>
                         ) : null}
