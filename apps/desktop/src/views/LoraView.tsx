@@ -208,20 +208,16 @@ export function LoraView({
         </>
       )}>
         {detail && canOpenLocalPath() ? (
-          <>
-            {(
-              [
-                [t("lora.dir.raw"), detail.paths.rawDir],
-                [t("lora.dir.dataset"), detail.paths.datasetDir],
-                [t("lora.dir.output"), detail.paths.outputDir],
-              ] as const
-            ).map(([label, dir]) => (
-              <Button key={label} size="sm" variant="outline" onClick={() => void openDir(dir)}>
-                <FolderOpen className="h-3 w-3" />
-                {label}
-              </Button>
-            ))}
-          </>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!detail.paths.datasetDir}
+            title={detail.paths.datasetDir ?? t("lora.dir.datasetPending")}
+            onClick={() => void openDir(detail.paths.datasetDir)}
+          >
+            <FolderOpen className="h-3 w-3" />
+            {t("lora.dir.dataset")}
+          </Button>
         ) : null}
         <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
           <Plus className="h-3.5 w-3.5" />

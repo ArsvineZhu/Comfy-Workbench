@@ -442,7 +442,8 @@ test.describe("04 Hub Run History & LoRA Samples / Caption Editor", () => {
       .click();
     await main.getByRole("button", { name: /移除所选 \(1\)/ }).click();
     const confirmRemove = authedPage.getByRole("dialog");
-    await expect(confirmRemove.getByText("确认移除选中样本图片？")).toBeVisible();
+    await expect(confirmRemove.getByText("确认从项目移除选中样本？")).toBeVisible();
+    await expect(confirmRemove.getByText(/01_raw/)).toHaveCount(0);
     await confirmRemove.getByRole("button", { name: "确认移除" }).click();
     await expect(main.getByText("2 张")).toBeVisible({ timeout: 10_000 });
     await main.getByRole("button", { name: "完成", exact: true }).click();
@@ -456,9 +457,25 @@ test.describe("04 Hub Run History & LoRA Samples / Caption Editor", () => {
     await firstCard.locator('button[title="恢复使用"]').click();
     await expect(main.getByRole("button", { name: /已排除 0/ })).toBeVisible({ timeout: 10_000 });
 
+    const beforePrepare = await harness.apiJson<{ paths: Record<string, unknown> }>("/api/lora/projects/e2e-char");
+    expect(beforePrepare.paths.datasetDir).toBeUndefined();
+    expect("rawDir" in beforePrepare.paths).toBe(false);
+    expect("outputDir" in beforePrepare.paths).toBe(false);
+
     const prepareBtn = main.getByRole("button", { name: "准备训练集" });
     await prepareBtn.click();
     await expect(prepareBtn).toBeEnabled({ timeout: 10_000 });
+    await expect
+      .poll(
+        async () => {
+          const afterPrepare = await harness.apiJson<{ paths: { datasetDir?: unknown } }>(
+            "/api/lora/projects/e2e-char",
+          );
+          return typeof afterPrepare.paths.datasetDir === "string" && afterPrepare.paths.datasetDir.length > 0;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true);
 
     await main.getByRole("button", { name: "前往云端训练" }).click();
     await expect(main.getByRole("tab", { name: "云端训练" })).toHaveAttribute("aria-selected", "true");

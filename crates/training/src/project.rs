@@ -437,12 +437,13 @@ impl TrainingService {
 
             let paths = if principal.is_owner() {
                 let root = self.assets.data_dir().join("lora_staging").join(clean_proj);
+                let existing = |path: std::path::PathBuf| {
+                    path.is_dir().then(|| path.to_string_lossy().into_owned())
+                };
                 LoraProjectPaths {
-                    raw_dir: root.join("01_raw").to_string_lossy().into_owned(),
-                    dataset_dir: root.join("02_dataset").to_string_lossy().into_owned(),
-                    reports_dir: root.join("03_reports").to_string_lossy().into_owned(),
-                    output_dir: root.join("04_output").to_string_lossy().into_owned(),
-                    root: root.to_string_lossy().into_owned(),
+                    staging_dir: existing(root.clone()),
+                    dataset_dir: existing(root.join("02_dataset")),
+                    reports_dir: existing(root.join("03_reports")),
                 }
             } else {
                 LoraProjectPaths::default()
