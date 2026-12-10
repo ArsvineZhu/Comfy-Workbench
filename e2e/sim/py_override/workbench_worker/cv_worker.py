@@ -8,8 +8,7 @@ from typing import IO
 
 from PIL import Image, UnidentifiedImageError
 
-from . import sim_state
-from .rpc import (
+from workbench_worker.rpc import (
     INVALID_PARAMS,
     JsonDict,
     JsonRpcServer,
@@ -19,6 +18,8 @@ from .rpc import (
     optional_str,
     require_str,
 )
+
+from . import sim_state
 
 _LEGACY_SAMPLE_COLORS = ["#3366cc", "#ff99aa", "#223344", "#eeddcc", "#778899"]
 
@@ -38,7 +39,8 @@ def _extract_dominant_hex_colors(image_path: Path, *, mask_path: Path | None, ma
     # Downsample large images cleanly for fast deterministic E2E color extraction.
     rgb_img.thumbnail((128, 128), Image.Resampling.NEAREST)
     width, height = rgb_img.size
-    pixels = list(rgb_img.getdata())
+    rgb_bytes = rgb_img.tobytes()
+    pixels = [(rgb_bytes[i], rgb_bytes[i + 1], rgb_bytes[i + 2]) for i in range(0, len(rgb_bytes), 3)]
 
     selected_pixels: list[tuple[int, int, int]] = []
     if mask_path is not None:
@@ -46,7 +48,7 @@ def _extract_dominant_hex_colors(image_path: Path, *, mask_path: Path | None, ma
             with Image.open(mask_path) as raw_mask:
                 raw_mask.load()
                 mask_img = raw_mask.convert("L").resize((width, height), Image.Resampling.NEAREST)
-                mask_bytes = list(mask_img.getdata())
+                mask_bytes = mask_img.tobytes()
         except (OSError, UnidentifiedImageError, ValueError) as exc:
             raise WorkerRpcError(
                 f"Failed to decode mask {mask_path}: {exc}",
@@ -55,11 +57,11 @@ def _extract_dominant_hex_colors(image_path: Path, *, mask_path: Path | None, ma
             ) from exc
         for px, m in zip(pixels, mask_bytes, strict=True):
             if m >= 128:
-                selected_pixels.append((int(px[0]), int(px[1]), int(px[2])))
+                selected_pixels.append(px)
         if not selected_pixels:
-            selected_pixels = [(int(px[0]), int(px[1]), int(px[2])) for px in pixels]
+            selected_pixels = pixels
     else:
-        selected_pixels = [(int(px[0]), int(px[1]), int(px[2])) for px in pixels]
+        selected_pixels = pixels
 
     # Quantize to 16-unit RGB buckets and accumulate exact RGB sums for faithful centroids.
     buckets: dict[tuple[int, int, int], list[int]] = defaultdict(lambda: [0, 0, 0, 0])

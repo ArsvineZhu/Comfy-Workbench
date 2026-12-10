@@ -116,13 +116,12 @@ pub fn load_lint_rules(store: &StudioStore) -> Result<LintRulesDocument, Diction
     let Some(json_str) = raw else {
         return Ok(default_lint_rules());
     };
-    match serde_json::from_str::<LintRulesDocument>(&json_str)
-        .ok()
-        .and_then(|parsed| validate_lint_rules(&parsed).ok())
-    {
-        Some(doc) => Ok(doc),
-        None => Ok(default_lint_rules()),
-    }
+    let parsed: LintRulesDocument = serde_json::from_str(&json_str).map_err(|err| {
+        DictionaryError::Store(workbench_platform::store::StoreError::InvalidData(format!(
+            "studio_lint_rules.payload_json: {err}"
+        )))
+    })?;
+    validate_lint_rules(&parsed)
 }
 
 pub fn save_lint_rules(

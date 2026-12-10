@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use chrono::Utc;
 use tokio_util::sync::CancellationToken;
-use workbench_assets::AssetService;
+use workbench_assets::{AssetService, metadata};
 use workbench_auth::AuthService;
 use workbench_compute::ColabRemoteOps;
 use workbench_contracts::{
@@ -21,7 +22,7 @@ use crate::error::VisionError;
 use crate::nsfw_eval::evaluate_tags_nsfw;
 use crate::nsfw_fast::{evaluate_fast_nsfw_batch as eval_fast_batch, resolve_stored_or_tag_nsfw};
 use crate::store_ops::{
-    dismiss_watermark_candidates, ensure_asset_exists, load_character_colors, replace_asset_tags,
+    dismiss_watermark_candidates, ensure_asset_exists, load_character_colors,
     save_character_colors, save_watermark_candidates, save_watermark_regions, upsert_asset_palette,
     validate_watermark_regions,
 };
@@ -285,15 +286,39 @@ impl VisionService {
                 flat.push((cat.clone(), tag.clone(), *score));
             }
         }
-        replace_asset_tags(&self.store, sha256, &flat)?;
-        if let Some(eval) = evaluate_tags_nsfw(&flat) {
-            let verdict = self.assets.set_nsfw_verdict(
-                sha256,
-                eval.is_nsfw,
-                eval.level,
-                eval.score,
-                eval.source,
-            )?;
+        let eval_opt = evaluate_tags_nsfw(&flat);
+        let (mtime_ns, size_bytes) = if eval_opt.is_some() {
+            self.assets.blob_mtime_size(sha256)
+        } else {
+            (0, 0)
+        };
+        let now = Utc::now();
+
+        let verdict_out = self.store.with_write(|tx| {
+            metadata::replace_asset_tags_tx(tx, sha256, &flat)?;
+            if let Some(eval) = eval_opt {
+                let (verdict, changed) = metadata::upsert_nsfw_verdict_tx(
+                    tx,
+                    &metadata::NsfwVerdictWrite {
+                        sha256,
+                        mtime_ns,
+                        size_bytes,
+                        is_nsfw: eval.is_nsfw,
+                        level: eval.level,
+                        score: eval.score,
+                        source: eval.source,
+                        now,
+                    },
+                )?;
+                return Ok::<_, VisionError>(Some((verdict, changed)));
+            }
+            Ok(None)
+        })?;
+
+        if let Some((verdict, changed)) = verdict_out {
+            if changed {
+                self.assets.publish_nsfw_verdict_event(sha256, &verdict);
+            }
             return Ok(Some(verdict));
         }
         Ok(None)

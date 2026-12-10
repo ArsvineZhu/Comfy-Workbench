@@ -1,5 +1,4 @@
 import type {
-  CustomTagsResponse,
   LintRule,
   LintRulesDocument,
   LlmConnectionTestResponse,
@@ -7,15 +6,14 @@ import type {
   SceneToTagsResponse,
   UpdateLlmSettingsPayload,
 } from "@comfy-workbench/protocol";
-
-export type TagCategory = "General" | "Artist" | "Copyright" | "Character" | "Meta" | "Unknown";
+import type { TagCategory } from "@/lib/dictionary";
 
 export type {
-  CustomTagsResponse,
   LintRule,
   LintRulesDocument,
   LlmConnectionTestResponse,
   LlmSettingsView,
   SceneToTagsResponse,
+  TagCategory,
   UpdateLlmSettingsPayload,
 };

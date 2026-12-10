@@ -4,7 +4,7 @@ import { useKeywordSearch } from "@/hooks/useKeywordSearch";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { formatTagCount, toCanonicalTagKey } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import type { TagCandidate } from "@/lib/dictionary";
 import { useI18n } from "@/i18n";
 
 interface QuickAddInputProps {

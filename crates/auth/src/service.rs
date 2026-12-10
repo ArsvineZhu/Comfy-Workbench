@@ -7,9 +7,12 @@ use workbench_contracts::{
     AgentCapability, AgentTokenSummary, DomainEvent, Principal, Sensitivity,
 };
 use workbench_platform::events::EventBus;
-use workbench_platform::store::{OptionalExtension, StoreError, StudioStore, params};
+use workbench_platform::files::sha256_bytes;
+use workbench_platform::store::{
+    Connection, OptionalExtension, StoreError, StudioStore, params, parse_rfc3339_utc,
+};
 
-use crate::codec::{RawTokenRow, decode_token_summary, parse_timestamp, sha256_hex};
+use crate::codec::{RawTokenRow, decode_token_summary};
 use crate::error::AuthError;
 
 type TokenVerifyRow = (String, String, String, Option<String>, Option<String>);
@@ -52,7 +55,7 @@ impl AuthService {
             .try_fill_bytes(&mut raw_secret)
             .map_err(|err| AuthError::Crypto(format!("os entropy failed: {err}")))?;
         let token = format!("{TOKEN_PREFIX}{}", hex::encode(raw_secret));
-        let token_hash = sha256_hex(token.as_bytes());
+        let token_hash = sha256_bytes(token.as_bytes());
         let id = Uuid::new_v4().simple().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -61,8 +64,8 @@ impl AuthService {
 
         self.store.with_write(|tx| {
             tx.execute(
-                "INSERT INTO agent_tokens (id, name, token_hash, capabilities_json, policy_json, created_at, expires_at) \
-                 VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?6)",
+                "INSERT INTO agent_tokens (id, name, token_hash, capabilities_json, created_at, expires_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![&id, name, &token_hash, &caps_json, &now_str, exp_str],
             )
             .map_err(StoreError::from)?;
@@ -89,7 +92,7 @@ impl AuthService {
         if hex_body.len() != 64 || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(AuthError::InvalidToken);
         }
-        let candidate_hash = sha256_hex(raw_token.as_bytes());
+        let candidate_hash = sha256_bytes(raw_token.as_bytes());
         let record: Option<TokenVerifyRow> = self.store.with_read(|conn| {
             conn.query_row(
                 "SELECT id, token_hash, capabilities_json, expires_at, revoked_at \
@@ -118,7 +121,7 @@ impl AuthService {
         if revoked_raw.is_some() {
             return Err(AuthError::RevokedToken);
         }
-        let expires_at = expires_raw.as_deref().map(parse_timestamp).transpose()?;
+        let expires_at = expires_raw.as_deref().map(parse_rfc3339_utc).transpose()?;
         if expires_at.is_some_and(|exp| exp <= Utc::now()) {
             return Err(AuthError::ExpiredToken);
         }
@@ -213,32 +216,49 @@ impl AuthService {
         Ok(revoked_ids.len())
     }
 
-    pub(crate) fn ensure_token_active(
-        &self,
-        token_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<(), AuthError> {
-        let row: Option<(Option<String>, Option<String>)> = self.store.with_read(|conn| {
-            conn.query_row(
-                "SELECT expires_at, revoked_at FROM agent_tokens WHERE id = ?1",
-                params![token_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(StoreError::from)
-        })?;
-        let (expires_raw, revoked_raw) = row.ok_or(AuthError::InvalidToken)?;
-        if revoked_raw.is_some() {
-            return Err(AuthError::RevokedToken);
-        }
-        if expires_raw
-            .as_deref()
-            .map(parse_timestamp)
-            .transpose()?
-            .is_some_and(|exp| exp <= now)
-        {
+    /// Verifies that an Agent principal's token has neither expired nor been revoked in SQLite.
+    pub fn ensure_principal_active(&self, principal: &Principal) -> Result<(), AuthError> {
+        let Principal::Agent {
+            token_id,
+            expires_at,
+            ..
+        } = principal
+        else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        if expires_at.is_some_and(|exp| exp <= now) {
             return Err(AuthError::ExpiredToken);
         }
-        Ok(())
+        self.store
+            .with_read(|conn| ensure_token_active_in(conn, token_id, now))
     }
+}
+
+pub(crate) fn ensure_token_active_in(
+    conn: &Connection,
+    token_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AuthError> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT expires_at, revoked_at FROM agent_tokens WHERE id = ?1",
+            params![token_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    let (expires_raw, revoked_raw) = row.ok_or(AuthError::InvalidToken)?;
+    if revoked_raw.is_some() {
+        return Err(AuthError::RevokedToken);
+    }
+    if expires_raw
+        .as_deref()
+        .map(parse_rfc3339_utc)
+        .transpose()?
+        .is_some_and(|exp| exp <= now)
+    {
+        return Err(AuthError::ExpiredToken);
+    }
+    Ok(())
 }

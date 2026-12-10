@@ -1,6 +1,8 @@
 use chrono::Utc;
 use uuid::Uuid;
+use workbench_auth::{AuthError, AuthService};
 use workbench_contracts::{AgentCapability, Principal, ResourceKind};
+use workbench_platform::events::EventBus;
 use workbench_platform::store::{StudioStore, params};
 use workbench_workflows::{
     CollectionShared, ImportCollisionStrategy, ModelBinding, ModelSlot, PromptBasePreset,
@@ -191,7 +193,8 @@ fn collection_validation_rejects_unknown_folder_id() {
 fn sqlite_store_enforces_grants_indexed_columns_revisions_and_bundles()
 -> Result<(), Box<dyn std::error::Error>> {
     let db = StudioStore::open_in_memory()?;
-    let doc_store = WorkflowDocumentStore::new(db.clone());
+    let auth = AuthService::new(db.clone(), EventBus::new(16));
+    let doc_store = WorkflowDocumentStore::new(db.clone(), auth);
     let col_id = Uuid::new_v4().to_string();
     let preset_id = Uuid::new_v4().to_string();
     let scene_id = Uuid::new_v4().to_string();
@@ -230,7 +233,17 @@ fn sqlite_store_enforces_grants_indexed_columns_revisions_and_bundles()
         doc_store.put_collection(&Principal::Owner, &col, Some(&saved_col.revision), false)?;
     assert_ne!(updated_col.revision, saved_col.revision);
 
-    // Default-deny Agent isolation
+    // Default-deny Agent isolation (must be a registered active token)
+    let now_iso = Utc::now().to_rfc3339();
+    db.with_write(|tx| -> Result<(), WorkflowError> {
+        tx.execute(
+            "INSERT INTO agent_tokens (id, name, token_hash, capabilities_json, created_at) \
+             VALUES (?1, 'Test Agent', 'hash-1', '[\"sceneRead\"]', ?2)",
+            params!["agent-tok-1", now_iso],
+        )
+        .map_err(workbench_platform::store::StoreError::from)?;
+        Ok(())
+    })?;
     let agent = Principal::Agent {
         token_id: "agent-tok-1".to_owned(),
         capabilities: vec![AgentCapability::SceneRead],
@@ -240,18 +253,11 @@ fn sqlite_store_enforces_grants_indexed_columns_revisions_and_bundles()
     let deny_err = doc_store.get_collection(&agent, &col_id);
     assert!(matches!(
         deny_err,
-        Err(WorkflowError::GrantRequired(ref d)) if d.resource_kind == ResourceKind::Collection && d.resource_id == col_id
+        Err(WorkflowError::Auth(AuthError::GrantRequired(ref d))) if d.resource_kind == ResourceKind::Collection && d.resource_id == col_id
     ));
 
-    // Issue SQLite token + read grant for the agent
-    let now_iso = Utc::now().to_rfc3339();
+    // Issue read grant for the agent
     db.with_write(|tx| -> Result<(), WorkflowError> {
-        tx.execute(
-            "INSERT INTO agent_tokens (id, name, token_hash, capabilities_json, created_at) \
-             VALUES (?1, 'Test Agent', 'hash-1', '[\"sceneRead\"]', ?2)",
-            params!["agent-tok-1", now_iso],
-        )
-        .map_err(workbench_platform::store::StoreError::from)?;
         tx.execute(
             "INSERT INTO agent_grants (id, token_id, resource_kind, resource_id, access_level, media_policy, created_at) \
              VALUES ('grant-1', 'agent-tok-1', 'collection', ?1, 'read', 'metadataOnly', ?2)",
@@ -292,5 +298,173 @@ fn sqlite_store_enforces_grants_indexed_columns_revisions_and_bundles()
         doc_store.import_bundle(&Principal::Owner, &bundle, ImportCollisionStrategy::Copy)?;
     assert_eq!(copy_res.imported.len(), 2);
     assert_eq!(doc_store.list_collections(&Principal::Owner)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn revoked_token_and_scene_propose_capability_parity() -> Result<(), Box<dyn std::error::Error>> {
+    use workbench_auth::CreateGrantRequest;
+    use workbench_contracts::{AccessLevel, MediaPolicy};
+
+    let db = StudioStore::open_in_memory()?;
+    let auth = AuthService::new(db.clone(), EventBus::new(16));
+    let doc_store = WorkflowDocumentStore::new(db, auth.clone());
+
+    let col_id = Uuid::new_v4().to_string();
+    let preset_id = Uuid::new_v4().to_string();
+    let scene_id = Uuid::new_v4().to_string();
+    let folder_id = Uuid::new_v4().to_string();
+    doc_store.put_preset(&Principal::Owner, &sample_preset(&preset_id), None, true)?;
+    doc_store.put_collection(
+        &Principal::Owner,
+        &sample_collection(
+            &col_id,
+            &preset_id,
+            &scene_id,
+            &folder_id,
+            WardrobeMode::Inherit,
+        ),
+        None,
+        true,
+    )?;
+
+    let minted = auth.mint_token("proposer", vec![AgentCapability::ScenePropose], None)?;
+    auth.grant_resource(CreateGrantRequest {
+        token_id: minted.summary.id.clone(),
+        resource_kind: ResourceKind::Collection,
+        resource_id: col_id.clone(),
+        access_level: AccessLevel::Propose,
+        media_policy: MediaPolicy::MetadataOnly,
+        expires_at: None,
+    })?;
+    let agent = Principal::Agent {
+        token_id: minted.summary.id.clone(),
+        capabilities: minted.summary.capabilities,
+        expires_at: None,
+    };
+    assert_eq!(doc_store.list_collections(&agent)?.len(), 1);
+    assert_eq!(doc_store.list_presets(&agent)?.len(), 1);
+
+    assert!(auth.revoke_token(&minted.summary.id)?);
+    assert!(matches!(
+        doc_store.list_collections(&agent),
+        Err(WorkflowError::Auth(AuthError::RevokedToken))
+    ));
+    assert!(matches!(
+        doc_store.get_collection(&agent, &col_id),
+        Err(WorkflowError::Auth(AuthError::RevokedToken))
+    ));
+    assert!(matches!(
+        doc_store.list_presets(&agent),
+        Err(WorkflowError::Auth(AuthError::RevokedToken))
+    ));
+    Ok(())
+}
+
+fn add_token_patch(
+    scene_id: Option<String>,
+    section_title: Option<&str>,
+    token: &str,
+) -> workbench_contracts::AgentProposalPatch {
+    workbench_contracts::AgentProposalPatch::PatchScene {
+        scene_id,
+        title: None,
+        collection_title: None,
+        section_title: section_title.map(ToOwned::to_owned),
+        sections: None,
+        positive: None,
+        add_tokens: Some(vec![token.to_owned()]),
+        remove_tokens: None,
+        negative: None,
+        add_negative: None,
+    }
+}
+
+#[test]
+fn atomic_scene_proposal_commits_or_rolls_back() -> Result<(), Box<dyn std::error::Error>> {
+    use workbench_auth::{CreateGrantRequest, CreateProposalRequest};
+    use workbench_contracts::{AccessLevel, AgentProposalStatus, MediaPolicy};
+
+    let db = StudioStore::open_in_memory()?;
+    let auth = AuthService::new(db.clone(), EventBus::new(16));
+    let doc_store = WorkflowDocumentStore::new(db, auth.clone());
+
+    let (col_id, preset_id, scene_id, folder_id) = (
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+    );
+    doc_store.put_preset(&Principal::Owner, &sample_preset(&preset_id), None, true)?;
+    doc_store.put_collection(
+        &Principal::Owner,
+        &sample_collection(
+            &col_id,
+            &preset_id,
+            &scene_id,
+            &folder_id,
+            WardrobeMode::Inherit,
+        ),
+        None,
+        true,
+    )?;
+
+    let minted = auth.mint_token("proposer", vec![AgentCapability::ScenePropose], None)?;
+    let missing_scene_id = Uuid::new_v4().to_string();
+    for (kind, id) in [
+        (ResourceKind::Collection, col_id.clone()),
+        (ResourceKind::Scene, missing_scene_id.clone()),
+    ] {
+        auth.grant_resource(CreateGrantRequest {
+            token_id: minted.summary.id.clone(),
+            resource_kind: kind,
+            resource_id: id,
+            access_level: AccessLevel::Propose,
+            media_policy: MediaPolicy::MetadataOnly,
+            expires_at: None,
+        })?;
+    }
+    let agent = Principal::Agent {
+        token_id: minted.summary.id,
+        capabilities: minted.summary.capabilities,
+        expires_at: None,
+    };
+
+    let bad_prop = auth.create_proposal(
+        &agent,
+        CreateProposalRequest {
+            resource_kind: ResourceKind::Scene,
+            resource_id: missing_scene_id,
+            summary: "Bad target scene".to_owned(),
+            patch: add_token_patch(None, None, "golden_hour"),
+        },
+    )?;
+    assert!(matches!(
+        doc_store.apply_scene_proposal(&Principal::Owner, &bad_prop.id),
+        Err(WorkflowError::NotFound(_))
+    ));
+    assert!(
+        auth.list_proposals(Some(AgentProposalStatus::Pending))?
+            .iter()
+            .any(|p| p.id == bad_prop.id)
+    );
+
+    let good_prop = auth.create_proposal(
+        &agent,
+        CreateProposalRequest {
+            resource_kind: ResourceKind::Collection,
+            resource_id: col_id,
+            summary: "Add golden_hour".to_owned(),
+            patch: add_token_patch(Some(scene_id), Some("Action"), "golden_hour"),
+        },
+    )?;
+    let (resolved, updated) = doc_store.apply_scene_proposal(&Principal::Owner, &good_prop.id)?;
+    assert_eq!(resolved.status, AgentProposalStatus::Applied);
+    assert!(
+        updated.collection.scenes[0].sections[0]
+            .tokens
+            .iter()
+            .any(|t| t.raw == "golden_hour")
+    );
     Ok(())
 }

@@ -40,8 +40,9 @@ pub use auth::{
     ProposalTagSection, ResourceKind,
 };
 pub use compute::{
-    ColabAuthState, ColabFetchModelsPayload, ColabSharePayload, ColabShareResponse,
-    ColabStopPayload, ColabSyncPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary,
+    ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthState, ColabFetchModelsPayload,
+    ColabOkResult, ColabSessionStopResult, ColabSharePayload, ColabShareResponse, ColabStopPayload,
+    ColabSyncPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary,
     ComputePreflightResponse, ComputeStatusSummary, CreateSshKeyResponse, InstanceDescriptor,
     InstanceHardware, InstanceKind, LocalConfigSummary, LocalStopResponse, ModelDownloadPayload,
     PreflightGoogleAuthStatus, PreflightPathStatus, SavedColabTunnel, StageCatalog,
@@ -68,7 +69,8 @@ pub use system::{HealthResponse, RuntimeFileInfo, RuntimeMode};
 pub use training::{
     AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
     AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,
-    BatchTagsPayload, BatchTagsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
+    BatchTagsPayload, BatchTagsResponse, BatchUpsertLoraItemEntry, BatchUpsertLoraItemsPayload,
+    BatchUpsertLoraItemsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
     ColabReadinessReport, ColabStageKind, ColabStageOutcome, ColabTrainOutcome, ColabTrainPayload,
     ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
     ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,

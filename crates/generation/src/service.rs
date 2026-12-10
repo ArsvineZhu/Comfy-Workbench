@@ -19,10 +19,10 @@ use crate::comfy_client::{ComfyClient, ComfyTarget, validate_loopback_url};
 use crate::error::GenerationError;
 use crate::runner::StoredSceneRequest;
 use crate::store_batches::{
-    BatchExecutionState, NewBatchInput, NewBatchItemInput, fetch_batch_summary, insert_batch,
-    load_batch_execution_state,
+    BatchExecutionState, BatchInsertOutcome, NewBatchInput, NewBatchItemInput,
+    insert_batch_and_enqueue_job, load_batch_execution_state,
 };
-use crate::store_runs::update_run_and_item_state;
+use crate::store_runs::{RunTransitionUpdate, apply_run_transition};
 use crate::ws_bridge::ComfyWsBridge;
 
 #[derive(Debug, Clone, Default)]
@@ -93,6 +93,10 @@ impl GenerationService {
         &self.assets
     }
 
+    pub(crate) fn jobs(&self) -> &JobScheduler {
+        &self.jobs
+    }
+
     pub(crate) fn events(&self) -> &EventBus {
         &self.events
     }
@@ -135,24 +139,10 @@ impl GenerationService {
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let collection_id = req.collection_id.clone().unwrap_or_default();
-        if let Some((existing, _)) = fetch_batch_summary(&self.store, &batch_id)? {
-            if existing.collection_id != collection_id {
-                return Err(GenerationError::Conflict(format!(
-                    "requestId '{batch_id}' belongs to another collection"
-                )));
-            }
-            let job = self.enqueue_batch_job(
-                principal,
-                &batch_id,
-                &existing.title,
-                false,
-                Some(ResourceRef {
-                    kind: ResourceKind::Run,
-                    id: batch_id.clone(),
-                }),
-            )?;
-            return Ok((existing, job));
-        }
+        let resource_ref = Some(ResourceRef {
+            kind: ResourceKind::Run,
+            id: batch_id.clone(),
+        });
 
         let title = req
             .title
@@ -182,33 +172,31 @@ impl GenerationService {
         };
         let mut workflows = BTreeMap::new();
         workflows.insert(req.workflow_name, workflow);
-        insert_batch(
-            &self.store,
-            &NewBatchInput {
-                batch_id: &batch_id,
-                kind: "single",
-                collection_id: &collection_id,
-                title: &title,
-                target: &target,
-                workflows: &workflows,
-                items: &[item],
-            },
-        )?;
-
         let requires_approval = !principal.is_owner() && req.batch_size.unwrap_or(1) > 4;
-        let job = self.enqueue_batch_job(
+        let job_req = build_batch_job_request(
             principal,
             &batch_id,
             &title,
             requires_approval,
-            Some(ResourceRef {
-                kind: ResourceKind::Run,
-                id: batch_id.clone(),
-            }),
-        )?;
-        let (summary, _) = fetch_batch_summary(&self.store, &batch_id)?
-            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
-        Ok((summary, job))
+            resource_ref.clone(),
+        );
+        self.finalize_batch_insert(
+            insert_batch_and_enqueue_job(
+                &self.store,
+                principal,
+                &NewBatchInput {
+                    batch_id: &batch_id,
+                    kind: "single",
+                    collection_id: &collection_id,
+                    title: &title,
+                    target: &target,
+                    workflows: &workflows,
+                    items: &[item],
+                },
+                &job_req,
+            )?,
+            resource_ref,
+        )
     }
 
     pub fn submit_batch(
@@ -237,24 +225,10 @@ impl GenerationService {
             .request_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        if let Some((existing, _)) = fetch_batch_summary(&self.store, &batch_id)? {
-            if existing.collection_id != req.collection_id {
-                return Err(GenerationError::Conflict(format!(
-                    "requestId '{batch_id}' belongs to another collection"
-                )));
-            }
-            let job = self.enqueue_batch_job(
-                principal,
-                &batch_id,
-                &existing.title,
-                false,
-                Some(ResourceRef {
-                    kind: ResourceKind::Collection,
-                    id: req.collection_id,
-                }),
-            )?;
-            return Ok((existing, job));
-        }
+        let resource_ref = Some(ResourceRef {
+            kind: ResourceKind::Collection,
+            id: req.collection_id.clone(),
+        });
 
         let mut items = Vec::with_capacity(req.scenes.len());
         for (idx, scene) in req.scenes.into_iter().enumerate() {
@@ -288,33 +262,54 @@ impl GenerationService {
             });
         }
 
-        insert_batch(
-            &self.store,
-            &NewBatchInput {
-                batch_id: &batch_id,
-                kind: "collection",
-                collection_id: &req.collection_id,
-                title: &req.title,
-                target: &target,
-                workflows,
-                items: &items,
-            },
-        )?;
-
         let requires_approval = !principal.is_owner() && items.len() > 1;
-        let job = self.enqueue_batch_job(
+        let job_req = build_batch_job_request(
             principal,
             &batch_id,
             &req.title,
             requires_approval,
-            Some(ResourceRef {
-                kind: ResourceKind::Collection,
-                id: req.collection_id,
-            }),
-        )?;
-        let (summary, _) = fetch_batch_summary(&self.store, &batch_id)?
-            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
-        Ok((summary, job))
+            resource_ref.clone(),
+        );
+        self.finalize_batch_insert(
+            insert_batch_and_enqueue_job(
+                &self.store,
+                principal,
+                &NewBatchInput {
+                    batch_id: &batch_id,
+                    kind: "collection",
+                    collection_id: &req.collection_id,
+                    title: &req.title,
+                    target: &target,
+                    workflows,
+                    items: &items,
+                },
+                &job_req,
+            )?,
+            resource_ref,
+        )
+    }
+
+    fn finalize_batch_insert(
+        &self,
+        outcome: BatchInsertOutcome,
+        resource_ref: Option<ResourceRef>,
+    ) -> Result<(BatchSummary, JobSnapshot), GenerationError> {
+        match outcome {
+            BatchInsertOutcome::Created(summary, job) => {
+                self.jobs.emit_enqueued(&job, resource_ref);
+                Ok((summary, *job))
+            }
+            BatchInsertOutcome::Existing {
+                summary,
+                existing_job_id,
+            } => {
+                let job = self
+                    .jobs
+                    .snapshot(&existing_job_id)?
+                    .ok_or_else(|| GenerationError::NotFound(format!("job '{existing_job_id}'")))?;
+                Ok((summary, job))
+            }
+        }
     }
 
     pub async fn execute_batch_job(
@@ -344,18 +339,23 @@ impl GenerationService {
                 continue;
             }
             if cancel_token.is_cancelled() {
-                let _ = update_run_and_item_state(
+                let _ = apply_run_transition(
                     &self.store,
-                    &item.id,
-                    Some(batch_id),
-                    Some(&item.id),
-                    ("interrupted", "cancelled"),
-                    "Cancelled",
-                    false,
+                    &RunTransitionUpdate {
+                        submission_id: &item.id,
+                        batch_id: Some(batch_id),
+                        item_id: Some(&item.id),
+                        run_state: "interrupted",
+                        item_status: "cancelled",
+                        error: "Cancelled",
+                        archived: false,
+                        prompt_id: None,
+                        duration_ms: None,
+                        error_message: Some("Cancelled"),
+                        replace_outputs: None,
+                    },
                 );
-                let _ = self
-                    .jobs
-                    .mark_cancelled(job_id, Some("Batch cancelled".to_owned()));
+                let _ = self.jobs.mark_cancelled(job_id, Some("Batch cancelled"));
                 return Err(GenerationError::Cancelled);
             }
 
@@ -381,7 +381,7 @@ impl GenerationService {
                 Err(GenerationError::Cancelled) => {
                     let _ = self
                         .jobs
-                        .mark_cancelled(job_id, Some("Generation cancelled".to_owned()));
+                        .mark_cancelled(job_id, Some("Generation cancelled"));
                     return Err(GenerationError::Cancelled);
                 }
                 Err(err) => {
@@ -436,16 +436,13 @@ impl GenerationService {
         requires_approval: bool,
         resource_ref: Option<ResourceRef>,
     ) -> Result<JobSnapshot, GenerationError> {
-        Ok(self.jobs.enqueue(EnqueueJobRequest {
-            kind: JobKind::StudioBatch,
-            label: format!("Generate {title}"),
-            origin_principal_id: principal.id().to_owned(),
-            resource_ref,
-            payload: JobPayload::StudioBatch {
-                batch_id: batch_id.to_owned(),
-            },
+        Ok(self.jobs.enqueue(build_batch_job_request(
+            principal,
+            batch_id,
+            title,
             requires_approval,
-        })?)
+            resource_ref,
+        ))?)
     }
 
     pub(crate) fn emit_run_updated(
@@ -466,5 +463,24 @@ impl GenerationService {
                 updated_at,
             },
         );
+    }
+}
+
+fn build_batch_job_request(
+    principal: &Principal,
+    batch_id: &str,
+    title: &str,
+    requires_approval: bool,
+    resource_ref: Option<ResourceRef>,
+) -> EnqueueJobRequest {
+    EnqueueJobRequest {
+        kind: JobKind::StudioBatch,
+        label: format!("Generate {title}"),
+        origin_principal_id: principal.id().to_owned(),
+        resource_ref,
+        payload: JobPayload::StudioBatch {
+            batch_id: batch_id.to_owned(),
+        },
+        requires_approval,
     }
 }

@@ -270,10 +270,9 @@ def build_colab_server(
         existing_parts = _parse_existing_parts(params.get("existingParts"))
         ssh_key_raw = optional_str(params, "sshKeyPath")
         ssh_key_path = Path(ssh_key_raw) if ssh_key_raw is not None else None
-        payload = local_path.read_bytes()
         part_paths, used_ssh = remote_io.upload_chunked_or_ssh(
             session,
-            payload,
+            local_path,
             part_prefix=part_prefix,
             part_bytes=part_bytes,
             remote_tmp_path=remote_tmp_path,

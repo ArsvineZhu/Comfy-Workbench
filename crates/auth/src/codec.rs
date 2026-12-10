@@ -1,28 +1,10 @@
-use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
 use workbench_contracts::{
     AccessLevel, AgentAuditDecision, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal,
     AgentProposalPatch, AgentProposalStatus, AgentTokenSummary, MediaPolicy, ResourceKind,
 };
-use workbench_platform::store::StoreError;
+use workbench_platform::store::{StoreError, parse_rfc3339_utc};
 
 use crate::error::AuthError;
-
-pub(crate) fn sha256_hex(input: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input);
-    hex::encode(hasher.finalize())
-}
-
-pub(crate) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, AuthError> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            AuthError::Store(StoreError::InvalidData(format!(
-                "invalid timestamp '{raw}': {err}"
-            )))
-        })
-}
 
 pub(crate) fn resource_kind_to_str(kind: ResourceKind) -> &'static str {
     match kind {
@@ -189,9 +171,9 @@ pub(crate) fn decode_token_summary(raw: RawTokenRow) -> Result<AgentTokenSummary
         id,
         name,
         capabilities,
-        created_at: parse_timestamp(&created_raw)?,
-        expires_at: expires_raw.as_deref().map(parse_timestamp).transpose()?,
-        revoked_at: revoked_raw.as_deref().map(parse_timestamp).transpose()?,
+        created_at: parse_rfc3339_utc(&created_raw)?,
+        expires_at: expires_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
+        revoked_at: revoked_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
     })
 }
 
@@ -205,8 +187,8 @@ pub(crate) fn decode_grant(raw: RawGrantRow) -> Result<AgentGrant, AuthError> {
         resource_id,
         access_level: parse_access_level(&access_raw)?,
         media_policy: parse_media_policy(&media_raw)?,
-        created_at: parse_timestamp(&created_raw)?,
-        expires_at: expires_raw.as_deref().map(parse_timestamp).transpose()?,
+        created_at: parse_rfc3339_utc(&created_raw)?,
+        expires_at: expires_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
     })
 }
 
@@ -222,7 +204,11 @@ pub(crate) fn decode_proposal(raw: RawProposalRow) -> Result<AgentProposal, Auth
         created_raw,
         resolved_raw,
     ) = raw;
-    let patch = decode_proposal_patch(&id, &patch_raw);
+    let patch: AgentProposalPatch = serde_json::from_str(&patch_raw).map_err(|err| {
+        AuthError::Store(StoreError::InvalidData(format!(
+            "agent_proposals.patch_json for '{id}': {err}"
+        )))
+    })?;
     Ok(AgentProposal {
         id,
         token_id,
@@ -231,42 +217,9 @@ pub(crate) fn decode_proposal(raw: RawProposalRow) -> Result<AgentProposal, Auth
         summary,
         patch,
         status: parse_proposal_status(&status_raw)?,
-        created_at: parse_timestamp(&created_raw)?,
-        resolved_at: resolved_raw.as_deref().map(parse_timestamp).transpose()?,
+        created_at: parse_rfc3339_utc(&created_raw)?,
+        resolved_at: resolved_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
     })
-}
-
-fn decode_proposal_patch(proposal_id: &str, raw: &str) -> AgentProposalPatch {
-    if let Ok(parsed) = serde_json::from_str::<AgentProposalPatch>(raw) {
-        return parsed;
-    }
-    if let Ok(mut obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw) {
-        obj.entry("op".to_owned())
-            .or_insert_with(|| serde_json::Value::String("patchScene".to_owned()));
-        if let Ok(migrated) =
-            serde_json::from_value::<AgentProposalPatch>(serde_json::Value::Object(obj))
-        {
-            return migrated;
-        }
-    }
-    workbench_platform::warn_legacy_json(
-        "agent_proposals",
-        "patch_json",
-        proposal_id,
-        "legacy untagged patch fallback",
-    );
-    AgentProposalPatch::PatchScene {
-        scene_id: None,
-        collection_title: None,
-        title: None,
-        section_title: None,
-        sections: None,
-        positive: None,
-        add_tokens: None,
-        remove_tokens: None,
-        negative: None,
-        add_negative: None,
-    }
 }
 
 pub(crate) fn decode_audit(raw: RawAuditRow) -> Result<AgentAuditEntry, AuthError> {
@@ -279,6 +232,6 @@ pub(crate) fn decode_audit(raw: RawAuditRow) -> Result<AgentAuditEntry, AuthErro
         resource_kind: kind_raw.as_deref().map(parse_resource_kind).transpose()?,
         resource_id,
         decision: parse_audit_decision(&decision_raw)?,
-        created_at: parse_timestamp(&created_raw)?,
+        created_at: parse_rfc3339_utc(&created_raw)?,
     })
 }

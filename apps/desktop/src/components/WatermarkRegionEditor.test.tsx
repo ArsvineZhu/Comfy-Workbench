@@ -6,10 +6,19 @@ import { expect, it, vi } from "vitest";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { WatermarkRegionEditor } from "./WatermarkRegionEditor";
 
-const { detectWatermarks, getWatermarkRegions } = vi.hoisted(() => ({
-  detectWatermarks: vi.fn(), getWatermarkRegions: vi.fn(),
+const { detectWatermarks, getWatermarks } = vi.hoisted(() => ({
+  detectWatermarks: vi.fn(), getWatermarks: vi.fn(),
 }));
-vi.mock("@/api/vision", () => ({ visionApi: { detectWatermarks, getWatermarkRegions } }));
+vi.mock("@/api/http", async () => {
+  const actual = await vi.importActual<typeof import("@/api/http")>("@/api/http");
+  return {
+    ...actual,
+    workbenchApi: {
+      ...actual.workbenchApi,
+      vision: { ...actual.workbenchApi.vision, detectWatermarks, getWatermarks },
+    },
+  };
+});
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/SafeImage", () => ({ SafeMediaFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 
@@ -17,7 +26,7 @@ it("keeps detector suggestions separate until they are accepted and preserves ha
   const hand = { x: 0.05, y: 0.05, w: 0.1, h: 0.1 };
   const suggestion = { x: 0.7, y: 0.8, w: 0.2, h: 0.1, confidence: 0.91 };
   detectWatermarks.mockResolvedValue({ candidates: [suggestion] });
-  getWatermarkRegions.mockResolvedValue({ maskRects: [hand], candidates: null });
+  getWatermarks.mockResolvedValue({ maskRects: [hand], candidates: null });
   const changed = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);

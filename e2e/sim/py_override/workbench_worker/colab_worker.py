@@ -13,9 +13,7 @@ from typing import IO, Any, cast
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from . import sim_state
-from .colab_sim_exec import exec_output_for_script
-from .rpc import (
+from workbench_worker.rpc import (
     INVALID_PARAMS,
     JsonDict,
     JsonRpcServer,
@@ -27,8 +25,11 @@ from .rpc import (
     optional_str,
     require_str,
 )
-from .vision.oklab import analyze_image
-from .vision.u2net import SubjectMask
+from workbench_worker.vision.oklab import analyze_image
+from workbench_worker.vision.u2net import SubjectMask
+
+from . import sim_state
+from .colab_sim_exec import exec_output_for_script
 
 
 def _is_nsfw_image(image_path: Path) -> bool:
@@ -97,13 +98,16 @@ def _session_record(session: str, gpu: str | None) -> dict[str, object]:
     }
 
 
+def _as_dict_list(raw: object) -> list[dict[object, object]]:
+    if not isinstance(raw, list):
+        return []
+    return [cast(dict[object, object], s) for s in cast(list[object], raw) if isinstance(s, dict)]
+
+
 def _require_authenticated_session(state: dict[str, object], session_name: str | None) -> str:
     if not bool(state.get("authenticated", False)):
         raise WorkerRpcError("Not authenticated with Google Colab.", error_code="INVALID_INPUT")
-    raw_sessions = state.get("sessions")
-    sessions = (
-        [s for s in cast(list[object], raw_sessions) if isinstance(s, dict)] if isinstance(raw_sessions, list) else []
-    )
+    sessions = _as_dict_list(state.get("sessions"))
     if not sessions:
         target = session_name or "<default>"
         raise WorkerRpcError(f"Colab session '{target}' not found (no active sessions).", error_code="INVALID_INPUT")
@@ -208,12 +212,10 @@ def build_colab_server(
         record = _session_record(session_name, gpu)
 
         def _add(state: dict[str, object]) -> None:
-            existing = [
-                s
-                for s in cast(list[object], state.get("sessions") or [])
-                if isinstance(s, dict) and s.get("name") != session_name
+            existing: list[dict[object, object]] = [
+                s for s in _as_dict_list(state.get("sessions")) if s.get("name") != session_name
             ]
-            existing.append(record)
+            existing.append(cast(dict[object, object], record))
             state["sessions"] = existing
 
         sim_state.mutate_state(_add)
@@ -228,18 +230,14 @@ def build_colab_server(
             )
 
         def _remove(state: dict[str, object]) -> None:
-            cur = state.get("sessions")
-            if not isinstance(cur, list):
+            if not isinstance(state.get("sessions"), list):
                 return
             state["sessions"] = [
                 s
-                for s in cast(list[object], cur)
+                for s in _as_dict_list(state.get("sessions"))
                 if not (
-                    isinstance(s, dict)
-                    and (
-                        (session_name is not None and s.get("name") == session_name)
-                        or (endpoint is not None and s.get("endpoint") == endpoint)
-                    )
+                    (session_name is not None and s.get("name") == session_name)
+                    or (endpoint is not None and s.get("endpoint") == endpoint)
                 )
             ]
 
@@ -342,7 +340,7 @@ def build_colab_server(
         state = sim_state.load_state()
         session_name = _require_authenticated_session(state, optional_str(params, "session"))
         raw_partial_fail = state.get("visionBatchPartialFail")
-        partial_fail_ids = (
+        partial_fail_ids: set[str] = (
             {str(x) for x in cast(list[object], raw_partial_fail)} if isinstance(raw_partial_fail, list) else set()
         )
         out_dir_raw = optional_str(params, "outputMaskDir")
@@ -359,11 +357,12 @@ def build_colab_server(
         for idx, raw_entry in enumerate(cast(list[object], raw_items)):
             if not isinstance(raw_entry, dict):
                 continue
-            item_id = str(raw_entry.get("id") or "")
+            entry = cast(dict[object, object], raw_entry)
+            item_id = str(entry.get("id") or "")
             if "*" in partial_fail_ids or item_id in partial_fail_ids or (idx == 0 and "first" in partial_fail_ids):
                 ctx.log("warn", f"[colab.vision_batch] Simulated remote failure for item '{item_id}'")
                 continue
-            image_path = Path(str(raw_entry.get("imagePath") or ""))
+            image_path = Path(str(entry.get("imagePath") or ""))
             if not image_path.is_file():
                 raise WorkerRpcError(f"Image not found: {image_path}", error_code="INVALID_INPUT", code=INVALID_PARAMS)
             ctx.check_cancelled()

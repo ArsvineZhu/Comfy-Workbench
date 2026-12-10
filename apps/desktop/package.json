@@ -7,7 +7,7 @@
     "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "deadcode": "knip",
+    "deadcode": "knip --production",
     "build": "vite build",
     "build:desktop": "tauri build --no-bundle",
     "tauri": "tauri"

@@ -29,21 +29,23 @@ workbench-worker = { workspace = true }
 [tool.basedpyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["scripts", "tests"]
+include = ["scripts", "tests", "e2e/sim"]
 exclude = ["custom_nodes", "runtime", "python"]
+extraPaths = ["python", "e2e/sim/py_override/workbench_worker"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-src = ["scripts", "tests"]
+src = ["scripts", "tests", "e2e/sim"]
 extend-exclude = ["custom_nodes", "runtime", "python"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID"]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID", "ARG", "PERF", "PIE"]
 ignore = ["S603", "S607", "S310"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["S101", "S105", "S106", "S108", "PLW1510"]
+"e2e/sim/**/*.py" = ["S101", "S105", "S106", "S108"]
 
 [tool.ruff.format]
 quote-style = "double"

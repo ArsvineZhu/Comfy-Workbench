@@ -1,24 +1,26 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
-use workbench_auth::{AuthError, CreateProposalRequest};
+use workbench_assets::metadata;
+use workbench_auth::{AuthError, AuthService, CreateProposalRequest};
 use workbench_contracts::{
     AccessLevel, AgentProposal, AgentProposalPatch, AgentProposalStatus, AssetUserTagState,
     DatasetAuditReport, LoraConfigPatch, LoraPreset, LoraProjectDetail, NullablePatch, Principal,
     ResourceKind, TrainingPlanConfig,
 };
 use workbench_platform::files::{validate_safe_slug, validate_sha256};
-use workbench_platform::store::{StoreError, params};
+use workbench_platform::store::{StoreError, params, runtime_state};
 
 use crate::audit::{AuditConfig, AuditInputItem, run_dataset_audit};
 use crate::error::TrainingError;
 use crate::prepare::{
     PrepareItemInput, PrepareSummary, export_project_toml_artifact, prepare_dataset_artifacts,
 };
-use crate::project::{TrainingService, UpdateProjectRequest};
-use crate::store_mutations::{to_audit_config, update_item_caption_row};
+use crate::project::TrainingService;
 use crate::store_ops::{
-    StoredProjectRow, fetch_asset_tags_by_category, fetch_asset_user_tag_revisions,
-    fetch_project_items, fetch_project_row, prediction_to_str, preset_to_str,
-    upsert_runtime_state_json,
+    ProjectWriteRow, StoredProjectRow, categorize_asset_tags, fetch_project_items,
+    fetch_project_row, prediction_to_str, preset_to_str, split_user_tag_revisions, to_audit_config,
+    update_item_caption_row, update_project_row, validate_project_config,
 };
 use crate::train_builder::{BuiltTrainPlan, TrainPlanRequest, build_train_plan_artifacts};
 
@@ -33,11 +35,18 @@ impl TrainingService {
             let row = fetch_project_row(conn, project_name)?
                 .ok_or_else(|| TrainingError::NotFound(project_name.to_owned()))?;
             let items = fetch_project_items(conn, project_name)?;
+            let shas: Vec<String> = items.iter().map(|i| i.sha256.clone()).collect();
+            let tags_map = metadata::fetch_asset_tags_batch(conn, &shas)?;
+            let user_tags_map = metadata::fetch_user_tags_batch(conn, &shas)?;
+
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                let cats = fetch_asset_tags_by_category(conn, &item.sha256)?;
-                let (user_added, user_removed) =
-                    fetch_asset_user_tag_revisions(conn, &item.sha256)?;
+                let cats = tags_map
+                    .get(&item.sha256)
+                    .map_or_else(Default::default, |t| categorize_asset_tags(t));
+                let (user_added, user_removed) = user_tags_map
+                    .get(&item.sha256)
+                    .map_or_else(Default::default, |u| split_user_tag_revisions(u));
                 let disk_path = self.assets().blob_disk_path(&item.sha256)?;
                 let short_sha = &item.sha256[..12.min(item.sha256.len())];
                 out.push(PrepareItemInput {
@@ -80,9 +89,9 @@ impl TrainingService {
         let report = run_dataset_audit(&audit_items, &cfg);
         if principal.is_owner() {
             let key = format!("lora_audit:{clean_proj}");
-            let _ = self
-                .store()
-                .with_write(|tx| upsert_runtime_state_json(tx, &key, &report));
+            let _ = self.store().with_write(|tx| {
+                Ok::<_, TrainingError>(runtime_state::set_json(tx, &key, &report)?)
+            });
         }
         Ok(report)
     }
@@ -193,13 +202,14 @@ impl TrainingService {
         let plan_cfg = built.to_plan_config(&req);
         if principal.is_owner() {
             let key = format!("lora_plan:{clean_proj}");
-            let _ = self
-                .store()
-                .with_write(|tx| upsert_runtime_state_json(tx, &key, &plan_cfg));
+            let _ = self.store().with_write(|tx| {
+                Ok::<_, TrainingError>(runtime_state::set_json(tx, &key, &plan_cfg)?)
+            });
         }
         Ok((plan_cfg, built))
     }
 
+    /// Atomically reads, merges, validates, and persists a `LoraConfigPatch` inside ONE write tx.
     pub fn patch_project_config(
         &self,
         principal: &Principal,
@@ -212,70 +222,83 @@ impl TrainingService {
             )));
         }
         let clean_proj = validate_safe_slug(project_name.trim())?;
-        let existing = self
-            .store()
-            .with_read(|conn| fetch_project_row(conn, clean_proj))?
-            .ok_or_else(|| TrainingError::NotFound(clean_proj.to_owned()))?;
-        let mut cfg = existing.config.clone();
-        if let Some(v) = patch.target_steps {
-            cfg.target_steps = v;
-        }
-        if let Some(v) = patch.effective_batch {
-            cfg.effective_batch = v;
-        }
-        if let Some(v) = patch.general_threshold {
-            cfg.general_threshold = v;
-        }
-        if let Some(v) = patch.min_short_side_warn {
-            cfg.min_short_side_warn = v;
-        }
-        if let Some(v) = patch.max_long_side {
-            cfg.max_long_side = v;
-        }
-        if let Some(v) = patch.dhash_max_distance {
-            cfg.dhash_max_distance = v;
-        }
-        if let Some(v) = patch.char_quota_warn_pct {
-            cfg.char_quota_warn_pct = v;
-        }
-        if let Some(v) = &patch.extra_blacklist {
-            cfg.extra_blacklist.clone_from(v);
-        }
-        if let Some(v) = &patch.keep_tags {
-            cfg.keep_tags.clone_from(v);
-        }
-        if let Some(v) = patch.network_dim {
-            cfg.network_dim = Some(v);
-        }
-        if let Some(v) = patch.network_alpha {
-            cfg.network_alpha = Some(v);
-        }
-        if let Some(v) = patch.conv_dim {
-            cfg.conv_dim = Some(v);
-        }
-        if let Some(v) = patch.conv_alpha {
-            cfg.conv_alpha = Some(v);
-        }
-        if let Some(v) = patch.unet_lr {
-            cfg.unet_lr = Some(v);
-        }
-        match &patch.quick_tag_groups {
-            NullablePatch::Keep => {}
-            NullablePatch::Clear => cfg.quick_tag_groups = None,
-            NullablePatch::Set(v) => cfg.quick_tag_groups = Some(v.clone()),
-        }
+        let now_str = Utc::now().to_rfc3339();
 
-        let _ = self.update_project_config(
-            principal,
-            clean_proj,
-            &UpdateProjectRequest {
-                preset: patch.preset.unwrap_or(existing.preset),
-                base_model: patch.base_model.clone().unwrap_or(existing.base_model),
-                prediction_type: patch.prediction_type.unwrap_or(existing.prediction_type),
-                trigger_word: patch.trigger_word.clone().unwrap_or(existing.trigger_word),
-                config: cfg,
-            },
-        )?;
+        self.store().with_write(|tx| {
+            let existing = fetch_project_row(tx, clean_proj)?
+                .ok_or_else(|| TrainingError::NotFound(clean_proj.to_owned()))?;
+            let mut cfg = existing.config.clone();
+            if let Some(v) = patch.target_steps {
+                cfg.target_steps = v;
+            }
+            if let Some(v) = patch.effective_batch {
+                cfg.effective_batch = v;
+            }
+            if let Some(v) = patch.general_threshold {
+                cfg.general_threshold = v;
+            }
+            if let Some(v) = patch.min_short_side_warn {
+                cfg.min_short_side_warn = v;
+            }
+            if let Some(v) = patch.max_long_side {
+                cfg.max_long_side = v;
+            }
+            if let Some(v) = patch.dhash_max_distance {
+                cfg.dhash_max_distance = v;
+            }
+            if let Some(v) = patch.char_quota_warn_pct {
+                cfg.char_quota_warn_pct = v;
+            }
+            if let Some(v) = &patch.extra_blacklist {
+                cfg.extra_blacklist.clone_from(v);
+            }
+            if let Some(v) = &patch.keep_tags {
+                cfg.keep_tags.clone_from(v);
+            }
+            if let Some(v) = patch.network_dim {
+                cfg.network_dim = Some(v);
+            }
+            if let Some(v) = patch.network_alpha {
+                cfg.network_alpha = Some(v);
+            }
+            if let Some(v) = patch.conv_dim {
+                cfg.conv_dim = Some(v);
+            }
+            if let Some(v) = patch.conv_alpha {
+                cfg.conv_alpha = Some(v);
+            }
+            if let Some(v) = patch.unet_lr {
+                cfg.unet_lr = Some(v);
+            }
+            match &patch.quick_tag_groups {
+                NullablePatch::Keep => {}
+                NullablePatch::Clear => cfg.quick_tag_groups = None,
+                NullablePatch::Set(v) => cfg.quick_tag_groups = Some(v.clone()),
+            }
+            validate_project_config(&cfg)?;
+            let next_base = patch.base_model.clone().unwrap_or(existing.base_model);
+            if next_base.trim().is_empty() {
+                return Err(TrainingError::InvalidInput(
+                    "baseModel must be non-empty".to_owned(),
+                ));
+            }
+            let next_trigger = patch.trigger_word.clone().unwrap_or(existing.trigger_word);
+            let cfg_json = serde_json::to_string(&cfg)?;
+            update_project_row(
+                tx,
+                &ProjectWriteRow {
+                    name: clean_proj,
+                    preset: preset_to_str(patch.preset.unwrap_or(existing.preset)),
+                    base_model: next_base.trim(),
+                    prediction_type: prediction_to_str(
+                        patch.prediction_type.unwrap_or(existing.prediction_type),
+                    ),
+                    trigger_word: next_trigger.trim(),
+                    cfg_json: &cfg_json,
+                    now_str: &now_str,
+                },
+            )
+        })?;
         self.get_project_detail(principal, clean_proj, false)
     }
 
@@ -319,6 +342,7 @@ impl TrainingService {
         })
     }
 
+    /// Atomically applies user tag additions/removals across all target items in ONE write tx.
     pub fn batch_update_user_tags(
         &self,
         principal: &Principal,
@@ -333,40 +357,58 @@ impl TrainingService {
             )));
         }
         let clean_proj = validate_safe_slug(project_name.trim())?;
-        let existing_items: Vec<String> = self.store().with_read(|conn| {
-            if fetch_project_row(conn, clean_proj)?.is_none() {
+        let mut clean_shas = Vec::with_capacity(sha256s.len());
+        for raw in sha256s {
+            clean_shas.push(validate_sha256(raw.trim())?.to_owned());
+        }
+        let clean_add: Vec<&str> = add_tags
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let clean_remove: Vec<&str> = remove_tags
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let now_str = Utc::now().to_rfc3339();
+
+        self.store().with_write(|tx| {
+            if fetch_project_row(tx, clean_proj)?.is_none() {
                 return Err(TrainingError::NotFound(clean_proj.to_owned()));
             }
-            Ok(fetch_project_items(conn, clean_proj)?
-                .into_iter()
-                .map(|item| item.sha256)
-                .collect())
-        })?;
-        let mut updated = 0_usize;
-        for raw in sha256s {
-            let sha = validate_sha256(raw.trim())?;
-            if !existing_items.iter().any(|item| item == sha) {
-                continue;
-            }
-            for tag in add_tags {
-                let clean = tag.trim();
-                if !clean.is_empty() {
-                    let _ = self
-                        .assets()
-                        .set_user_tag(sha, clean, AssetUserTagState::Added)?;
+            let mut stmt = tx
+                .prepare("SELECT sha256 FROM lora_project_items WHERE project_name = ?1")
+                .map_err(StoreError::from)?;
+            let existing: HashSet<String> = stmt
+                .query_map(params![clean_proj], |r| r.get::<_, String>(0))
+                .map_err(StoreError::from)?
+                .collect::<Result<HashSet<_>, _>>()
+                .map_err(StoreError::from)?;
+
+            let mut updated = 0_usize;
+            for sha in &clean_shas {
+                if !existing.contains(sha) {
+                    continue;
                 }
-            }
-            for tag in remove_tags {
-                let clean = tag.trim();
-                if !clean.is_empty() {
-                    let _ = self
-                        .assets()
-                        .set_user_tag(sha, clean, AssetUserTagState::Removed)?;
+                for tag in &clean_add {
+                    metadata::upsert_user_tag_tx(tx, sha, tag, AssetUserTagState::Added, &now_str)?;
                 }
+                for tag in &clean_remove {
+                    metadata::upsert_user_tag_tx(
+                        tx,
+                        sha,
+                        tag,
+                        AssetUserTagState::Removed,
+                        &now_str,
+                    )?;
+                }
+                updated += 1;
             }
-            updated += 1;
-        }
-        Ok(updated)
+            Ok(updated)
+        })
     }
 
     /// Stage a caption edit proposal for Owner review (`AgentProposal`).
@@ -396,7 +438,8 @@ impl TrainingService {
         )?)
     }
 
-    /// Apply a pending caption edit proposal (Owner-only).
+    /// Atomically validate, apply a pending `SetCaptionOverride` proposal, and mark it `Applied`
+    /// in a single SQLite write transaction (Owner-only).
     pub fn apply_caption_proposal(
         &self,
         principal: &Principal,
@@ -407,23 +450,30 @@ impl TrainingService {
                 "Only Owner may apply caption proposals".to_owned(),
             )));
         }
-        let resolved = self
-            .auth()
-            .resolve_proposal(proposal_id, AgentProposalStatus::Applied)?;
-        let AgentProposalPatch::SetCaptionOverride {
-            project_name,
-            sha256,
-            caption_override,
-        } = &resolved.patch
-        else {
-            return Err(TrainingError::InvalidInput(
-                "proposal patch is not setCaptionOverride".to_owned(),
-            ));
-        };
         let now_str = Utc::now().to_rfc3339();
         self.store().with_write(|tx| {
-            update_item_caption_row(tx, project_name, sha256, caption_override, &now_str)
-        })?;
-        Ok(resolved)
+            let resolved =
+                AuthService::resolve_proposal_tx(tx, proposal_id, AgentProposalStatus::Applied)?;
+            let AgentProposalPatch::SetCaptionOverride {
+                project_name,
+                sha256,
+                caption_override,
+            } = &resolved.patch
+            else {
+                return Err(TrainingError::InvalidInput(
+                    "proposal patch is not setCaptionOverride".to_owned(),
+                ));
+            };
+            if resolved.resource_kind != ResourceKind::LoraProject
+                || resolved.resource_id != *project_name
+            {
+                return Err(TrainingError::InvalidInput(format!(
+                    "caption proposal bound to {:?} '{}' cannot target LoRA project '{}'",
+                    resolved.resource_kind, resolved.resource_id, project_name
+                )));
+            }
+            update_item_caption_row(tx, project_name, sha256, caption_override, &now_str)?;
+            Ok(resolved)
+        })
     }
 }

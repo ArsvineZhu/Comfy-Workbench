@@ -10,13 +10,13 @@ pub mod prepare;
 pub mod progress;
 pub mod project;
 mod project_calibration;
+mod project_items;
 pub mod project_ops;
 pub mod quick_tags;
 pub mod remote_scripts;
 pub mod runner;
 pub mod runner_poll;
 pub mod runner_stages;
-mod store_mutations;
 pub mod store_ops;
 pub mod train_builder;
 pub mod train_plan;
@@ -40,7 +40,7 @@ pub use prepare::{
 };
 pub use progress::{ParsedTrainProgress, parse_train_progress};
 pub use project::{
-    CreateProjectRequest, FieldPatch, PatchItemRequest, TrainingService, UpdateProjectRequest,
+    CreateProjectRequest, PatchItemRequest, TrainingService, UpdateProjectRequest,
     UpsertItemRequest,
 };
 pub use project_ops::PatchProjectRequest;
@@ -61,6 +61,6 @@ pub use workbench_contracts::{
     ColabReadinessReport, ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
     ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
     ColorSkinAnchors, DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats, LoraPreset,
-    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, PredictionType, TrainingPlanConfig,
-    TrainingProgressSnapshot, WatermarkRegionRect,
+    LoraProjectDetail, LoraProjectItemDto, LoraProjectSummary, NullablePatch, PredictionType,
+    TrainingPlanConfig, TrainingProgressSnapshot, WatermarkRegionRect,
 };

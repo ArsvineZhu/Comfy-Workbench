@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -25,8 +25,8 @@ use workbench_platform::process::{
 };
 
 use crate::provider::{
-    BoxFuture, ColabCallOptions, ColabRemoteOps, ComputeError, ComputeProvider, LogCallback,
-    PromptCallback, probe_loopback_model_counts, probe_loopback_system_stats,
+    BoxFuture, ColabCallOptions, ColabRemoteOps, ComputeError, ComputeProvider, PromptCallback,
+    probe_loopback_model_counts, probe_loopback_system_stats,
 };
 use crate::ssh_tunnel::SshTunnelManager;
 
@@ -110,8 +110,6 @@ pub struct ColabProvider {
     network: NetworkHub,
     tunnel: SshTunnelManager,
     worker: Arc<AsyncMutex<Option<Arc<JsonRpcProcess>>>>,
-    prompt_slot: Arc<Mutex<Option<PromptCallback>>>,
-    log_slot: Arc<Mutex<Option<LogCallback>>>,
 }
 
 impl ColabProvider {
@@ -121,8 +119,6 @@ impl ColabProvider {
             network,
             tunnel,
             worker: Arc::new(AsyncMutex::new(None)),
-            prompt_slot: Arc::new(Mutex::new(None)),
-            log_slot: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -191,39 +187,19 @@ impl ColabProvider {
             return Ok(Arc::clone(existing));
         }
 
-        let prompt_slot = Arc::clone(&self.prompt_slot);
-        let log_slot = Arc::clone(&self.log_slot);
-        let callbacks = JsonRpcCallbacks {
-            on_progress: None,
-            on_log: Some(Arc::new(move |entry| {
-                let cb = log_slot.lock().ok().and_then(|g| g.clone());
-                if let Some(f) = cb {
-                    f(entry.message);
-                }
-            })),
-            on_prompt: Some(Arc::new(move |req| {
-                let cb = prompt_slot.lock().ok().and_then(|g| g.clone());
-                Box::pin(async move {
-                    if let Some(f) = cb {
-                        f(req).await
-                    } else {
-                        PromptReplyParams {
-                            prompt_id: req.prompt_id,
-                            reply: String::new(),
-                            cancelled: true,
-                        }
-                    }
-                })
-            })),
-            on_stderr: None,
-        };
-
         let proc = Arc::new(JsonRpcProcess::spawn(
             &self.config.into_spawn_config(),
-            callbacks,
+            JsonRpcCallbacks::default(),
         )?);
         *guard = Some(Arc::clone(&proc));
         Ok(proc)
+    }
+
+    async fn discard_worker(&self, target: &Arc<JsonRpcProcess>) {
+        let mut guard = self.worker.lock().await;
+        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, target)) {
+            *guard = None;
+        }
     }
 
     async fn call_rpc<P, R>(
@@ -238,64 +214,33 @@ impl ColabProvider {
         R: DeserializeOwned,
     {
         let proc = self.ensure_worker().await?;
-        let _guard = CallbackSlotGuard::install(&self.prompt_slot, &self.log_slot, opts);
-        let result = proc.call(method, params, cancel, CANCEL_GRACE).await;
+        let req_callbacks = opts.and_then(|o| {
+            if o.on_prompt.is_none() && o.on_log.is_none() {
+                return None;
+            }
+            let on_log = o.on_log.clone().map(|cb| {
+                let handler: Arc<dyn Fn(workbench_contracts::LogParams) + Send + Sync> =
+                    Arc::new(move |entry| cb(entry.message));
+                handler
+            });
+            Some(JsonRpcCallbacks {
+                on_progress: None,
+                on_log,
+                on_prompt: o.on_prompt.clone(),
+                on_stderr: None,
+            })
+        });
+        let result = proc
+            .call_with_callbacks(method, params, cancel, CANCEL_GRACE, req_callbacks)
+            .await;
         if matches!(
             result,
             Err(workbench_platform::process::RpcClientError::WorkerExited
                 | workbench_platform::process::RpcClientError::TransportClosed)
         ) {
-            let mut guard = self.worker.lock().await;
-            *guard = None;
+            self.discard_worker(&proc).await;
         }
         Ok(result?)
-    }
-}
-
-struct CallbackSlotGuard {
-    prompt_slot: Arc<Mutex<Option<PromptCallback>>>,
-    log_slot: Arc<Mutex<Option<LogCallback>>>,
-    active: bool,
-}
-
-impl CallbackSlotGuard {
-    fn install(
-        prompt_slot: &Arc<Mutex<Option<PromptCallback>>>,
-        log_slot: &Arc<Mutex<Option<LogCallback>>>,
-        opts: Option<&ColabCallOptions>,
-    ) -> Self {
-        let Some(o) = opts else {
-            return Self {
-                prompt_slot: Arc::clone(prompt_slot),
-                log_slot: Arc::clone(log_slot),
-                active: false,
-            };
-        };
-        if let Ok(mut p) = prompt_slot.lock() {
-            (*p).clone_from(&o.on_prompt);
-        }
-        if let Ok(mut l) = log_slot.lock() {
-            (*l).clone_from(&o.on_log);
-        }
-        Self {
-            prompt_slot: Arc::clone(prompt_slot),
-            log_slot: Arc::clone(log_slot),
-            active: true,
-        }
-    }
-}
-
-impl Drop for CallbackSlotGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        if let Ok(mut p) = self.prompt_slot.lock() {
-            *p = None;
-        }
-        if let Ok(mut l) = self.log_slot.lock() {
-            *l = None;
-        }
     }
 }
 

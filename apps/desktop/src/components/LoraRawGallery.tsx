@@ -112,6 +112,18 @@ export function LoraRawGallery({
     return items;
   }, [items, filter]);
 
+  const itemMetaBySha = useMemo(() => {
+    const map = new Map<string, { label: string; tagCount: number; check: ReturnType<typeof nsfwCheckForAsset> }>();
+    for (const item of items) {
+      map.set(item.sha256, {
+        label: loraItemLabel(item),
+        tagCount: splitTags(item.effectiveCaption).length,
+        check: nsfwCheckForAsset(item.sha256),
+      });
+    }
+    return map;
+  }, [items]);
+
   const selectedSet = useMemo(() => new Set(selectedShas), [selectedShas]);
   const selectedItems = useMemo(() => items.filter((item) => selectedSet.has(item.sha256)), [items, selectedSet]);
 
@@ -269,10 +281,11 @@ export function LoraRawGallery({
               const selected = selectedSet.has(item.sha256);
               const imgFailed = failedShas.has(item.sha256);
               const maskCount = item.maskRects.length;
-              const itemCheck = nsfwCheckForAsset(item.sha256);
+              const meta = itemMetaBySha.get(item.sha256);
+              const itemCheck = meta?.check ?? nsfwCheckForAsset(item.sha256);
               const itemUrl = item.thumbUrl ?? item.mediaUrl;
-              const label = loraItemLabel(item);
-              const tagCount = splitTags(item.effectiveCaption).length;
+              const label = meta?.label ?? loraItemLabel(item);
+              const tagCount = meta?.tagCount ?? 0;
               return (
                 <div
                   key={item.sha256}
@@ -290,7 +303,7 @@ export function LoraRawGallery({
                     }
                   }}
                   className={cn(
-                    "group overflow-hidden rounded-md border bg-[var(--bg-app)] transition-colors cursor-pointer",
+                    "cv-auto-card group overflow-hidden rounded-md border bg-[var(--bg-app)] transition-colors cursor-pointer",
                     selected
                       ? "border-[var(--geist-blue)] ring-1 ring-[var(--geist-blue)]"
                       : item.excluded

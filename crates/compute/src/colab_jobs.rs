@@ -7,13 +7,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
     ColabDriveParams, ColabExecParams, ColabSessionCreateParams, ColabSessionStopParams,
     ColabUploadChunkedParams, JobId,
 };
 use workbench_platform::config::Manifest;
+use workbench_platform::files::sha256_bytes;
 use workbench_platform::jobs::JobScheduler;
 
 use crate::bundled_sync::select_bundled_node_files;
@@ -81,7 +81,7 @@ pub fn build_live_sync_archive(
         let encoder = archive.into_inner()?;
         encoder.finish()?;
     }
-    let sha256 = hex::encode(Sha256::digest(&buf));
+    let sha256 = sha256_bytes(&buf);
     Ok(LiveSyncArchive {
         bytes: buf,
         sha256,
@@ -175,12 +175,19 @@ async fn upload_sync_bundle(
     tar_bytes: &[u8],
     call_opts: ColabCallOptions,
 ) -> Result<Vec<String>, ComputeError> {
-    let mut tmp = tempfile::Builder::new()
-        .prefix("comfy_sync_")
-        .suffix(".tar.gz")
-        .tempfile()?;
-    tmp.write_all(tar_bytes)?;
-    tmp.flush()?;
+    let bytes_owned = tar_bytes.to_vec();
+    let tmp =
+        tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile, ComputeError> {
+            let mut tmp = tempfile::Builder::new()
+                .prefix("comfy_sync_")
+                .suffix(".tar.gz")
+                .tempfile()?;
+            tmp.write_all(&bytes_owned)?;
+            tmp.flush()?;
+            Ok(tmp)
+        })
+        .await
+        .map_err(|err| ComputeError::Internal(format!("sync temp file task failed: {err}")))??;
     let local_tar_path = tmp.path().to_string_lossy().into_owned();
 
     let upload_attempt = colab
@@ -287,17 +294,19 @@ pub(crate) async fn run_live_sync_steps(
     sync_opts: &LiveSyncOptions<'_>,
     call_opts: ColabCallOptions,
 ) -> Result<(Vec<String>, BTreeMap<String, usize>, bool), ComputeError> {
-    let Some(repo_root) = ctx.repo_root.as_deref() else {
+    let Some(repo_root) = ctx.repo_root.clone() else {
         return Err(ComputeError::NotFound(
             "Repository root unavailable for Colab live sync".to_owned(),
         ));
     };
-    let archive = build_live_sync_archive(
-        &ctx.manifest,
-        repo_root,
-        sync_opts.workflows_only,
-        sync_opts.plugins_only,
-    )?;
+    let manifest_clone = ctx.manifest.clone();
+    let workflows_only = sync_opts.workflows_only;
+    let plugins_only = sync_opts.plugins_only;
+    let archive = tokio::task::spawn_blocking(move || {
+        build_live_sync_archive(&manifest_clone, &repo_root, workflows_only, plugins_only)
+    })
+    .await
+    .map_err(|err| ComputeError::Internal(format!("live sync archive task failed: {err}")))??;
 
     let part_paths =
         upload_sync_bundle(colab, sync_opts, &archive.bytes, call_opts.clone()).await?;
@@ -343,8 +352,8 @@ pub(crate) async fn run_fetch_models_pipeline(
     job_id: &JobId,
     requested_session: Option<&str>,
     verify_sha256: bool,
+    cancel: CancellationToken,
 ) -> Result<(String, usize), ComputeError> {
-    let (_guard, cancel) = jobs.mark_running(job_id)?;
     let listed = colab.list_sessions(cancel.clone()).await?;
     let mut created_temp = false;
     let session = if let Some(name) = requested_session.map(str::trim).filter(|s| !s.is_empty()) {
@@ -395,7 +404,7 @@ pub(crate) async fn run_fetch_models_pipeline(
             .stop_session(
                 ColabSessionStopParams {
                     session: Some("fetch".to_owned()),
-                    endpoint: None,
+                    ..ColabSessionStopParams::default()
                 },
                 CancellationToken::new(),
             )

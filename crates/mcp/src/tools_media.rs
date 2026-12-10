@@ -8,14 +8,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 use workbench_contracts::{
-    ApiError, BatchJobResponse, ErrorCode, InstanceKind, ResourceKind, SubmitGenerationRequest,
-    VisionAnalyzeRequest,
+    BatchJobResponse, JobStatus, ResourceKind, SubmitGenerationRequest, VisionAnalyzeRequest,
 };
-use workbench_generation::ComfyTarget;
 
-use crate::auth_ctx::{audit_and_map_err, load_workflow_json, ok_structured};
+use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::RunsEnvelope;
-use crate::error::{api_error_from_asset, api_error_from_generation, api_error_from_vision};
 use crate::server::WorkbenchMcpServer;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -107,7 +104,7 @@ impl WorkbenchMcpServer {
         {
             Ok(list) => list,
             Err(err) => {
-                let api_err = api_error_from_generation(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -147,7 +144,7 @@ impl WorkbenchMcpServer {
         {
             Ok(run) => run,
             Err(err) => {
-                let api_err = api_error_from_generation(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -186,7 +183,7 @@ impl WorkbenchMcpServer {
         let res_id = params.collection_id.clone();
 
         let (canonical_wf, workflow_json) =
-            match load_workflow_json(&self.services, &params.workflow_name) {
+            match self.services.load_workflow_json(&params.workflow_name) {
                 Ok(pair) => pair,
                 Err(err) => {
                     return Err(audit_and_map_err(
@@ -200,49 +197,23 @@ impl WorkbenchMcpServer {
                 }
             };
 
-        let (target, is_local) = match self.services.compute.active_instance(&principal).await {
-            Ok(Some(inst)) => {
-                let kind_str = match inst.kind {
-                    InstanceKind::Local => "local",
-                    InstanceKind::Colab => "colab",
-                    InstanceKind::External => "external",
-                };
-                (
-                    ComfyTarget {
-                        kind: kind_str.to_owned(),
-                        name: inst.name,
-                        url: inst.url,
-                    },
-                    inst.kind == InstanceKind::Local,
-                )
+        let target = match self
+            .services
+            .resolve_agent_scoped_target(&principal, None)
+            .await
+        {
+            Ok(target) => target,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "generation_submit",
+                    Some(res_kind),
+                    res_id.as_deref(),
+                    &err,
+                ));
             }
-            _ => (
-                ComfyTarget {
-                    kind: "local".to_owned(),
-                    name: "local".to_owned(),
-                    url: format!(
-                        "http://127.0.0.1:{}",
-                        self.services.manifest.local_defaults.port
-                    ),
-                },
-                true,
-            ),
         };
-
-        if !principal.is_owner() && !is_local {
-            let api_err = ApiError::new(
-                ErrorCode::Forbidden,
-                "Agents may only submit generation jobs to a local ComfyUI instance",
-            );
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "generation_submit",
-                Some(res_kind),
-                res_id.as_deref(),
-                &api_err,
-            ));
-        }
 
         let req = SubmitGenerationRequest {
             workflow_name: canonical_wf,
@@ -268,7 +239,7 @@ impl WorkbenchMcpServer {
             {
                 Ok(pair) => pair,
                 Err(err) => {
-                    let api_err = api_error_from_generation(&err);
+                    let api_err = err.to_api_error();
                     return Err(audit_and_map_err(
                         &self.services,
                         &principal,
@@ -279,13 +250,9 @@ impl WorkbenchMcpServer {
                     ));
                 }
             };
-        if job.status == workbench_contracts::JobStatus::Queued {
-            let generation = self.services.generation.clone();
-            let job_id = job.id.clone();
-            let batch_id = batch.id.clone();
-            tokio::spawn(async move {
-                let _ = generation.execute_batch_job(&job_id, &batch_id).await;
-            });
+        if job.status == JobStatus::Queued {
+            self.services
+                .spawn_studio_batch(job.id.clone(), batch.id.clone());
         }
         let batch_id = batch.id.clone();
         let payload = BatchJobResponse { batch, job };
@@ -313,7 +280,7 @@ impl WorkbenchMcpServer {
         let detail = match self.services.assets.get_detail(&principal, &params.sha256) {
             Ok(asset) => asset,
             Err(err) => {
-                let api_err = api_error_from_asset(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -352,7 +319,7 @@ impl WorkbenchMcpServer {
         {
             Ok(tags) => tags,
             Err(err) => {
-                let api_err = api_error_from_vision(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -403,7 +370,7 @@ impl WorkbenchMcpServer {
         {
             Ok(res) => res,
             Err(err) => {
-                let api_err = api_error_from_vision(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,

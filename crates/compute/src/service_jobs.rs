@@ -72,32 +72,22 @@ impl ComputeService {
         job_id: &JobId,
         req: &ColabUpRequest,
     ) -> Result<TunnelStatus, ComputeError> {
-        let (_guard, cancel) = self.jobs.mark_running(job_id)?;
-        match self.run_colab_up_steps(job_id, req, cancel).await {
-            Ok(tunnel_status) => {
-                let _ = self.jobs.complete(
-                    job_id,
-                    Some(&JobResultPayload::ColabUp {
+        self.jobs
+            .run_job(
+                job_id,
+                |cancel| self.run_colab_up_steps(job_id, req, cancel),
+                |tunnel_status| {
+                    Some(JobResultPayload::ColabUp {
                         session: req.session.clone(),
                         tunnel_active: tunnel_status.active,
                         online: tunnel_status.online,
                         url: tunnel_status.url.clone(),
-                    }),
-                );
-                Ok(tunnel_status)
-            }
-            Err(err) if err.is_cancelled() => {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Colab startup cancelled.");
-                let _ = self.jobs.mark_cancelled(job_id, None);
-                Err(ComputeError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
+                    })
+                },
+                ComputeError::is_cancelled,
+                Some("Colab startup cancelled."),
+            )
+            .await
     }
 
     pub fn enqueue_colab_sync(
@@ -132,70 +122,61 @@ impl ComputeService {
         job_id: &JobId,
         req: &ColabSyncRequest,
     ) -> Result<(), ComputeError> {
-        let (_guard, cancel) = self.jobs.mark_running(job_id)?;
-        let Some(ctx) = self.context.as_ref() else {
-            let err = ComputeError::Internal("Compute runtime context unavailable".to_owned());
-            let _ = self.jobs.fail(job_id, err.to_string());
-            return Err(err);
-        };
-        let drive_root = ctx
-            .local_overrides
-            .colab
-            .drive_root
-            .clone()
-            .unwrap_or_else(|| ctx.manifest.colab_defaults.drive_root.clone());
-        let remote_comfy_root = ctx
-            .local_overrides
-            .colab
-            .remote_comfy_root
-            .clone()
-            .unwrap_or_else(|| ctx.manifest.colab_defaults.remote_comfy_root.clone());
-        let jobs_log = self.jobs.clone();
-        let jid_log = job_id.clone();
-        let call_opts = ColabCallOptions {
-            cancel,
-            on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
-            on_log: Some(Arc::new(move |msg| {
-                let _ = jobs_log.append_log(&jid_log, "info", &msg);
-            })),
-        };
-        let sync_opts = LiveSyncOptions {
-            session: &req.session,
-            drive_root: &drive_root,
-            remote_comfy_root: &remote_comfy_root,
-            ssh_key_path: req
-                .ssh_key_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            workflows_only: req.workflows_only,
-            plugins_only: req.plugins_only,
-            restart: req.restart,
-        };
-        match run_live_sync_steps(&self.colab, ctx, &sync_opts, call_opts).await {
-            Ok((workflows, bundled_counts, restarted)) => {
-                let _ = self.jobs.complete(
-                    job_id,
-                    Some(&JobResultPayload::ColabSync {
+        self.jobs
+            .run_job(
+                job_id,
+                |cancel| async move {
+                    let ctx = self.context.as_ref().ok_or_else(|| {
+                        ComputeError::Internal("Compute runtime context unavailable".to_owned())
+                    })?;
+                    let drive_root = ctx
+                        .local_overrides
+                        .colab
+                        .drive_root
+                        .clone()
+                        .unwrap_or_else(|| ctx.manifest.colab_defaults.drive_root.clone());
+                    let remote_comfy_root = ctx
+                        .local_overrides
+                        .colab
+                        .remote_comfy_root
+                        .clone()
+                        .unwrap_or_else(|| ctx.manifest.colab_defaults.remote_comfy_root.clone());
+                    let jobs_log = self.jobs.clone();
+                    let jid_log = job_id.clone();
+                    let call_opts = ColabCallOptions {
+                        cancel,
+                        on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
+                        on_log: Some(Arc::new(move |msg| {
+                            let _ = jobs_log.append_log(&jid_log, "info", &msg);
+                        })),
+                    };
+                    let sync_opts = LiveSyncOptions {
+                        session: &req.session,
+                        drive_root: &drive_root,
+                        remote_comfy_root: &remote_comfy_root,
+                        ssh_key_path: req
+                            .ssh_key_path
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                        workflows_only: req.workflows_only,
+                        plugins_only: req.plugins_only,
+                        restart: req.restart,
+                    };
+                    run_live_sync_steps(&self.colab, ctx, &sync_opts, call_opts).await
+                },
+                |(workflows, bundled_counts, restarted)| {
+                    Some(JobResultPayload::ColabSync {
                         session: req.session.clone(),
-                        workflows,
-                        bundled_nodes: bundled_counts,
-                        restarted,
-                    }),
-                );
-                Ok(())
-            }
-            Err(err) if err.is_cancelled() => {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Colab sync cancelled.");
-                let _ = self.jobs.mark_cancelled(job_id, None);
-                Err(ComputeError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
+                        workflows: workflows.clone(),
+                        bundled_nodes: bundled_counts.clone(),
+                        restarted: *restarted,
+                    })
+                },
+                ComputeError::is_cancelled,
+                Some("Colab sync cancelled."),
+            )
+            .await
+            .map(|_| ())
     }
 
     pub fn enqueue_colab_fetch_models(
@@ -229,43 +210,35 @@ impl ComputeService {
         job_id: &JobId,
         req: &ColabFetchModelsRequest,
     ) -> Result<(), ComputeError> {
-        let Some(ctx) = self.context.as_ref() else {
-            let err = ComputeError::Internal("Compute runtime context unavailable".to_owned());
-            let _ = self.jobs.fail(job_id, err.to_string());
-            return Err(err);
-        };
-        match run_fetch_models_pipeline(
-            &self.colab,
-            &self.jobs,
-            ctx,
-            job_id,
-            req.session.as_deref(),
-            req.verify,
-        )
-        .await
-        {
-            Ok((session_used, count)) => {
-                let _ = self.jobs.complete(
-                    job_id,
-                    Some(&JobResultPayload::ColabFetchModels {
-                        session: session_used,
-                        model_count: count,
-                    }),
-                );
-                Ok(())
-            }
-            Err(err) if err.is_cancelled() => {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Colab model fetch cancelled.");
-                let _ = self.jobs.mark_cancelled(job_id, None);
-                Err(ComputeError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
+        self.jobs
+            .run_job(
+                job_id,
+                |cancel| async move {
+                    let ctx = self.context.as_ref().ok_or_else(|| {
+                        ComputeError::Internal("Compute runtime context unavailable".to_owned())
+                    })?;
+                    run_fetch_models_pipeline(
+                        &self.colab,
+                        &self.jobs,
+                        ctx,
+                        job_id,
+                        req.session.as_deref(),
+                        req.verify,
+                        cancel,
+                    )
+                    .await
+                },
+                |(session_used, count)| {
+                    Some(JobResultPayload::ColabFetchModels {
+                        session: session_used.clone(),
+                        model_count: *count,
+                    })
+                },
+                ComputeError::is_cancelled,
+                Some("Colab model fetch cancelled."),
+            )
+            .await
+            .map(|_| ())
     }
 
     async fn run_colab_up_steps(

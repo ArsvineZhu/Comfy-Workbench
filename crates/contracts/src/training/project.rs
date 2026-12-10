@@ -340,6 +340,39 @@ pub struct UpsertLoraProjectItemResponse {
     pub sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpsertLoraItemEntry {
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "NullablePatch::is_keep")]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub caption_override: NullablePatch<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub excluded: Option<bool>,
+    #[serde(default, skip_serializing_if = "NullablePatch::is_keep")]
+    #[ts(optional = nullable, as = "Option<Vec<WatermarkRegionRect>>")]
+    #[schemars(with = "Option<Vec<WatermarkRegionRect>>")]
+    pub mask_rects: NullablePatch<Vec<WatermarkRegionRect>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpsertLoraItemsPayload {
+    pub items: Vec<BatchUpsertLoraItemEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpsertLoraItemsResponse {
+    pub ok: bool,
+    pub updated_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteLoraItemsPayload {

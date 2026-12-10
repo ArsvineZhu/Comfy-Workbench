@@ -150,6 +150,13 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
 
     const stageSelect = main.getByRole("combobox", { name: "启动模型预热" });
     await stageSelect.click();
+    const sizeEls = authedPage.locator(".stage-profile__opt-size");
+    await expect(sizeEls).toHaveCount(4);
+    await expect(sizeEls.nth(3)).toHaveText("0 项");
+    const rightEdges = await sizeEls.evaluateAll((els) =>
+      els.map((el) => el.getBoundingClientRect().right),
+    );
+    expect(Math.max(...rightEdges) - Math.min(...rightEdges)).toBeLessThanOrEqual(1.5);
     await authedPage.getByRole("option", { name: /NoobAI 预设/ }).click();
     await stageSelect.click();
     await authedPage.getByRole("option", { name: /WAI 主力/ }).click();

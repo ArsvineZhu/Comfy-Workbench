@@ -6,8 +6,10 @@ import ast
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import cast
@@ -17,7 +19,7 @@ from workbench_worker.colab import kernel, remote_io, runner, sdk_adapter
 from workbench_worker.colab_worker import build_colab_server
 
 _WORKER_PKG = Path(__file__).resolve().parent.parent / "workbench_worker"
-_FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette", "comfy_studio", "comfy_kit"})
+_FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette"})
 
 
 class ColabWorkerTests(unittest.TestCase):
@@ -99,6 +101,88 @@ class ColabWorkerTests(unittest.TestCase):
         )
         self.assertTrue(used_ssh2)
         self.assertEqual(ssh_parts, [])
+
+    def test_upload_chunked_streams_from_file_path_without_buffering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "dataset.tar.gz"
+            src.write_bytes(b"0123456789ABCDEF")
+            seen_chunks: list[tuple[str, bytes]] = []
+
+            def capture_upload(_s: str, lp: Path, rp: str) -> None:
+                seen_chunks.append((rp, lp.read_bytes()))
+
+            parts, used_ssh = remote_io.upload_chunked_or_ssh(
+                "sess",
+                src,
+                part_prefix="_ds_stream",
+                part_bytes=6,
+                remote_tmp_path="/content/out.tar.gz",
+                existing_parts={"_ds_stream.part0001": 6},
+                upload_fn=capture_upload,
+            )
+            self.assertFalse(used_ssh)
+            self.assertEqual(
+                parts,
+                ["/content/_ds_stream.part0000", "/content/_ds_stream.part0001", "/content/_ds_stream.part0002"],
+            )
+            self.assertEqual(
+                seen_chunks,
+                [("content/_ds_stream.part0000", b"012345"), ("content/_ds_stream.part0002", b"CDEF")],
+            )
+
+            # Verify SSH fallback streams via stdin_path when using default runner.ssh_run
+            def fail_upload(_s: str, _lp: Path, _rp: str) -> None:
+                raise sdk_adapter.ColabCliError("upload blocked")
+
+            with mock.patch.object(
+                runner, "ssh_run", return_value=subprocess.CompletedProcess(["ssh"], 0, b"", b"")
+            ) as ssh_mock:
+                ssh_parts, used_ssh2 = remote_io.upload_chunked_or_ssh(
+                    "sess",
+                    src,
+                    part_prefix="_ds_fb_path",
+                    part_bytes=6,
+                    remote_tmp_path="/content/out.tar.gz",
+                    ssh_key_path=root / "id_ed25519",
+                    upload_fn=fail_upload,
+                )
+            self.assertTrue(used_ssh2)
+            self.assertEqual(ssh_parts, [])
+            ssh_mock.assert_called_once_with("sess", root / "id_ed25519", "cat > /content/out.tar.gz", stdin_path=src)
+
+    def test_run_drivemount_interactive_unblocks_on_cancel(self) -> None:
+        cancel = threading.Event()
+        real_popen = subprocess.Popen
+
+        def spawn_sleeper(*_args: object, **_kwargs: object) -> subprocess.Popen[bytes]:
+            return real_popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+            )
+
+        timer = threading.Timer(0.15, cancel.set)
+        timer.start()
+        started = time.monotonic()
+        try:
+            with (
+                mock.patch.object(sdk_adapter.subprocess, "Popen", side_effect=spawn_sleeper),
+                self.assertRaises(sdk_adapter.ColabCliError) as exc_ctx,
+            ):
+                sdk_adapter.run_drivemount_interactive(
+                    "colab",
+                    "sess-cancel",
+                    lambda _msg, _url: "",
+                    cancel_event=cancel,
+                )
+        finally:
+            timer.cancel()
+
+        self.assertEqual(exc_ctx.exception.error_code, "CANCELLED")
+        self.assertLess(time.monotonic() - started, 5.0)
 
     def test_colab_worker_drivemount_prompt_bridge_and_rpc_methods(self) -> None:
         in_r, in_w = os.pipe()

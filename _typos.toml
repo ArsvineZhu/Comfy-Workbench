@@ -19,7 +19,6 @@ extend-exclude = [
   "Cargo.lock",
   "pnpm-lock.yaml",
   "uv.lock",
-  "docs/agents/antirlhf/",
 ]
 
 [default.extend-words]

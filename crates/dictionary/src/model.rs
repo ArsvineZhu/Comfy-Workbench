@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use workbench_contracts::{ApiError, ErrorCode};
 
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 
@@ -35,6 +36,18 @@ pub enum DictionaryError {
     InvalidRule(String),
     #[error("invalid tag: {0}")]
     InvalidTag(String),
+}
+
+impl DictionaryError {
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        match self {
+            Self::InvalidRule(msg) | Self::InvalidTag(msg) => {
+                ApiError::new(ErrorCode::ValidationError, msg.clone())
+            }
+            other => ApiError::new(ErrorCode::InternalError, other.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -224,13 +224,14 @@ impl ComputeService {
         }
         let instances = self.list_instances(principal).await?;
         let found = instances
-            .into_iter()
+            .iter()
             .find(|inst| inst.url == cleaned)
+            .cloned()
             .ok_or_else(|| ComputeError::NotFound(format!("instance '{cleaned}'")))?;
 
         save_active_url(&self.store, &found.url)?;
         self.emit_instance_status(Some(found.url.clone()), found.online);
-        self.status(principal).await
+        self.status_with_instances(principal, instances).await
     }
 
     pub async fn status(
@@ -238,21 +239,22 @@ impl ComputeService {
         principal: &Principal,
     ) -> Result<ComputeStatusSummary, ComputeError> {
         require_read(principal)?;
-        let ((instances_res, tunnel, local_managed_running), auth_res) = tokio::join!(
-            async {
-                tokio::join!(
-                    self.list_instances(principal),
-                    self.tunnel.status(),
-                    self.local.is_managed_running(),
-                )
-            },
+        let instances = self.list_instances(principal).await?;
+        self.status_with_instances(principal, instances).await
+    }
+
+    async fn status_with_instances(
+        &self,
+        principal: &Principal,
+        mut instances: Vec<InstanceDescriptor>,
+    ) -> Result<ComputeStatusSummary, ComputeError> {
+        let ((mut tunnel, local_managed_running), auth_res) = tokio::join!(
+            async { tokio::join!(self.tunnel.status(), self.local.is_managed_running(),) },
             tokio::time::timeout(
                 STATUS_RPC_TIMEOUT,
                 self.colab.auth_status(CancellationToken::new()),
             ),
         );
-        let mut instances = instances_res?;
-        let mut tunnel = tunnel;
         let colab_auth = auth_res.ok().and_then(Result::ok).unwrap_or_default();
 
         let (colab_usage, colab_usage_error) = if colab_auth.authenticated {
@@ -457,6 +459,7 @@ impl ComputeService {
                 ColabSessionStopParams {
                     session: resolved_session,
                     endpoint: clean_endpoint,
+                    ..ColabSessionStopParams::default()
                 },
                 cancel,
             )

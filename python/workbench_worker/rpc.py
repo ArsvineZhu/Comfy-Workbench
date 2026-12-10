@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -241,6 +240,9 @@ class JsonRpcServer:
 
     def register(self, method: str, handler: RpcHandler) -> None:
         self._handlers[method] = handler
+
+    def registered_methods(self) -> tuple[str, ...]:
+        return tuple(self._handlers.keys())
 
     def _write_frame(self, payload: Mapping[str, object]) -> None:
         stream = self._stdout
@@ -489,15 +491,3 @@ def optional_float(params: JsonDict, key: str, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise WorkerRpcError(f"Parameter '{key}' must be a number.", error_code="INVALID_INPUT", code=INVALID_PARAMS)
     return float(value)
-
-
-def drain_queue_lines(q: queue.Queue[str | None]) -> list[str]:
-    out: list[str] = []
-    while True:
-        try:
-            item = q.get_nowait()
-        except queue.Empty:
-            break
-        if item is not None:
-            out.append(item)
-    return out

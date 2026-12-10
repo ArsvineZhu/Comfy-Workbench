@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::Method;
@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::files::{atomic_replace_file, sha256_file};
 use crate::network::{NetworkError, NetworkHub};
+
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
+const PROGRESS_MIN_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum TransferError {
@@ -91,8 +94,8 @@ impl TransferEngine {
     }
 
     /// Download `request.url` to `request.dest_path` using a sibling `.part` file,
-    /// HTTP Range resume, cooperative cancellation, progress reporting, SHA-256
-    /// verification, and atomic file replacement.
+    /// HTTP Range resume, cooperative cancellation, throttled progress reporting,
+    /// blocking-thread SHA-256 verification, and atomic file replacement.
     pub async fn download_resumable(
         &self,
         request: TransferRequest,
@@ -102,21 +105,31 @@ impl TransferEngine {
         if cancel.is_cancelled() {
             return Err(TransferError::Cancelled);
         }
-        if let Some(parent) = request.dest_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let part_path = part_path_for(&request.dest_path);
         let expected_sha = request
             .expected_sha256
             .as_deref()
             .map(str::to_ascii_lowercase);
 
-        let offset = match prepare_existing_part(
-            &part_path,
-            &request.dest_path,
-            request.expected_bytes,
-            expected_sha.as_deref(),
-        )? {
+        let prep_part = part_path.clone();
+        let prep_dest = request.dest_path.clone();
+        let prep_expected_bytes = request.expected_bytes;
+        let prep_expected_sha = expected_sha.clone();
+        let prep = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = prep_dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            prepare_existing_part(
+                &prep_part,
+                &prep_dest,
+                prep_expected_bytes,
+                prep_expected_sha.as_deref(),
+            )
+        })
+        .await
+        .map_err(|err| TransferError::Io(std::io::Error::other(err.to_string())))??;
+
+        let offset = match prep {
             PartPrep::AlreadyComplete { bytes, sha256 } => {
                 emit_progress(on_progress.as_ref(), bytes, Some(bytes), bytes);
                 return Ok(TransferResult {
@@ -147,14 +160,20 @@ impl TransferEngine {
         )
         .await?;
 
-        verify_and_commit_part(
-            &part_path,
-            &request.dest_path,
-            request.expected_bytes,
-            expected_sha.as_deref(),
-            in_flight_hasher,
-            resumed_from,
-        )
+        let commit_dest = request.dest_path;
+        let commit_expected_bytes = request.expected_bytes;
+        tokio::task::spawn_blocking(move || {
+            verify_and_commit_part(
+                &part_path,
+                &commit_dest,
+                commit_expected_bytes,
+                expected_sha.as_deref(),
+                in_flight_hasher,
+                resumed_from,
+            )
+        })
+        .await
+        .map_err(|err| TransferError::Io(std::io::Error::other(err.to_string())))?
     }
 
     async fn send_download_request(
@@ -244,6 +263,8 @@ async fn stream_response_to_part(
 
     let mut in_flight_hasher = (!append_mode).then(Sha256::new);
     let mut written = resumed_from;
+    let mut last_reported_bytes = resumed_from;
+    let mut last_reported_at: Option<Instant> = None;
     let mut stream = response.bytes_stream();
 
     loop {
@@ -262,7 +283,16 @@ async fn stream_response_to_part(
                     hasher.update(&bytes);
                 }
                 written = written.saturating_add(bytes.len() as u64);
-                emit_progress(on_progress, written, total_bytes, resumed_from);
+                let now = Instant::now();
+                let should_emit = last_reported_at.is_none_or(|prev| {
+                    now.duration_since(prev) >= PROGRESS_MIN_INTERVAL
+                        || written.saturating_sub(last_reported_bytes) >= PROGRESS_MIN_BYTES
+                });
+                if should_emit {
+                    emit_progress(on_progress, written, total_bytes, resumed_from);
+                    last_reported_bytes = written;
+                    last_reported_at = Some(now);
+                }
             }
             Some(Err(err)) => {
                 let _ = file.flush().await;
@@ -270,6 +300,9 @@ async fn stream_response_to_part(
             }
             None => break,
         }
+    }
+    if written > last_reported_bytes || last_reported_at.is_none() {
+        emit_progress(on_progress, written, total_bytes, resumed_from);
     }
     file.flush().await?;
     file.sync_all().await?;

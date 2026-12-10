@@ -1,17 +1,23 @@
 use std::time::Duration;
 
+use chrono::Utc;
 use workbench_auth::{AuthError, EffectiveScope};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, BatchSummary, JobSnapshot, Principal, ResourceKind, ResourceRef,
-    RunDetail, RunOutputDto, RunParamsSnapshot, RunSummary,
+    AccessLevel, AgentCapability, BatchSummary, CancelBatchResponse, JobId, JobSnapshot, JobStatus,
+    Principal, ResourceKind, ResourceRef, RunDetail, RunOutputDto, RunParamsSnapshot, RunSummary,
 };
+use workbench_platform::store::{OptionalExtension, StoreError, params};
 
 use crate::error::GenerationError;
 use crate::service::GenerationService;
 use crate::store_batches::{
-    fetch_batch_summary, list_recent_batch_ids, reset_batch_items_for_resume,
+    fetch_batch_summary, fetch_recent_batch_summaries, fetch_recent_batch_summaries_for_grants,
+    reset_batch_items_for_resume,
 };
-use crate::store_runs::{delete_run_row, fetch_run_row, list_run_summaries};
+use crate::store_runs::{
+    StoredRunOutputRow, StoredRunRow, delete_run_row, fetch_run_row, list_run_rows_with_outputs,
+    list_run_summaries,
+};
 
 const MEDIA_URL_TTL: Duration = Duration::from_mins(15);
 
@@ -113,15 +119,22 @@ impl GenerationService {
     ) -> Result<RunDetail, GenerationError> {
         let (row, outputs) = fetch_run_row(self.store(), submission_id)?
             .ok_or_else(|| GenerationError::NotFound(format!("run '{submission_id}'")))?;
-        let params: Option<RunParamsSnapshot> = decode_run_params(submission_id, &row.params_json);
+        self.assemble_run_detail(row, outputs, scope)
+    }
+
+    fn assemble_run_detail(
+        &self,
+        row: StoredRunRow,
+        outputs: Vec<StoredRunOutputRow>,
+        scope: &EffectiveScope,
+    ) -> Result<RunDetail, GenerationError> {
+        let params: Option<RunParamsSnapshot> =
+            decode_run_params(&row.submission_id, &row.params_json)?;
 
         let mut any_redacted = false;
         let mut dto_outputs = Vec::with_capacity(outputs.len());
         for out in outputs {
-            let nsfw_verdict = match out.asset_sha256.as_deref() {
-                Some(sha) => self.assets().nsfw_verdict(sha).ok().flatten(),
-                None => None,
-            };
+            let nsfw_verdict = out.nsfw;
             let is_nsfw = nsfw_verdict.as_ref().is_some_and(|v| v.is_nsfw);
             let can_view = scope.can_read_image_bytes(is_nsfw);
             if !can_view {
@@ -195,16 +208,31 @@ impl GenerationService {
         principal: &Principal,
         limit: usize,
     ) -> Result<Vec<RunDetail>, GenerationError> {
-        let summaries = self.list_runs(principal, limit)?;
-        let mut details = Vec::with_capacity(summaries.len());
-        for summary in summaries {
-            let scope = self.auth().check_access(
-                principal,
-                ResourceKind::Run,
-                &summary.submission_id,
-                AccessLevel::Read,
-            )?;
-            details.push(self.build_run_detail(&summary.submission_id, &scope)?);
+        if !principal.is_owner()
+            && !principal.has_capability(AgentCapability::RunRead)
+            && !principal.has_capability(AgentCapability::RunSubmit)
+        {
+            return Err(GenerationError::Auth(AuthError::Forbidden(
+                "Agent lacks RunRead capability".to_owned(),
+            )));
+        }
+        let allowed = self
+            .auth()
+            .granted_resource_ids(principal, ResourceKind::Run)?;
+        let rows = list_run_rows_with_outputs(self.store(), allowed.as_deref(), limit)?;
+        let mut details = Vec::with_capacity(rows.len());
+        for (row, outputs) in rows {
+            let scope = if principal.is_owner() {
+                EffectiveScope::owner()
+            } else {
+                self.auth().check_access(
+                    principal,
+                    ResourceKind::Run,
+                    &row.submission_id,
+                    AccessLevel::Read,
+                )?
+            };
+            details.push(self.assemble_run_detail(row, outputs, &scope)?);
         }
         Ok(details)
     }
@@ -227,50 +255,53 @@ impl GenerationService {
         principal: &Principal,
         limit: usize,
     ) -> Result<Vec<BatchSummary>, GenerationError> {
-        if !principal.is_owner()
-            && !principal.has_capability(AgentCapability::RunRead)
+        self.list_batches_filtered(principal, limit, None)
+    }
+
+    fn list_batches_filtered(
+        &self,
+        principal: &Principal,
+        limit: usize,
+        kind_filter: Option<&str>,
+    ) -> Result<Vec<BatchSummary>, GenerationError> {
+        if principal.is_owner() {
+            return fetch_recent_batch_summaries(self.store(), limit, kind_filter);
+        }
+        if !principal.has_capability(AgentCapability::RunRead)
             && !principal.has_capability(AgentCapability::RunSubmit)
         {
             return Err(GenerationError::Auth(AuthError::Forbidden(
                 "Agent lacks RunRead capability".to_owned(),
             )));
         }
-        let ids = list_recent_batch_ids(self.store(), limit)?;
-        let mut out = Vec::new();
-        for (batch_id, collection_id) in ids {
-            if !principal.is_owner() {
-                let allowed = if collection_id.is_empty() {
-                    self.auth()
-                        .check_access(principal, ResourceKind::Run, &batch_id, AccessLevel::Read)
-                        .is_ok()
-                } else {
-                    self.auth()
-                        .check_access(
-                            principal,
-                            ResourceKind::Collection,
-                            &collection_id,
-                            AccessLevel::Read,
-                        )
-                        .is_ok()
-                };
-                if !allowed {
-                    continue;
-                }
-            }
-            if let Some((summary, _)) = fetch_batch_summary(self.store(), &batch_id)? {
-                out.push(summary);
-            }
-        }
-        Ok(out)
+        let allowed_runs = self
+            .auth()
+            .granted_resource_ids(principal, ResourceKind::Run)?
+            .unwrap_or_default();
+        let can_read_collections = principal.has_capability(AgentCapability::SceneRead)
+            || principal.has_capability(AgentCapability::ScenePropose)
+            || principal.has_capability(AgentCapability::SceneWrite);
+        let allowed_collections = if can_read_collections {
+            self.auth()
+                .granted_resource_ids(principal, ResourceKind::Collection)?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        fetch_recent_batch_summaries_for_grants(
+            self.store(),
+            limit,
+            kind_filter,
+            &allowed_runs,
+            &allowed_collections,
+        )
     }
 
     pub fn current_batch(
         &self,
         principal: &Principal,
     ) -> Result<Option<BatchSummary>, GenerationError> {
-        let recent = self.list_batches(principal, 50)?;
-        let singles: Vec<BatchSummary> =
-            recent.into_iter().filter(|b| b.kind == "single").collect();
+        let singles = self.list_batches_filtered(principal, 20, Some("single"))?;
         if let Some(active) = singles.iter().find(|b| {
             b.items
                 .iter()
@@ -279,6 +310,97 @@ impl GenerationService {
             return Ok(Some(active.clone()));
         }
         Ok(singles.into_iter().next())
+    }
+
+    pub fn cancel_batch(
+        &self,
+        principal: &Principal,
+        batch_id: &str,
+    ) -> Result<CancelBatchResponse, GenerationError> {
+        let (summary, _) = fetch_batch_summary(self.store(), batch_id)?
+            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
+
+        if !principal.is_owner() {
+            if summary.collection_id.is_empty() {
+                self.auth().check_access(
+                    principal,
+                    ResourceKind::Run,
+                    &summary.id,
+                    AccessLevel::Run,
+                )?;
+            } else {
+                self.auth().check_access(
+                    principal,
+                    ResourceKind::Collection,
+                    &summary.collection_id,
+                    AccessLevel::Run,
+                )?;
+            }
+        }
+
+        let latest_job: Option<(String, String, String)> = self.store().with_read(|conn| {
+            conn.query_row(
+                "SELECT id, origin_principal_id, status FROM jobs \
+                 WHERE kind = 'studioBatch' AND batch_id = ?1 \
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                params![batch_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })?;
+
+        if !principal.is_owner() {
+            match latest_job.as_ref() {
+                Some((_, origin_id, _)) if origin_id == principal.id() => {}
+                _ => {
+                    return Err(GenerationError::Auth(AuthError::Forbidden(
+                        "Agent may only cancel batches it originated".to_owned(),
+                    )));
+                }
+            }
+        }
+
+        let (cancelled_job, job_cancelled) = match latest_job {
+            Some((jid, _, ref status))
+                if !matches!(status.as_str(), "succeeded" | "failed" | "cancelled") =>
+            {
+                let snap = self.jobs().cancel(&JobId::from(jid))?;
+                let did_cancel =
+                    matches!(snap.status, JobStatus::Cancelling | JobStatus::Cancelled);
+                (Some(snap), did_cancel)
+            }
+            _ => (None, false),
+        };
+
+        let now_str = Utc::now().to_rfc3339();
+        let updated_items: usize = self.store().with_write(|tx| {
+            let rows = tx
+                .execute(
+                    "UPDATE batch_items SET status = 'cancelled', error = 'Cancelled' \
+                     WHERE batch_id = ?1 AND status IN ('queued', 'submitting', 'running')",
+                    params![batch_id],
+                )
+                .map_err(StoreError::from)?;
+            if rows > 0 {
+                tx.execute(
+                    "UPDATE batches SET updated_at = ?1 WHERE id = ?2",
+                    params![&now_str, batch_id],
+                )
+                .map_err(StoreError::from)?;
+            }
+            Ok::<_, StoreError>(rows)
+        })?;
+
+        let (updated_batch, _) = fetch_batch_summary(self.store(), batch_id)?
+            .ok_or_else(|| GenerationError::NotFound(format!("batch '{batch_id}'")))?;
+
+        Ok(CancelBatchResponse {
+            batch_id: batch_id.to_owned(),
+            cancelled: job_cancelled || updated_items > 0,
+            job: cancelled_job,
+            batch: updated_batch,
+        })
     }
 
     pub fn resume_batch(
@@ -332,21 +454,19 @@ impl GenerationService {
     }
 }
 
-fn decode_run_params(submission_id: &str, raw: &str) -> Option<RunParamsSnapshot> {
+fn decode_run_params(
+    submission_id: &str,
+    raw: &str,
+) -> Result<Option<RunParamsSnapshot>, GenerationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "{}" || trimmed == "null" {
-        return None;
+        return Ok(None);
     }
-    match serde_json::from_str::<RunParamsSnapshot>(trimmed) {
-        Ok(parsed) => Some(parsed),
-        Err(err) => {
-            workbench_platform::warn_legacy_json(
-                "runs",
-                "params_json",
-                submission_id,
-                &err.to_string(),
-            );
-            None
-        }
-    }
+    serde_json::from_str::<RunParamsSnapshot>(trimmed)
+        .map(Some)
+        .map_err(|err| {
+            GenerationError::Store(StoreError::InvalidData(format!(
+                "runs.params_json for '{submission_id}': {err}"
+            )))
+        })
 }

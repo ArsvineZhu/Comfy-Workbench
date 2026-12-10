@@ -302,12 +302,12 @@ fn hmac_media_url_signer_round_trip_and_expiry() {
 }
 
 #[test]
-fn legacy_untagged_proposal_patch_reads_gracefully() {
+fn corrupt_or_untagged_proposal_patch_returns_invalid_data() {
     let store = StudioStore::open_in_memory().unwrap();
     let bus = EventBus::new(16);
     let auth = AuthService::new(store.clone(), bus);
     let minted = auth
-        .mint_token("legacy-agent", vec![AgentCapability::ScenePropose], None)
+        .mint_token("bad-patch-agent", vec![AgentCapability::ScenePropose], None)
         .unwrap();
 
     store
@@ -315,27 +315,14 @@ fn legacy_untagged_proposal_patch_reads_gracefully() {
             tx.execute(
                 "INSERT INTO agent_proposals (id, token_id, resource_kind, resource_id, summary, \
                  patch_json, status, created_at) VALUES \
-                 ('prop-legacy-1', ?1, 'collection', 'col-1', 'Old scene patch', \
-                  '{\"addTokens\":[\"golden_hour\"]}', 'pending', '2026-01-01T00:00:00Z'), \
-                 ('prop-legacy-2', ?1, 'collection', 'col-1', 'Malformed patch', \
-                  'not-json', 'pending', '2026-01-01T00:00:01Z')",
+                 ('prop-bad-1', ?1, 'collection', 'col-1', 'Untagged scene patch', \
+                  '{\"addTokens\":[\"golden_hour\"]}', 'pending', '2026-01-01T00:00:00Z')",
                 [&minted.summary.id],
             )
             .map_err(StoreError::from)
         })
         .unwrap();
 
-    let props = auth.list_proposals(None).unwrap();
-    assert_eq!(props.len(), 2);
-    let migrated = props.iter().find(|p| p.id == "prop-legacy-1").unwrap();
-    assert!(matches!(
-        &migrated.patch,
-        AgentProposalPatch::PatchScene { add_tokens: Some(tokens), .. }
-            if tokens == &vec!["golden_hour".to_owned()]
-    ));
-    let fallback = props.iter().find(|p| p.id == "prop-legacy-2").unwrap();
-    assert!(matches!(
-        &fallback.patch,
-        AgentProposalPatch::PatchScene { .. }
-    ));
+    let err = auth.list_proposals(None).unwrap_err();
+    assert!(matches!(err, AuthError::Store(StoreError::InvalidData(_))));
 }

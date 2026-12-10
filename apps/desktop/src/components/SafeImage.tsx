@@ -59,38 +59,17 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps, shouldRequestCheck = tru
 
   const checkId = props.check?.id;
   const checkSha256 = props.check?.sha256;
-  const checkScope = props.check?.scope;
-  const checkPath = props.check?.path;
-  const checkRemote = props.check?.remote;
-  const checkModelKind = props.check?.modelKind;
-  const checkModelPath = props.check?.modelPath;
-  const checkPromptText = props.check?.promptText;
-  const checkImageOnly = props.check?.imageOnly;
 
   useEffect(() => {
-    if (shouldRequestCheck && !known && !cached && checkId && key && !props.explicitHint) {
+    if (shouldRequestCheck && !known && !cached && checkId && checkSha256 && key && !props.explicitHint) {
       store.requestCheck({
         id: checkId,
-        ...(checkSha256 ? { sha256: checkSha256 } : {}),
-        ...(checkScope ? { scope: checkScope } : {}),
-        ...(checkPath ? { path: checkPath } : {}),
-        ...(checkRemote ? { remote: checkRemote } : {}),
-        ...(checkModelKind ? { modelKind: checkModelKind } : {}),
-        ...(checkModelPath ? { modelPath: checkModelPath } : {}),
-        ...(checkPromptText ? { promptText: checkPromptText } : {}),
-        ...(checkImageOnly ? { imageOnly: true } : {}),
+        sha256: checkSha256,
       });
     }
   }, [
     cached,
     checkId,
-    checkImageOnly,
-    checkModelKind,
-    checkModelPath,
-    checkPath,
-    checkPromptText,
-    checkRemote,
-    checkScope,
     checkSha256,
     key,
     known,

@@ -63,4 +63,9 @@
     border-radius: 0.25rem;
     background: var(--bg-subtle);
   }
+
+  .terminal-log-line {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1.55em;
+  }
 }

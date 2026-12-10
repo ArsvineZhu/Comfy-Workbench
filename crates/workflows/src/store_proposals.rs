@@ -1,17 +1,30 @@
 use std::collections::BTreeSet;
 
 use chrono::Utc;
+use serde::Deserialize;
 use uuid::Uuid;
+use workbench_auth::AuthService;
 use workbench_contracts::{
-    AgentProposalPatch, ItemOrigin, Principal, ProposalTagSection, ResourceKind, StoredCollection,
-    TagSection, TagToken,
+    AgentProposal, AgentProposalPatch, AgentProposalStatus, ItemOrigin, Principal,
+    ProposalTagSection, ResourceKind, StoredCollection, TagSection, TagToken,
 };
-use workbench_platform::store::StoreError;
+use workbench_platform::store::{OptionalExtension, StoreError, Transaction, params};
 
-use crate::documents::PromptCollection;
+use crate::documents::{PromptCollection, validate_uuid};
 use crate::error::WorkflowError;
 use crate::prompt_compile::normalize_token_key;
 use crate::store::WorkflowDocumentStore;
+
+#[derive(Deserialize)]
+struct SceneIdList {
+    #[serde(default)]
+    scenes: Vec<SceneIdOnly>,
+}
+
+#[derive(Deserialize)]
+struct SceneIdOnly {
+    id: String,
+}
 
 fn make_token(raw: &str) -> TagToken {
     TagToken {
@@ -157,28 +170,180 @@ fn apply_scene_edits(scene: &mut workbench_contracts::PromptScene, patch: &Agent
     scene.updated_at = Utc::now().to_rfc3339();
 }
 
-impl WorkflowDocumentStore {
-    fn find_collection_id_for_scene(&self, scene_id: &str) -> Result<String, WorkflowError> {
-        self.store().with_read(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, payload_json FROM studio_collections")
-                .map_err(StoreError::from)?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(StoreError::from)?;
-            for row in rows {
-                let (id, payload_json) = row.map_err(StoreError::from)?;
-                if let Ok(col) = serde_json::from_str::<PromptCollection>(&payload_json)
-                    && col.scenes.iter().any(|s| s.id == scene_id)
-                {
-                    return Ok(id);
-                }
+fn find_collection_id_for_scene_tx(
+    tx: &Transaction<'_>,
+    scene_id: &str,
+) -> Result<String, WorkflowError> {
+    let like_pattern = format!("%{scene_id}%");
+    let mut stmt = tx
+        .prepare("SELECT id, payload_json FROM studio_collections WHERE payload_json LIKE ?1")
+        .map_err(StoreError::from)?;
+    let rows = stmt
+        .query_map(params![&like_pattern], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(StoreError::from)?;
+    for row in rows {
+        let (id, payload_json) = row.map_err(StoreError::from)?;
+        if let Ok(list) = serde_json::from_str::<SceneIdList>(&payload_json)
+            && list.scenes.iter().any(|s| s.id == scene_id)
+        {
+            return Ok(id);
+        }
+    }
+    Err(WorkflowError::NotFound(format!(
+        "collection containing scene '{scene_id}'"
+    )))
+}
+
+fn resolve_patch_target(
+    tx: &Transaction<'_>,
+    resource_kind: ResourceKind,
+    resource_id: &str,
+    scene_id: Option<&str>,
+) -> Result<(String, Option<String>), WorkflowError> {
+    let trimmed_scene = scene_id.map(str::trim).filter(|s| !s.is_empty());
+    match resource_kind {
+        ResourceKind::Collection => {
+            Ok((resource_id.to_owned(), trimmed_scene.map(ToOwned::to_owned)))
+        }
+        ResourceKind::Scene => {
+            if let Some(requested) = trimmed_scene
+                && requested != resource_id
+            {
+                return Err(WorkflowError::Validation(format!(
+                    "scene-scoped proposal for '{resource_id}' cannot target scene '{requested}'"
+                )));
             }
-            Err(WorkflowError::NotFound(format!(
-                "collection containing scene '{scene_id}'"
-            )))
+            Ok((
+                find_collection_id_for_scene_tx(tx, resource_id)?,
+                Some(resource_id.to_owned()),
+            ))
+        }
+        other => Err(WorkflowError::Validation(format!(
+            "cannot apply scene proposal patch to resource kind {other:?}"
+        ))),
+    }
+}
+
+fn apply_scene_patch_tx(
+    tx: &Transaction<'_>,
+    principal: &Principal,
+    resource_kind: ResourceKind,
+    resource_id: &str,
+    patch: &AgentProposalPatch,
+) -> Result<StoredCollection, WorkflowError> {
+    let AgentProposalPatch::PatchScene {
+        scene_id,
+        collection_title,
+        title,
+        sections,
+        positive,
+        add_tokens,
+        remove_tokens,
+        negative,
+        add_negative,
+        ..
+    } = patch
+    else {
+        return Err(WorkflowError::Validation(
+            "expected patchScene proposal patch".to_owned(),
+        ));
+    };
+
+    let (collection_id, explicit_scene_id) =
+        resolve_patch_target(tx, resource_kind, resource_id, scene_id.as_deref())?;
+
+    let cid = validate_uuid(&collection_id, "collectionId")?;
+    let row = tx
+        .query_row(
+            "SELECT revision, payload_json FROM studio_collections WHERE id = ?1",
+            params![&cid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    let Some((revision, payload_json)) = row else {
+        return Err(WorkflowError::NotFound(format!("collection '{cid}'")));
+    };
+    let mut collection: PromptCollection = serde_json::from_str(&payload_json)?;
+
+    if let Some(new_col_title) = collection_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        new_col_title.clone_into(&mut collection.title);
+    }
+
+    let has_scene_edits = title.is_some()
+        || sections.is_some()
+        || positive.is_some()
+        || add_tokens.is_some()
+        || remove_tokens.is_some()
+        || negative.is_some()
+        || add_negative.is_some();
+
+    let explicit_scene_idx = if let Some(sid) = explicit_scene_id.as_deref() {
+        Some(
+            collection
+                .scenes
+                .iter()
+                .position(|s| s.id == sid)
+                .ok_or_else(|| {
+                    WorkflowError::NotFound(format!(
+                        "scene '{sid}' in collection '{}'",
+                        collection.id
+                    ))
+                })?,
+        )
+    } else {
+        None
+    };
+
+    if has_scene_edits {
+        let target_scene_idx = match explicit_scene_idx {
+            Some(idx) => idx,
+            None => collection
+                .active_scene_id
+                .as_deref()
+                .and_then(|sid| collection.scenes.iter().position(|s| s.id == sid))
+                .or_else(|| (!collection.scenes.is_empty()).then_some(0))
+                .ok_or_else(|| {
+                    WorkflowError::NotFound(format!("scene in collection '{}'", collection.id))
+                })?,
+        };
+
+        apply_scene_edits(&mut collection.scenes[target_scene_idx], patch);
+    }
+
+    WorkflowDocumentStore::put_collection_tx(tx, principal, &collection, Some(&revision), false)
+}
+
+impl WorkflowDocumentStore {
+    /// Atomically resolve a pending `PatchScene` proposal AND apply its edits to SQLite
+    /// inside a single write transaction (Owner-only).
+    pub fn apply_scene_proposal(
+        &self,
+        principal: &Principal,
+        proposal_id: &str,
+    ) -> Result<(AgentProposal, StoredCollection), WorkflowError> {
+        if !principal.is_owner() {
+            return Err(WorkflowError::Forbidden(
+                "only Owner may apply scene proposals".to_owned(),
+            ));
+        }
+        self.store().with_write(|tx| {
+            let proposal =
+                AuthService::resolve_proposal_tx(tx, proposal_id, AgentProposalStatus::Applied)?;
+            let stored = apply_scene_patch_tx(
+                tx,
+                principal,
+                proposal.resource_kind,
+                &proposal.resource_id,
+                &proposal.patch,
+            )?;
+            Ok((proposal, stored))
         })
     }
 
@@ -195,73 +360,7 @@ impl WorkflowDocumentStore {
                 "only Owner may apply scene proposals".to_owned(),
             ));
         }
-        let AgentProposalPatch::PatchScene {
-            scene_id,
-            collection_title,
-            title,
-            sections,
-            positive,
-            add_tokens,
-            remove_tokens,
-            negative,
-            add_negative,
-            ..
-        } = patch
-        else {
-            return Err(WorkflowError::Validation(
-                "expected patchScene proposal patch".to_owned(),
-            ));
-        };
-
-        let (collection_id, default_scene_id) = match resource_kind {
-            ResourceKind::Collection => (resource_id.to_owned(), scene_id.clone()),
-            ResourceKind::Scene => (
-                self.find_collection_id_for_scene(resource_id)?,
-                scene_id.clone().or_else(|| Some(resource_id.to_owned())),
-            ),
-            other => {
-                return Err(WorkflowError::Validation(format!(
-                    "cannot apply scene proposal patch to resource kind {other:?}"
-                )));
-            }
-        };
-
-        let stored = self.get_collection(principal, &collection_id)?;
-        let mut collection = stored.collection;
-        if let Some(new_col_title) = collection_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            new_col_title.clone_into(&mut collection.title);
-        }
-
-        let has_scene_edits = title.is_some()
-            || sections.is_some()
-            || positive.is_some()
-            || add_tokens.is_some()
-            || remove_tokens.is_some()
-            || negative.is_some()
-            || add_negative.is_some();
-
-        if has_scene_edits {
-            let target_scene_idx = default_scene_id
-                .as_deref()
-                .and_then(|sid| collection.scenes.iter().position(|s| s.id == sid))
-                .or_else(|| {
-                    collection
-                        .active_scene_id
-                        .as_deref()
-                        .and_then(|sid| collection.scenes.iter().position(|s| s.id == sid))
-                })
-                .or_else(|| (!collection.scenes.is_empty()).then_some(0))
-                .ok_or_else(|| {
-                    WorkflowError::NotFound(format!("scene in collection '{}'", collection.id))
-                })?;
-
-            apply_scene_edits(&mut collection.scenes[target_scene_idx], patch);
-        }
-
-        self.put_collection(principal, &collection, Some(&stored.revision), false)
+        self.store()
+            .with_write(|tx| apply_scene_patch_tx(tx, principal, resource_kind, resource_id, patch))
     }
 }

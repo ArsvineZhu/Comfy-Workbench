@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -11,7 +10,6 @@ use workbench_contracts::{
     Principal, ResourceKind, ResourceRef, TagProjectPayload, TagProjectResponse,
     TrainingPlanConfig, VisionAnalyzeRequest, WatermarkScanPayload,
 };
-use workbench_core::AppServices;
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
 
@@ -184,17 +182,10 @@ pub(super) async fn watermark_scan(
         AccessLevel::Run,
     )?;
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let detail =
-        state
-            .services
-            .training
-            .get_project_detail(&Principal::Owner, clean_proj, false)?;
-    let shas: Vec<String> = detail
-        .items
-        .into_iter()
-        .filter(|i| !i.excluded)
-        .map(|i| i.sha256)
-        .collect();
+    let shas = state
+        .services
+        .training
+        .active_item_shas(&Principal::Owner, clean_proj)?;
 
     let snap = state.services.jobs.enqueue(EnqueueJobRequest {
         kind: JobKind::LoraWatermarkScan,
@@ -213,29 +204,12 @@ pub(super) async fn watermark_scan(
     })?;
 
     if principal.is_owner() {
-        crate::job_dispatch::spawn_watermark_scan(
-            state.services.clone(),
-            snap.id.clone(),
-            shas,
-            body.threshold,
-        );
+        state
+            .services
+            .spawn_watermark_scan(snap.id.clone(), shas, body.threshold);
     }
 
     Ok(Json(snap))
-}
-
-fn calibration_export_dirs(services: &AppServices) -> Vec<PathBuf> {
-    let mut dirs = vec![services.data_dir.join("color_profiles")];
-    if let Some(root) = services.repo_root.as_ref() {
-        let prompt_ide_dir = root
-            .join("custom_nodes")
-            .join("ComfyUI-Prompt-IDE")
-            .join("prompt_ide");
-        if prompt_ide_dir.is_dir() {
-            dirs.push(prompt_ide_dir.join("color_profiles"));
-        }
-    }
-    dirs
 }
 
 pub(super) async fn calibrate_project(
@@ -260,7 +234,7 @@ pub(super) async fn calibrate_project(
         return Ok(Json(saved));
     }
     let training = state.services.training.clone();
-    let export_dirs = calibration_export_dirs(&state.services);
+    let export_dirs = state.services.calibration_export_dirs();
     let force = body.force;
     let workspace = tokio::task::spawn_blocking(move || {
         training.calibrate_project(
@@ -308,7 +282,7 @@ pub(super) async fn override_calibration(
         ));
     }
     let training = state.services.training.clone();
-    let export_dirs = calibration_export_dirs(&state.services);
+    let export_dirs = state.services.calibration_export_dirs();
     let workspace = tokio::task::spawn_blocking(move || {
         training.override_calibration_batch(
             &principal,

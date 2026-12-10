@@ -276,14 +276,6 @@ def stop_session(name: str, *, cancel_event: threading.Event | None = None) -> N
     _ = _run_colab_checked(["stop", "-s", name], label=f"stop -s {name}", cancel_event=cancel_event)
 
 
-def track_session(session: SessionInfo) -> str:
-    if session.is_tracked:
-        return session.name
-    return sdk_adapter.track_endpoint(
-        session.endpoint, variant=session.variant, hardware=session.hardware, shape=session.shape
-    )
-
-
 def wait_until_gone(
     endpoint: str,
     *,
@@ -513,6 +505,10 @@ def ssh_run(
     remote_cmd: str,
     *,
     stdin_bytes: bytes | None = None,
+    stdin_path: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     cmd = [find_colab_exe(), "ssh", "-s", name, "-i", str(identity), "--", remote_cmd]
+    if stdin_path is not None:
+        with stdin_path.open("rb") as fh:
+            return subprocess.run(cmd, env=_base_env(), stdin=fh, capture_output=True, check=False)
     return subprocess.run(cmd, env=_base_env(), input=stdin_bytes, capture_output=True, check=False)

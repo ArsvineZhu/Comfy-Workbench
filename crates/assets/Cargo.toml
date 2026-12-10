@@ -14,6 +14,7 @@ chrono.workspace = true
 image.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 workbench-auth.workspace = true
 workbench-contracts.workspace = true
 workbench-platform.workspace = true

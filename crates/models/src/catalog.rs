@@ -4,7 +4,9 @@ use chrono::{DateTime, Utc};
 use workbench_contracts::{ModelEntry, ModelVerifyStatus};
 use workbench_platform::config::{Manifest, ModelSpec, VisionModelSpec};
 use workbench_platform::files::sha256_file;
-use workbench_platform::store::{OptionalExtension, StoreError, StudioStore, params};
+use workbench_platform::store::{
+    OptionalExtension, StoreError, StudioStore, params, parse_rfc3339_utc,
+};
 
 use crate::error::ModelError;
 
@@ -290,13 +292,7 @@ pub(crate) fn fetch_remote_catalog(
     let Some((raw_json, updated_raw)) = row else {
         return Ok(None);
     };
-    let updated_at = DateTime::parse_from_rfc3339(&updated_raw)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            ModelError::Store(StoreError::InvalidData(format!(
-                "invalid remote catalog timestamp '{updated_raw}': {err}"
-            )))
-        })?;
+    let updated_at = parse_rfc3339_utc(&updated_raw)?;
     Ok(Some(RemoteCatalogEntry {
         kind: kind.to_owned(),
         target: target.to_owned(),

@@ -10,11 +10,32 @@ import { hubCatalog } from "@/i18n/hubCatalog";
 import { VisionView } from "./VisionView";
 
 const api = vi.hoisted(() => ({
-  listAssets: vi.fn(), getAssetDetail: vi.fn(), getWatermarkRegions: vi.fn(),
-  analyzeAsset: vi.fn(), detectWatermarks: vi.fn(), saveWatermarkRegions: vi.fn(),
+  listWorkspace: vi.fn(), fetchAssetDetail: vi.fn(), getWatermarks: vi.fn(),
+  analyzeVisionAsset: vi.fn(), detectWatermarks: vi.fn(), saveWatermarkRegions: vi.fn(),
   getCharacterColors: vi.fn(), extractCharacterColors: vi.fn(),
 }));
-vi.mock("@/api/vision", () => ({ visionApi: api }));
+vi.mock("@/api/http", async () => {
+  const actual = await vi.importActual<typeof import("@/api/http")>("@/api/http");
+  return {
+    ...actual,
+    workbenchApi: {
+      ...actual.workbenchApi,
+      vision: {
+        ...actual.workbenchApi.vision,
+        listWorkspace: api.listWorkspace,
+        getWatermarks: api.getWatermarks,
+        detectWatermarks: api.detectWatermarks,
+        saveWatermarkRegions: api.saveWatermarkRegions,
+        getCharacterColors: api.getCharacterColors,
+        extractCharacterColors: api.extractCharacterColors,
+      },
+    },
+  };
+});
+vi.mock("@/api/vision", () => ({
+  fetchAssetDetail: api.fetchAssetDetail,
+  analyzeVisionAsset: api.analyzeVisionAsset,
+}));
 vi.mock("@/components/SafeImage", () => ({
   SafeImage: ({ alt }: { alt: string }) => <img alt={alt} />,
   SafeMediaFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -30,11 +51,11 @@ const palette = { isSubject: false, coverage: 1, averageHex: "#123456", selected
 
 function setupResponses() {
   vi.resetAllMocks();
-  api.listAssets.mockResolvedValue({ assets: [asset] });
-  api.getAssetDetail.mockResolvedValue({ asset, tags: [], palette: null });
-  api.getWatermarkRegions.mockResolvedValue({ maskRects: [], candidates: null });
+  api.listWorkspace.mockResolvedValue([asset]);
+  api.fetchAssetDetail.mockResolvedValue({ asset, tags: [], palette: null });
+  api.getWatermarks.mockResolvedValue({ maskRects: [], candidates: null });
   api.getCharacterColors.mockResolvedValue({ colors: null });
-  api.saveWatermarkRegions.mockImplementation(async (_sha, maskRects) => ({ maskRects }));
+  api.saveWatermarkRegions.mockImplementation(async (_sha, maskRects) => maskRects);
 }
 
 function findButton(container: Element, label: string) {
@@ -56,7 +77,7 @@ function TestPage() {
 
 it("shows colors and permits further analysis while a slow watermark check is still running", async () => {
   setupResponses();
-  api.analyzeAsset.mockResolvedValue({ asset, tags: [], palette });
+  api.analyzeVisionAsset.mockResolvedValue({ asset, tags: [], palette });
   api.extractCharacterColors.mockResolvedValue({ colors: ["#DC4630"] });
   let finishWatermark: (result: { candidates: { x: number; y: number; w: number; h: number; confidence: number }[] }) => void = () => undefined;
   api.detectWatermarks.mockImplementation(() => new Promise((resolve) => { finishWatermark = resolve; }));
@@ -98,7 +119,7 @@ it("reports color and image failures immediately even if watermark detection has
   setupResponses();
   let failImage: (error: Error) => void = () => undefined;
   let finishWatermark: (value: { candidates: [] }) => void = () => undefined;
-  api.analyzeAsset.mockImplementation(() => new Promise((_resolve, reject) => { failImage = reject; }));
+  api.analyzeVisionAsset.mockImplementation(() => new Promise((_resolve, reject) => { failImage = reject; }));
   api.detectWatermarks.mockImplementation(() => new Promise((resolve) => { finishWatermark = resolve; }));
   api.extractCharacterColors.mockRejectedValue(new Error("No usable foreground"));
   const container = document.createElement("div");

@@ -8,27 +8,28 @@ import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { DEFAULT_COMPUTE, selectAppearance } from "@/lib/settings";
 import { useBackendRuntime } from "./useBackendRuntime";
 
-const { getStudioInstance, selectStudioInstance, pingBackendMock } = vi.hoisted(() => ({
-  getStudioInstance: vi.fn(),
-  selectStudioInstance: vi.fn(),
+const { computeStatus, setActiveInstance, pingBackendMock } = vi.hoisted(() => ({
+  computeStatus: vi.fn(),
+  setActiveInstance: vi.fn(),
   pingBackendMock: vi.fn(async () => true),
 }));
-vi.mock("@/api/compute", () => ({ computeApi: { getStudioInstance, selectStudioInstance, getStatus: async () => null } }));
 vi.mock("@/api/http", () => ({
   pingBackend: pingBackendMock,
   establishBrowserAuthSession: async () => undefined,
   formatErrorNotice: (err: unknown) => ({ message: err instanceof Error ? err.message : String(err) }),
+  workbenchApi: {
+    compute: { status: computeStatus, setActiveInstance },
+    jobs: { listJobs: async () => [] },
+    models: { listModels: async () => ({ entries: [] }) },
+  },
 }));
 vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents: () => () => undefined }));
 vi.mock("@/api/system", () => ({
-  systemApi: {
-    listJobs: async () => ({ jobs: [] }),
-    getModelsStatus: async () => ({ models: [] }),
-    getSystemInfo: async () => ({
-      dataDir: "", repoRoot: "", loraProjectsDir: "", blobsDir: "",
-      settings: { ...DEFAULT_COMPUTE, ...selectAppearance({}) },
-    }),
-  },
+  fetchSystemInfo: async () => ({
+    dataDir: "", repoRoot: "", loraProjectsDir: "", blobsDir: "",
+    settings: { ...DEFAULT_COMPUTE, ...selectAppearance({}) },
+  }),
+  updateStudioSettings: async () => ({ ...DEFAULT_COMPUTE, ...selectAppearance({}) }),
 }));
 vi.mock("@/lib/platform", () => ({ getBackendConfig: async () => ({ spawnError: null }) }));
 
@@ -49,8 +50,8 @@ function status(name: string, port: number): StudioInstancesResponse {
 
 it("keeps the selected instance when a pre-selection lookup finishes later", async () => {
   const deferred: { resolve?: (state: StudioInstancesResponse) => void } = {};
-  getStudioInstance.mockReturnValue(new Promise<StudioInstancesResponse>((resolve) => { deferred.resolve = resolve; }));
-  selectStudioInstance.mockResolvedValue(status("Selected GPU", 8195));
+  computeStatus.mockReturnValue(new Promise<StudioInstancesResponse>((resolve) => { deferred.resolve = resolve; }));
+  setActiveInstance.mockResolvedValue(status("Selected GPU", 8195));
 
   function Harness() {
     const [prefs, setPrefs] = useState(() => selectAppearance({}));
@@ -74,13 +75,13 @@ it("keeps the selected instance when a pre-selection lookup finishes later", asy
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>));
-    expect(getStudioInstance).toHaveBeenCalledTimes(1);
+    expect(computeStatus).toHaveBeenCalledTimes(1);
     await act(async () => { container.querySelectorAll("button")[0]?.click(); });
     await act(async () => { deferred.resolve?.(status("Old GPU", 8188)); });
     await act(async () => { container.querySelectorAll("button")[1]?.click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(container.querySelector("output")?.textContent).toBe("Selected GPU");
-    expect(getStudioInstance).toHaveBeenCalledTimes(1);
+    expect(computeStatus).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -89,7 +90,7 @@ it("keeps the selected instance when a pre-selection lookup finishes later", asy
 });
 
 it("sets spawnError without firing queries when browser backend is unreachable", async () => {
-  getStudioInstance.mockClear();
+  computeStatus.mockClear();
   pingBackendMock.mockResolvedValue(false);
 
   function Harness() {
@@ -124,7 +125,7 @@ it("sets spawnError without firing queries when browser backend is unreachable",
     });
     expect(container.querySelector("[data-testid='connecting']")?.textContent).toBe("false");
     expect(container.querySelector("[data-testid='error']")?.textContent).toContain("无法连接到本地后端服务");
-    expect(getStudioInstance).not.toHaveBeenCalled();
+    expect(computeStatus).not.toHaveBeenCalled();
   } finally {
     pingBackendMock.mockResolvedValue(true);
     await act(async () => root.unmount());

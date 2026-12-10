@@ -2,39 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   assetNsfwKey,
   hasExplicitPromptTags,
-  modelNsfwKey,
   nsfwCheckForAsset,
-  nsfwCheckForModel,
-  nsfwCheckForStudioMedia,
+  nsfwCheckForAssetPixels,
   shouldSupersedeNsfwVerdict,
-  studioMediaNsfwKey,
 } from "./nsfw";
 
 describe("nsfw canonical keys, prompt hints, and verdict priority", () => {
-  it("builds canonical keys matching backend SSE format", () => {
+  it("builds canonical asset keys matching backend SSE format", () => {
     expect(assetNsfwKey("abc123")).toBe("asset:abc123");
-    expect(modelNsfwKey("lora", "style/demo.safetensors")).toBe("model:lora:style/demo.safetensors");
-    expect(studioMediaNsfwKey("input", "ref.png")).toBe("studio:input:ref.png");
-    expect(studioMediaNsfwKey("output", "\\sub\\img.png")).toBe("studio:output:sub/img.png");
-
-    expect(nsfwCheckForAsset("abc123", "1girl")).toEqual({
+    expect(nsfwCheckForAsset("abc123")).toEqual({
       id: "asset:abc123",
       sha256: "abc123",
-      promptText: "1girl",
     });
-    expect(nsfwCheckForModel("checkpoint", "base.safetensors")).toEqual({
-      id: "model:checkpoint:base.safetensors",
-      modelKind: "checkpoint",
-      modelPath: "base.safetensors",
-    });
-    expect(nsfwCheckForStudioMedia("output", "a.png", "sha99")).toEqual({
-      id: "asset:sha99",
-      sha256: "sha99",
-    });
-    expect(nsfwCheckForStudioMedia("input", "in.png", null)).toEqual({
-      id: "studio:input:in.png",
-      scope: "input",
-      path: "in.png",
+    expect(nsfwCheckForAssetPixels("abc123")).toEqual({
+      id: "asset-visual:abc123",
+      sha256: "abc123",
     });
   });
 

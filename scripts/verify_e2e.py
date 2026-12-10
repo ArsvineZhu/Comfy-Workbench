@@ -27,8 +27,6 @@ def check_e2e_static[T](
     if pnpm is None:
         return [make_check("e2e/pnpm", 1, 0.0, "Install pnpm to verify the E2E suite.")]
     return [
-        run_cmd("e2e/sim-lint", [sys.executable, "-m", "ruff", "check", "e2e/sim"], root),
-        run_cmd("e2e/sim-format", [sys.executable, "-m", "ruff", "format", "--check", "e2e/sim"], root),
         run_cmd("e2e/lint", [pnpm, "run", "lint"], e2e_dir),
         run_cmd("e2e/typecheck", [pnpm, "run", "typecheck"], e2e_dir),
     ]
@@ -40,7 +38,11 @@ def check_e2e[T](
     make_check: Callable[[str, int, float, str], T],
     has_failed: Callable[[T], bool],
 ) -> list[T]:
-    results = check_e2e_static(root, run_cmd, make_check)
+    results = [
+        run_cmd("e2e/sim-lint", [sys.executable, "-m", "ruff", "check", "e2e/sim"], root),
+        run_cmd("e2e/sim-format", [sys.executable, "-m", "ruff", "format", "--check", "e2e/sim"], root),
+        *check_e2e_static(root, run_cmd, make_check),
+    ]
     if any(has_failed(item) for item in results):
         return results
 

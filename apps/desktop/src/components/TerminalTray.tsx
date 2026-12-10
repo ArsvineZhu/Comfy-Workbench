@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionTip } from "@/components/ui/tooltip";
+import { type JobLogStore, useJobLogSnapshot } from "@/hooks/jobLogStore";
 import { useI18n, type MessageKey } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
 import { formatEta } from "@/lib/trainProgress";
@@ -68,6 +69,7 @@ export type TerminalTrayMode = "closed" | "floating" | "expanded";
 interface TerminalTrayProps {
   mode: TerminalTrayMode;
   job: JobSnapshot | null;
+  logStore?: JobLogStore;
   reconnecting: boolean;
   missing: boolean;
   jobs: JobSummary[];
@@ -82,6 +84,7 @@ interface TerminalTrayProps {
 export function TerminalTray({
   mode,
   job,
+  logStore,
   reconnecting,
   missing,
   jobs,
@@ -93,6 +96,9 @@ export function TerminalTray({
   onSubmitInput,
 }: TerminalTrayProps) {
   const { t } = useI18n();
+  const logState = useJobLogSnapshot(logStore);
+  const lines = logStore && logState.jobId === job?.id ? logState.lines : (job?.lines ?? []);
+  const totalLines = logStore && logState.jobId === job?.id ? logState.totalLines : lines.length;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
   const prevJobIdRef = useRef<string | null>(null);
@@ -183,9 +189,8 @@ export function TerminalTray({
     if (mode === "closed") {
       return;
     }
-    const lineCount = job?.lines.length ?? 0;
-    const added = Math.max(0, lineCount - prevLineCountRef.current);
-    prevLineCountRef.current = lineCount;
+    const added = Math.max(0, totalLines - prevLineCountRef.current);
+    prevLineCountRef.current = totalLines;
 
     const el = boxRef.current;
     if (!el) {
@@ -196,7 +201,7 @@ export function TerminalTray({
     } else if (added > 0) {
       setUnseenLines((c) => c + added);
     }
-  }, [mode, job?.lines.length, job?.status]);
+  }, [mode, totalLines, job?.status]);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -355,8 +360,8 @@ export function TerminalTray({
             {wrapLines ? t("terminal.wrapOn") : t("terminal.wrapOff")}
           </Button>
 
-          {job && job.lines.length > 0 ? (
-            <Button size="sm" variant="ghost" onClick={() => onCopy(job.lines.join("\n"))}>
+          {job && lines.length > 0 ? (
+            <Button size="sm" variant="ghost" onClick={() => onCopy(lines.join("\n"))}>
               <Copy className="h-3 w-3" />
               {t("terminal.copyLog")}
             </Button>
@@ -547,13 +552,13 @@ export function TerminalTray({
             <div className="flex h-full items-center justify-center text-xs text-[var(--fg-muted)]">
               {t("terminal.emptyJobs")}
             </div>
-          ) : job.lines.length === 0 ? (
+          ) : lines.length === 0 ? (
             <span className="text-[var(--fg-muted)]">{t("terminal.waitingOutput")}</span>
           ) : (
-            job.lines.map((line, index) => (
+            lines.map((line, index) => (
               <div
-                key={`${job.id}-${index}`}
-                className={wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"}
+                key={`${job.id}-${totalLines - lines.length + index}`}
+                className={cn("terminal-log-line", wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre")}
               >
                 {line}
               </div>

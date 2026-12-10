@@ -18,7 +18,8 @@ pub use colab::{
     TrainingPlanConfig, TrainingProgressSnapshot,
 };
 pub use project::{
-    BatchTagsPayload, BatchTagsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
+    BatchTagsPayload, BatchTagsResponse, BatchUpsertLoraItemEntry, BatchUpsertLoraItemsPayload,
+    BatchUpsertLoraItemsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
     CreateLoraProjectPayload, DeleteLoraItemsPayload, DeleteLoraItemsResponse, LoraBaseModelEntry,
     LoraConfigPatch, LoraPreset, LoraProjectConfig, LoraProjectDetail, LoraProjectItemDto,
     LoraProjectPaths, LoraProjectSummary, NullablePatch, PlanLoraProjectPayload, PredictionType,

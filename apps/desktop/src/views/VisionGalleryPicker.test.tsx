@@ -3,12 +3,24 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
+import type { StudioMediaListResponse } from "@comfy-workbench/protocol";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
-import type { StudioMediaListResponse } from "@/studio/contracts/media";
 import { VisionGalleryPicker } from "./VisionGalleryPicker";
 
 const { listImages } = vi.hoisted(() => ({ listImages: vi.fn() }));
-vi.mock("@/studio/api", () => ({ studioApi: { listGalleryImages: listImages } }));
+vi.mock("@/api/http", async () => {
+  const actual = await vi.importActual<typeof import("@/api/http")>("@/api/http");
+  return {
+    ...actual,
+    workbenchApi: {
+      ...actual.workbenchApi,
+      studioMedia: {
+        ...actual.workbenchApi.studioMedia,
+        listImages,
+      },
+    },
+  };
+});
 vi.mock("@/components/SafeImage", () => ({ SafeImage: () => <img alt="" /> }));
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
@@ -35,8 +47,8 @@ it("opens stored images immediately without waiting for a slow cloud gallery", a
     scope: "output",
     source: "stored",
   };
-  listImages.mockImplementation((_scope, _query, _offset, _limit, options) =>
-    options.source === "remote" ? new Promise<StudioMediaListResponse>(() => undefined) : Promise.resolve(page));
+  listImages.mockImplementation((params: { source?: string }) =>
+    params.source === "remote" ? new Promise<StudioMediaListResponse>(() => undefined) : Promise.resolve(page));
   const client = createWorkbenchQueryClient();
   const container = document.createElement("div");
   document.body.append(container);
@@ -56,10 +68,10 @@ it("opens stored images immediately without waiting for a slow cloud gallery", a
     await settle();
     expect(document.body.textContent).toContain("local.png");
     expect(listImages).toHaveBeenCalledTimes(1);
-    expect(listImages.mock.calls[0]?.[4].source).toBe("stored");
+    expect(listImages.mock.calls[0]?.[0].source).toBe("stored");
     await click("vision.cloudOutput");
     await settle();
-    expect(listImages.mock.calls[1]?.[4].source).toBe("remote");
+    expect(listImages.mock.calls[1]?.[0].source).toBe("remote");
     await click("studio.sourceOutput");
     expect(document.body.textContent).toContain("local.png");
   } finally {

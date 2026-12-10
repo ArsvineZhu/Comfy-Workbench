@@ -1,6 +1,6 @@
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::ColabCallOptions;
+use workbench_compute::{ColabCallOptions, job_prompt_callback};
 pub use workbench_contracts::ColabStageKind;
 use workbench_contracts::{
     AccessLevel, ColabExecParams, ColabReadinessReport, ColabStageOutcome,
@@ -249,10 +249,8 @@ impl ColabTrainingRunner {
             clean_proj,
             AccessLevel::Read,
         )?;
-        let (row, items) = self.training.load_prepare_inputs(clean_proj)?;
-        let raw_item_count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-        let active_item_count =
-            u32::try_from(items.iter().filter(|i| !i.audit.excluded).count()).unwrap_or(u32::MAX);
+        let (row, raw_item_count, active_item_count) =
+            self.training.load_project_row_with_counts(clean_proj)?;
 
         let listed = self.colab.list_sessions(cancel.clone()).await;
         let authenticated = listed.is_ok();
@@ -346,27 +344,15 @@ impl ColabTrainingRunner {
         stage: ColabStageKind,
         req: &ColabTrainRequest,
     ) -> Result<ColabStageOutcome, TrainingError> {
-        let (_, cancel) = self.jobs.mark_running(job_id)?;
-        let res = self.run_stage_inner(job_id, stage, req, &cancel).await;
-        match res {
-            Ok(outcome) => {
-                let _ = self
-                    .jobs
-                    .complete(job_id, Some(&JobResultPayload::ColabStage(outcome.clone())));
-                Ok(outcome)
-            }
-            Err(err) if err.is_cancelled() => {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Training stage cancelled by user.");
-                let _ = self.jobs.mark_cancelled(job_id, None);
-                Err(TrainingError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
+        self.jobs
+            .run_job(
+                job_id,
+                |cancel| async move { self.run_stage_inner(job_id, stage, req, &cancel).await },
+                |outcome| Some(JobResultPayload::ColabStage(outcome.clone())),
+                TrainingError::is_cancelled,
+                Some("Training stage cancelled by user."),
+            )
+            .await
     }
 
     async fn run_stage_inner(
@@ -381,7 +367,7 @@ impl ColabTrainingRunner {
         let lora_root = req.lora_root.as_deref().unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
         let opts = ColabCallOptions {
             cancel: cancel.clone(),
-            on_prompt: Some(self.build_prompt_bridge(job_id.clone())),
+            on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
             on_log: None,
         };
         let session = self.ensure_session(req, cancel, &opts).await?;
@@ -406,7 +392,7 @@ impl ColabTrainingRunner {
             }
             ColabStageKind::Setup => {
                 self.ensure_drive_mounted(&ctx).await?;
-                let _ = self
+                let setup_res = self
                     .colab
                     .exec_script(
                         ColabExecParams {
@@ -420,6 +406,12 @@ impl ColabTrainingRunner {
                         opts,
                     )
                     .await?;
+                if setup_res.exit_code != 0 {
+                    return Err(TrainingError::Internal(format!(
+                        "Training environment setup failed (exit {}): {}",
+                        setup_res.exit_code, setup_res.output
+                    )));
+                }
                 let mut out = stage_outcome(stage, session);
                 out.ready = Some(true);
                 Ok(out)

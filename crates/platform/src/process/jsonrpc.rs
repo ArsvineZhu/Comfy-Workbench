@@ -74,11 +74,30 @@ impl RpcClientError {
 }
 
 type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<RpcResponse, RpcClientError>>>>>;
+type RequestCallbackMap = Arc<Mutex<HashMap<RpcId, JsonRpcCallbacks>>>;
+
+struct CallCleanupGuard {
+    pending: PendingMap,
+    request_callbacks: RequestCallbackMap,
+    id: RpcId,
+}
+
+impl Drop for CallCleanupGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.pending.lock() {
+            guard.remove(&self.id);
+        }
+        if let Ok(mut guard) = self.request_callbacks.lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
 
 pub struct JsonRpcProcess {
     child: AsyncMutex<SupervisedChild>,
     stdin_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     pending: PendingMap,
+    request_callbacks: RequestCallbackMap,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     last_activity: Arc<Mutex<Instant>>,
     next_id: AtomicI64,
@@ -107,6 +126,7 @@ impl JsonRpcProcess {
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let request_callbacks: RequestCallbackMap = Arc::new(Mutex::new(HashMap::new()));
         let stderr_ring: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
@@ -127,6 +147,7 @@ impl JsonRpcProcess {
         });
 
         let reader_pending = Arc::clone(&pending);
+        let reader_req_cbs = Arc::clone(&request_callbacks);
         let reader_activity = Arc::clone(&last_activity);
         let reader_stdin = stdin_tx.clone();
         let reader_callbacks = callbacks.clone();
@@ -138,9 +159,18 @@ impl JsonRpcProcess {
                     continue;
                 }
                 touch_activity(&reader_activity);
-                handle_stdout_line(trimmed, &reader_pending, &reader_stdin, &reader_callbacks);
+                handle_stdout_line(
+                    trimmed,
+                    &reader_pending,
+                    &reader_req_cbs,
+                    &reader_stdin,
+                    &reader_callbacks,
+                );
             }
             if let Ok(mut map) = reader_pending.lock() {
+                map.clear();
+            }
+            if let Ok(mut map) = reader_req_cbs.lock() {
                 map.clear();
             }
         });
@@ -168,6 +198,7 @@ impl JsonRpcProcess {
             child: AsyncMutex::new(child),
             stdin_tx: Mutex::new(Some(stdin_tx)),
             pending,
+            request_callbacks,
             stderr_ring,
             last_activity,
             next_id: AtomicI64::new(1),
@@ -186,6 +217,24 @@ impl JsonRpcProcess {
         P: Serialize,
         R: DeserializeOwned,
     {
+        self.call_with_callbacks(method, params, cancel, cancel_grace, None)
+            .await
+    }
+
+    /// Execute an RPC call with optional per-request callbacks keyed by `RpcId`,
+    /// ensuring concurrent calls on a shared worker never clobber each other's log/prompt handlers.
+    pub async fn call_with_callbacks<P, R>(
+        &self,
+        method: &str,
+        params: &P,
+        cancel: CancellationToken,
+        cancel_grace: Duration,
+        callbacks: Option<JsonRpcCallbacks>,
+    ) -> Result<R, RpcClientError>
+    where
+        P: Serialize,
+        R: DeserializeOwned,
+    {
         if cancel.is_cancelled() {
             return Err(RpcClientError::Cancelled);
         }
@@ -193,14 +242,22 @@ impl JsonRpcProcess {
         let request = RpcRequest::new(id.clone(), method, serde_json::to_value(params)?);
         let encoded = serde_json::to_string(&request)?;
 
+        let _cleanup_guard = CallCleanupGuard {
+            pending: Arc::clone(&self.pending),
+            request_callbacks: Arc::clone(&self.request_callbacks),
+            id: id.clone(),
+        };
+        if let Some(cb) = callbacks
+            && let Ok(mut map) = self.request_callbacks.lock()
+        {
+            map.insert(id.clone(), cb);
+        }
+
         let (resp_tx, mut resp_rx) = oneshot::channel();
         if let Ok(mut map) = self.pending.lock() {
             map.insert(id.clone(), resp_tx);
         }
-        if let Err(err) = self.send_line(encoded) {
-            self.remove_pending(&id);
-            return Err(err);
-        }
+        self.send_line(encoded)?;
         touch_activity(&self.last_activity);
 
         let response = tokio::select! {
@@ -220,7 +277,6 @@ impl JsonRpcProcess {
                 if let Ok(Ok(resp)) = tokio::time::timeout(cancel_grace, &mut resp_rx).await {
                     resp?
                 } else {
-                    self.remove_pending(&id);
                     return Err(RpcClientError::Cancelled);
                 }
             }
@@ -248,13 +304,10 @@ impl JsonRpcProcess {
             guard.take();
         }
         let mut child = self.child.lock().await;
-        child.terminate(grace).await?;
+        let term_res = child.terminate(grace).await;
         drop(child);
-        if let Ok(mut handles) = self.tasks.lock() {
-            for handle in handles.drain(..) {
-                handle.abort();
-            }
-        }
+        self.abort_tasks_and_clear();
+        term_res?;
         Ok(())
     }
 
@@ -263,14 +316,25 @@ impl JsonRpcProcess {
             guard.take();
         }
         let mut child = self.child.lock().await;
-        child.force_kill().await?;
+        let kill_res = child.force_kill().await;
         drop(child);
+        self.abort_tasks_and_clear();
+        kill_res?;
+        Ok(())
+    }
+
+    fn abort_tasks_and_clear(&self) {
         if let Ok(mut handles) = self.tasks.lock() {
             for handle in handles.drain(..) {
                 handle.abort();
             }
         }
-        Ok(())
+        if let Ok(mut map) = self.pending.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.request_callbacks.lock() {
+            map.clear();
+        }
     }
 
     fn send_line(&self, line: String) -> Result<(), RpcClientError> {
@@ -284,23 +348,67 @@ impl JsonRpcProcess {
             .send(line)
             .map_err(|_| RpcClientError::TransportClosed)
     }
+}
 
-    fn remove_pending(&self, id: &RpcId) {
-        if let Ok(mut map) = self.pending.lock() {
-            map.remove(id);
+fn resolve_log_cb(
+    req_cbs: &RequestCallbackMap,
+    request_id: Option<&RpcId>,
+    defaults: &JsonRpcCallbacks,
+) -> Option<Arc<dyn Fn(LogParams) + Send + Sync>> {
+    if let Ok(map) = req_cbs.lock() {
+        if let Some(rid) = request_id
+            && let Some(cb) = map.get(rid).and_then(|c| c.on_log.clone())
+        {
+            return Some(cb);
+        }
+        if request_id.is_none() {
+            let mut active = map.values().filter_map(|c| c.on_log.clone());
+            if let Some(first) = active.next()
+                && active.next().is_none()
+            {
+                return Some(first);
+            }
         }
     }
+    defaults.on_log.clone()
+}
+
+fn resolve_progress_cb(
+    req_cbs: &RequestCallbackMap,
+    request_id: &RpcId,
+    defaults: &JsonRpcCallbacks,
+) -> Option<Arc<dyn Fn(ProgressParams) + Send + Sync>> {
+    if let Ok(map) = req_cbs.lock()
+        && let Some(cb) = map.get(request_id).and_then(|c| c.on_progress.clone())
+    {
+        return Some(cb);
+    }
+    defaults.on_progress.clone()
+}
+
+fn resolve_prompt_cb(
+    req_cbs: &RequestCallbackMap,
+    request_id: &RpcId,
+    defaults: &JsonRpcCallbacks,
+) -> Option<PromptHandler> {
+    if let Ok(map) = req_cbs.lock()
+        && let Some(cb) = map.get(request_id).and_then(|c| c.on_prompt.clone())
+    {
+        return Some(cb);
+    }
+    defaults.on_prompt.clone()
 }
 
 fn handle_stdout_line(
     trimmed: &str,
     pending: &PendingMap,
+    req_cbs: &RequestCallbackMap,
     stdin_tx: &mpsc::UnboundedSender<String>,
     callbacks: &JsonRpcCallbacks,
 ) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         tracing::warn!("ignoring non-JSON worker stdout line: {trimmed}");
-        if let Some(cb) = &callbacks.on_log {
+        if let Some(cb) = resolve_log_cb(req_cbs, None, callbacks) {
             cb(LogParams {
                 request_id: None,
                 level: "warn".to_owned(),
@@ -342,18 +450,18 @@ fn handle_stdout_line(
     if obj.contains_key("method") {
         match serde_json::from_value::<RpcNotification>(value) {
             Ok(RpcNotification::Progress(progress)) => {
-                if let Some(cb) = &callbacks.on_progress {
+                if let Some(cb) = resolve_progress_cb(req_cbs, &progress.request_id, callbacks) {
                     cb(progress);
                 }
             }
             Ok(RpcNotification::Log(log)) => {
-                if let Some(cb) = &callbacks.on_log {
+                if let Some(cb) = resolve_log_cb(req_cbs, log.request_id.as_ref(), callbacks) {
                     cb(log);
                 }
             }
             Ok(RpcNotification::PromptRequest(req)) => {
                 let tx = stdin_tx.clone();
-                let handler = callbacks.on_prompt.clone();
+                let handler = resolve_prompt_cb(req_cbs, &req.request_id, callbacks);
                 tokio::spawn(async move {
                     let reply = if let Some(cb) = handler {
                         cb(req).await

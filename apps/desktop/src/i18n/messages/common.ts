@@ -9,9 +9,7 @@ export const commonZh = {
   "nav.compute": "云端算力",
 
   "instance.title": "ComfyUI 推理后端",
-  "instance.connected": "已连接",
   "instance.offline": "离线",
-  "instance.offlineHint": "未连接到在线 ComfyUI 实例",
   "instance.auto": "自动选择实例",
   "instance.autoHint": "优先 Colab",
   "instance.noneFound": "尚未检测到在线或本机实例",
@@ -195,9 +193,7 @@ export const commonEn: Record<keyof typeof commonZh, string> = {
   "nav.compute": "Cloud Compute",
 
   "instance.title": "ComfyUI Backend",
-  "instance.connected": "Connected",
   "instance.offline": "Offline",
-  "instance.offlineHint": "No online ComfyUI instance",
   "instance.auto": "Auto Select",
   "instance.autoHint": "Prefer Colab",
   "instance.noneFound": "No active ComfyUI instance detected",

@@ -6,41 +6,44 @@ use workbench_contracts::{
     AssetUserTagState, AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile,
     AuditDuplicateCluster, AuditDuplicateMember, AuditFolderEntry, AuditLowResFile,
     AuditTagFreqEntry, AuditTagOutlier, BatchItemSummary, BatchSummary, BatchTagsPayload,
-    BatchTagsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload, CharacterColorDto,
-    CharacterColorsExtractPayload, CharacterColorsResponse, ColabAuthState,
-    ColabFetchModelsPayload, ColabReadinessReport, ColabSharePayload, ColabShareResponse,
-    ColabStageKind, ColabStageOutcome, ColabStopPayload, ColabSyncPayload, ColabTrainOutcome,
-    ColabTrainPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary, CollectionBundle,
-    CollectionSceneSummary, CollectionShared, CollectionSummary, ColorCalibrationItem,
-    ColorCalibrationProfile, ColorCalibrationRegime, ColorCalibrationRegimeOption,
-    ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid, ColorSkinAnchors,
-    CompiledScenePrompt, CompiledWorkflow, ComputePreflightResponse, ComputeReceipt,
-    ComputeStatusSummary, CreateLoraProjectPayload, CreateSshKeyResponse, CustomTagEntryDto,
-    CustomTagsResponse, DatasetAuditIssue, DatasetAuditReport, DatasetAuditSummaryStats,
-    DeleteLoraItemsPayload, DeleteLoraItemsResponse, DetailedControlField, DetectWatermarksPayload,
-    DetectWatermarksResponse, DictionaryEntryDto, DictionarySearchResult, EffectiveAssetTagItem,
-    EffectiveAssetTags, ExportCollectionsPayload, ExtractedCharacterColorsResponse,
-    ImportBundleResult, ImportCollectionsPayload, ImportedItem, InheritanceLayer,
-    InstanceDescriptor, InstanceHardware, InstanceKind, ItemOrigin, LintDiagnostic, LintRule,
-    LintRulesDocument, LintSeverity, LocalConfigSummary, LocalStopResponse, LoraBaseModelEntry,
-    LoraConfigPatch, LoraPreset, LoraProjectConfig, LoraProjectDetail, LoraProjectItemDto,
-    LoraProjectPaths, LoraProjectSummary, ModelBinding, ModelDownloadPayload, ModelEntry,
-    ModelInventorySummary, ModelSlot, ModelVerifyStatus, NsfwCheckPayload, NsfwCheckResponse,
-    NsfwScanPayload, NsfwScanSummary, OutputStageInfo, PlanLoraProjectPayload, PredictionType,
-    PreflightGoogleAuthStatus, PreflightPathStatus, PrepareLoraProjectPayload,
-    PrepareLoraProjectSummary, PresetSummary, PromptBasePreset, PromptCollection, PromptScene,
-    QuickTagGroup, RecomputePalettePayload, ResolvedTokenEntry, RunActiveFlag, RunControlSnapshot,
-    RunDetail, RunInputImageRef, RunListResponse, RunOutputDto, RunParamsSnapshot,
-    RunParamsSummary, RunSummary, SavedColabTunnel, SceneFolder, SceneOverride, SceneWorkflowState,
-    SignedAssetSummary, SignedMediaUrlsResponse, SkippedItem, StageCatalog, StageModelCategory,
-    StageModelOption, StageProfileOption, StoredCollection, StoredPreset, SubmitBatchRequest,
-    SubmitBatchSceneItem, SubmitGenerationRequest, TagGroupId, TagLookupItem, TagLookupResult,
-    TagProjectPayload, TagProjectResponse, TagSection, TagToken, TokenPolarity, TrainingPlanConfig,
-    TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload, UpdateLoraProjectItemPayload,
-    UpsertLoraProjectItemResponse, VisionAnalysisResult, VisionAnalyzePayload,
-    VisionAnalyzeRequest, WardrobeMode, WatermarkCandidateDto, WatermarkRegionRect,
-    WatermarkScanPayload, WatermarksPayload, WatermarksResponse, WhitelistTagRequest,
-    WhitelistTagResponse, WorkflowControlField, WorkflowSchema, WorkflowSummary,
+    BatchTagsResponse, BatchUpsertLoraItemEntry, BatchUpsertLoraItemsPayload,
+    BatchUpsertLoraItemsResponse, CalibrateLoraProjectPayload, CalibrationOverridePayload,
+    CharacterColorDto, CharacterColorsExtractPayload, CharacterColorsResponse,
+    ColabAuthCompleteParams, ColabAuthStartResult, ColabAuthState, ColabFetchModelsPayload,
+    ColabOkResult, ColabReadinessReport, ColabSessionStopResult, ColabSharePayload,
+    ColabShareResponse, ColabStageKind, ColabStageOutcome, ColabStopPayload, ColabSyncPayload,
+    ColabTrainOutcome, ColabTrainPayload, ColabTunnelPayload, ColabUpPayload, ColabUsageSummary,
+    CollectionBundle, CollectionSceneSummary, CollectionShared, CollectionSummary,
+    ColorCalibrationItem, ColorCalibrationProfile, ColorCalibrationRegime,
+    ColorCalibrationRegimeOption, ColorCalibrationWorkspace, ColorFilmicStats, ColorRegimeCentroid,
+    ColorSkinAnchors, CompiledScenePrompt, CompiledWorkflow, ComputePreflightResponse,
+    ComputeReceipt, ComputeStatusSummary, CreateLoraProjectPayload, CreateSshKeyResponse,
+    CustomTagEntryDto, CustomTagsResponse, DatasetAuditIssue, DatasetAuditReport,
+    DatasetAuditSummaryStats, DeleteLoraItemsPayload, DeleteLoraItemsResponse,
+    DetailedControlField, DetectWatermarksPayload, DetectWatermarksResponse, DictionaryEntryDto,
+    DictionarySearchResult, EffectiveAssetTagItem, EffectiveAssetTags, ExportCollectionsPayload,
+    ExtractedCharacterColorsResponse, ImportBundleResult, ImportCollectionsPayload, ImportedItem,
+    InheritanceLayer, InstanceDescriptor, InstanceHardware, InstanceKind, ItemOrigin,
+    LintDiagnostic, LintRule, LintRulesDocument, LintSeverity, LocalConfigSummary,
+    LocalStopResponse, LoraBaseModelEntry, LoraConfigPatch, LoraPreset, LoraProjectConfig,
+    LoraProjectDetail, LoraProjectItemDto, LoraProjectPaths, LoraProjectSummary, ModelBinding,
+    ModelDownloadPayload, ModelEntry, ModelInventorySummary, ModelSlot, ModelVerifyStatus,
+    NsfwCheckPayload, NsfwCheckResponse, NsfwScanPayload, NsfwScanSummary, OutputStageInfo,
+    PlanLoraProjectPayload, PredictionType, PreflightGoogleAuthStatus, PreflightPathStatus,
+    PrepareLoraProjectPayload, PrepareLoraProjectSummary, PresetSummary, PromptBasePreset,
+    PromptCollection, PromptScene, QuickTagGroup, RecomputePalettePayload, ResolvedTokenEntry,
+    RunActiveFlag, RunControlSnapshot, RunDetail, RunInputImageRef, RunListResponse, RunOutputDto,
+    RunParamsSnapshot, RunParamsSummary, RunSummary, SavedColabTunnel, SceneFolder, SceneOverride,
+    SceneWorkflowState, SignedAssetSummary, SignedMediaUrlsResponse, SkippedItem, StageCatalog,
+    StageModelCategory, StageModelOption, StageProfileOption, StoredCollection, StoredPreset,
+    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest, TagGroupId, TagLookupItem,
+    TagLookupResult, TagProjectPayload, TagProjectResponse, TagSection, TagToken, TokenPolarity,
+    TrainingPlanConfig, TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload,
+    UpdateLoraProjectItemPayload, UpsertLoraProjectItemResponse, VisionAnalysisResult,
+    VisionAnalyzePayload, VisionAnalyzeRequest, WardrobeMode, WatermarkCandidateDto,
+    WatermarkRegionRect, WatermarkScanPayload, WatermarksPayload, WatermarksResponse,
+    WhitelistTagRequest, WhitelistTagResponse, WorkflowControlField, WorkflowSchema,
+    WorkflowSummary,
 };
 
 use super::export_ts_type;
@@ -182,6 +185,10 @@ fn export_generation_and_compute(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<ColabStopPayload>(cfg)?;
     export_ts_type::<ColabFetchModelsPayload>(cfg)?;
     export_ts_type::<ColabSyncPayload>(cfg)?;
+    export_ts_type::<ColabAuthStartResult>(cfg)?;
+    export_ts_type::<ColabAuthCompleteParams>(cfg)?;
+    export_ts_type::<ColabOkResult>(cfg)?;
+    export_ts_type::<ColabSessionStopResult>(cfg)?;
     export_ts_type::<ColabSharePayload>(cfg)?;
     Ok(())
 }
@@ -227,6 +234,9 @@ fn export_training(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<LoraConfigPatch>(cfg)?;
     export_ts_type::<UpdateLoraProjectItemPayload>(cfg)?;
     export_ts_type::<UpsertLoraProjectItemResponse>(cfg)?;
+    export_ts_type::<BatchUpsertLoraItemEntry>(cfg)?;
+    export_ts_type::<BatchUpsertLoraItemsPayload>(cfg)?;
+    export_ts_type::<BatchUpsertLoraItemsResponse>(cfg)?;
     export_ts_type::<DeleteLoraItemsPayload>(cfg)?;
     export_ts_type::<DeleteLoraItemsResponse>(cfg)?;
     export_ts_type::<BatchTagsPayload>(cfg)?;

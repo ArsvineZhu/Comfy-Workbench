@@ -1,5 +1,4 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::to_bytes;
@@ -12,81 +11,30 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use workbench_contracts::{AgentCapability, ErrorCode, Principal, TaggedEvent};
+use workbench_contracts::{ErrorCode, Principal};
 use workbench_core::AppServices;
-use workbench_platform::events::EventBus;
 
 use crate::error::{ApiResponseError, ApiResult};
 
 pub const SESSION_COOKIE_NAME: &str = "workbench_session";
 pub const API_VERSION: u32 = 2;
-const REPLAY_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct ApiState {
     pub services: Arc<AppServices>,
     pub owner_token: Arc<String>,
-    pub replay: Arc<EventReplayBuffer>,
     pub version: String,
     pub api_version: u32,
 }
 
 impl ApiState {
     pub fn new(services: Arc<AppServices>, owner_token: String) -> Self {
-        let replay = EventReplayBuffer::spawn(&services.events, REPLAY_CAPACITY);
         Self {
             services,
             owner_token: Arc::new(owner_token),
-            replay,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             api_version: API_VERSION,
         }
-    }
-}
-
-pub struct EventReplayBuffer {
-    events: Mutex<VecDeque<TaggedEvent>>,
-    capacity: usize,
-}
-
-impl EventReplayBuffer {
-    pub fn spawn(bus: &EventBus, capacity: usize) -> Arc<Self> {
-        let buf = Arc::new(Self {
-            events: Mutex::new(VecDeque::with_capacity(capacity)),
-            capacity: capacity.max(16),
-        });
-        let mut rx = bus.subscribe_raw();
-        let writer = Arc::clone(&buf);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                while let Ok(ev) = rx.recv().await {
-                    writer.push(ev);
-                }
-            });
-        }
-        buf
-    }
-
-    pub fn push(&self, event: TaggedEvent) {
-        if let Ok(mut guard) = self.events.lock() {
-            if guard.len() >= self.capacity {
-                guard.pop_front();
-            }
-            guard.push_back(event);
-        }
-    }
-
-    pub fn since(&self, last_event_id: u64) -> Vec<TaggedEvent> {
-        self.events.lock().map_or_else(
-            |_| Vec::new(),
-            |guard| {
-                guard
-                    .iter()
-                    .filter(|ev| ev.id > last_event_id)
-                    .cloned()
-                    .collect()
-            },
-        )
     }
 }
 
@@ -200,8 +148,8 @@ fn resolve_principal_from_headers(
     Err(ApiResponseError::unauthorized("Authentication required"))
 }
 
-/// Attaches `Server-Timing: workbench;dur=...`, normalizes non-JSON `/api/*` extractor errors,
-/// and applies strict desktop/web security headers.
+/// Attaches `Server-Timing: workbench;dur=...`, normalizes non-JSON `/api/*` extractor errors
+/// while preserving HTTP 4xx/5xx status codes, and applies strict desktop/web security headers.
 pub async fn timing_and_security_headers(req: Request, next: Next) -> Response {
     let is_api_path = req.uri().path().starts_with("/api/");
     let started = Instant::now();
@@ -229,18 +177,18 @@ pub async fn timing_and_security_headers(req: Request, next: Next) -> Response {
                     .to_owned()
             });
         let code = match status {
-            StatusCode::BAD_REQUEST => ErrorCode::BadRequest,
             StatusCode::UNAUTHORIZED => ErrorCode::Unauthorized,
             StatusCode::FORBIDDEN => ErrorCode::Forbidden,
             StatusCode::NOT_FOUND => ErrorCode::NotFound,
             StatusCode::CONFLICT => ErrorCode::Conflict,
             StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::ValidationError,
             StatusCode::TOO_MANY_REQUESTS => ErrorCode::RateLimited,
-            StatusCode::BAD_GATEWAY => ErrorCode::UpstreamError,
-            StatusCode::GATEWAY_TIMEOUT => ErrorCode::Timeout,
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE => ErrorCode::UpstreamError,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => ErrorCode::Timeout,
+            s if s.is_client_error() => ErrorCode::BadRequest,
             _ => ErrorCode::InternalError,
         };
-        response = ApiResponseError::new(code, text).into_response();
+        response = ApiResponseError::with_status(status, code, text).into_response();
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let headers = response.headers_mut();
@@ -302,21 +250,9 @@ pub fn build_cors_layer() -> CorsLayer {
 }
 
 pub fn require_owner(principal: &Principal) -> ApiResult<()> {
-    if principal.is_owner() {
-        Ok(())
-    } else {
-        Err(ApiResponseError::forbidden(
-            "Owner privileges are required for this operation",
-        ))
-    }
+    workbench_core::require_owner(principal).map_err(ApiResponseError::from)
 }
 
 pub fn require_meta_read(principal: &Principal) -> ApiResult<()> {
-    if principal.is_owner() || principal.has_capability(AgentCapability::MetaRead) {
-        Ok(())
-    } else {
-        Err(ApiResponseError::forbidden(
-            "Agent lacks MetaRead capability",
-        ))
-    }
+    workbench_core::require_meta_read(principal).map_err(ApiResponseError::from)
 }

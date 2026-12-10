@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ControlValue, historyApi, type RunOutputDto, type RunParamsSnapshot } from "@/api/history";
-import { ApiError, formatErrorNotice } from "@/api/http";
+import type { ControlValue, RunOutputDto, RunParamsSnapshot } from "@/api/history";
+import { formatErrorNotice, workbenchApi, WorkbenchHttpError } from "@/api/http";
 import { hubKeys } from "@/api/hubQueries";
+import { invalidateStudioMedia } from "@/api/media";
 import { subscribeStudioEvents } from "@/api/studioEvents";
 import { useI18n } from "@/i18n";
 import { isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOutputs";
-import { studioApi } from "@/studio/api";
+import { updateBatchStatus } from "@/studio/api";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import type { BatchItemSummary } from "@/studio/contracts/batch";
 import { studioQueries } from "@/studio/queries";
 import { useSamplingPreview } from "@/studio/hooks/useSamplingPreview";
-import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { findWorkflowControl } from "@/studio/lib/workflowControls";
 import { buildWorkflowRunRequest, resolveWorkflowName, type WorkflowRunPrompt } from "@/studio/lib/workflowRun";
 import {
@@ -51,7 +51,7 @@ export function useWorkflowRunner(options: {
   const tRef = useRef(t);
   tRef.current = t;
   const workflowsQuery = useQuery(studioQueries.workflows());
-  const workflows = workflowsQuery.data?.workflows ?? NO_WORKFLOWS;
+  const workflows = workflowsQuery.data ?? NO_WORKFLOWS;
 
   const [submitting, setSubmitting] = useState(false);
   const [activeRun, setActiveRun] = useState<{ submissionId: string; promptId: string } | null>(null);
@@ -131,13 +131,13 @@ export function useWorkflowRunner(options: {
 
   useEffect(() => {
     const controller = new AbortController();
-    void studioApi.activeRun(controller.signal).then(async ({ batch }) => {
+    void workbenchApi.generation.getCurrentBatch(controller.signal).then(async (batch) => {
       if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !batch) return;
       const firstItem = batch.items[0];
       const isTerminal = !firstItem || ["completed", "failed", "cancelled"].includes(firstItem.status);
       if (isTerminal) {
         if ((firstItem?.archivedOutputs ?? 0) > 0) {
-          const latest = await historyApi.getRun(batch.id, controller.signal).catch(() => null);
+          const latest = await workbenchApi.generation.getRun(batch.id, controller.signal).catch(() => null);
           if (controller.signal.aborted || activeRunRef.current || submittingRef.current || !latest) return;
           if (latest.params) {
             setLastRunTrace({
@@ -188,7 +188,7 @@ export function useWorkflowRunner(options: {
       syncing = true;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-        const batch = await studioApi.getBatch(activeRun.submissionId, signal);
+        const batch = await workbenchApi.generation.getBatch(activeRun.submissionId, signal);
         if (controller.signal.aborted) return;
         const item = batch.items[0];
         if (!item) throw new Error("Missing generation task");
@@ -197,8 +197,8 @@ export function useWorkflowRunner(options: {
         const prepared = !["queued", "preparing", "submitting"].includes(item.status);
         const changed = item.archivedOutputs !== lastArchived;
         if (done || (prepared && changed)) {
-          const run = await historyApi.getRun(batch.id, signal).catch((err: unknown) => {
-            if (err instanceof ApiError && err.status === 404) return null;
+          const run = await workbenchApi.generation.getRun(batch.id, signal).catch((err: unknown) => {
+            if (err instanceof WorkbenchHttpError && err.status === 404) return null;
             throw err;
           });
           if (controller.signal.aborted) return;
@@ -267,7 +267,7 @@ export function useWorkflowRunner(options: {
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        if (err instanceof ApiError && err.status === 404) {
+        if (err instanceof WorkbenchHttpError && err.status === 404) {
           finish();
           onNotifyRef.current(err.message, "error");
           return;
@@ -395,9 +395,19 @@ export function useWorkflowRunner(options: {
       resetPreview();
       try {
         const runControls = await getControlsForWorkflow(wfName);
-        const res = await studioApi.runWorkflow(wfName, {
-          ...buildWorkflowRunRequest(args, runControls, collection, scene),
+        const req = buildWorkflowRunRequest(args, runControls, collection, scene);
+        const { batch: res } = await workbenchApi.generation.submitGeneration({
           requestId: crypto.randomUUID(),
+          workflowName: wfName,
+          title: req.title,
+          collectionId: req.collectionId ?? undefined,
+          sceneId: req.sceneId ?? undefined,
+          positive: req.positive,
+          negative: req.negative,
+          overrides: req.overrides ?? {},
+          inputAssets: req.inputAssets ?? {},
+          randomSeed: req.randomSeed ?? true,
+          batchSize: req.batchSize ?? 1,
           instanceUrl: activeInstanceUrl || undefined,
         });
         const nextRun = { submissionId: res.id, promptId: res.id };
@@ -424,7 +434,7 @@ export function useWorkflowRunner(options: {
       return;
     }
     try {
-      const batch = await studioApi.updateBatch(run.submissionId, action);
+      const batch = await updateBatchStatus(run.submissionId, action);
       if (activeRunRef.current?.submissionId === batch.id) setTask(batch.items[0] ?? null);
     } catch (err) {
       const notice = formatErrorNotice(err);

@@ -4,15 +4,17 @@ use workbench_contracts::{
     AccessLevel, AgentCapability, AgentGrant, DomainEvent, GrantRequiredDetails, MediaPolicy,
     Principal, ResourceKind, ResourceRef, Sensitivity,
 };
-use workbench_platform::store::{OptionalExtension, StoreError, params};
+use workbench_platform::store::{
+    Connection, OptionalExtension, StoreError, params, parse_rfc3339_utc,
+};
 
 use crate::codec::{
     RawGrantRow, access_level_rank, access_level_to_str, decode_grant, media_policy_rank,
     media_policy_to_str, parse_access_level, parse_media_policy, parse_resource_kind,
-    parse_timestamp, resource_kind_to_str,
+    resource_kind_to_str,
 };
 use crate::error::AuthError;
-use crate::service::AuthService;
+use crate::service::{AuthService, ensure_token_active_in};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveScope {
@@ -221,6 +223,23 @@ impl AuthService {
         resource_id: &str,
         required_access: AccessLevel,
     ) -> Result<EffectiveScope, AuthError> {
+        if principal.is_owner() {
+            return Ok(EffectiveScope::owner());
+        }
+        self.store().with_read(|conn| {
+            Self::check_access_in(conn, principal, resource_kind, resource_id, required_access)
+        })
+    }
+
+    /// Check principal capability, non-revoked token state, and resource grants inside an existing
+    /// SQLite connection or transaction (single lock acquisition).
+    pub fn check_access_in(
+        conn: &Connection,
+        principal: &Principal,
+        resource_kind: ResourceKind,
+        resource_id: &str,
+        required_access: AccessLevel,
+    ) -> Result<EffectiveScope, AuthError> {
         let Principal::Agent {
             token_id,
             capabilities,
@@ -234,41 +253,66 @@ impl AuthService {
         if expires_at.is_some_and(|exp| exp <= now) {
             return Err(AuthError::ExpiredToken);
         }
-        self.ensure_token_active(token_id, now)?;
-
         if !has_capability_for(capabilities, resource_kind, required_access) {
             return Err(AuthError::Forbidden(format!(
                 "Agent token '{token_id}' lacks required capability for {resource_kind:?} ({required_access:?})"
             )));
         }
 
-        let grants = self.active_grants_for(token_id, resource_kind, resource_id, now)?;
-        let mut best_access: Option<AccessLevel> = None;
-        let mut best_media = MediaPolicy::MetadataOnly;
-        for (access, media) in grants {
-            if best_access.is_none_or(|cur| access_level_rank(access) > access_level_rank(cur)) {
-                best_access = Some(access);
-            }
-            if media_policy_rank(media) > media_policy_rank(best_media) {
-                best_media = media;
-            }
-        }
-
-        match best_access {
-            Some(level) if access_level_rank(level) >= access_level_rank(required_access) => {
-                Ok(EffectiveScope {
-                    principal_id: token_id.clone(),
-                    is_owner: false,
-                    access_level: level,
-                    media_policy: best_media,
-                })
-            }
-            _ => Err(AuthError::GrantRequired(GrantRequiredDetails {
+        ensure_token_active_in(conn, token_id, now)?;
+        let grants = active_grants_in(conn, token_id, resource_kind, resource_id, now)?;
+        best_scope_for_grants(token_id, &grants, required_access).ok_or_else(|| {
+            AuthError::GrantRequired(GrantRequiredDetails {
                 resource_kind,
                 resource_id: resource_id.to_owned(),
                 suggested_access: required_access,
-            })),
+            })
+        })
+    }
+
+    /// Batch read-access evaluation for multiple resources of the same kind in a single
+    /// SQLite read lock. Returns `EffectiveScope` for each resource the principal can read.
+    pub fn check_read_batch(
+        &self,
+        principal: &Principal,
+        resource_kind: ResourceKind,
+        resource_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, EffectiveScope>, AuthError> {
+        let mut out = std::collections::BTreeMap::new();
+        if principal.is_owner() {
+            let owner = EffectiveScope::owner();
+            for id in resource_ids {
+                out.insert(id.clone(), owner.clone());
+            }
+            return Ok(out);
         }
+        let Principal::Agent {
+            token_id,
+            capabilities,
+            expires_at,
+        } = principal
+        else {
+            return Ok(out);
+        };
+        let now = Utc::now();
+        if expires_at.is_some_and(|exp| exp <= now) {
+            return Err(AuthError::ExpiredToken);
+        }
+        self.store().with_read(|conn| {
+            ensure_token_active_in(conn, token_id, now)?;
+            if resource_ids.is_empty()
+                || !has_capability_for(capabilities, resource_kind, AccessLevel::Read)
+            {
+                return Ok(out);
+            }
+            for id in resource_ids {
+                let grants = active_grants_in(conn, token_id, resource_kind, id, now)?;
+                if let Some(scope) = best_scope_for_grants(token_id, &grants, AccessLevel::Read) {
+                    out.insert(id.clone(), scope);
+                }
+            }
+            Ok(out)
+        })
     }
 
     pub fn granted_resource_ids(
@@ -288,9 +332,9 @@ impl AuthService {
         if expires_at.is_some_and(|exp| exp <= now) {
             return Err(AuthError::ExpiredToken);
         }
-        self.ensure_token_active(token_id, now)?;
         let kind_str = resource_kind_to_str(resource_kind);
         let ids = self.store().with_read(|conn| {
+            ensure_token_active_in(conn, token_id, now)?;
             let mut stmt = conn
                 .prepare(
                     "SELECT resource_id, expires_at FROM agent_grants \
@@ -308,7 +352,7 @@ impl AuthService {
             for (rid, exp_raw) in rows {
                 let expired = exp_raw
                     .as_deref()
-                    .map(parse_timestamp)
+                    .map(parse_rfc3339_utc)
                     .transpose()?
                     .is_some_and(|exp| exp <= now);
                 if !expired && !out.contains(&rid) {
@@ -319,50 +363,73 @@ impl AuthService {
         })?;
         Ok(Some(ids))
     }
+}
 
-    fn active_grants_for(
-        &self,
-        token_id: &str,
-        resource_kind: ResourceKind,
-        resource_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<(AccessLevel, MediaPolicy)>, AuthError> {
-        let kind_str = resource_kind_to_str(resource_kind);
-        self.store().with_read(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT access_level, media_policy, expires_at FROM agent_grants \
-                     WHERE token_id = ?1 AND resource_kind = ?2 AND resource_id = ?3",
-                )
-                .map_err(StoreError::from)?;
-            let rows = stmt
-                .query_map(params![token_id, kind_str, resource_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                })
-                .map_err(StoreError::from)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::from)?;
-            let mut active = Vec::new();
-            for (acc_raw, media_raw, exp_raw) in rows {
-                let expired = exp_raw
-                    .as_deref()
-                    .map(parse_timestamp)
-                    .transpose()?
-                    .is_some_and(|exp| exp <= now);
-                if !expired {
-                    active.push((
-                        parse_access_level(&acc_raw)?,
-                        parse_media_policy(&media_raw)?,
-                    ));
-                }
-            }
-            Ok(active)
-        })
+fn best_scope_for_grants(
+    token_id: &str,
+    grants: &[(AccessLevel, MediaPolicy)],
+    required_access: AccessLevel,
+) -> Option<EffectiveScope> {
+    let mut best_access: Option<AccessLevel> = None;
+    let mut best_media = MediaPolicy::MetadataOnly;
+    for &(access, media) in grants {
+        if best_access.is_none_or(|cur| access_level_rank(access) > access_level_rank(cur)) {
+            best_access = Some(access);
+        }
+        if media_policy_rank(media) > media_policy_rank(best_media) {
+            best_media = media;
+        }
     }
+    best_access
+        .filter(|&level| access_level_rank(level) >= access_level_rank(required_access))
+        .map(|level| EffectiveScope {
+            principal_id: token_id.to_owned(),
+            is_owner: false,
+            access_level: level,
+            media_policy: best_media,
+        })
+}
+
+fn active_grants_in(
+    conn: &Connection,
+    token_id: &str,
+    resource_kind: ResourceKind,
+    resource_id: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<(AccessLevel, MediaPolicy)>, AuthError> {
+    let kind_str = resource_kind_to_str(resource_kind);
+    let mut stmt = conn
+        .prepare(
+            "SELECT access_level, media_policy, expires_at FROM agent_grants \
+             WHERE token_id = ?1 AND resource_kind = ?2 AND resource_id = ?3",
+        )
+        .map_err(StoreError::from)?;
+    let rows = stmt
+        .query_map(params![token_id, kind_str, resource_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(StoreError::from)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)?;
+    let mut active = Vec::new();
+    for (acc_raw, media_raw, exp_raw) in rows {
+        let expired = exp_raw
+            .as_deref()
+            .map(parse_rfc3339_utc)
+            .transpose()?
+            .is_some_and(|exp| exp <= now);
+        if !expired {
+            active.push((
+                parse_access_level(&acc_raw)?,
+                parse_media_policy(&media_raw)?,
+            ));
+        }
+    }
+    Ok(active)
 }
 
 fn has_capability_for(

@@ -3,21 +3,25 @@ import * as Collapsible from "@radix-ui/react-collapsible";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, FolderOpen, ImageIcon, Loader2, Upload, X } from "lucide-react";
 import type { ControlValue } from "@/api/history";
-import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
+import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
+import {
+  invalidateStudioMedia,
+  mediaItemId,
+  stagedWidgetValue,
+  stageGalleryItem,
+  type StudioMediaItem,
+} from "@/api/media";
 import { SafeImage } from "@/components/SafeImage";
+import { StudioMediaGrid } from "@/components/StudioMediaGrid";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useSignedAssetUrl } from "@/hooks/useSignedAssetUrl";
-import { nsfwCheckForAsset, nsfwCheckForStudioMedia } from "@/lib/nsfw";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
-import type { StudioMediaItem } from "@/studio/contracts/media";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { REFERENCE_GALLERY_LIMIT, useReferenceGallery } from "@/studio/hooks/useReferenceGallery";
-import { galleryImageCheck, mediaItemId, mediaItemKnownVerdict, stagedWidgetValue, stageGalleryItem } from "@/studio/lib/media";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
-import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { useI18n } from "@/i18n";
 
 function normalizeInputWidgetPath(raw: string): string {
@@ -98,39 +102,13 @@ function GalleryPickerPopover({
         ) : items.length === 0 ? (
           <div className="flex h-24 items-center justify-center text-xs text-[var(--fg-muted)]">{unavailable ? t("studio.galleryUnavailable") : t("studio.noUsableImages")}</div>
         ) : (
-          <div className="grid max-h-56 grid-cols-4 gap-1.5 overflow-y-auto pr-0.5">
-            {items.map((item, index) => {
-              const id = mediaItemId(item);
-              const check = galleryImageCheck(item);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  disabled={stagingId !== null}
-                  onClick={() => void handlePick(item)}
-                  className="group relative aspect-square overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] hover:border-[var(--geist-blue)] cursor-pointer"
-                  title={item.name}
-                >
-                  <SafeImage
-                    src={resolveBackendUrl(item.thumbUrl ?? item.mediaUrl ?? "")}
-                    nsfwKey={check.id}
-                    check={check}
-                    knownVerdict={mediaItemKnownVerdict(item)}
-                    showBadge={false}
-                    loading={index < 8 ? "eager" : "lazy"}
-                    decoding="async"
-                    alt={item.name}
-                    className="h-full w-full object-cover"
-                  />
-                  {stagingId === id ? (
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-white">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
+          <StudioMediaGrid
+            items={items}
+            onSelect={(item) => void handlePick(item)}
+            busyItemId={stagingId}
+            eagerCount={8}
+            className="max-h-56 grid-cols-4 sm:grid-cols-4 gap-1.5 overflow-y-auto pr-0.5"
+          />
         )}
       </PopoverContent>
     </Popover>
@@ -172,11 +150,7 @@ function ImageSlotControl({
   const hasImage = Boolean(assetSha256 || cleanPath);
   const signedAsset = useSignedAssetUrl(assetSha256);
   const thumbSrc = signedAsset.thumbUrl ?? signedAsset.blobUrl ?? stagedThumbUrl;
-  const inputCheck = assetSha256
-    ? nsfwCheckForAsset(assetSha256)
-    : cleanPath
-      ? nsfwCheckForStudioMedia("input", cleanPath)
-      : undefined;
+  const inputCheck = assetSha256 ? nsfwCheckForAsset(assetSha256) : undefined;
 
   useEffect(() => {
     setImgError(false);
@@ -192,7 +166,7 @@ function ImageSlotControl({
     }
     setUploading(true);
     try {
-      const staged = await studioApi.uploadInputImage(file, activeInstanceUrl);
+      const staged = await workbenchApi.studioMedia.upload(file, file.type || "application/octet-stream", activeInstanceUrl);
       void invalidateStudioMedia(queryClient, "input");
       const preview = staged.thumbUrl || staged.mediaUrl;
       setStagedThumbUrl(preview ? resolveBackendUrl(preview) : "");
@@ -248,10 +222,10 @@ function ImageSlotControl({
     >
       {uploading ? (
         <Loader2 className="h-4 w-4 animate-spin text-[var(--geist-blue)]" />
-      ) : thumbSrc && !imgError && inputCheck ? (
+      ) : thumbSrc && !imgError ? (
         <SafeImage
           src={thumbSrc}
-          nsfwKey={inputCheck.id}
+          nsfwKey={inputCheck?.id}
           check={inputCheck}
           allowReveal={!compact}
           showBadge={!compact}

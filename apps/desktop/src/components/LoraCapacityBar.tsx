@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import * as Collapsible from "@radix-ui/react-collapsible";
 import { ChevronRight, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
 import type { LoraConfigPatch, LoraPreset, LoraProjectConfig } from "@/api/lora";
 import { Button } from "@/components/ui/button";
@@ -121,20 +122,12 @@ export function LoraCapacityBar({
   };
 
   return (
-    <div className="lora-capacity">
-      <button
-        type="button"
-        aria-expanded={open}
-        className="lora-capacity__trigger"
-        onClick={() => setOpen((prev) => !prev)}
-      >
+    <Collapsible.Root open={open} onOpenChange={setOpen} className="lora-capacity">
+      <Collapsible.Trigger type="button" className="lora-capacity__trigger">
         <div className="lora-capacity__header">
           <span className="lora-capacity__title-group">
             <SlidersHorizontal className="lora-capacity__icon" />
             <span className="lora-capacity__title">{t("lora.capacity.title")}</span>
-            {isCustomized ? (
-              <span className="lora-capacity__custom">{t("lora.capacity.custom")}</span>
-            ) : null}
           </span>
           <ChevronRight
             className={cn(
@@ -145,36 +138,38 @@ export function LoraCapacityBar({
           />
         </div>
 
-        {!open ? (
-          <div
-            className={cn(
-              "lora-capacity__strip",
-              activePreset !== "locon" && "lora-capacity__strip--two",
-            )}
-          >
-            <div className="lora-capacity__cell">
-              <span className="lora-capacity__cell-label">Dim / Alpha</span>
-              <span className="tabular-mono lora-capacity__cell-value">
-                {effDim} / {effAlpha}
-              </span>
-            </div>
-            {activePreset === "locon" ? (
+        <div className="lora-capacity__strip-wrap" aria-hidden={open}>
+          <div className="lora-capacity__strip-inner">
+            <div
+              className={cn(
+                "lora-capacity__strip",
+                activePreset !== "locon" && "lora-capacity__strip--two",
+              )}
+            >
               <div className="lora-capacity__cell">
-                <span className="lora-capacity__cell-label">Conv</span>
+                <span className="lora-capacity__cell-label">Dim / Alpha</span>
                 <span className="tabular-mono lora-capacity__cell-value">
-                  {effConvDim} / {effConvAlpha}
+                  {effDim} / {effAlpha}
                 </span>
               </div>
-            ) : null}
-            <div className="lora-capacity__cell">
-              <span className="lora-capacity__cell-label">UNet LR</span>
-              <span className="tabular-mono lora-capacity__cell-value">{effLr}</span>
+              {activePreset === "locon" ? (
+                <div className="lora-capacity__cell">
+                  <span className="lora-capacity__cell-label">Conv</span>
+                  <span className="tabular-mono lora-capacity__cell-value">
+                    {effConvDim} / {effConvAlpha}
+                  </span>
+                </div>
+              ) : null}
+              <div className="lora-capacity__cell">
+                <span className="lora-capacity__cell-label">UNet LR</span>
+                <span className="tabular-mono lora-capacity__cell-value">{effLr}</span>
+              </div>
             </div>
           </div>
-        ) : null}
-      </button>
+        </div>
+      </Collapsible.Trigger>
 
-      {open ? (
+      <Collapsible.Content className="motion-collapse">
         <div className="lora-capacity__body">
           <div className="lora-capacity__field">
             <div className="lora-capacity__field-head">
@@ -310,7 +305,7 @@ export function LoraCapacityBar({
             </Button>
           </div>
         </div>
-      ) : null}
-    </div>
+      </Collapsible.Content>
+    </Collapsible.Root>
   );
 }

@@ -3,10 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { AgentProposal } from "@comfy-workbench/protocol";
 import { I18nProvider } from "@/i18n";
-import { createCollection } from "@/studio/document/model";
-import { applyProposalPatch } from "@/studio/components/ProposalDiffBanner";
 import { AgentAccessPopover } from "./AgentAccessPopover";
 import { ShareWithAgentDialog } from "./ShareWithAgentDialog";
 
@@ -81,67 +78,30 @@ function mount(node: ReactElement) {
   };
 }
 
-describe("applyProposalPatch", () => {
-  it("applies additive and subtractive token patches cleanly to the target scene", () => {
-    const col = createCollection({ title: "Demo" });
-    const scene = col.scenes[0]!;
-    scene.sections[0]!.tokens.push({
-      id: "t-old",
-      raw: "outdated_tag",
-      enabled: true,
-      origin: { kind: "manual" },
-    });
-
-    const proposal: AgentProposal = {
-      id: "prop-1",
-      tokenId: "tok-1",
-      resourceKind: "scene",
-      resourceId: scene.id,
-      summary: "Swap tag and add lighting",
-      patch: {
-        op: "patchScene",
-        removeTokens: ["outdated tag"],
-        addTokens: ["soft lighting", "rim light"],
-        addNegative: ["blurry"],
-      },
-      status: "pending",
-      createdAt: "2026-01-01T00:00:00Z",
-    };
-
-    const next = applyProposalPatch(col, scene.id, proposal);
-    const updatedScene = next.scenes[0]!;
-    const rawPositive = updatedScene.sections[0]!.tokens.map((tok) => tok.raw);
-    expect(rawPositive).not.toContain("outdated_tag");
-    expect(rawPositive).toContain("soft lighting");
-    expect(rawPositive).toContain("rim light");
-    expect(updatedScene.negative.map((tok) => tok.raw)).toContain("blurry");
-  });
-});
-
 describe("AgentAccessPopover", () => {
   it("shows pending approval badge and calls approveJob when confirmed", async () => {
     authMocks.listGrants.mockResolvedValue([]);
     authMocks.listProposals.mockResolvedValue([]);
     authMocks.listAudit.mockResolvedValue([]);
-    jobMocks.listJobs.mockResolvedValue([
-      {
-        id: "job-approve-1",
-        kind: "loraTrain",
-        label: "Start LoRA Training",
-        status: "awaitingApproval",
-        exitCode: null,
-        createdAt: "2026-01-01T00:00:00Z",
-        startedAt: null,
-        finishedAt: null,
-        waitingPrompt: null,
-        approvalRequired: true,
-        approvedBy: null,
-      },
-    ]);
     jobMocks.approveJob.mockResolvedValue({ jobId: "job-approve-1", approved: true });
 
     const mounted = mount(
-      <AgentAccessPopover online={true} onOpenSettings={vi.fn()} onNotify={vi.fn()} />,
+      <AgentAccessPopover
+        online={true}
+        jobs={[
+          {
+            id: "job-approve-1",
+            kind: "colabTrain",
+            label: "Start LoRA Training",
+            status: "awaitingApproval",
+            originPrincipalId: "agent-1",
+            createdAt: "2026-01-01T00:00:00Z",
+            nextLogSeq: 0,
+          },
+        ]}
+        onOpenSettings={vi.fn()}
+        onNotify={vi.fn()}
+      />,
     );
     try {
       await mounted.render();

@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
-import type { TagCategory } from "@/studio/contracts/intelligence";
-import { searchKeywords } from "@/studio/integrations/keyword/keywordClient";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import { searchKeywords, type TagCandidate, type TagCategory } from "@/lib/dictionary";
 
 interface UseKeywordSearchOptions {
   enabled?: boolean;

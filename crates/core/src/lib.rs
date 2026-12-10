@@ -1,13 +1,21 @@
 //! Composition root assembling platform infrastructure and domain services into `AppServices`.
 
 mod builders;
+mod compute_ops;
+mod intelligence;
+pub mod job_access;
+pub mod jobs_dispatch;
 mod lifecycle;
 pub mod settings;
+pub mod studio_media;
+mod studio_media_helpers;
+mod workflow_catalog;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use workbench_assets::AssetService;
 use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_compute::{ColabProvider, ComputeService, SshTunnelManager};
@@ -15,21 +23,24 @@ use workbench_contracts::{ApiError, ErrorCode};
 use workbench_dictionary::{DictionaryError, DictionaryIndex};
 use workbench_generation::GenerationService;
 use workbench_models::ModelService;
-use workbench_platform::config::{
-    LocalOverrides, Manifest, local::LocalConfigError, manifest::ManifestError,
-};
+use workbench_platform::config::{Manifest, local::LocalConfigError, manifest::ManifestError};
 use workbench_platform::events::EventBus;
 use workbench_platform::jobs::JobScheduler;
 use workbench_platform::network::{NetworkError, NetworkHub};
-use workbench_platform::process::ProcessSupervisor;
 use workbench_platform::secrets::SecretStore;
 use workbench_platform::store::{StoreError, StudioStore};
 use workbench_platform::transfer::TransferEngine;
-use workbench_training::TrainingService;
+use workbench_training::{ColabTrainingRunner, TrainingService};
 use workbench_vision::{NsfwScanQueue, VisionService, VisionWorkerPool};
 use workbench_workflows::WorkflowDocumentStore;
 
+pub use job_access::{require_meta_read, require_owner};
+pub use jobs_dispatch::JobDispatcher;
 pub use settings::SettingsService;
+pub use studio_media::ListStudioMediaParams;
+pub use workbench_platform::config::{
+    LocalOverrides, find_repo_root, read_runtime_file, resolve_data_dir,
+};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -91,11 +102,11 @@ pub struct AppServices {
     pub secrets: Arc<dyn SecretStore>,
     pub network: NetworkHub,
     pub transfer: TransferEngine,
-    pub process: ProcessSupervisor,
     pub events: EventBus,
     pub jobs: JobScheduler,
     pub auth: AuthService,
     pub signer: MediaUrlSigner,
+    pub shutdown_token: CancellationToken,
     pub dictionary: Arc<RwLock<DictionaryIndex>>,
     pub assets: AssetService,
     pub models: ModelService,
@@ -105,7 +116,9 @@ pub struct AppServices {
     pub vision: VisionService,
     pub nsfw_queue: NsfwScanQueue,
     pub training: TrainingService,
+    pub training_runner: ColabTrainingRunner,
     pub settings: SettingsService,
+    pub dispatcher: JobDispatcher,
     pub(crate) vision_pool: Arc<VisionWorkerPool>,
     pub(crate) colab_provider: ColabProvider,
     pub(crate) tunnel_manager: SshTunnelManager,

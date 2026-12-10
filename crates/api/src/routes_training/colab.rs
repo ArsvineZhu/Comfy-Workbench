@@ -5,13 +5,10 @@ use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
     ColabTrainPayload, JobKind, JobPayload, JobSnapshot, JobStatus, Principal,
 };
-use workbench_training::{
-    ColabReadinessReport, ColabStageKind, ColabTrainRequest, ColabTrainingRunner,
-};
+use workbench_training::{ColabReadinessReport, ColabStageKind};
 
 use crate::error::ApiResult;
 use crate::middleware::{ApiState, AuthPrincipal};
-use crate::routes_compute_ops::build_compute_preflight;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,53 +18,19 @@ pub(super) struct ReadinessQuery {
     lora_root: Option<String>,
 }
 
-fn make_runner(state: &ApiState) -> ColabTrainingRunner {
-    ColabTrainingRunner::new(
-        state.services.training.clone(),
-        state.services.jobs.clone(),
-        state.services.compute.colab_ops(),
-        state.services.data_dir.join("lora_staging"),
-    )
-}
-
-fn build_train_request(
-    state: &ApiState,
-    name: String,
-    body: ColabTrainPayload,
-) -> ColabTrainRequest {
-    let gpu = body
-        .gpu
-        .or_else(|| state.services.local_overrides.colab.gpu.clone())
-        .unwrap_or_else(|| state.services.manifest.colab_defaults.gpu.clone());
-    ColabTrainRequest {
-        project_name: name,
-        session: body.session,
-        gpu,
-        preset: body.preset,
-        resume: body.resume,
-        target_steps: body.target_steps,
-        auto_deploy: body.auto_deploy,
-        drive_root: body.drive_root,
-        lora_root: body.lora_root,
-        allow_untagged: body.allow_untagged,
-        checkpoint_name: body.checkpoint_name,
-    }
-}
-
 fn enqueue_train_inner(
     state: &ApiState,
     principal: &Principal,
     name: String,
     body: ColabTrainPayload,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let req = build_train_request(state, name, body);
-    let runner = make_runner(state);
-    let snap = runner.enqueue_train_job(principal, &req)?;
+    let req = state.services.build_colab_train_request(name, body);
+    let snap = state
+        .services
+        .training_runner
+        .enqueue_train_job(principal, &req)?;
     if snap.status == JobStatus::Queued {
-        let job_id = snap.id.clone();
-        tokio::spawn(async move {
-            let _ = runner.execute_train_job(&job_id, &req).await;
-        });
+        state.services.spawn_colab_train(snap.id.clone(), req);
     }
     Ok(Json(snap))
 }
@@ -99,9 +62,8 @@ pub(super) async fn colab_readiness(
     Path(name): Path<String>,
     Query(query): Query<ReadinessQuery>,
 ) -> ApiResult<Json<ColabReadinessReport>> {
-    let runner = make_runner(&state);
     let (report_res, preflight) = tokio::join!(
-        runner.check_readiness(
+        state.services.training_runner.check_readiness(
             &principal,
             &name,
             query.session.as_deref(),
@@ -109,7 +71,7 @@ pub(super) async fn colab_readiness(
             query.lora_root.as_deref(),
             CancellationToken::new(),
         ),
-        build_compute_preflight(&state, &principal),
+        state.services.build_compute_preflight(&principal),
     );
     let mut report = report_res?;
     report.authenticated = preflight.google_auth.authenticated || report.authenticated;
@@ -126,9 +88,10 @@ fn enqueue_colab_stage(
     kind: JobKind,
     label_prefix: &str,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let req = build_train_request(state, name.to_owned(), body);
-    let runner = make_runner(state);
-    let snap = runner.enqueue_stage_job(
+    let req = state
+        .services
+        .build_colab_train_request(name.to_owned(), body);
+    let snap = state.services.training_runner.enqueue_stage_job(
         principal,
         name,
         kind,
@@ -138,11 +101,10 @@ fn enqueue_colab_stage(
             request: req.clone(),
         },
     )?;
-    if principal.is_owner() {
-        let job_id = snap.id.clone();
-        tokio::spawn(async move {
-            let _ = runner.execute_stage_job(&job_id, stage_kind, &req).await;
-        });
+    if snap.status == JobStatus::Queued {
+        state
+            .services
+            .spawn_colab_stage(snap.id.clone(), stage_kind, req);
     }
     Ok(Json(snap))
 }

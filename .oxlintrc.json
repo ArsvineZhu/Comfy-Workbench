@@ -1,11 +1,15 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react", "jsx-a11y"],
+  "plugins": ["typescript", "react", "jsx-a11y", "import"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn"
   },
   "rules": {
+    "import/no-cycle": "error",
+    "import/no-unassigned-import": "off",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-explicit-any": "error",
     "react/react-in-jsx-scope": "off",
     "react/refs": "off",
     "react/set-state-in-effect": "off",

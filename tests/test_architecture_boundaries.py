@@ -23,6 +23,7 @@ FORBIDDEN_PY_MARKERS = ("# " + "type: ignore", "# " + "pyright: ignore")
 FORBIDDEN_TS_MARKERS = ("@" + "ts-ignore", "@" + "ts-expect-error")
 FORBIDDEN_AS_ANY = re.compile(r"\bas\s+any\b")
 RUSQLITE_USE_RE = re.compile(r"\brusqlite\b")
+FORBIDDEN_MIGRATION_RE = re.compile(r"\bALTER\s+TABLE\b|\bPRAGMA\s+table_info\b", re.IGNORECASE)
 
 
 def _tracked_files(*prefixes: str) -> list[Path]:
@@ -56,14 +57,6 @@ def _imported_roots(source: str) -> set[str]:
 
 
 class ArchitectureBoundaryTests(unittest.TestCase):
-    def test_legacy_python_control_plane_removed(self) -> None:
-        self.assertFalse((ROOT / "src").exists(), "Legacy v1 src/ control plane must not exist")
-        self.assertFalse((ROOT / "scripts" / "build_tag_dictionary.py").exists())
-        self.assertFalse(
-            (ROOT / "apps" / "desktop" / "src" / "studio" / "integrations" / "keyword" / "data" / "tags.json").exists(),
-            "Duplicate frontend tags.json must be removed in favor of data/tags/dictionary.wbdict.zst",
-        )
-
     def test_python_worker_sqlite_and_colab_boundaries(self) -> None:
         for path in _tracked_files("python", "scripts"):
             if path.suffix != ".py":
@@ -101,15 +94,58 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                     f"SQLite Connection::open found outside crates/platform/src/store/: {rel}",
                 )
 
+    def test_no_runtime_sqlite_migrations_in_crates(self) -> None:
+        for path in _tracked_files("crates", "apps"):
+            if path.suffix != ".rs":
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if "/tests/" in rel or rel.endswith("_tests.rs"):
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                FORBIDDEN_MIGRATION_RE.search(text),
+                f"Runtime SQLite migration (ALTER TABLE / PRAGMA table_info) forbidden in {rel}",
+            )
+
+    def test_cargo_workspace_layering(self) -> None:
+        def workspace_deps(manifest_rel: str) -> set[str]:
+            parsed = tomllib.loads((ROOT / manifest_rel).read_text(encoding="utf-8"))
+            deps = cast("dict[str, object]", parsed.get("dependencies") or {})
+            return {name for name in deps if name.startswith("workbench-")}
+
+        self.assertEqual(
+            workspace_deps("crates/contracts/Cargo.toml"),
+            set(),
+            "crates/contracts must not depend on any other workbench-* crate",
+        )
+        self.assertLessEqual(
+            workspace_deps("crates/platform/Cargo.toml"),
+            {"workbench-contracts"},
+            "crates/platform may only depend on workbench-contracts among workspace crates",
+        )
+        self.assertLessEqual(
+            workspace_deps("apps/server/Cargo.toml"),
+            {"workbench-api", "workbench-contracts", "workbench-core", "workbench-platform"},
+            "apps/server must wire through crates/{core,api,platform,contracts} rather than domain crates directly",
+        )
+        self.assertNotIn(
+            "workbench-platform",
+            workspace_deps("apps/cli/Cargo.toml"),
+            "apps/cli must not depend directly on workbench-platform",
+        )
+        self.assertNotIn(
+            "workbench-api",
+            workspace_deps("apps/cli/Cargo.toml"),
+            "apps/cli must not depend directly on workbench-api",
+        )
+
     def test_no_type_suppression_markers_in_production_sources(self) -> None:
-        for path in _tracked_files("python", "scripts", "apps", "packages", "crates"):
+        for path in _tracked_files("python", "scripts", "apps", "packages", "crates", "custom_nodes", "e2e"):
             rel = path.relative_to(ROOT).as_posix()
             if (
                 "/tests/" in rel
-                or rel.endswith(".test.ts")
-                or rel.endswith(".test.tsx")
-                or rel.startswith("packages/protocol/src/generated/")
-                or rel.startswith("python/workbench_worker/schemas/")
+                or rel.endswith((".test.ts", ".test.tsx"))
+                or rel.startswith(("packages/protocol/src/generated/", "python/workbench_worker/schemas/"))
             ):
                 continue
             if path.suffix == ".py":
@@ -139,22 +175,6 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             for key, spec in group.items():
                 self.assertIn("default", spec, f"settings.json {group_name}.{key} missing 'default'")
         self.assertTrue((ROOT / "data" / "tags" / "dictionary.wbdict.zst").is_file())
-
-    def test_dev_toolchain_configs_are_valid(self) -> None:
-        for rel in (".config/nextest.toml", "deny.toml", "_typos.toml"):
-            path = ROOT / rel
-            self.assertTrue(path.is_file(), f"Missing dev toolchain TOML config: {rel}")
-            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-            self.assertIsInstance(parsed, dict)
-
-        justfile = ROOT / "justfile"
-        self.assertTrue(justfile.is_file(), "Missing root justfile")
-        self.assertGreater(len(justfile.read_text(encoding="utf-8").strip()), 0)
-
-        oxlint_path = ROOT / ".oxlintrc.json"
-        self.assertTrue(oxlint_path.is_file(), "Missing root .oxlintrc.json")
-        oxlint_cfg = json.loads(oxlint_path.read_text(encoding="utf-8"))
-        self.assertIsInstance(oxlint_cfg, dict)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, formatErrorNotice } from "@/api/http";
+import { WorkbenchHttpError, formatErrorNotice } from "@/api/http";
 
 const copyTextSpy = vi.fn(async (_text: string) => undefined);
 
@@ -38,9 +38,10 @@ describe("ErrorDetailDialog", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     copyTextSpy.mockClear();
 
-    const apiErr = new ApiError("工作流校验失败: prompt_outputs_failed_validation", {
+    const apiErr = new WorkbenchHttpError("工作流校验失败: prompt_outputs_failed_validation", {
       status: 400,
-      code: "COMFY_PROMPT_INVALID",
+      code: "UPSTREAM_ERROR",
+      retryable: false,
       details: {
         kind: "comfyNodeErrors",
         nodeErrors: [

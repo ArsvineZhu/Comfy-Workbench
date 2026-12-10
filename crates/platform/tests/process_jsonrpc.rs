@@ -83,8 +83,16 @@ def handle_req(req):
         emit({"jsonrpc": "2.0", "id": rid, "result": {"done": True}})
     elif method == "unknown_error_code":
         emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "google auth failed", "data": {"errorCode": "AUTH_FAILED"}}})
+    elif method == "log_burst":
+        tag = params.get("tag", "")
+        for idx in range(3):
+            emit({"jsonrpc": "2.0", "method": "$/log", "params": {"requestId": rid, "level": "info", "message": f"{tag}:{idx}"}})
+            time.sleep(0.02)
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"tag": tag}})
     elif method == "ping":
         emit({"jsonrpc": "2.0", "id": rid, "result": {"pong": True}})
+    elif method == "hang":
+        ev.wait(timeout=30.0)
 
 for line in sys.stdin:
     line = line.strip()
@@ -289,4 +297,131 @@ async fn jsonrpc_process_round_trips_real_python_vision_worker() {
     assert!(!oklab.swatches.is_empty());
 
     worker.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+#[tokio::test]
+async fn jsonrpc_call_with_callbacks_isolates_concurrent_request_streams() {
+    let config = SpawnConfig::new(find_python())
+        .args(["-u", "-c", MOCK_WORKER_PY])
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONUNBUFFERED", "1");
+    let worker = JsonRpcProcess::spawn(&config, JsonRpcCallbacks::default()).unwrap();
+
+    let logs_a = Arc::new(Mutex::new(Vec::<String>::new()));
+    let logs_b = Arc::new(Mutex::new(Vec::<String>::new()));
+    let la = Arc::clone(&logs_a);
+    let lb = Arc::clone(&logs_b);
+
+    let alpha_payload = serde_json::json!({ "tag": "alpha" });
+    let beta_payload = serde_json::json!({ "tag": "beta" });
+    let (res_a, res_b) = tokio::join!(
+        worker.call_with_callbacks::<_, serde_json::Value>(
+            "log_burst",
+            &alpha_payload,
+            CancellationToken::new(),
+            Duration::from_secs(2),
+            Some(JsonRpcCallbacks {
+                on_log: Some(Arc::new(move |l| la.lock().unwrap().push(l.message))),
+                ..JsonRpcCallbacks::default()
+            }),
+        ),
+        worker.call_with_callbacks::<_, serde_json::Value>(
+            "log_burst",
+            &beta_payload,
+            CancellationToken::new(),
+            Duration::from_secs(2),
+            Some(JsonRpcCallbacks {
+                on_log: Some(Arc::new(move |l| lb.lock().unwrap().push(l.message))),
+                ..JsonRpcCallbacks::default()
+            }),
+        ),
+    );
+    assert_eq!(res_a.unwrap()["tag"], "alpha");
+    assert_eq!(res_b.unwrap()["tag"], "beta");
+
+    let a_msgs = logs_a.lock().unwrap().clone();
+    let b_msgs = logs_b.lock().unwrap().clone();
+    assert_eq!(a_msgs, vec!["alpha:0", "alpha:1", "alpha:2"]);
+    assert_eq!(b_msgs, vec!["beta:0", "beta:1", "beta:2"]);
+
+    worker.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+#[tokio::test]
+async fn jsonrpc_cleans_up_pending_on_timeout_and_wakes_inflight_on_kill_and_shutdown() {
+    let config = SpawnConfig::new(find_python())
+        .args(["-u", "-c", MOCK_WORKER_PY])
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONUNBUFFERED", "1");
+
+    // 1. Timeout drops the future cleanly and subsequent RPC calls continue working;
+    //    kill() wakes an in-flight hanging call immediately instead of hanging forever.
+    let worker_kill =
+        Arc::new(JsonRpcProcess::spawn(&config, JsonRpcCallbacks::default()).unwrap());
+    let timed_out = tokio::time::timeout(
+        Duration::from_millis(80),
+        worker_kill.call::<_, serde_json::Value>(
+            "hang",
+            &serde_json::json!({}),
+            CancellationToken::new(),
+            Duration::from_millis(50),
+        ),
+    )
+    .await;
+    assert!(timed_out.is_err());
+
+    let ping: serde_json::Value = worker_kill
+        .call(
+            "ping",
+            &serde_json::json!({}),
+            CancellationToken::new(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ping["pong"], true);
+
+    let inflight_worker = Arc::clone(&worker_kill);
+    let inflight = tokio::spawn(async move {
+        inflight_worker
+            .call::<_, serde_json::Value>(
+                "hang",
+                &serde_json::json!({}),
+                CancellationToken::new(),
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    worker_kill.kill().await.unwrap();
+    let kill_res = tokio::time::timeout(Duration::from_secs(2), inflight)
+        .await
+        .expect("in-flight call must not hang after kill()")
+        .unwrap();
+    assert!(matches!(kill_res, Err(RpcClientError::WorkerExited)));
+
+    // 2. shutdown() also wakes an in-flight hanging call promptly.
+    let worker_shut =
+        Arc::new(JsonRpcProcess::spawn(&config, JsonRpcCallbacks::default()).unwrap());
+    let inflight_worker2 = Arc::clone(&worker_shut);
+    let inflight2 = tokio::spawn(async move {
+        inflight_worker2
+            .call::<_, serde_json::Value>(
+                "hang",
+                &serde_json::json!({}),
+                CancellationToken::new(),
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    worker_shut
+        .shutdown(Duration::from_millis(200))
+        .await
+        .unwrap();
+    let shut_res = tokio::time::timeout(Duration::from_secs(2), inflight2)
+        .await
+        .expect("in-flight call must not hang after shutdown()")
+        .unwrap();
+    assert!(matches!(shut_res, Err(RpcClientError::WorkerExited)));
 }

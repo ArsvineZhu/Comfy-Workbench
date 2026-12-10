@@ -1,19 +1,16 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { workbenchApi } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
-import {
-  type ColorCalibrationWorkspace,
-  type CreateLoraProjectInput,
-  type DatasetAuditReport,
-  type LoraConfigPatch,
-  type LoraPreset,
-  type LoraProjectDetail,
-  type LoraProjectItemDto,
-  type TrainingPlanConfig,
-  loraApi,
+import type {
+  CreateLoraProjectInput,
+  LoraConfigPatch,
+  LoraPreset,
+  LoraProjectDetail,
+  LoraProjectItemDto,
 } from "@/api/lora";
-import { visionApi, type ImageRegion } from "@/api/vision";
-import type { JobSnapshot, VisionComputeMode } from "@/api/system";
+import type { ImageRegion } from "@/api/vision";
+import type { JobSummary, VisionComputeMode } from "@/api/system";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useI18n } from "@/i18n";
 import { isSupportedImageFile } from "@/lib/files";
@@ -32,36 +29,17 @@ export function useLoraProject({
   trainingOpen: boolean;
   baseModelsNeeded: boolean;
   editingPaused: boolean;
-  onStartJob: (job: JobSnapshot) => void;
+  onStartJob: (job: JobSummary) => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const projectsQuery = useQuery({ ...hubQueries.loraProjects(), enabled: active });
-  const projects = projectsQuery.data?.projects ?? [];
+  const projects = projectsQuery.data ?? [];
   const [preferredName, setSelectedName] = useState("");
   const selectedName = projects.find((project) => project.name === preferredName)?.name ?? projects[0]?.name ?? "";
   const projectQuery = useQuery({ ...hubQueries.loraProject(selectedName), enabled: active && Boolean(selectedName) });
-  const [computedByProject, setComputedByProject] = useState<
-    Record<
-      string,
-      {
-        auditData?: DatasetAuditReport;
-        planSummary?: TrainingPlanConfig;
-        calibration?: ColorCalibrationWorkspace;
-      }
-    >
-  >({});
-  const rawDetail = projectQuery.data ?? null;
-  const computed = selectedName ? computedByProject[selectedName] : undefined;
-  const detail: LoraProjectDetail | null = rawDetail
-    ? {
-        ...rawDetail,
-        auditData: computed?.auditData ?? rawDetail.auditData,
-        planSummary: computed?.planSummary ?? rawDetail.planSummary,
-        calibration: computed?.calibration ?? rawDetail.calibration,
-      }
-    : null;
+  const detail: LoraProjectDetail | null = projectQuery.data ?? null;
   const { data: baseModels } = useQuery({ ...hubQueries.loraBaseModels(), enabled: active && baseModelsNeeded });
   const readinessQuery = useQuery({ ...hubQueries.loraReadiness(selectedName), enabled: active && trainingOpen && Boolean(selectedName) });
   const [form, setForm] = useState<{ name: string; preset: LoraPreset; targetSteps: number } | null>(null);
@@ -115,12 +93,13 @@ export function useLoraProject({
 
   const createProject = async (payload: CreateLoraProjectInput) => {
     try {
-      const { project } = await loraApi.createProject(payload);
+      const project = await workbenchApi.training.createProject(payload);
       const queryKey = hubQueries.loraProjects().queryKey;
       await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, (prev) => ({
-        projects: [...(prev?.projects ?? []).filter((item) => item.name !== project.name), project],
-      }));
+      queryClient.setQueryData(queryKey, (prev) => [
+        ...(prev ?? []).filter((item) => item.name !== project.name),
+        project,
+      ]);
       selectProject(project.name);
       void queryClient.invalidateQueries({ queryKey });
       onNotify(t("lora.toast.created", { name: project.name }));
@@ -130,22 +109,12 @@ export function useLoraProject({
     }
   };
 
-  const setProjectComputed = (
-    name: string,
-    patch: {
-      auditData?: DatasetAuditReport;
-      planSummary?: TrainingPlanConfig;
-      calibration?: ColorCalibrationWorkspace;
-    },
-  ) => {
-    setComputedByProject((prev) => ({
-      ...prev,
-      [name]: { ...prev[name], ...patch },
-    }));
+  const updateDetailFor = (name: string, update: (previous: LoraProjectDetail) => LoraProjectDetail) => {
+    queryClient.setQueryData(hubQueries.loraProject(name).queryKey, (previous) => previous && update(previous));
   };
 
   const updateDetail = (update: (previous: LoraProjectDetail) => LoraProjectDetail) => {
-    queryClient.setQueryData(hubQueries.loraProject(selectedName).queryKey, (previous) => previous && update(previous));
+    updateDetailFor(selectedName, update);
   };
 
   const patchConfig = async (patch: LoraConfigPatch): Promise<boolean> => {
@@ -153,7 +122,7 @@ export function useLoraProject({
       return false;
     }
     const saved = await run("config", async () => {
-      await loraApi.updateConfig(selectedName, patch);
+      await workbenchApi.training.patchProject(selectedName, patch);
       await reloadDetailOnly(selectedName, true);
       onNotify(t("lora.toast.configUpdated"));
       return true;
@@ -163,33 +132,33 @@ export function useLoraProject({
 
   const tagProject = (visionCompute: VisionComputeMode) =>
     run("tag", async () => {
-      const res = await loraApi.tagProject(selectedName, { preferCloud: visionCompute === "cloud" });
+      const res = await workbenchApi.training.tagProject(selectedName, { preferCloud: visionCompute === "cloud" });
       await reloadDetailOnly(selectedName, false);
       const backendTag = visionCompute === "cloud" ? t("prompts.instanceCloud") : t("prompts.instanceLocal");
       onNotify(t("lora.toast.tagged", { backend: backendTag, added: res.newlyTagged, cached: res.cachedHits }));
     });
 
   const scanWatermarks = () => run("watermark-scan", async () => {
-    const { job } = await loraApi.scanWatermarks(selectedName);
-    onStartJob(job);
+    onStartJob(await workbenchApi.training.watermarkScan(selectedName));
   });
 
   const prepareProject = () =>
     run("prepare", async () => {
       const targetName = selectedName;
-      const res = await loraApi.prepareProject(targetName);
-      setProjectComputed(targetName, { auditData: res.auditData });
+      const summary = await workbenchApi.training.prepareProject(targetName);
+      const auditData = await workbenchApi.training.auditProject(targetName);
       await reloadDetailOnly(targetName, false);
+      updateDetailFor(targetName, (prev) => ({ ...prev, auditData }));
       void loadReadiness(targetName);
-      onNotify(t("lora.toast.prepared", { prepared: res.preparedCount, skipped: res.skippedExcluded }));
+      onNotify(t("lora.toast.prepared", { prepared: summary.preparedCount, skipped: summary.skippedExcluded }));
     });
 
   const auditProject = () =>
     run("audit", async () => {
       const targetName = selectedName;
-      const res = await loraApi.auditProject(targetName);
-      setProjectComputed(targetName, { auditData: res.auditData });
+      const auditData = await workbenchApi.training.auditProject(targetName);
       await reloadDetailOnly(targetName, false);
+      updateDetailFor(targetName, (prev) => ({ ...prev, auditData }));
       onNotify(t("lora.toast.audited"));
     });
 
@@ -197,11 +166,11 @@ export function useLoraProject({
     run("plan", async () => {
       const targetName = selectedName;
       if (detail && targetSteps !== detail.config.targetSteps) {
-        await loraApi.updateConfig(targetName, { targetSteps });
+        await workbenchApi.training.patchProject(targetName, { targetSteps });
       }
-      const { plan } = await loraApi.planProject(targetName, { preset, targetSteps });
-      setProjectComputed(targetName, { planSummary: plan });
+      const plan = await workbenchApi.training.planProject(targetName, { preset, targetSteps });
       await reloadDetailOnly(targetName, true);
+      updateDetailFor(targetName, (prev) => ({ ...prev, planSummary: plan }));
       onNotify(t("lora.toast.planned", { steps: plan.maxTrainSteps }));
     });
 
@@ -213,14 +182,12 @@ export function useLoraProject({
     resume?: boolean;
   }) =>
     run("colab-auto-train", async () => {
-      const { job } = await loraApi.startAutoTrain(selectedName, payload);
-      onStartJob(job);
+      onStartJob(await workbenchApi.training.colabAction(selectedName, "auto-train", payload));
     });
 
   const attachTrain = (session: string) =>
     run("colab-attach", async () => {
-      const { job } = await loraApi.attachTrain(selectedName, { session });
-      onStartJob(job);
+      onStartJob(await workbenchApi.training.colabAction(selectedName, "attach", { session }));
     });
 
   const triggerColabAction = (
@@ -234,8 +201,7 @@ export function useLoraProject({
     },
   ) =>
     run(`colab-${action}`, async () => {
-      const { job } = await loraApi.colabAction(selectedName, action, payload);
-      onStartJob(job);
+      onStartJob(await workbenchApi.training.colabAction(selectedName, action, payload));
     });
 
   const saveCaption = async (sha256: string, captionOverride: string | null) => {
@@ -245,7 +211,7 @@ export function useLoraProject({
     await run(
       "caption",
       async () => {
-        await loraApi.updateCaption(selectedName, { sha256, captionOverride });
+        await workbenchApi.training.updateProjectItem(selectedName, sha256, { captionOverride });
         await reloadDetailOnly(selectedName, false);
         onNotify(captionOverride === null ? t("lora.toast.captionReverted") : t("lora.toast.captionSaved"));
       },
@@ -258,7 +224,7 @@ export function useLoraProject({
       return;
     }
     await run("batch-tags", async () => {
-      const res = await loraApi.batchUpdateTags(selectedName, { sha256s, addTags, removeTags });
+      const res = await workbenchApi.training.batchTags(selectedName, { sha256s, addTags, removeTags });
       await reloadDetailOnly(selectedName, false);
       onNotify(t("lora.toast.batchTagsUpdated", { updated: res.updatedCount }));
     });
@@ -271,12 +237,12 @@ export function useLoraProject({
     await run(
       "masks",
       async () => {
-        const res = await loraApi.updateMasks(selectedName, { sha256, maskRects });
-        updateDetail((prev) => ({ ...prev, items: prev.items.map((it) => it.sha256 === sha256 ? { ...it, maskRects: res.maskRects } : it) }));
+        await workbenchApi.training.updateProjectItem(selectedName, sha256, { maskRects });
+        updateDetail((prev) => ({ ...prev, items: prev.items.map((it) => it.sha256 === sha256 ? { ...it, maskRects } : it) }));
         void queryClient.invalidateQueries({ queryKey: hubQueries.loraProject(selectedName).queryKey });
         onNotify(
-          res.maskRects.length > 0
-            ? t("lora.toast.masksSaved", { count: res.maskRects.length })
+          maskRects.length > 0
+            ? t("lora.toast.masksSaved", { count: maskRects.length })
             : t("lora.toast.masksCleared"),
         );
       },
@@ -289,7 +255,7 @@ export function useLoraProject({
       return;
     }
     await run("delete-items", async () => {
-      const res = await loraApi.deleteItems(
+      const res = await workbenchApi.training.deleteItems(
         selectedName,
         targets.map((item) => item.sha256),
       );
@@ -302,9 +268,10 @@ export function useLoraProject({
   const toggleExclude = (sha256: string, excluded: boolean, label?: string, announce = false) =>
     run("exclude", async () => {
       const targetName = selectedName;
-      const res = await loraApi.setItemExcluded(targetName, sha256, excluded);
-      setProjectComputed(targetName, { auditData: res.auditData });
+      await workbenchApi.training.updateProjectItem(targetName, sha256, { excluded });
+      const auditData = await workbenchApi.training.auditProject(targetName);
       await reloadDetailOnly(targetName, false);
+      updateDetailFor(targetName, (prev) => ({ ...prev, auditData }));
       if (announce) {
         const display = label || sha256.slice(0, 12);
         onNotify(excluded ? t("lora.toast.itemExcluded", { relPath: display }) : t("lora.toast.itemRestored", { relPath: display }));
@@ -329,22 +296,22 @@ export function useLoraProject({
       return;
     }
     await run("import", async () => {
-      const batch: Array<{ filename: string; groupFolder: string; sha256: string }> = [];
+      const items: Array<{ sha256: string; groupFolder: string; excluded: boolean }> = [];
       for (const file of imageFiles) {
         const rel = file.webkitRelativePath;
         const segments = rel ? rel.split("/").filter(Boolean) : [];
         const inferredGroup = segments.length >= 2 ? segments[segments.length - 2] ?? importGroup : importGroup;
-        batch.push({
-          filename: file.name,
+        items.push({
+          sha256: (await workbenchApi.assets.importAsset(file)).sha256,
           groupFolder: inferredGroup || "default",
-          sha256: (await visionApi.importImage(file)).asset.sha256,
+          excluded: false,
         });
       }
-      const res = await loraApi.importBatch(selectedName, batch);
+      const res = await workbenchApi.training.batchUpsertItems(selectedName, { items });
       void queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets });
       await reloadDetailOnly(selectedName, false);
       void loadReadiness(selectedName);
-      onNotify(t("lora.toast.batchImported", { count: res.importedCount }));
+      onNotify(t("lora.toast.batchImported", { count: res.updatedCount }));
     });
   };
 
@@ -359,13 +326,18 @@ export function useLoraProject({
     }
     await run("calibration", async () => {
       const targetName = selectedName;
-      const res = await loraApi.calibrateProject(targetName, payload);
-      setProjectComputed(targetName, { calibration: res.calibration });
-      updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
+      const calibration = await workbenchApi.training.calibrateProject(targetName, {
+        strategy: payload.strategy,
+        clusterCount: payload.clusterCount,
+        force: Boolean(payload.force),
+        recompute: true,
+        resetOverrides: Boolean(payload.resetOverrides),
+      });
+      updateDetailFor(targetName, (prev) => ({ ...prev, calibration }));
       onNotify(
         t("lora.toast.calibrated", {
-          regimes: res.calibration.profile.regimes.length,
-          name: res.calibration.profile.name,
+          regimes: calibration.profile.regimes.length,
+          name: calibration.profile.name,
         }),
       );
     });
@@ -377,13 +349,12 @@ export function useLoraProject({
     }
     await run("calibration-override", async () => {
       const targetName = selectedName;
-      const res = await loraApi.overrideCalibration(targetName, {
+      const calibration = await workbenchApi.training.overrideCalibration(targetName, {
         sha256,
         relPath,
         ...(regime !== null ? { regime } : {}),
       });
-      setProjectComputed(targetName, { calibration: res.calibration });
-      updateDetail((prev) => ({ ...prev, calibration: res.calibration }));
+      updateDetailFor(targetName, (prev) => ({ ...prev, calibration }));
       onNotify(t("lora.toast.calibrationUpdated"));
     });
   };
@@ -392,7 +363,7 @@ export function useLoraProject({
     projects,
     selectedName,
     detail,
-    baseModels: baseModels?.models ?? [],
+    baseModels: baseModels ?? [],
     readiness: readinessQuery.data ?? null,
     readinessLoading: readinessQuery.isFetching,
     effectiveBusy,

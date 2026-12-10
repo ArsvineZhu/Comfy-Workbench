@@ -1,6 +1,6 @@
 use std::fs;
 
-use workbench_platform::files::{blob_path, validate_sha256};
+use workbench_platform::files::{blob_path, mask_path, validate_sha256};
 use workbench_platform::store::{StoreError, params};
 
 use crate::error::AssetError;
@@ -77,25 +77,20 @@ impl AssetService {
             .map_err(StoreError::from)?;
             Ok::<_, AssetError>(rows > 0)
         })?;
-        if let Ok(path) = blob_path(self.data_dir(), valid_sha)
-            && path.is_file()
-        {
-            let _ = fs::remove_file(path);
-        }
-        remove_thumbnails_for_sha(self.data_dir(), valid_sha);
+        self.remove_disk_artifacts(valid_sha);
         Ok(deleted)
     }
 
     pub fn gc_orphans(&self) -> Result<GcReport, AssetError> {
+        const ORPHAN_PREDICATE: &str = "\
+             NOT EXISTS (SELECT 1 FROM vision_workspace w WHERE w.sha256 = assets.sha256) \
+             AND NOT EXISTS (SELECT 1 FROM run_outputs r WHERE r.asset_sha256 = assets.sha256) \
+             AND NOT EXISTS (SELECT 1 FROM lora_project_items l WHERE l.sha256 = assets.sha256)";
+
         let orphans: Vec<(String, u64)> = self.store().with_write(|tx| {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT a.sha256, a.size_bytes FROM assets a \
-                     WHERE NOT EXISTS (SELECT 1 FROM vision_workspace w WHERE w.sha256 = a.sha256) \
-                       AND NOT EXISTS (SELECT 1 FROM run_outputs r WHERE r.asset_sha256 = a.sha256) \
-                       AND NOT EXISTS (SELECT 1 FROM lora_project_items l WHERE l.sha256 = a.sha256)",
-                )
-                .map_err(StoreError::from)?;
+            let select_sql =
+                format!("SELECT sha256, size_bytes FROM assets WHERE {ORPHAN_PREDICATE}");
+            let mut stmt = tx.prepare(&select_sql).map_err(StoreError::from)?;
             let found = stmt
                 .query_map([], |r| {
                     Ok((
@@ -107,12 +102,16 @@ impl AssetService {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)?;
 
-            for (sha, _) in &found {
-                tx.execute("DELETE FROM assets WHERE sha256 = ?1", params![sha])
-                    .map_err(StoreError::from)?;
+            if !found.is_empty() {
                 tx.execute(
-                    "DELETE FROM media_nsfw_cache WHERE cache_key = ?1",
-                    params![sha],
+                    &format!("DELETE FROM assets WHERE {ORPHAN_PREDICATE}"),
+                    [],
+                )
+                .map_err(StoreError::from)?;
+                tx.execute(
+                    "DELETE FROM media_nsfw_cache \
+                     WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.sha256 = media_nsfw_cache.cache_key)",
+                    [],
                 )
                 .map_err(StoreError::from)?;
             }
@@ -121,13 +120,24 @@ impl AssetService {
 
         let mut report = GcReport::default();
         for (sha, size) in orphans {
-            if let Ok(path) = blob_path(self.data_dir(), &sha) {
-                let _ = fs::remove_file(path);
-            }
-            remove_thumbnails_for_sha(self.data_dir(), &sha);
+            self.remove_disk_artifacts(&sha);
             report.removed_assets.push(sha);
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(size);
         }
         Ok(report)
+    }
+
+    fn remove_disk_artifacts(&self, valid_sha: &str) {
+        if let Ok(path) = blob_path(self.data_dir(), valid_sha)
+            && path.is_file()
+        {
+            let _ = fs::remove_file(path);
+        }
+        if let Ok(mpath) = mask_path(self.data_dir(), valid_sha)
+            && mpath.is_file()
+        {
+            let _ = fs::remove_file(mpath);
+        }
+        remove_thumbnails_for_sha(self.data_dir(), valid_sha);
     }
 }

@@ -1,17 +1,28 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use workbench_contracts::{ApiError, ErrorCode, RuntimeFileInfo};
+use workbench_core::{LocalOverrides, find_repo_root, read_runtime_file, resolve_data_dir};
 
 use crate::error::CliError;
 
 pub const RUNTIME_FILENAME: &str = ".workbench.runtime.json";
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_mins(1);
+
+pub(crate) fn env_non_empty(keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone)]
 pub struct ConnectionConfig {
@@ -21,7 +32,8 @@ pub struct ConnectionConfig {
 
 impl ConnectionConfig {
     /// Resolve daemon connection from explicit flags, env vars (`WORKBENCH_URL`,
-    /// `WORKBENCH_AGENT_TOKEN`, `WORKBENCH_TOKEN`), or `<data_dir>/.workbench.runtime.json`.
+    /// `WORKBENCH_AGENT_TOKEN`, `WORKBENCH_TOKEN` / `COMFY_WORKBENCH_TOKEN`), or
+    /// `<data_dir>/.workbench.runtime.json`.
     pub fn resolve(
         url_arg: Option<&str>,
         token_arg: Option<&str>,
@@ -30,13 +42,11 @@ impl ConnectionConfig {
     ) -> Result<Self, CliError> {
         let runtime_info = data_dir.map(read_runtime_info).transpose()?.flatten();
 
-        let env_url = std::env::var("WORKBENCH_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
+        let env_url = env_non_empty(&["WORKBENCH_URL"]);
         let base_url = if let Some(u) = url_arg.map(str::trim).filter(|s| !s.is_empty()) {
             u.trim_end_matches('/').to_owned()
         } else if let Some(u) = env_url {
-            u.trim().trim_end_matches('/').to_owned()
+            u.trim_end_matches('/').to_owned()
         } else if let Some(ref rt) = runtime_info {
             format!("http://127.0.0.1:{}", rt.port)
         } else {
@@ -49,22 +59,12 @@ impl ConnectionConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| {
-                std::env::var("WORKBENCH_AGENT_TOKEN")
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            });
+            .or_else(|| env_non_empty(&["WORKBENCH_AGENT_TOKEN"]));
         let explicit_owner = token_arg
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| {
-                std::env::var("WORKBENCH_TOKEN")
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            });
+            .or_else(|| env_non_empty(&["WORKBENCH_TOKEN", "COMFY_WORKBENCH_TOKEN"]));
 
         let bearer_token = explicit_agent
             .or(explicit_owner)
@@ -78,26 +78,22 @@ impl ConnectionConfig {
 }
 
 pub fn read_runtime_info(data_dir: &Path) -> Result<Option<RuntimeFileInfo>, CliError> {
-    let path = data_dir.join(RUNTIME_FILENAME);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&path)?;
-    let info: RuntimeFileInfo = serde_json::from_str(&raw)?;
-    Ok(Some(info))
+    read_runtime_file(data_dir)
+        .map_err(|err| CliError::Config(format!("failed to read runtime file: {err}")))
 }
 
 pub fn default_data_dir(explicit: Option<&Path>) -> PathBuf {
-    if let Some(p) = explicit {
-        return p.to_path_buf();
-    }
-    if let Ok(env_dir) = std::env::var("WORKBENCH_DATA_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    let env_dir = env_non_empty(&["WORKBENCH_DATA_DIR", "COMFY_STUDIO_DATA_DIR"]);
+    let repo_root = find_repo_root(None);
+    let local_pair = repo_root.as_deref().and_then(|root| {
+        let path = root.join("local.toml");
+        if !path.is_file() {
+            return None;
         }
-    }
-    PathBuf::from("studio_data")
+        LocalOverrides::from_file(&path).ok().map(|ov| (ov, path))
+    });
+    let borrowed = local_pair.as_ref().map(|(ov, p)| (ov, p.as_path()));
+    resolve_data_dir(explicit, env_dir.as_deref(), borrowed, repo_root.as_deref())
 }
 
 #[derive(Clone)]
@@ -149,16 +145,6 @@ impl DaemonClient {
             .await
     }
 
-    pub async fn request_value(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Value>,
-    ) -> Result<Value, CliError> {
-        self.request_json(method, path, query, body).await
-    }
-
     async fn request_json<B: Serialize + Sync, T: DeserializeOwned>(
         &self,
         method: Method,
@@ -171,15 +157,15 @@ impl DaemonClient {
         } else {
             format!("/{path}")
         };
-        let mut url = format!("{}{}", self.config.base_url, normalized);
-        if !query.is_empty() {
-            let encoded_qs = encode_query(query);
-            if !encoded_qs.is_empty() {
-                url.push(if url.contains('?') { '&' } else { '?' });
-                url.push_str(&encoded_qs);
-            }
-        }
-        let mut req = self.http.request(method, &url);
+        let raw_url = format!("{}{}", self.config.base_url, normalized);
+        let url = if query.is_empty() {
+            reqwest::Url::parse(&raw_url)
+                .map_err(|e| CliError::Usage(format!("invalid URL: {e}")))?
+        } else {
+            reqwest::Url::parse_with_params(&raw_url, query)
+                .map_err(|e| CliError::Usage(format!("invalid URL query: {e}")))?
+        };
+        let mut req = self.http.request(method, url);
         if let Some(ref token) = self.config.bearer_token {
             req = req.bearer_auth(token);
         }
@@ -227,29 +213,5 @@ fn parse_api_error(status: u16, body: &str) -> ApiError {
         message,
         retryable: matches!(status, 429 | 502 | 503 | 504),
         details: None,
-    }
-}
-
-fn encode_query(pairs: &[(&str, String)]) -> String {
-    let mut out = String::new();
-    for (idx, (k, v)) in pairs.iter().enumerate() {
-        if idx > 0 {
-            out.push('&');
-        }
-        percent_encode_component(k, &mut out);
-        out.push('=');
-        percent_encode_component(v, &mut out);
-    }
-    out
-}
-
-fn percent_encode_component(raw: &str, out: &mut String) {
-    use std::fmt::Write as _;
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
     }
 }

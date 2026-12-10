@@ -8,8 +8,8 @@ export const agentKeys = {
   grants: (tokenId?: string) => (tokenId ? (["agent", "grants", tokenId] as const) : (["agent", "grants"] as const)),
   proposals: (status?: AgentProposalStatus) =>
     status ? (["agent", "proposals", status] as const) : (["agent", "proposals"] as const),
+  auditPrefix: ["agent", "audit"] as const,
   audit: (limit = 50) => ["agent", "audit", limit] as const,
-  rawJobs: ["agent", "jobs"] as const,
 };
 
 export const agentQueries = {
@@ -32,10 +32,5 @@ export const agentQueries = {
     queryOptions({
       queryKey: agentKeys.audit(limit),
       queryFn: ({ signal }) => workbenchApi.auth.listAudit(limit, signal),
-    }),
-  rawJobs: (limit = 50) =>
-    queryOptions({
-      queryKey: agentKeys.rawJobs,
-      queryFn: ({ signal }) => workbenchApi.jobs.listJobs(limit, signal),
     }),
 };

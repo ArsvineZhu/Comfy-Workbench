@@ -6,14 +6,18 @@
   .lora-capacity__trigger {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
     width: 100%;
     padding: 0.6875rem 0.875rem 0.75rem;
     background: transparent;
     border: none;
     text-align: left;
     cursor: pointer;
-    transition: background-color var(--motion-quick) var(--motion-ease);
+    transition: background-color var(--motion-quick) var(--motion-ease),
+      padding-bottom var(--motion-standard) var(--motion-ease);
+  }
+
+  .lora-capacity__trigger[data-state="open"] {
+    padding-bottom: 0.5rem;
   }
 
   .lora-capacity__trigger:hover {
@@ -49,34 +53,48 @@
     white-space: nowrap;
   }
 
-  .lora-capacity__custom {
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--geist-green-soft) 80%, transparent);
-    border: 1px solid color-mix(in srgb, var(--geist-green) 32%, transparent);
-    padding: 0.0625rem 0.4375rem;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1.3;
-    color: var(--geist-green);
-    flex-shrink: 0;
-  }
-
   .lora-capacity__chevron {
     width: 0.875rem;
     height: 0.875rem;
     color: var(--fg-muted);
     flex-shrink: 0;
-    transition: transform var(--motion-quick) var(--motion-ease);
+    transition: transform var(--motion-standard) var(--motion-ease);
   }
 
   .lora-capacity__chevron--open {
     transform: rotate(90deg);
   }
 
+  .lora-capacity__strip-wrap {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    width: 100%;
+    transition: grid-template-rows var(--motion-standard) var(--motion-ease),
+      opacity var(--motion-quick) var(--motion-ease),
+      visibility 0ms linear 0ms;
+  }
+
+  .lora-capacity__trigger[data-state="open"] .lora-capacity__strip-wrap {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+    transition: grid-template-rows var(--motion-standard) var(--motion-ease),
+      opacity var(--motion-quick) var(--motion-ease),
+      visibility 0ms linear var(--motion-standard);
+  }
+
+  .lora-capacity__strip-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+
   .lora-capacity__strip {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     width: 100%;
+    margin-top: 0.5rem;
     border-radius: 0.5rem;
     background: var(--bg-app);
     border: 1px solid var(--border-hairline);

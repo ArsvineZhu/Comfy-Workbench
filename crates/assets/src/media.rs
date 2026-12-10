@@ -5,12 +5,13 @@ use workbench_contracts::{
     AccessLevel, AssetNsfwVerdict, DomainEvent, MediaPolicy, Principal, ResourceKind, ResourceRef,
     Sensitivity,
 };
-use workbench_platform::files::{blob_path, validate_sha256};
-use workbench_platform::store::{StoreError, params};
+use workbench_platform::files::{blob_path, mask_path, validate_sha256};
 
 use crate::error::AssetError;
 use crate::service::AssetService;
-use crate::store_ops::{fetch_asset_summary, fetch_nsfw_verdict};
+use crate::store_ops::{
+    NsfwVerdictWrite, fetch_asset_summary, fetch_nsfw_verdict, upsert_nsfw_verdict_tx,
+};
 use crate::thumbnails::{get_or_build_thumbnail, try_read_cached_thumbnail};
 
 impl AssetService {
@@ -38,6 +39,17 @@ impl AssetService {
         self.read_bytes_under_policy(valid_sha, false, policy)
     }
 
+    pub async fn read_bytes_signed_async(
+        &self,
+        sha256: String,
+        policy: MediaPolicy,
+    ) -> Result<(Vec<u8>, String), AssetError> {
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || svc.read_bytes_signed(&sha256, policy))
+            .await
+            .map_err(|err| AssetError::Io(std::io::Error::other(err.to_string())))?
+    }
+
     /// Enforce signed `MediaPolicy` + NSFW gating without reading raw image bytes from disk.
     pub fn check_signed_media_access(
         &self,
@@ -46,6 +58,33 @@ impl AssetService {
     ) -> Result<String, AssetError> {
         let valid_sha = validate_sha256(sha256)?;
         self.enforce_media_policy(valid_sha, false, policy)
+    }
+
+    pub fn read_mask_bytes_signed(
+        &self,
+        sha256: &str,
+        policy: MediaPolicy,
+    ) -> Result<Vec<u8>, AssetError> {
+        let valid_sha = validate_sha256(sha256)?;
+        let _ = self.enforce_media_policy(valid_sha, false, policy)?;
+        let path = mask_path(self.data_dir(), valid_sha)?;
+        if !path.is_file() {
+            return Err(AssetError::NotFound(format!(
+                "subject mask not found for '{valid_sha}'"
+            )));
+        }
+        Ok(fs::read(&path)?)
+    }
+
+    pub async fn read_mask_bytes_signed_async(
+        &self,
+        sha256: String,
+        policy: MediaPolicy,
+    ) -> Result<Vec<u8>, AssetError> {
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || svc.read_mask_bytes_signed(&sha256, policy))
+            .await
+            .map_err(|err| AssetError::Io(std::io::Error::other(err.to_string())))?
     }
 
     pub fn thumbnail_bytes(
@@ -74,6 +113,49 @@ impl AssetService {
         self.thumbnail_under_policy(valid_sha, false, policy, max_dim)
     }
 
+    pub async fn thumbnail_bytes_signed_async(
+        &self,
+        sha256: String,
+        policy: MediaPolicy,
+        max_dim: u32,
+    ) -> Result<(Vec<u8>, String), AssetError> {
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || svc.thumbnail_bytes_signed(&sha256, policy, max_dim))
+            .await
+            .map_err(|err| AssetError::Io(std::io::Error::other(err.to_string())))?
+    }
+
+    pub fn blob_mtime_size(&self, valid_sha: &str) -> (i64, i64) {
+        let Ok(disk) = blob_path(self.data_dir(), valid_sha) else {
+            return (0, 0);
+        };
+        fs::metadata(&disk).map_or((0_i64, 0_i64), |meta| {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0_i64, |d| d.as_nanos() as i64);
+            (mtime, meta.len() as i64)
+        })
+    }
+
+    pub fn publish_nsfw_verdict_event(&self, valid_sha: &str, verdict: &AssetNsfwVerdict) {
+        self.events().publish(
+            Some(ResourceRef {
+                kind: ResourceKind::Asset,
+                id: valid_sha.to_owned(),
+            }),
+            Sensitivity::UserContent,
+            DomainEvent::NsfwVerdictResolved {
+                cache_key: valid_sha.to_owned(),
+                is_nsfw: verdict.is_nsfw,
+                level: verdict.level.clone(),
+                score: verdict.score,
+                source: verdict.source.clone(),
+            },
+        );
+    }
+
     pub fn set_nsfw_verdict(
         &self,
         sha256: &str,
@@ -83,94 +165,29 @@ impl AssetService {
         source: &str,
     ) -> Result<AssetNsfwVerdict, AssetError> {
         let valid_sha = validate_sha256(sha256)?;
-        let disk = blob_path(self.data_dir(), valid_sha)?;
-        let (mtime_ns, size_bytes) = fs::metadata(&disk).map_or((0_i64, 0_i64), |meta| {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0_i64, |d| d.as_nanos() as i64);
-            (mtime, meta.len() as i64)
-        });
+        let (mtime_ns, size_bytes) = self.blob_mtime_size(valid_sha);
         let now = Utc::now();
-        let now_str = now.to_rfc3339();
 
-        if source == "fast_visual" {
-            let preserved: Option<AssetNsfwVerdict> = self.store().with_write(|tx| {
-                let changed = tx
-                    .execute(
-                        "INSERT INTO media_nsfw_cache (cache_key, mtime_ns, size_bytes, is_nsfw, level, score, source, updated_at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                         ON CONFLICT (cache_key) DO UPDATE SET mtime_ns = excluded.mtime_ns, size_bytes = excluded.size_bytes, \
-                             is_nsfw = excluded.is_nsfw, level = excluded.level, score = excluded.score, \
-                             source = excluded.source, updated_at = excluded.updated_at \
-                         WHERE media_nsfw_cache.source = 'fast_visual'",
-                        params![
-                            valid_sha,
-                            mtime_ns,
-                            size_bytes,
-                            i64::from(is_nsfw),
-                            level,
-                            score,
-                            source,
-                            &now_str
-                        ],
-                    )
-                    .map_err(StoreError::from)?;
-                if changed == 0 {
-                    return fetch_nsfw_verdict(tx, valid_sha);
-                }
-                Ok::<_, AssetError>(None)
-            })?;
-            if let Some(existing) = preserved {
-                return Ok(existing);
-            }
-        } else {
-            self.store().with_write(|tx| {
-                tx.execute(
-                    "INSERT INTO media_nsfw_cache (cache_key, mtime_ns, size_bytes, is_nsfw, level, score, source, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                     ON CONFLICT (cache_key) DO UPDATE SET mtime_ns = excluded.mtime_ns, size_bytes = excluded.size_bytes, \
-                         is_nsfw = excluded.is_nsfw, level = excluded.level, score = excluded.score, \
-                         source = excluded.source, updated_at = excluded.updated_at",
-                    params![
-                        valid_sha,
-                        mtime_ns,
-                        size_bytes,
-                        i64::from(is_nsfw),
-                        level,
-                        score,
-                        source,
-                        &now_str
-                    ],
-                )
-                .map_err(StoreError::from)?;
-                Ok::<_, AssetError>(())
-            })?;
+        let (verdict, changed) = self.store().with_write(|tx| {
+            upsert_nsfw_verdict_tx(
+                tx,
+                &NsfwVerdictWrite {
+                    sha256: valid_sha,
+                    mtime_ns,
+                    size_bytes,
+                    is_nsfw,
+                    level,
+                    score,
+                    source,
+                    now,
+                },
+            )
+        })?;
+
+        if changed {
+            self.publish_nsfw_verdict_event(valid_sha, &verdict);
         }
-
-        self.events().publish(
-            Some(ResourceRef {
-                kind: ResourceKind::Asset,
-                id: valid_sha.to_owned(),
-            }),
-            Sensitivity::UserContent,
-            DomainEvent::NsfwVerdictResolved {
-                cache_key: valid_sha.to_owned(),
-                is_nsfw,
-                level: level.to_owned(),
-                score,
-                source: source.to_owned(),
-            },
-        );
-
-        Ok(AssetNsfwVerdict {
-            is_nsfw,
-            level: level.to_owned(),
-            score,
-            source: source.to_owned(),
-            updated_at: now,
-        })
+        Ok(verdict)
     }
 
     pub fn is_nsfw(&self, sha256: &str) -> Result<bool, AssetError> {

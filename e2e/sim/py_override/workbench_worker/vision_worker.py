@@ -10,8 +10,7 @@ from typing import IO
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from . import sim_state
-from .rpc import (
+from workbench_worker.rpc import (
     INVALID_PARAMS,
     JsonDict,
     JsonRpcServer,
@@ -22,8 +21,10 @@ from .rpc import (
     optional_str,
     require_str,
 )
-from .vision.oklab import analyze_image
-from .vision.u2net import SubjectMask
+from workbench_worker.vision.oklab import analyze_image
+from workbench_worker.vision.u2net import SubjectMask
+
+from . import sim_state
 
 _WATERMARK_CANDIDATES: list[dict[str, float]] = [
     {"x": 0.05, "y": 0.80, "w": 0.25, "h": 0.15, "confidence": 0.92},

@@ -1,21 +1,23 @@
 use chrono::Utc;
 use uuid::Uuid;
 use workbench_contracts::{AgentCapability, Principal};
-use workbench_platform::store::{OptionalExtension, params};
+use workbench_platform::store::{OptionalExtension, params, parse_rfc3339_utc};
 
 use crate::documents::{
     PresetSummary, PromptBasePreset, StoredPreset, validate_preset, validate_uuid,
 };
 use crate::error::WorkflowError;
 use crate::prompt_compile::redact_preset_for_agent;
-use crate::store::{WorkflowDocumentStore, check_agent_token_fresh, parse_utc};
+use crate::store::WorkflowDocumentStore;
 
 impl WorkflowDocumentStore {
     pub fn list_presets(&self, principal: &Principal) -> Result<Vec<PresetSummary>, WorkflowError> {
-        check_agent_token_fresh(principal)?;
+        self.auth().ensure_principal_active(principal)?;
         if !principal.is_owner()
             && !principal.has_capability(AgentCapability::MetaRead)
             && !principal.has_capability(AgentCapability::SceneRead)
+            && !principal.has_capability(AgentCapability::ScenePropose)
+            && !principal.has_capability(AgentCapability::SceneWrite)
         {
             return Err(WorkflowError::Forbidden(
                 "agent lacks MetaRead or SceneRead capability".to_owned(),
@@ -50,7 +52,7 @@ impl WorkflowDocumentStore {
                     title: preset.title,
                     description: preset.description,
                     revision,
-                    updated_at: parse_utc(&updated_raw),
+                    updated_at: parse_rfc3339_utc(&updated_raw)?,
                 });
             }
             Ok(out)
@@ -62,10 +64,12 @@ impl WorkflowDocumentStore {
         principal: &Principal,
         preset_id: &str,
     ) -> Result<StoredPreset, WorkflowError> {
-        check_agent_token_fresh(principal)?;
+        self.auth().ensure_principal_active(principal)?;
         if !principal.is_owner()
             && !principal.has_capability(AgentCapability::MetaRead)
             && !principal.has_capability(AgentCapability::SceneRead)
+            && !principal.has_capability(AgentCapability::ScenePropose)
+            && !principal.has_capability(AgentCapability::SceneWrite)
         {
             return Err(WorkflowError::Forbidden(
                 "agent lacks MetaRead or SceneRead capability".to_owned(),
@@ -101,7 +105,7 @@ impl WorkflowDocumentStore {
             Ok(StoredPreset {
                 preset,
                 revision,
-                updated_at: parse_utc(&updated_raw),
+                updated_at: parse_rfc3339_utc(&updated_raw)?,
             })
         })
     }

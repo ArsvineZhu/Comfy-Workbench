@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Copy, History, RefreshCw, Share2, Sparkles, Trash2 } from "lucide-react";
-import { type ControlValue, extractControlOverrides, historyApi, type RunDetail } from "@/api/history";
+import { type ControlValue, extractControlOverrides, type RunDetail } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { hubQueries } from "@/api/hubQueries";
-import { formatErrorNotice } from "@/api/http";
+import { formatErrorNotice, workbenchApi } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
@@ -54,7 +54,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
   const queryClient = useQueryClient();
   const options = hubQueries.runs(150);
   const history = useQuery({ ...options, enabled: isActive });
-  const runs = history.data?.runs ?? NO_RUNS;
+  const runs = history.data ?? NO_RUNS;
   const loading = history.isFetching;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -68,6 +68,26 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
       onNotify(notice.message, "error", notice.detail);
     }
   }, [isActive, onNotify, queryError]);
+
+  const rowMetaById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        thumb: RunDetail["outputs"][number] | undefined;
+        thumbSrc: string | null;
+        compactSummary: string;
+      }
+    >();
+    for (const run of runs) {
+      const thumb = orderedRunOutputs(run.outputs).find((output) => isProductOutput(output) && outputImageUrl(output));
+      map.set(run.summary.submissionId, {
+        thumb,
+        thumbSrc: thumb ? outputThumbUrl(thumb) : null,
+        compactSummary: formatCompactParamsSummary(run.params),
+      });
+    }
+    return map;
+  }, [runs]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -101,11 +121,11 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
 
   const handleDelete = async (run: RunDetail) => {
     try {
-      await historyApi.deleteRun(run.summary.submissionId);
+      await workbenchApi.generation.deleteRun(run.summary.submissionId);
       await queryClient.cancelQueries({ queryKey: options.queryKey });
-      queryClient.setQueryData(options.queryKey, (prev) => prev ? {
-        runs: prev.runs.filter((item) => item.summary.submissionId !== run.summary.submissionId),
-      } : prev);
+      queryClient.setQueryData(options.queryKey, (prev) =>
+        prev?.filter((item) => item.summary.submissionId !== run.summary.submissionId),
+      );
       onNotify(t("prompts.toast.runDeleted"));
     } catch (err) {
       const notice = formatErrorNotice(err);
@@ -136,15 +156,17 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
           <div className="space-y-1.5 overflow-y-auto pr-1 min-h-0 max-h-[42vh] lg:max-h-none">
             {filtered.map((run) => {
               const active = selectedRun?.summary.submissionId === run.summary.submissionId;
-              const thumb = orderedRunOutputs(run.outputs).find((output) => isProductOutput(output) && outputImageUrl(output));
-              const thumbSrc = thumb ? outputThumbUrl(thumb) : null;
+              const meta = rowMetaById.get(run.summary.submissionId);
+              const thumb = meta?.thumb;
+              const thumbSrc = meta?.thumbSrc ?? null;
+              const compactSummary = meta?.compactSummary ?? "";
               return (
                 <button
                   key={run.summary.submissionId}
                   type="button"
                   onClick={() => setSelectedId(run.summary.submissionId)}
                   className={cn(
-                    "flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
+                    "cv-auto-row flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
                     active
                       ? "border-[var(--geist-blue)]/50 bg-[var(--sidebar-active)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]",
@@ -176,9 +198,9 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
                         <span className="truncate font-mono">{run.summary.workflowId.replace(/\.json$/i, "")}</span>
                       ) : null}
                     </div>
-                    {formatCompactParamsSummary(run.params) ? (
+                    {compactSummary ? (
                       <div className="truncate tabular-mono text-[10px] text-[var(--fg-secondary)]">
-                        {formatCompactParamsSummary(run.params)}
+                        {compactSummary}
                       </div>
                     ) : null}
                   </div>

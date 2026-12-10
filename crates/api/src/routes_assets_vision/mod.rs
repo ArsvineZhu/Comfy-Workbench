@@ -14,8 +14,8 @@ use workbench_contracts::{
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
+use self::media::asset_signed_urls;
 pub use self::media::media_router;
-use self::media::{asset_signed_urls, sign_asset_summary};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,11 +84,9 @@ async fn list_assets(
     if let Some(limit) = query.limit {
         items.truncate(limit);
     }
-    let signed = items
-        .into_iter()
-        .map(|summary| sign_asset_summary(&state, &principal, summary))
-        .collect::<ApiResult<Vec<_>>>()?;
-    Ok(Json(signed))
+    Ok(Json(
+        state.services.assets.sign_summaries(&principal, items)?,
+    ))
 }
 
 async fn import_asset(
@@ -100,8 +98,14 @@ async fn import_asset(
     if body.is_empty() {
         return Err(ApiResponseError::bad_request("empty image payload"));
     }
-    let summary = state.services.assets.import_bytes(&body)?;
-    Ok(Json(sign_asset_summary(&state, &principal, summary)?))
+    let summary = state
+        .services
+        .assets
+        .import_bytes_async(body.to_vec())
+        .await?;
+    Ok(Json(
+        state.services.assets.sign_summary(&principal, summary)?,
+    ))
 }
 
 async fn get_asset(

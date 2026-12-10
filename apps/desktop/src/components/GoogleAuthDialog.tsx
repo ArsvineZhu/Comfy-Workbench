@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Loader2 } from "lucide-react";
-import { computeApi } from "@/api/compute";
+import { workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -32,8 +32,8 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
     }
     let cancelled = false;
     setLoading(true);
-    void computeApi
-      .authStart()
+    void workbenchApi.compute
+      .colabAuthStart()
       .then((res) => {
         if (!cancelled) {
           setFlowId(res.flowId);
@@ -61,7 +61,7 @@ export function GoogleAuthDialog({ open, onOpenChange, onAuthenticated, onNotify
     }
     setSubmitting(true);
     try {
-      await computeApi.authComplete(flowId, code.trim());
+      await workbenchApi.compute.colabAuthComplete({ flowId, code: code.trim() });
       onNotify(t("auth.success"));
       onOpenChange(false);
       onAuthenticated();

@@ -1,6 +1,5 @@
-use chrono::Utc;
 use workbench_contracts::SavedColabTunnel;
-use workbench_platform::store::{OptionalExtension, StoreError, StudioStore, params};
+use workbench_platform::store::{StudioStore, runtime_state};
 
 use crate::provider::ComputeError;
 
@@ -11,16 +10,8 @@ pub fn save_last_colab_tunnel(
     store: &StudioStore,
     saved: &SavedColabTunnel,
 ) -> Result<(), ComputeError> {
-    let encoded =
-        serde_json::to_string(saved).map_err(|err| ComputeError::Internal(err.to_string()))?;
-    let now_str = saved.updated_at.to_rfc3339();
     store.with_write(|tx| {
-        tx.execute(
-            "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![RUNTIME_KEY_LAST_COLAB_TUNNEL, &encoded, &now_str],
-        )
-        .map_err(StoreError::from)?;
+        runtime_state::set_json(tx, RUNTIME_KEY_LAST_COLAB_TUNNEL, saved)?;
         Ok::<_, ComputeError>(())
     })
 }
@@ -28,20 +19,14 @@ pub fn save_last_colab_tunnel(
 pub fn load_last_colab_tunnel(
     store: &StudioStore,
 ) -> Result<Option<SavedColabTunnel>, ComputeError> {
-    let raw: Option<String> = store.with_read(|conn| {
-        conn.query_row(
-            "SELECT value_json FROM runtime_state WHERE key = ?1",
-            params![RUNTIME_KEY_LAST_COLAB_TUNNEL],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)
-    })?;
-    let Some(json) = raw else {
-        return Ok(None);
-    };
-    match serde_json::from_str::<Option<SavedColabTunnel>>(&json) {
-        Ok(val) => Ok(val),
+    match store.with_read(|conn| {
+        Ok::<_, ComputeError>(runtime_state::get_json::<Option<SavedColabTunnel>>(
+            conn,
+            RUNTIME_KEY_LAST_COLAB_TUNNEL,
+        ))
+    })? {
+        Ok(Some(val)) => Ok(val),
+        Ok(None) => Ok(None),
         Err(err) => {
             tracing::warn!(
                 key = RUNTIME_KEY_LAST_COLAB_TUNNEL,
@@ -54,60 +39,37 @@ pub fn load_last_colab_tunnel(
 
 pub fn clear_last_colab_tunnel(store: &StudioStore) -> Result<(), ComputeError> {
     store.with_write(|tx| {
-        tx.execute(
-            "DELETE FROM runtime_state WHERE key = ?1",
-            params![RUNTIME_KEY_LAST_COLAB_TUNNEL],
-        )
-        .map_err(StoreError::from)?;
+        let _ = runtime_state::delete(tx, RUNTIME_KEY_LAST_COLAB_TUNNEL)?;
         Ok::<_, ComputeError>(())
     })
 }
 
 pub(crate) fn save_active_url(store: &StudioStore, url: &str) -> Result<(), ComputeError> {
-    let encoded =
-        serde_json::to_string(url).map_err(|err| ComputeError::Internal(err.to_string()))?;
-    let now_str = Utc::now().to_rfc3339();
     store.with_write(|tx| {
-        tx.execute(
-            "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![RUNTIME_KEY_ACTIVE_URL, &encoded, &now_str],
-        )
-        .map_err(StoreError::from)?;
+        runtime_state::set_json(tx, RUNTIME_KEY_ACTIVE_URL, &url)?;
         Ok::<_, ComputeError>(())
     })
 }
 
 pub(crate) fn clear_active_url(store: &StudioStore) -> Result<(), ComputeError> {
     store.with_write(|tx| {
-        tx.execute(
-            "DELETE FROM runtime_state WHERE key = ?1",
-            params![RUNTIME_KEY_ACTIVE_URL],
-        )
-        .map_err(StoreError::from)?;
+        let _ = runtime_state::delete(tx, RUNTIME_KEY_ACTIVE_URL)?;
         Ok::<_, ComputeError>(())
     })
 }
 
 pub(crate) fn load_active_url(store: &StudioStore) -> Result<Option<String>, ComputeError> {
-    let raw: Option<String> = store.with_read(|conn| {
-        conn.query_row(
-            "SELECT value_json FROM runtime_state WHERE key = ?1",
-            params![RUNTIME_KEY_ACTIVE_URL],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)
-    })?;
-    let Some(json) = raw else {
-        return Ok(None);
-    };
-    match serde_json::from_str::<Option<String>>(&json) {
-        Ok(Some(url)) => {
+    match store.with_read(|conn| {
+        Ok::<_, ComputeError>(runtime_state::get_json::<Option<String>>(
+            conn,
+            RUNTIME_KEY_ACTIVE_URL,
+        ))
+    })? {
+        Ok(Some(Some(url))) => {
             let trimmed = url.trim().trim_end_matches('/').to_owned();
             Ok((!trimmed.is_empty()).then_some(trimmed))
         }
-        Ok(None) => Ok(None),
+        Ok(Some(None) | None) => Ok(None),
         Err(err) => {
             tracing::warn!(
                 key = RUNTIME_KEY_ACTIVE_URL,

@@ -178,9 +178,9 @@ fn seed_nsfw_asset_and_run(
     services.store.with_write(|tx| {
         tx.execute(
             "INSERT INTO runs (submission_id, instance_kind, instance_name, instance_url, workflow_id, \
-             state, title, positive, negative, documents_json, params_json, raw_json, created_at, updated_at) \
+             state, title, positive, negative, params_json, created_at, updated_at) \
              VALUES (?1, 'local', 'local', 'http://127.0.0.1:8188', 'test.json', 'completed', 'NSFW Run', \
-             '1girl, nude', 'lowres', '{}', '{}', '{}', ?2, ?2)",
+             '1girl, nude', 'lowres', '{}', ?2, ?2)",
             params![&run_id, &now],
         )
         .map_err(StoreError::from)?;
@@ -209,7 +209,7 @@ pub fn setup_fixture() -> Result<TestFixture, Box<dyn std::error::Error>> {
         in_memory_db: true,
         ephemeral_secrets: true,
     };
-    let services = AppServices::boot(config)?;
+    let services = AppServices::boot(&config)?;
 
     if let Ok(mut guard) = services.dictionary.write() {
         *guard = build_synthetic_dictionary();

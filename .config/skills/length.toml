@@ -34,9 +34,6 @@ exclude = [
 # Prefer an inline file-header waiver on the offending file.
 # Comment body must be exactly: repo-kit: allow length reason="..."
 # Use [[waivers]] here only for paths that cannot host a comment.
-[[waivers]]
-path = "docs/agents/antirlhf/Revised-vs-AI-gen.diff"
-reason = "Historical reference diff snapshot that cannot host an inline waiver comment"
 
 [limits.default]
 warn = 600

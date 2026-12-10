@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentKeys } from "@/api/agentQueries";
-import { computeApi, type StudioInstancesResponse } from "@/api/compute";
-import { establishBrowserAuthSession, formatErrorNotice, pingBackend } from "@/api/http";
+import type { StudioInstancesResponse } from "@/api/compute";
+import { establishBrowserAuthSession, formatErrorNotice, pingBackend, workbenchApi } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
+import { invalidateStudioMedia, studioKeys } from "@/api/media";
 import { subscribeStudioEvents } from "@/api/studioEvents";
 import {
   type AppSpace,
+  fetchSystemInfo,
   type HubTab,
   type JobSummary,
   type ModelEntry,
   type StudioSettings,
   type SystemInfo,
-  systemApi,
+  updateStudioSettings,
 } from "@/api/system";
 import { appearanceEquals, saveCachedAppearance } from "@/lib/appearance";
-import { getBackendConfig } from "@/lib/platform";
+import { getBackendConfig, restartBackend } from "@/lib/platform";
 import { type AppearanceSettings, selectAppearance } from "@/lib/settings";
-import { invalidateStudioMedia, studioKeys } from "@/studio/queryKeys";
 
 interface UseBackendRuntimeOptions {
   space: AppSpace;
@@ -26,6 +27,7 @@ interface UseBackendRuntimeOptions {
   onPrefsChange: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
   activeJobIdRef: React.RefObject<string | null>;
   onDiscoverRunningJob: (jobId: string) => void;
+  onStartJob?: (job: JobSummary) => void;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
   pingDelaysMs?: readonly number[];
   messages: {
@@ -53,6 +55,7 @@ export function useBackendRuntime({
   onPrefsChange,
   activeJobIdRef,
   onDiscoverRunningJob,
+  onStartJob,
   onNotify,
   pingDelaysMs = DEFAULT_PING_DELAYS_MS,
   messages,
@@ -60,6 +63,7 @@ export function useBackendRuntime({
   const queryClient = useQueryClient();
   const needsComputeStatus = space === "hub" && hubTab === "compute";
   const [bootReady, setBootReady] = useState(false);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [connecting, setConnecting] = useState(true);
   const [spawnError, setSpawnError] = useState<string | null>(null);
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
@@ -71,35 +75,39 @@ export function useBackendRuntime({
   const confirmedSettings = useRef<StudioSettings | null>(null);
   const onDiscoverRef = useRef(onDiscoverRunningJob);
   onDiscoverRef.current = onDiscoverRunningJob;
+  const onStartJobRef = useRef(onStartJob);
+  onStartJobRef.current = onStartJob;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const pingDelaysRef = useRef(pingDelaysMs);
+  pingDelaysRef.current = pingDelaysMs;
 
   const systemQuery = useQuery<SystemInfo>({
     queryKey: SYSTEM_QUERY,
-    queryFn: systemApi.getSystemInfo,
+    queryFn: fetchSystemInfo,
     enabled: bootReady && !spawnError,
     staleTime: 30_000,
   });
 
   const instancesQuery = useQuery<StudioInstancesResponse>({
     queryKey: INSTANCE_QUERY,
-    queryFn: ({ signal }) => computeApi.getStudioInstance(false, signal),
+    queryFn: ({ signal }) => workbenchApi.compute.status(signal),
     enabled: bootReady && !spawnError,
     staleTime: 10_000,
   });
 
-  const jobsQuery = useQuery<{ jobs: JobSummary[] }>({
+  const jobsQuery = useQuery<JobSummary[]>({
     queryKey: JOBS_QUERY,
-    queryFn: systemApi.listJobs,
+    queryFn: ({ signal }) => workbenchApi.jobs.listJobs(100, signal),
     enabled: bootReady && !spawnError,
     staleTime: 10_000,
   });
 
-  const modelsQuery = useQuery<{ models: ModelEntry[] }>({
+  const modelsQuery = useQuery<ModelEntry[]>({
     queryKey: MODELS_QUERY,
-    queryFn: systemApi.getModelsStatus,
+    queryFn: async ({ signal }) => (await workbenchApi.models.listModels(signal)).entries,
     enabled: bootReady && !spawnError,
     staleTime: 30_000,
   });
@@ -114,16 +122,16 @@ export function useBackendRuntime({
     ? { ...systemQuery.data, settings: confirmedSettings.current ?? systemQuery.data.settings }
     : null;
   const instancesState = instancesQuery.data ?? null;
-  const models = modelsQuery.data?.models ?? NO_MODELS;
-  const jobs = jobsQuery.data?.jobs ?? NO_JOBS;
+  const models = modelsQuery.data ?? NO_MODELS;
+  const jobs = jobsQuery.data ?? NO_JOBS;
   const computeStatus = computeQuery.data ?? null;
 
   const { mutateAsync: saveSettings } = useMutation({
-    mutationFn: systemApi.updateSettings,
+    mutationFn: updateStudioSettings,
     scope: { id: "workbench-settings" },
   });
   const { mutateAsync: selectInstance } = useMutation({
-    mutationFn: computeApi.selectStudioInstance,
+    mutationFn: (url: string | null) => workbenchApi.compute.setActiveInstance(url ?? ""),
     scope: { id: "workbench-instance" },
   });
 
@@ -167,7 +175,7 @@ export function useBackendRuntime({
       if (forceRefresh) await queryClient.cancelQueries({ queryKey: INSTANCE_QUERY });
       await queryClient.fetchQuery({
         queryKey: INSTANCE_QUERY,
-        queryFn: ({ signal }) => computeApi.getStudioInstance(forceRefresh, signal),
+        queryFn: ({ signal }) => workbenchApi.compute.status(signal),
         staleTime: forceRefresh ? 0 : 2_000,
       });
     } catch {
@@ -184,10 +192,9 @@ export function useBackendRuntime({
     try {
       await queryClient.fetchQuery({
         queryKey: JOBS_QUERY,
-        queryFn: systemApi.listJobs,
+        queryFn: ({ signal }) => workbenchApi.jobs.listJobs(100, signal),
         staleTime: force ? 0 : 2_000,
       });
-      void queryClient.invalidateQueries({ queryKey: agentKeys.rawJobs });
     } catch {
       // A failed job list must not take the workbench offline.
     }
@@ -197,7 +204,7 @@ export function useBackendRuntime({
     try {
       await queryClient.fetchQuery({
         queryKey: MODELS_QUERY,
-        queryFn: systemApi.getModelsStatus,
+        queryFn: async ({ signal }) => (await workbenchApi.models.listModels(signal)).entries,
         staleTime: force ? 0 : 30_000,
       });
     } catch {
@@ -229,8 +236,10 @@ export function useBackendRuntime({
   useEffect(() => {
     let cancelled = false;
     async function boot() {
+      setConnecting(true);
+      setSpawnError(null);
       try {
-        const cfg = await getBackendConfig();
+        const cfg = bootAttempt > 0 ? await restartBackend() : await getBackendConfig();
         if (cancelled) return;
         if (cfg.spawnError) {
           setSpawnError(cfg.spawnError);
@@ -239,7 +248,7 @@ export function useBackendRuntime({
         }
         if (!cfg.baseUrl) {
           let reachable = false;
-          for (const delayMs of pingDelaysMs) {
+          for (const delayMs of pingDelaysRef.current) {
             if (cancelled) return;
             if (await pingBackend().catch(() => false)) {
               reachable = true;
@@ -275,7 +284,12 @@ export function useBackendRuntime({
     return () => {
       cancelled = true;
     };
-  }, [pingDelaysMs]);
+  }, [bootAttempt]);
+
+  const retryBoot = useCallback(() => {
+    setBootReady(false);
+    setBootAttempt((attempt) => attempt + 1);
+  }, []);
 
   useEffect(() => {
     if (!bootReady || spawnError) return;
@@ -297,7 +311,6 @@ export function useBackendRuntime({
       },
       onJobState: (ev) => {
         void queryClient.invalidateQueries({ queryKey: JOBS_QUERY });
-        void queryClient.invalidateQueries({ queryKey: agentKeys.rawJobs });
         if (ev.status === "succeeded") {
           void queryClient.invalidateQueries({ queryKey: MODELS_QUERY });
         }
@@ -317,17 +330,16 @@ export function useBackendRuntime({
         void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
       },
       onCollectionUpdated: ({ collectionId }) => {
-        void queryClient.invalidateQueries({ queryKey: ["studio", "collections"] });
-        void queryClient.invalidateQueries({ queryKey: ["studio", "collection", collectionId] });
+        void queryClient.invalidateQueries({ queryKey: studioKeys.collections });
+        void queryClient.invalidateQueries({ queryKey: studioKeys.collection(collectionId) });
       },
       onAgentGrantChanged: () => {
         void queryClient.invalidateQueries({ queryKey: agentKeys.grants() });
         void queryClient.invalidateQueries({ queryKey: agentKeys.tokens });
-        void queryClient.invalidateQueries({ queryKey: agentKeys.audit() });
+        void queryClient.invalidateQueries({ queryKey: agentKeys.auditPrefix });
       },
       onAgentProposalCreated: () => {
         void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
-        void queryClient.invalidateQueries({ queryKey: agentKeys.proposals("pending") });
       },
     });
   }, [bootReady, queryClient, spawnError]);
@@ -350,7 +362,7 @@ export function useBackendRuntime({
     settingsWrites.current.pending++;
     void queryClient.cancelQueries({ queryKey: SYSTEM_QUERY });
     try {
-      const { settings } = await saveSettings(patch);
+      const settings = await saveSettings(patch);
       confirmedSettings.current = settings;
       queryClient.setQueryData<SystemInfo>(SYSTEM_QUERY, (prev) => (prev ? { ...prev, settings } : prev));
     } catch (err) {
@@ -373,9 +385,13 @@ export function useBackendRuntime({
     async (id: string) => {
       setDownloadingModelId(id);
       try {
-        await systemApi.downloadModel(id);
-        await refreshModels(true);
-        onNotifyRef.current(messagesRef.current.modelsDone);
+        const job = await workbenchApi.models.downloadModel(id);
+        if (job.status === "succeeded") {
+          await refreshModels(true);
+          onNotifyRef.current(messagesRef.current.modelsDone);
+        } else {
+          onStartJobRef.current?.(job);
+        }
       } catch (err) {
         const notice = formatErrorNotice(err);
         onNotifyRef.current(notice.message, "error", notice.detail);
@@ -390,7 +406,7 @@ export function useBackendRuntime({
     async (id: string): Promise<ModelEntry | null> => {
       setVerifyingModelId(id);
       try {
-        const verified = await systemApi.verifyModel(id);
+        const verified = await workbenchApi.models.verifyModel(id);
         await refreshModels(true);
         if (verified.status === "OK") {
           onNotifyRef.current(messagesRef.current.modelVerifyOk(verified.name));
@@ -423,6 +439,7 @@ export function useBackendRuntime({
     refreshEnvironment,
     refreshCompute,
     refreshJobsList,
+    retryBoot,
     handleSelectInstance,
     handlePrefsPatch,
     handleUpdateSettings,

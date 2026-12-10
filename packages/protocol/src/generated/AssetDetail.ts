@@ -4,4 +4,4 @@ import type { AssetSummary } from "./AssetSummary";
 import type { AssetTag } from "./AssetTag";
 import type { AssetUserTag } from "./AssetUserTag";
 
-export type AssetDetail = { summary: AssetSummary, tags: Array<AssetTag>, userTags: Array<AssetUserTag>, palettes: Array<AssetPalette>, characterColors: Array<string>, redacted: boolean, mediaUrl?: string, thumbUrl?: string, };
+export type AssetDetail = { summary: AssetSummary, tags: Array<AssetTag>, userTags: Array<AssetUserTag>, palettes: Array<AssetPalette>, characterColors: Array<string>, redacted: boolean, mediaUrl?: string, thumbUrl?: string, maskUrl?: string, };

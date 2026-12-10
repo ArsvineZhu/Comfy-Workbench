@@ -48,7 +48,7 @@ pub struct ComfyPromptResponse {
 
 /// Validates that a ComfyUI endpoint is strictly loopback (local or SSH-tunneled).
 pub fn validate_loopback_url(raw_url: &str) -> Result<String, GenerationError> {
-    let cleaned = raw_url.trim().trim_end_matches('/');
+    let cleaned = raw_url.trim();
     let parsed = Url::parse(cleaned)
         .map_err(|_| GenerationError::InvalidInstanceUrl(raw_url.to_owned(), "malformed URL"))?;
     let scheme = parsed.scheme();
@@ -58,6 +58,24 @@ pub fn validate_loopback_url(raw_url: &str) -> Result<String, GenerationError> {
             "scheme must be http or https",
         ));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(GenerationError::InvalidInstanceUrl(
+            raw_url.to_owned(),
+            "URL userinfo is not permitted",
+        ));
+    }
+    if !matches!(parsed.path(), "" | "/") {
+        return Err(GenerationError::InvalidInstanceUrl(
+            raw_url.to_owned(),
+            "URL path must be empty",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(GenerationError::InvalidInstanceUrl(
+            raw_url.to_owned(),
+            "URL query and fragment are not permitted",
+        ));
+    }
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]") {
         return Err(GenerationError::InvalidInstanceUrl(
@@ -65,13 +83,18 @@ pub fn validate_loopback_url(raw_url: &str) -> Result<String, GenerationError> {
             "only loopback or SSH-tunneled loopback ComfyUI URLs are permitted",
         ));
     }
-    if parsed.port().is_none() {
+    let Some(port) = parsed.port() else {
         return Err(GenerationError::InvalidInstanceUrl(
             raw_url.to_owned(),
             "explicit port is required",
         ));
-    }
-    Ok(cleaned.to_owned())
+    };
+    let canonical_host = if host == "::1" {
+        "[::1]"
+    } else {
+        host.as_str()
+    };
+    Ok(format!("{scheme}://{canonical_host}:{port}"))
 }
 
 /// Selects hardware-aware ComfyUI preview method: `"latent2rgb"` on CPU-only runtimes,
@@ -299,6 +322,31 @@ impl ComfyClient {
             number,
             node_errors: node_errors_val,
         })
+    }
+
+    pub async fn get_history(
+        &self,
+        base_url: &str,
+        timeout: Duration,
+    ) -> Result<Value, GenerationError> {
+        let url = format!("{}/history", validate_loopback_url(base_url)?);
+        let resp = self
+            .network
+            .loopback()
+            .get(&url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|err| GenerationError::Network(NetworkError::from_reqwest(&err)))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(GenerationError::Network(NetworkError::HttpStatus {
+                status: status.as_u16(),
+                body: text,
+            }));
+        }
+        Ok(resp.json::<Value>().await.unwrap_or(Value::Null))
     }
 
     pub async fn interrupt(&self, base_url: &str) -> Result<(), GenerationError> {

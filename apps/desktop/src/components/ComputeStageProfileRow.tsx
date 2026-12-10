@@ -279,21 +279,26 @@ export function ComputeStageProfileRow({
                 </span>
               ) : null}
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent align="end" className="stage-profile__select-content">
               {profileOptions.map((item) => {
                 const meta = profileMeta(item);
                 const sizeText =
                   item.modelCount > 0
                     ? `${t("compute.stageProfile.itemsUnit", { count: item.modelCount })} / ${formatModelBytes(item.totalBytes)}`
-                    : "0";
+                    : t("compute.stageProfile.itemsUnit", { count: 0 });
                 return (
-                  <SelectItem key={item.id} value={item.id} textValue={meta.title}>
+                  <SelectItem
+                    key={item.id}
+                    value={item.id}
+                    textValue={meta.title}
+                    className="stage-profile__item"
+                  >
                     <span className="stage-profile__opt">
-                      <span className="stage-profile__opt-meta">
+                      <span className="stage-profile__opt-head">
                         <span className="stage-profile__opt-name">{meta.title}</span>
-                        <span className="stage-profile__opt-desc">{meta.desc}</span>
+                        <span className="tabular-mono stage-profile__opt-size">{sizeText}</span>
                       </span>
-                      <span className="tabular-mono stage-profile__opt-size">{sizeText}</span>
+                      <span className="stage-profile__opt-desc">{meta.desc}</span>
                     </span>
                   </SelectItem>
                 );

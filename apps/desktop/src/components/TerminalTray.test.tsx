@@ -2,12 +2,14 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type JobSnapshot, systemApi, withJobLogs } from "@/api/system";
+import { fetchJobSnapshot, type JobSnapshot, withJobLogs } from "@/api/system";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/i18n";
 import { TerminalTray } from "./TerminalTray";
 
 const httpMocks = vi.hoisted(() => ({
+  getJob: vi.fn(),
+  getJobLogs: vi.fn(),
   submitJobInput: vi.fn(),
   approveJob: vi.fn(),
 }));
@@ -20,6 +22,8 @@ vi.mock("@/api/http", async () => {
       ...actual.workbenchApi,
       jobs: {
         ...actual.workbenchApi.jobs,
+        getJob: httpMocks.getJob,
+        getJobLogs: httpMocks.getJobLogs,
         submitJobInput: httpMocks.submitJobInput,
         approveJob: httpMocks.approveJob,
       },
@@ -160,7 +164,7 @@ describe("TerminalTray interactive prompt banner, approval bar, and job contract
     }
   });
 
-  it("preserves pendingPrompt in withJobLogs and sends exact promptId in sendJobInput", async () => {
+  it("preserves pendingPrompt in withJobLogs and requests incremental job logs via since", async () => {
     const snap = withJobLogs({
       id: "job-drive",
       kind: "colabUp",
@@ -179,22 +183,32 @@ describe("TerminalTray interactive prompt banner, approval bar, and job contract
     expect(snap.pendingPrompt?.promptId).toBe("colab_drivemount_auth:7:1");
     expect(snap.pendingPrompt?.url).toBe("https://accounts.google.com/auth");
 
-    httpMocks.submitJobInput.mockResolvedValueOnce({
+    const jobMeta = {
       id: "job-drive",
-      kind: "colabUp",
+      kind: "colabUp" as const,
       label: "Start Colab session 'comfy-14'",
-      status: "running",
+      status: "running" as const,
       originPrincipalId: "owner",
       createdAt: "2026-12-08T13:40:00Z",
-      nextLogSeq: 2,
-    });
-    const updated = await systemApi.sendJobInput("job-drive", "\n", "colab_drivemount_auth:7:1");
-    expect(httpMocks.submitJobInput).toHaveBeenCalledWith("job-drive", {
-      promptId: "colab_drivemount_auth:7:1",
-      reply: "\n",
-      cancelled: false,
-    });
-    expect(updated.status).toBe("running");
-    expect(updated.pendingPrompt).toBeUndefined();
+      nextLogSeq: 4,
+    };
+    httpMocks.getJob.mockResolvedValueOnce(jobMeta);
+    httpMocks.getJobLogs.mockResolvedValueOnce([
+      { jobId: "job-drive", seq: 1, timestamp: "2026-12-08T13:40:01Z", level: "info", message: "first" },
+      { jobId: "job-drive", seq: 2, timestamp: "2026-12-08T13:40:02Z", level: "info", message: "second" },
+    ]);
+    const initial = await fetchJobSnapshot("job-drive", 0);
+    expect(httpMocks.getJobLogs).toHaveBeenCalledWith("job-drive", 0, undefined);
+    expect(initial.lines).toEqual(["first", "second"]);
+    expect(initial.nextOffset).toBe(2);
+
+    httpMocks.getJob.mockResolvedValueOnce(jobMeta);
+    httpMocks.getJobLogs.mockResolvedValueOnce([
+      { jobId: "job-drive", seq: 3, timestamp: "2026-12-08T13:40:03Z", level: "info", message: "third" },
+    ]);
+    const delta = await fetchJobSnapshot("job-drive", initial.nextOffset);
+    expect(httpMocks.getJobLogs).toHaveBeenCalledWith("job-drive", 3, undefined);
+    expect(delta.lines).toEqual(["third"]);
+    expect(delta.nextOffset).toBe(3);
   });
 });

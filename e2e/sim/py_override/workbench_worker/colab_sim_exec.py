@@ -6,8 +6,9 @@ import json
 import re
 from typing import cast
 
+from workbench_worker.rpc import RequestContext
+
 from . import sim_state
-from .rpc import RequestContext
 
 _PROJECT_WORK_RE = re.compile(r"/content/lora_work/([A-Za-z0-9._-]+)")
 _PROJECT_DRIVE_RE = re.compile(r"projects/([A-Za-z0-9._-]+)")

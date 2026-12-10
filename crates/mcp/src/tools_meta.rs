@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
@@ -7,17 +5,13 @@ use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use workbench_contracts::{ApiError, ErrorCode};
+use workbench_core::require_meta_read;
 use workbench_dictionary::{
     SearchOptions, TagCategory, default_lint_rules, lint_prompt, load_lint_rules,
 };
-use workbench_workflows::{build_workflow_schema, sanitize_workflow, summarize_workflow};
 
-use crate::auth_ctx::{
-    audit_and_map_err, discover_workflow_files, load_workflow_json, ok_structured,
-    require_meta_read,
-};
+use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{HealthEnvelope, LintDiagnosticsEnvelope, WorkflowsEnvelope};
-use crate::error::{api_error_from_model, api_error_from_workflow};
 use crate::server::WorkbenchMcpServer;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -66,17 +60,6 @@ pub struct ModelsInventoryParams {
     pub full_sha256: Option<bool>,
 }
 
-fn parse_category_filter(raw: &str) -> Option<TagCategory> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "general" | "0" => Some(TagCategory::General),
-        "artist" | "1" => Some(TagCategory::Artist),
-        "copyright" | "3" => Some(TagCategory::Copyright),
-        "character" | "4" => Some(TagCategory::Character),
-        "meta" | "5" => Some(TagCategory::Meta),
-        _ => None,
-    }
-}
-
 fn split_prompt_tags(raw: &str) -> Vec<String> {
     raw.split([',', '\n'])
         .map(str::trim)
@@ -107,11 +90,8 @@ impl WorkbenchMcpServer {
             ));
         }
 
-        let (dict_entries, dict_revision) = match self.services.dictionary.read() {
-            Ok(guard) => (guard.len(), guard.revision().to_owned()),
-            Err(_) => (0, String::new()),
-        };
-        let workflow_count = discover_workflow_files(&self.services).len();
+        let (dict_revision, dict_entries) = self.services.dictionary_stats();
+        let workflow_count = self.services.discover_workflow_files().len();
 
         let payload = HealthEnvelope {
             status: "ok",
@@ -155,8 +135,12 @@ impl WorkbenchMcpServer {
         let categories = params
             .category
             .as_deref()
-            .and_then(parse_category_filter)
-            .map(|c| vec![c]);
+            .map(|raw| {
+                raw.split(',')
+                    .filter_map(TagCategory::parse_flexible)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
         let opts = SearchOptions {
             limit: params.limit.unwrap_or(20).clamp(1, 100),
             categories,
@@ -289,26 +273,19 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "workflows_list",
-                None,
-                None,
-                &err,
-            ));
-        }
-
-        let files = discover_workflow_files(&self.services);
-        let mut summaries = Vec::with_capacity(files.len());
-        for (name, _) in files {
-            if let Ok((canonical, wf)) = load_workflow_json(&self.services, &name)
-                && let Ok(summary) = summarize_workflow(&canonical, &wf, None)
-            {
-                summaries.push(summary);
+        let summaries = match self.services.list_workflow_summaries(&principal) {
+            Ok(list) => list,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "workflows_list",
+                    None,
+                    None,
+                    &err,
+                ));
             }
-        }
+        };
         let payload = WorkflowsEnvelope {
             workflows: summaries,
         };
@@ -333,19 +310,12 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<WorkflowSchemaParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "workflow_schema",
-                None,
-                Some(&params.name),
-                &err,
-            ));
-        }
-
-        let (canonical, raw_wf) = match load_workflow_json(&self.services, &params.name) {
-            Ok(pair) => pair,
+        let schema = match self
+            .services
+            .workflow_schema(&principal, &params.name, None, false)
+            .await
+        {
+            Ok(s) => s,
             Err(err) => {
                 return Err(audit_and_map_err(
                     &self.services,
@@ -357,22 +327,7 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let sanitized = sanitize_workflow(&raw_wf, !principal.is_owner());
-        let schema =
-            match build_workflow_schema(&canonical, &sanitized, &BTreeMap::new(), None, None) {
-                Ok(s) => s,
-                Err(err) => {
-                    let api_err = api_error_from_workflow(&err);
-                    return Err(audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "workflow_schema",
-                        None,
-                        Some(&canonical),
-                        &api_err,
-                    ));
-                }
-            };
+        let canonical = schema.summary.name.clone();
         ok_structured(
             &self.services,
             &principal,
@@ -408,11 +363,12 @@ impl WorkbenchMcpServer {
         let inventory = match self
             .services
             .models
-            .inventory(params.group.as_deref(), params.full_sha256.unwrap_or(false))
+            .inventory_async(params.group, params.full_sha256.unwrap_or(false))
+            .await
         {
             Ok(inv) => inv,
             Err(err) => {
-                let api_err = api_error_from_model(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,

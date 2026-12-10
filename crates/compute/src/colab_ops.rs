@@ -28,8 +28,6 @@ use crate::service::ColabUpRequest;
 use crate::ssh_tunnel::SshTunnelManager;
 use crate::state::save_last_colab_tunnel;
 
-const EMBEDDED_MANIFEST_TOML: &str = include_str!("../../../manifest.toml");
-
 #[derive(Clone)]
 pub struct ColabRuntimeContext {
     pub manifest: Manifest,
@@ -40,7 +38,7 @@ pub struct ColabRuntimeContext {
 
 impl ColabRuntimeContext {
     pub(crate) fn fallback_manifest() -> Result<Manifest, ComputeError> {
-        Manifest::from_str_toml(EMBEDDED_MANIFEST_TOML)
+        Manifest::embedded_default()
             .map_err(|err| ComputeError::Internal(format!("Embedded manifest parse error: {err}")))
     }
 }
@@ -170,6 +168,8 @@ pub(crate) async fn ensure_colab_session(
                 ColabSessionStopParams {
                     session: Some(sess.name.clone()),
                     endpoint: Some(sess.endpoint.clone()),
+                    is_tracked: Some(sess.is_tracked),
+                    verify_timeout_s: None,
                 },
                 opts.cancel.clone(),
             )

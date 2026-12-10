@@ -16,7 +16,7 @@ use workbench_platform::config::{LocalOverrides, Manifest, find_repo_root, resol
 use workbench_platform::events::EventBus;
 use workbench_platform::jobs::JobScheduler;
 use workbench_platform::network::NetworkHub;
-use workbench_platform::process::{ProcessOwnership, ProcessSupervisor, SpawnConfig};
+use workbench_platform::process::{ProcessOwnership, SpawnConfig};
 use workbench_platform::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use workbench_platform::store::StudioStore;
 use workbench_platform::transfer::TransferEngine;
@@ -24,7 +24,6 @@ use workbench_vision::{VisionWorkerConfig, VisionWorkerPool};
 
 use crate::{CoreBootstrapConfig, CoreError};
 
-const EMBEDDED_MANIFEST_TOML: &str = include_str!("../../../manifest.toml");
 const EVENT_BUS_CAPACITY: usize = 512;
 
 pub(crate) struct BootstrapEnv {
@@ -39,7 +38,6 @@ pub(crate) struct PlatformInfra {
     pub secrets: Arc<dyn SecretStore>,
     pub network: NetworkHub,
     pub transfer: TransferEngine,
-    pub process: ProcessSupervisor,
     pub events: EventBus,
     pub jobs: JobScheduler,
     pub auth: AuthService,
@@ -86,7 +84,6 @@ pub(crate) fn build_platform_infra(
     };
     let network = NetworkHub::new()?;
     let transfer = TransferEngine::new(network.clone());
-    let process = ProcessSupervisor::new();
     let events = EventBus::new(EVENT_BUS_CAPACITY);
     let jobs = JobScheduler::new(store.clone(), events.clone());
     let auth = AuthService::new(store.clone(), events.clone());
@@ -96,7 +93,6 @@ pub(crate) fn build_platform_infra(
         secrets,
         network,
         transfer,
-        process,
         events,
         jobs,
         auth,
@@ -361,7 +357,7 @@ fn load_manifest(
             return Ok(Manifest::from_file(candidate)?);
         }
     }
-    Ok(Manifest::from_str_toml(EMBEDDED_MANIFEST_TOML)?)
+    Ok(Manifest::embedded_default()?.clone())
 }
 
 fn load_local_overrides(

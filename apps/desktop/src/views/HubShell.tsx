@@ -4,6 +4,7 @@ import type { VisionSource } from "@/api/vision";
 import type {
   HubTab,
   JobSnapshot,
+  JobSummary,
   StudioSettings,
   SystemInfo,
 } from "@/api/system";
@@ -43,7 +44,7 @@ interface HubShellProps {
   onSelectTab: (tab: HubTab) => void;
   onSendDraftToStudio: (draft: Omit<StudioInboundDraft, "id">) => void;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
-  onStartJob: (job: JobSnapshot) => void;
+  onStartJob: (job: JobSummary) => void;
   onOpenConsole: () => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;

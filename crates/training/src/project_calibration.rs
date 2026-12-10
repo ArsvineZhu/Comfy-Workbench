@@ -5,6 +5,8 @@ use workbench_auth::AuthError;
 use workbench_contracts::{AccessLevel, ColorCalibrationWorkspace, Principal, ResourceKind};
 use workbench_platform::files::validate_safe_slug;
 
+use workbench_platform::store::runtime_state;
+
 use crate::audit::build_effective_caption_tags;
 use crate::audit_image::format_item_rel_path;
 use crate::calibration::{
@@ -14,8 +16,7 @@ use crate::calibration::{
 use crate::error::TrainingError;
 use crate::project::TrainingService;
 use crate::quick_tags::normalize_lora_tag;
-use crate::store_mutations::to_audit_config;
-use crate::store_ops::{fetch_project_row, fetch_runtime_state_json, upsert_runtime_state_json};
+use crate::store_ops::{fetch_project_row, to_audit_config};
 
 fn build_tags_by_rel(
     inputs: &[crate::prepare::PrepareItemInput],
@@ -62,7 +63,7 @@ impl TrainingService {
         let key = format!("lora_calibration:{clean_proj}");
         let stored: Option<StoredCalibrationState> = self
             .store()
-            .with_read(|conn| fetch_runtime_state_json(conn, &key))?;
+            .with_read(|conn| runtime_state::get_json(conn, &key))?;
         Ok(stored.map(|s| s.workspace))
     }
 
@@ -96,7 +97,7 @@ impl TrainingService {
         let key = format!("lora_calibration:{clean_proj}");
         let prev_state: Option<StoredCalibrationState> = self
             .store()
-            .with_read(|conn| fetch_runtime_state_json(conn, &key))?;
+            .with_read(|conn| runtime_state::get_json(conn, &key))?;
         let prev_cache: BTreeMap<String, ImageColorFeatures> = prev_state
             .as_ref()
             .map(|s| s.features_by_rel.clone())
@@ -145,7 +146,8 @@ impl TrainingService {
                 if fetch_project_row(tx, clean_proj)?.is_none() {
                     return Err(TrainingError::NotFound(clean_proj.to_owned()));
                 }
-                upsert_runtime_state_json(tx, &key, &state)
+                runtime_state::set_json(tx, &key, &state)?;
+                Ok(())
             })?;
         }
         Ok(workspace)
@@ -210,7 +212,7 @@ impl TrainingService {
         let key = format!("lora_calibration:{clean_proj}");
         let mut stored = if let Some(s) = self
             .store()
-            .with_read(|conn| fetch_runtime_state_json::<StoredCalibrationState>(conn, &key))?
+            .with_read(|conn| runtime_state::get_json::<StoredCalibrationState>(conn, &key))?
         {
             s
         } else {
@@ -225,7 +227,7 @@ impl TrainingService {
                 export_dirs,
             )?;
             self.store()
-                .with_read(|conn| fetch_runtime_state_json::<StoredCalibrationState>(conn, &key))?
+                .with_read(|conn| runtime_state::get_json::<StoredCalibrationState>(conn, &key))?
                 .ok_or_else(|| TrainingError::NotFound(clean_proj.to_owned()))?
         };
 
@@ -287,7 +289,8 @@ impl TrainingService {
             if fetch_project_row(tx, clean_proj)?.is_none() {
                 return Err(TrainingError::NotFound(clean_proj.to_owned()));
             }
-            upsert_runtime_state_json(tx, &key, &stored)
+            runtime_state::set_json(tx, &key, &stored)?;
+            Ok(())
         })?;
         Ok(workspace)
     }

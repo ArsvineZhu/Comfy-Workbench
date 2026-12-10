@@ -14,7 +14,7 @@ use workbench_platform::config::read_runtime_file;
 use workbench_platform::network::NetworkHub;
 
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-const ATTACH_RETRY_WINDOW: Duration = Duration::from_secs(3);
+const ATTACH_RETRY_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Serialize)]
 struct ReadyEvent<'a> {
@@ -58,12 +58,13 @@ pub fn generate_owner_token() -> Result<String, String> {
 
 pub async fn probe_existing_instance(
     data_dir: &Path,
+    host: &str,
     network: &NetworkHub,
 ) -> Option<RuntimeFileInfo> {
     let deadline = Instant::now() + ATTACH_RETRY_WINDOW;
     loop {
         if let Ok(Some(info)) = read_runtime_file(data_dir)
-            && is_runtime_healthy(&info, network).await
+            && is_runtime_healthy(&info, host, network).await
         {
             return Some(info);
         }
@@ -74,8 +75,18 @@ pub async fn probe_existing_instance(
     }
 }
 
-async fn is_runtime_healthy(info: &RuntimeFileInfo, network: &NetworkHub) -> bool {
-    let url = format!("http://127.0.0.1:{}/health", info.port);
+fn probe_host(host: &str) -> String {
+    let trimmed = host.trim();
+    match trimmed {
+        "" | "0.0.0.0" => "127.0.0.1".to_owned(),
+        "::" => "[::1]".to_owned(),
+        h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
+        h => h.to_owned(),
+    }
+}
+
+async fn is_runtime_healthy(info: &RuntimeFileInfo, host: &str, network: &NetworkHub) -> bool {
+    let url = format!("http://{}:{}/health", probe_host(host), info.port);
     let Ok(resp) = network
         .loopback()
         .get(&url)
@@ -94,6 +105,15 @@ async fn is_runtime_healthy(info: &RuntimeFileInfo, network: &NetworkHub) -> boo
     health.ok && health.pid == info.pid
 }
 
+fn format_url_host(host: &str) -> String {
+    let trimmed = host.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 pub fn emit_ready_line(
     json_mode: bool,
     web_mode: bool,
@@ -103,6 +123,7 @@ pub fn emit_ready_line(
     attached: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
+    let url_host = format_url_host(host);
     if json_mode {
         let payload = ReadyEvent {
             event: "ready",
@@ -113,11 +134,11 @@ pub fn emit_ready_line(
         let line = serde_json::to_string(&payload).map_err(io::Error::other)?;
         writeln!(stdout, "{line}")?;
     } else if web_mode {
-        writeln!(stdout, "http://{host}:{port}")?;
+        writeln!(stdout, "http://{url_host}:{port}")?;
     } else {
         writeln!(
             stdout,
-            "Comfy Workbench server listening on http://{host}:{port} (attached={attached})"
+            "Comfy Workbench server listening on http://{url_host}:{port} (attached={attached})"
         )?;
     }
     stdout.flush()

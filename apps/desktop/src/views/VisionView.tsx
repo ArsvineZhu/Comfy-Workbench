@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Clipboard, Eye, ImagePlus } from "lucide-react";
-import { fetchBlob, resolveBackendUrl } from "@/api/http";
+import { fetchBlob, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
-import { loraApi } from "@/api/lora";
 import type { VisionComputeMode } from "@/api/system";
-import { type AssetSummary, type ImageRegion, type VisionSource, visionApi } from "@/api/vision";
+import { analyzeVisionAsset, type AssetSummary, type ImageRegion, type VisionSource } from "@/api/vision";
 import { SafeImage } from "@/components/SafeImage";
 import { ScreenCropModal } from "@/components/ScreenCropModal";
 import { VisionAddToLoraDialog, VisionPreviewCard, VisionZoomDialog } from "@/components/VisionDialogs";
@@ -42,7 +41,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const assetsQuery = useQuery({ ...hubQueries.assets(), enabled: isActive });
-  const assets = assetsQuery.data?.assets ?? [];
+  const assets = assetsQuery.data ?? [];
   const [preferredSha, setSelectedSha] = useState<string | null>(null);
   const selected = assets.find((asset) => asset.sha256 === preferredSha) ?? assets[0];
   const selectedSha = selected?.sha256 ?? null;
@@ -83,7 +82,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
   const [previewZoomOpen, setPreviewZoomOpen] = useState(false);
   const [loraDialogOpen, setLoraDialogOpen] = useState(false);
   const projectsQuery = useQuery({ ...hubQueries.loraProjects(), enabled: isActive && loraDialogOpen });
-  const projects = projectsQuery.data?.projects ?? [];
+  const projects = projectsQuery.data ?? [];
   const [preferredProject, setTargetProject] = useState("");
   const targetProject = projects.find((project) => project.name === preferredProject)?.name ?? projects[0]?.name ?? "";
   const [targetGroup, setTargetGroup] = useState("default");
@@ -111,9 +110,10 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     const queryKey = hubQueries.assets().queryKey;
     await queryClient.cancelQueries({ queryKey });
     const bySha = new Map(imported.map((asset) => [asset.sha256, asset]));
-    queryClient.setQueryData(queryKey, (prev) => ({
-      assets: [...[...bySha.values()].reverse(), ...(prev?.assets ?? []).filter((item) => !bySha.has(item.sha256))],
-    }));
+    queryClient.setQueryData(queryKey, (prev) => [
+      ...[...bySha.values()].reverse(),
+      ...(prev ?? []).filter((item) => !bySha.has(item.sha256)),
+    ]);
     setSelectedSha(imported.at(-1)?.sha256 ?? null);
     void queryClient.invalidateQueries({ queryKey });
     void queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets });
@@ -122,7 +122,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
   const importImage = async (image: Blob | string) => {
     setImporting(true);
     try {
-      const { asset } = await visionApi.importToWorkspace(typeof image === "string" ? await fetchBlob(image) : image);
+      const asset = await workbenchApi.vision.importToWorkspace(typeof image === "string" ? await fetchBlob(image) : image);
       await addImportedAssets([asset]);
       onNotify(t("vision.toast.imported"));
     } catch (err) {
@@ -198,8 +198,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     const imported: AssetSummary[] = [];
     try {
       for (const file of list) {
-        const { asset } = await visionApi.importToWorkspace(file);
-        imported.push(asset);
+        imported.push(await workbenchApi.vision.importToWorkspace(file));
       }
       onNotify(t("vision.toast.batchImported", { count: list.length }));
     } catch (err) {
@@ -229,11 +228,8 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
       delete next[sha];
       return next;
     });
-    let auxiliaryFailed = false;
     if (!paletteOnly) {
-      void characterColors.extract(true).catch(() => {
-        auxiliaryFailed = true;
-      });
+      void characterColors.extract(true).catch(() => undefined);
       if (watermarkEnabled) {
         void watermark.detect().then((candidates) => {
           if (selectedShaRef.current === sha && watermark.uncovered(candidates).length) {
@@ -241,7 +237,6 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
             setPreviewMode("original");
           }
         }).catch((error: unknown) => {
-          auxiliaryFailed = true;
           if (selectedShaRef.current === sha) {
             onNotify(t("vision.watermark.analysisError", { error: errorMessage(error) }), "error");
           }
@@ -249,7 +244,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
       }
     }
     try {
-      const res = await visionApi.analyzeAsset(sha, {
+      const res = await analyzeVisionAsset(sha, {
         threshold,
         colorCount,
         useSubjectMask: useMask,
@@ -263,14 +258,14 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
         queryClient.cancelQueries({ queryKey: assetsKey }),
       ]);
       queryClient.setQueryData(detailKey, res);
-      queryClient.setQueryData(assetsKey, (prev) => prev ? {
-        assets: prev.assets.map((asset) => asset.sha256 === res.asset.sha256 ? res.asset : asset),
-      } : prev);
+      queryClient.setQueryData(assetsKey, (prev) =>
+        prev?.map((asset) => (asset.sha256 === res.asset.sha256 ? res.asset : asset)),
+      );
       if (editingRegionsRef.current !== sha && res.asset.maskUrl && useMask && !paletteOnly &&
         previewMode === "original" && selectedShaRef.current === sha) {
         setPreviewMode("overlay");
       }
-      if (!auxiliaryFailed && selectedShaRef.current === sha) {
+      if (selectedShaRef.current === sha) {
         if (paletteOnly) {
           onNotify(t("vision.toast.paletteUpdated"));
         } else if (res.compute) {
@@ -294,10 +289,10 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
   };
 
   const persistRegions = async (sha: string, rects: ImageRegion[]) => {
-    const result = await visionApi.saveWatermarkRegions(sha, rects);
-    const queryKey = ["vision", "watermarks", sha] as const;
+    const maskRects = await workbenchApi.vision.saveWatermarkRegions(sha, rects);
+    const queryKey = hubKeys.watermarks(sha);
     queryClient.setQueryData(queryKey, (current: typeof watermark.cached.data) =>
-      current ? { ...current, maskRects: result.maskRects } : current);
+      current ? { ...current, maskRects } : current);
     setRegionDrafts((current) => {
       const next = { ...current };
       delete next[sha];
@@ -330,12 +325,10 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
       return;
     }
     try {
-      await visionApi.removeFromWorkspace(selectedSha);
+      await workbenchApi.vision.removeFromWorkspace(selectedSha);
       const queryKey = hubQueries.assets().queryKey;
       await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, (prev) => prev ? {
-        assets: prev.assets.filter((asset) => asset.sha256 !== selectedSha),
-      } : prev);
+      queryClient.setQueryData(queryKey, (prev) => prev?.filter((asset) => asset.sha256 !== selectedSha));
       onNotify(t("vision.toast.deleted"));
     } catch (err) {
       onNotify(errorMessage(err), "error");
@@ -349,9 +342,10 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     try {
       const draft = regionDrafts[selectedSha];
       if (draft) await persistRegions(selectedSha, draft);
-      await loraApi.addItem(targetProject, {
-        sha256: selectedSha,
+      await workbenchApi.training.updateProjectItem(targetProject, selectedSha, {
         groupFolder: targetGroup.trim() || "default",
+        excluded: false,
+        captionOverride: null,
       });
       void queryClient.invalidateQueries({ queryKey: hubKeys.loraProject(targetProject) });
       setLoraDialogOpen(false);

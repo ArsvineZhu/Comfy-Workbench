@@ -2,8 +2,9 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiError } from "@/api/http";
+import { WorkbenchHttpError } from "@/api/http";
 import type { JobSnapshot } from "@/api/system";
+import { useJobLogSnapshot } from "./jobLogStore";
 import { useJobPoller } from "./useJobPoller";
 
 type EventHandlers = {
@@ -44,7 +45,10 @@ const { getJob, subscribeStudioEvents, emit } = vi.hoisted(() => {
   };
 });
 
-vi.mock("@/api/system", () => ({ systemApi: { getJob } }));
+vi.mock("@/api/system", async () => {
+  const actual = await vi.importActual<typeof import("@/api/system")>("@/api/system");
+  return { ...actual, fetchJobSnapshot: getJob };
+});
 vi.mock("@/api/studioEvents", () => ({ subscribeStudioEvents }));
 
 const initial: JobSnapshot = {
@@ -74,6 +78,7 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
 
   function Harness() {
     const poller = useJobPoller(finished);
+    const logs = useJobLogSnapshot(poller.logStore);
     return (
       <>
         <button onClick={() => poller.attachJob(initial)}>Attach</button>
@@ -84,7 +89,7 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
           data-input-prompt={poller.activeJob?.pendingPrompt?.prompt ?? ""}
           data-waiting={String(poller.activeJob?.status === "waitingInput" || Boolean(poller.activeJob?.pendingPrompt))}
         >
-          {poller.reconnecting ? "reconnecting" : poller.activeJob?.lines.join(",")}
+          {poller.reconnecting ? "reconnecting" : logs.lines.join(",")}
         </output>
       </>
     );
@@ -113,7 +118,10 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
     expect(outEl?.getAttribute("data-prompt-id")).toBe("");
     expect(outEl?.getAttribute("data-waiting")).toBe("false");
 
-    await act(async () => emit.log("job", "ready"));
+    await act(async () => {
+      emit.log("job", "ready");
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+    });
     expect(container.querySelector("output")?.textContent).toBe("checking,hydrated,ready");
 
     getJob.mockResolvedValue({ ...initial, status: "succeeded", lines: [], nextOffset: 3 });
@@ -126,7 +134,7 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
 
 it("reports a missing local task instead of retrying forever", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  getJob.mockRejectedValue(new ApiError("not found", { status: 404 }));
+  getJob.mockRejectedValue(new WorkbenchHttpError("not found", { code: "NOT_FOUND", status: 404, retryable: false }));
   const finished = vi.fn();
 
   function Harness() {

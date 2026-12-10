@@ -30,6 +30,7 @@ pnpm install --frozen-lockfile
 | 脚本与架构边界 | `uv run --no-sync python scripts/verify_repo.py scripts` | `just scripts` | `scripts/` & `tests/` 的 Ruff、BasedPyright strict、模式裁剪一致性与仓库边界测试 |
 | 仓库卫生门禁 | `uv run --no-sync python scripts/verify_repo.py hygiene` | `just hygiene` | `cargo-shear`、`cargo-deny check bans licenses sources`（[deny.toml](../deny.toml)）与 `typos`（[_typos.toml](../_typos.toml)） |
 | 文件长度门禁 | `uv run --no-sync python scripts/verify_repo.py length` | `just length` | 按 [.config/skills/length.toml](../.config/skills/length.toml) 检查行数告警与阻断 |
+| 全栈端到端测试 | `uv run --no-sync python scripts/verify_repo.py e2e` | `just e2e` | Playwright 全栈验收（服务端 + SPA + CLI + MCP + 隔离模拟器） |
 | 变更增量 / 全量 | `uv run --no-sync python scripts/verify_repo.py --changed` / 无参数 | `just check` / `just verify` | 自动推导 `git diff` 受影响范围，或执行全量验收 |
 
 常用选项：

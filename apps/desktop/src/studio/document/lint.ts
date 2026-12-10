@@ -1,6 +1,6 @@
 import { defaultTranslate, type Translate } from "@/i18n/catalog";
 import type { LintRulesDocument } from "@/studio/contracts/intelligence";
-import type { SpellcheckHit } from "@/studio/integrations/keyword/keywordTypes";
+import type { SpellcheckHit } from "@/lib/dictionary";
 import type { CompiledSceneOutput } from "./compile";
 import { type PromptDiagnosticItem, detectRuleConflicts, isExemptToken } from "./conflicts";
 import type { ResolvedTokenEntry } from "./inheritance";

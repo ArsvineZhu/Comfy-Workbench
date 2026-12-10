@@ -6,7 +6,7 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 
 - [Cargo.toml](Cargo.toml) & [pnpm-workspace.yaml](pnpm-workspace.yaml) & [pyproject.toml](pyproject.toml) — Rust、TypeScript/pnpm 与 Python/uv 三端工作区清单。
 - [justfile](justfile) — 跨平台开发与验收任务入口（`just check`、`just verify`、`just verify-json`、`just hygiene`、`just contracts-update`、`just dict-build`、`just index`）。
-- [manifest.toml](manifest.toml) — ComfyUI 0.46.0 提交钉住、远端依赖节点提交与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 15.00 GiB）、声明式 `[sync.bundled_nodes]` 规则与云端预热 Profile。
+- [manifest.toml](manifest.toml) — ComfyUI 0.47.3 提交钉住、远端依赖节点提交与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 14.63 GiB / 22 个模型）、声明式 `[sync.bundled_nodes]` 规则与云端预热 Profile。
 - [config/settings.json](config/settings.json) — 工作台偏好默认值与选项的单一真相源（Rust 核心与桌面端共用）。
 - [local.toml.example](local.toml.example) — 宿主机本机配置模板（Git 忽略的 `local.toml` 从此复制）。
 - [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 安装并校验 Rust、uv/Python 与 pnpm 本地开发环境。
@@ -45,11 +45,12 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 - [python/workbench_worker/](python/workbench_worker/) — 崩溃隔离的 stdio JSON-RPC Worker：`vision_worker.py`（ONNX PixAI / U²-Net / YOLO11 水印）、`cv_worker.py`（Oklab 色板与角色特征色提取）、`colab_worker.py`（Colab SDK 适配、远端部署与分块增量同步）；JSON Schema 位于 `python/workbench_worker/schemas/`，单测位于 [python/tests/](python/tests/)。
 - [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/) — 纯无头 ComfyUI 推理节点包（7 个推理节点 + `on_prompt` 模式裁剪 Hook），详见 [Prompt IDE 维护指南](custom_nodes/ComfyUI-Prompt-IDE/AGENTS.md)。
 
-## 文档、脚本与治理（`docs/`、`scripts/`、`tests/`）
+## 文档、脚本、端到端与治理（`docs/`、`scripts/`、`tests/`、`e2e/`）
 
 - [docs/architecture-v2.md](docs/architecture-v2.md) — v2 模块化单体架构、Agent 安全模型与协议设计规格。
 - [docs/agent-workflow.md](docs/agent-workflow.md) — 开发者与外部 Agent 的环境准备、校验范围、MCP 接入与合成数据调试指南。
-- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库分层增量验收入口（`rust`、`contracts`、`dictionary`、`py-worker`、`desktop`、`tauri`、`prompt-ide`、`scripts`、`hygiene`、`length`，支持 `--changed` 与 `--json`）。
+- [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库分层增量验收入口（`rust`、`contracts`、`dictionary`、`py-worker`、`desktop`、`tauri`、`prompt-ide`、`scripts`、`hygiene`、`length`、`e2e`，支持 `--changed` 与 `--json`）。
 - [scripts/build_windows_portable.py](scripts/build_windows_portable.py) — Windows x64 便携包构建脚本。
+- [e2e/](e2e/) — 全栈 Playwright 端到端测试套件（服务端 + SPA + CLI + MCP + 隔离模拟器，通过 `just e2e` 运行）。
 - [tests/](tests/) — 跨语言模式裁剪一致性测试（[test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py)）、仓库架构边界测试（[test_architecture_boundaries.py](tests/test_architecture_boundaries.py)）、便携构建规格测试（[test_portable_build_spec.py](tests/test_portable_build_spec.py)）与共享黄金用例 [workflow_modes_golden.json](tests/fixtures/workflow_modes_golden.json)。
 - [.config/skills/length.toml](.config/skills/length.toml)、[.config/nextest.toml](.config/nextest.toml)、[deny.toml](deny.toml)、[_typos.toml](_typos.toml)、[.oxlintrc.json](.oxlintrc.json) & [.github/workflows/ci.yml](.github/workflows/ci.yml) — 行数门禁、`cargo-nextest`、`cargo-deny`、`typos`、`oxlint` 质量配置与 GitHub Actions CI 工作流。

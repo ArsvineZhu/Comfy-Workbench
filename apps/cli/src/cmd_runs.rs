@@ -1,13 +1,13 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use clap::Subcommand;
-use serde_json::{Value, json};
-use workbench_contracts::{RunDetail, RunSummary};
+use workbench_contracts::{BatchJobResponse, RunDetail, RunSummary, SubmitGenerationRequest};
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
-use crate::output::{print_json_pretty, print_value};
+use crate::output::print_value;
 
 #[derive(Debug, Subcommand)]
 pub enum RunsCmd {
@@ -79,26 +79,37 @@ pub async fn run_runs(client: &DaemonClient, cmd: RunsCmd, as_json: bool) -> Res
             positive,
             negative,
         } => {
-            let body: Value = if let Some(path) = request_file {
+            let body: SubmitGenerationRequest = if let Some(path) = request_file {
                 serde_json::from_str(&fs::read_to_string(path)?)?
             } else {
                 let wf = workflow.ok_or_else(|| {
                     CliError::Usage("provide either --request-file or --workflow".to_owned())
                 })?;
-                json!({
-                    "workflowName": wf,
-                    "title": title.unwrap_or_else(|| "CLI Run".to_owned()),
-                    "positive": positive,
-                    "negative": negative,
-                    "overrides": {},
-                    "inputAssets": {},
-                    "randomSeed": true,
-                })
+                SubmitGenerationRequest {
+                    workflow_name: wf,
+                    title: Some(title.unwrap_or_else(|| "CLI Run".to_owned())),
+                    positive,
+                    negative,
+                    collection_id: None,
+                    scene_id: None,
+                    overrides: BTreeMap::new(),
+                    input_assets: BTreeMap::new(),
+                    random_seed: true,
+                    seed: None,
+                    batch_size: None,
+                    request_id: None,
+                    instance_url: None,
+                }
             };
-            let res: Value = client
+            let res: BatchJobResponse = client
                 .post_json("/api/studio/generation/submit", Some(&body))
                 .await?;
-            print_json_pretty(&res)
+            print_value(&res, as_json, |r| {
+                format!(
+                    "Submitted batch {} -> job {} [status={:?}]",
+                    r.batch.id, r.job.id.0, r.job.status
+                )
+            })
         }
     }
 }

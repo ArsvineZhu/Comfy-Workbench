@@ -1,10 +1,12 @@
 use clap::Subcommand;
-use serde_json::{Value, json};
-use workbench_contracts::{ComputeStatusSummary, InstanceDescriptor, JobSnapshot};
+use workbench_contracts::{
+    ColabSessionStopResult, ColabUpPayload, ComputeStatusSummary, InstanceDescriptor, JobSnapshot,
+    LocalStopResponse,
+};
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
-use crate::output::{print_json_pretty, print_value};
+use crate::output::print_value;
 
 #[derive(Debug, Subcommand)]
 pub enum ComputeCmd {
@@ -62,19 +64,26 @@ pub async fn run_compute(
             })
         }
         ComputeCmd::LocalStart => {
-            let res: Value = client
-                .post_json::<Value, Value>("/api/compute/local/start", None)
+            let res: InstanceDescriptor = client
+                .post_json::<(), InstanceDescriptor>("/api/compute/local/start", None)
                 .await?;
-            print_json_pretty(&res)
+            print_value(&res, as_json, |i| {
+                format!("Started {} online={} url={}", i.name, i.online, i.url)
+            })
         }
         ComputeCmd::LocalStop => {
-            let res: Value = client
-                .post_json::<Value, Value>("/api/compute/local/stop", None)
+            let res: LocalStopResponse = client
+                .post_json::<(), LocalStopResponse>("/api/compute/local/stop", None)
                 .await?;
-            print_json_pretty(&res)
+            print_value(&res, as_json, |r| {
+                format!("Local ComfyUI stopped={}", r.stopped)
+            })
         }
         ComputeCmd::ColabUp { gpu } => {
-            let body = json!({ "gpu": gpu });
+            let body = ColabUpPayload {
+                gpu,
+                ..ColabUpPayload::default()
+            };
             let job: JobSnapshot = client
                 .post_json("/api/compute/colab/up", Some(&body))
                 .await?;
@@ -83,10 +92,12 @@ pub async fn run_compute(
             })
         }
         ComputeCmd::ColabStop => {
-            let res: Value = client
-                .post_json::<Value, Value>("/api/compute/colab/stop", None)
+            let res: ColabSessionStopResult = client
+                .post_json::<(), ColabSessionStopResult>("/api/compute/colab/stop", None)
                 .await?;
-            print_json_pretty(&res)
+            print_value(&res, as_json, |r| {
+                format!("Colab session stopped={}", r.stopped)
+            })
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::{ImageFormat, ImageReader};
 use workbench_platform::files::{
@@ -8,6 +9,9 @@ use workbench_platform::files::{
 };
 
 use crate::error::AssetError;
+
+const LRU_EVICT_EVERY_N_WRITES: usize = 32;
+static THUMB_WRITES_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThumbnailConfig {
@@ -124,12 +128,18 @@ pub(crate) fn get_or_build_thumbnail(
         .map_err(|err| AssetError::Image(err.to_string()))?;
     let out_bytes = encoded.into_inner();
     atomic_write_bytes(&cache_path, &out_bytes)?;
-    let eviction = evict_lru_cache_dir(&dir, config.max_bytes, config.max_files)?;
-    Ok((
-        out_bytes,
-        config.format.mime_type().to_owned(),
-        Some(eviction),
-    ))
+    let write_num = THUMB_WRITES_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    let should_evict = config.max_files < 64 || write_num.is_multiple_of(LRU_EVICT_EVERY_N_WRITES);
+    let eviction = if should_evict {
+        Some(evict_lru_cache_dir(
+            &dir,
+            config.max_bytes,
+            config.max_files,
+        )?)
+    } else {
+        None
+    };
+    Ok((out_bytes, config.format.mime_type().to_owned(), eviction))
 }
 
 pub(crate) fn remove_thumbnails_for_sha(data_dir: &Path, sha256: &str) {

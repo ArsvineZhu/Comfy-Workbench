@@ -1,6 +1,6 @@
 import { type DomainEvent, type TaggedEvent, isTaggedEvent } from "@comfy-workbench/protocol";
 import { WorkbenchHttpError, parseHttpError } from "./errors";
-import { type QueryParams, type ResolvedAuthContext, buildRequestUrl } from "./http";
+import { type QueryParams, type ResolvedAuthContext, buildRequestUrl } from "./transport";
 
 export type DomainEventByType<K extends DomainEvent["type"]> = Extract<DomainEvent, { type: K }>;
 

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
+const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 const SERVER_BINARY_NAME: &str = "comfy-workbench-server.exe";
@@ -51,6 +52,8 @@ struct State {
     child: Option<Child>,
     config: Option<BackendConfig>,
     stopping: bool,
+    generation: u64,
+    temp_logs: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -63,37 +66,63 @@ impl Sidecar {
     pub fn start() -> Arc<Self> {
         let sidecar = Arc::new(Self::default());
         let startup = Arc::clone(&sidecar);
-        thread::spawn(move || startup.launch());
+        thread::spawn(move || startup.launch(0));
         sidecar
     }
 
-    fn launch(&self) {
-        let startup_log = env::temp_dir().join(format!(
-            "comfy-workbench-startup-{}.log",
-            std::process::id()
-        ));
-        let backend_log = env::temp_dir().join(format!(
-            "comfy-workbench-backend-{}.log",
-            std::process::id()
-        ));
+    fn resolve_log_paths(data_dir: Option<&Path>, generation: u64) -> (PathBuf, PathBuf, bool) {
+        if let Some(dir) = data_dir {
+            let log_dir = dir.join("logs");
+            if std::fs::create_dir_all(&log_dir).is_ok() {
+                return (
+                    log_dir.join("startup.log"),
+                    log_dir.join("backend.log"),
+                    false,
+                );
+            }
+        }
+        let pid = std::process::id();
+        let suffix = if generation == 0 {
+            format!("{pid}")
+        } else {
+            format!("{pid}-{generation}")
+        };
+        (
+            env::temp_dir().join(format!("comfy-workbench-startup-{suffix}.log")),
+            env::temp_dir().join(format!("comfy-workbench-backend-{suffix}.log")),
+            true,
+        )
+    }
+
+    fn launch(self: Arc<Self>, generation: u64) {
+        let data_dir = match data_dir_argument(env::args_os().skip(1)) {
+            Ok(dir) => dir,
+            Err(error) => {
+                self.finish_launch(generation, Err(error), Vec::new());
+                return;
+            }
+        };
+        let (startup_log, backend_log, is_temp) =
+            Self::resolve_log_paths(data_dir.as_deref(), generation);
+        let tracked_temp_logs = if is_temp {
+            vec![startup_log.clone(), backend_log.clone()]
+        } else {
+            Vec::new()
+        };
 
         let result = (|| -> Result<ReadyMessage, String> {
             let token = generate_owner_token()?;
             let mut command = backend_command()?;
             command.args(["--desktop-sidecar", "--attach-or-spawn", "--backend-log"]);
             command.arg(&backend_log);
-            if let Some(data_dir) = data_dir_argument(env::args_os().skip(1))? {
-                command.arg("--data-dir").arg(&data_dir);
+            if let Some(ref dir) = data_dir {
+                command.arg("--data-dir").arg(dir);
             }
             command
                 .env("COMFY_WORKBENCH_TOKEN", &token)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(
-                    File::create(&startup_log)
-                        .map(Stdio::from)
-                        .unwrap_or_else(|_| Stdio::inherit()),
-                );
+                .stderr(File::create(&startup_log).map_or_else(|_| Stdio::inherit(), Stdio::from));
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -105,7 +134,7 @@ impl Sidecar {
                     .state
                     .lock()
                     .map_err(|_| "工作台内部状态锁异常".to_owned())?;
-                if state.stopping {
+                if state.stopping || state.generation != generation {
                     return Err("工作台正在退出".to_owned());
                 }
                 let mut child = command
@@ -127,12 +156,28 @@ impl Sidecar {
             })
         })();
 
+        self.finish_launch(generation, result, tracked_temp_logs);
+    }
+
+    fn finish_launch(
+        self: Arc<Self>,
+        generation: u64,
+        result: Result<ReadyMessage, String>,
+        tracked_temp_logs: Vec<PathBuf>,
+    ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if state.stopping {
+        if state.stopping || state.generation != generation {
+            let child = state.child.take();
+            drop(state);
+            if let Some(child) = child {
+                shutdown_child(child);
+            }
             return;
         }
+        state.temp_logs.extend(tracked_temp_logs);
+        let mut watch_child = false;
         let child_to_cleanup = match result {
             Ok(msg) => {
                 state.config = Some(BackendConfig::ready(msg.port, msg.token));
@@ -141,6 +186,7 @@ impl Sidecar {
                     // process without terminating the external daemon on Tauri exit.
                     state.child.take()
                 } else {
+                    watch_child = state.child.is_some();
                     None
                 }
             }
@@ -163,35 +209,107 @@ impl Sidecar {
                 shutdown_child(child);
             }
         }
+        if watch_child {
+            let monitor = Arc::clone(&self);
+            thread::spawn(move || monitor.monitor_child(generation));
+        }
+    }
+
+    fn monitor_child(&self, generation: u64) {
+        loop {
+            thread::sleep(MONITOR_INTERVAL);
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if state.stopping || state.generation != generation {
+                return;
+            }
+            let Some(child) = state.child.as_mut() else {
+                return;
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    state.child = None;
+                    state.config = Some(BackendConfig::failed(format!(
+                        "后端服务意外退出（{status}），请重试重启后端"
+                    )));
+                    self.endpoint.notify_all();
+                    return;
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+        }
     }
 
     pub fn config(&self) -> BackendConfig {
         let Ok(state) = self.state.lock() else {
             return BackendConfig::failed("工作台内部状态锁异常".to_owned());
         };
-        let Ok(state) = self
+        let Ok(mut state) = self
             .endpoint
             .wait_while(state, |state| state.config.is_none() && !state.stopping)
         else {
             return BackendConfig::failed("工作台内部状态锁异常".to_owned());
         };
+        if let Some(child) = state.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            state.child = None;
+            state.config = Some(BackendConfig::failed(format!(
+                "后端服务意外退出（{status}），请重试重启后端"
+            )));
+        }
         state
             .config
             .clone()
             .unwrap_or_else(|| BackendConfig::failed("工作台正在退出".to_owned()))
     }
 
+    pub fn restart(self: &Arc<Self>) -> BackendConfig {
+        let (previous_child, next_generation) = {
+            let Ok(mut state) = self.state.lock() else {
+                return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+            };
+            if state.stopping {
+                return BackendConfig::failed("工作台正在退出".to_owned());
+            }
+            state.generation = state.generation.saturating_add(1);
+            state.config = None;
+            (state.child.take(), state.generation)
+        };
+        if let Some(child) = previous_child {
+            shutdown_child(child);
+        }
+        let launcher = Arc::clone(self);
+        thread::spawn(move || launcher.launch(next_generation));
+        self.config()
+    }
+
     pub fn stop(&self) {
-        let child = {
+        let (child, temp_logs, had_error) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             state.stopping = true;
             self.endpoint.notify_all();
-            state.child.take()
+            let had_error = state
+                .config
+                .as_ref()
+                .is_some_and(|cfg| cfg.spawn_error.is_some());
+            (
+                state.child.take(),
+                std::mem::take(&mut state.temp_logs),
+                had_error,
+            )
         };
         if let Some(child) = child {
             shutdown_child(child);
+        }
+        if !had_error {
+            for path in temp_logs {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -322,7 +440,12 @@ fn resolve_server_binary(
     }
 
     if let Some(root) = checkout_root {
-        for profile in ["debug", "release"] {
+        let profiles = if cfg!(debug_assertions) {
+            ["debug", "release"]
+        } else {
+            ["release", "debug"]
+        };
+        for profile in profiles {
             let candidate = root.join("target").join(profile).join(SERVER_BINARY_NAME);
             if candidate.is_file() {
                 return Ok(candidate);

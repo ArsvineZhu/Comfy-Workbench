@@ -118,9 +118,7 @@ CREATE TABLE IF NOT EXISTS runs (
     title TEXT NOT NULL,
     positive TEXT NOT NULL,
     negative TEXT NOT NULL,
-    documents_json TEXT NOT NULL,
     params_json TEXT NOT NULL DEFAULT '{}',
-    raw_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -174,13 +172,9 @@ CREATE TABLE IF NOT EXISTS batch_items (
     seed INTEGER,
     status TEXT NOT NULL DEFAULT 'queued',
     error TEXT NOT NULL DEFAULT '',
-    expected_json TEXT,
     archived INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
-    next_retry_at_ms INTEGER NOT NULL DEFAULT 0,
-    missing_since_ms INTEGER,
-    armed INTEGER NOT NULL DEFAULT 0,
-    cancel_requested INTEGER NOT NULL DEFAULT 0
+    armed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_batch_items_order
     ON batch_items(batch_id, position);
@@ -196,6 +190,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     origin_principal_id TEXT NOT NULL,
     resource_kind TEXT,
     resource_id TEXT,
+    batch_id TEXT,
     payload_json TEXT NOT NULL DEFAULT '{}',
     progress_json TEXT,
     result_json TEXT,
@@ -210,6 +205,10 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status
     ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_created
     ON jobs(created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_batch_id
+    ON jobs(batch_id) WHERE batch_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_resource
+    ON jobs(resource_kind, resource_id) WHERE resource_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS job_logs (
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -272,7 +271,6 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
     name TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     capabilities_json TEXT NOT NULL,
-    policy_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     expires_at TEXT,
     revoked_at TEXT

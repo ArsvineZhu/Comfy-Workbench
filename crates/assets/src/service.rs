@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -5,18 +6,18 @@ use chrono::Utc;
 use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_contracts::{
     AccessLevel, AgentCapability, AssetDetail, AssetSummary, AssetUserTag, AssetUserTagState,
-    Principal, ResourceKind,
+    Principal, ResourceKind, SignedAssetSummary,
 };
 use workbench_platform::events::EventBus;
 use workbench_platform::files::{
-    atomic_write_bytes, blob_path, blob_rel_path, sha256_bytes, validate_sha256,
+    atomic_write_bytes, blob_path, blob_rel_path, mask_path, sha256_bytes, validate_sha256,
 };
 use workbench_platform::store::{OptionalExtension, StoreError, StudioStore, params};
 
 use crate::error::AssetError;
 use crate::store_ops::{
-    RawAssetRow, decode_asset_summary, fetch_asset_summary, fetch_asset_tags,
-    fetch_character_colors, fetch_palettes, fetch_user_tags, user_tag_state_to_str,
+    RawAssetSummaryRow, decode_joined_asset_summary, ensure_asset_exists, fetch_asset_summary,
+    fetch_asset_tags, fetch_character_colors, fetch_palettes, fetch_user_tags, upsert_user_tag_tx,
 };
 use crate::thumbnails::{ThumbnailConfig, inspect_image};
 
@@ -113,12 +114,17 @@ impl AssetService {
                 ],
             )
             .map_err(StoreError::from)?;
-            Ok::<_, AssetError>(())
-        })?;
-
-        self.store.with_read(|conn| {
-            fetch_asset_summary(conn, &sha256)?.ok_or_else(|| AssetError::NotFound(sha256.clone()))
+            fetch_asset_summary(tx, &sha256)?.ok_or_else(|| AssetError::NotFound(sha256.clone()))
         })
+    }
+
+    /// Async wrapper running image inspection, SHA-256 hashing, atomic disk write, and SQLite
+    /// upsert on a blocking pool thread.
+    pub async fn import_bytes_async(&self, bytes: Vec<u8>) -> Result<AssetSummary, AssetError> {
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || svc.import_bytes(&bytes))
+            .await
+            .map_err(|err| AssetError::Io(std::io::Error::other(err.to_string())))?
     }
 
     pub fn list_summaries(
@@ -131,22 +137,29 @@ impl AssetService {
                 "Agent lacks AssetRead capability".to_owned(),
             )));
         }
-        let allowed_ids = self
+        let allowed_ids: Option<HashSet<String>> = self
             .auth
-            .granted_resource_ids(principal, ResourceKind::Asset)?;
+            .granted_resource_ids(principal, ResourceKind::Asset)?
+            .map(|ids| ids.into_iter().collect());
 
         self.store.with_read(|conn| {
             let sql = if vision_only {
-                "SELECT a.sha256, a.width, a.height, a.mime_type, a.size_bytes, a.created_at, a.updated_at, 1 \
-                 FROM assets a JOIN vision_workspace w ON w.sha256 = a.sha256 \
+                "SELECT a.sha256, a.width, a.height, a.mime_type, a.size_bytes, a.created_at, a.updated_at, 1, \
+                 m.is_nsfw, m.level, m.score, m.source, m.updated_at \
+                 FROM assets a \
+                 JOIN vision_workspace w ON w.sha256 = a.sha256 \
+                 LEFT JOIN media_nsfw_cache m ON m.cache_key = a.sha256 \
                  ORDER BY w.added_at DESC, a.sha256"
             } else {
                 "SELECT a.sha256, a.width, a.height, a.mime_type, a.size_bytes, a.created_at, a.updated_at, \
-                 EXISTS(SELECT 1 FROM vision_workspace w WHERE w.sha256 = a.sha256) \
-                 FROM assets a ORDER BY a.created_at DESC, a.sha256"
+                 EXISTS(SELECT 1 FROM vision_workspace w WHERE w.sha256 = a.sha256), \
+                 m.is_nsfw, m.level, m.score, m.source, m.updated_at \
+                 FROM assets a \
+                 LEFT JOIN media_nsfw_cache m ON m.cache_key = a.sha256 \
+                 ORDER BY a.created_at DESC, a.sha256"
             };
             let mut stmt = conn.prepare(sql).map_err(StoreError::from)?;
-            let rows: Vec<RawAssetRow> = stmt
+            let rows: Vec<RawAssetSummaryRow> = stmt
                 .query_map([], |r| {
                     Ok((
                         r.get(0)?,
@@ -157,6 +170,11 @@ impl AssetService {
                         r.get(5)?,
                         r.get(6)?,
                         r.get::<_, i64>(7)? != 0,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
                     ))
                 })
                 .map_err(StoreError::from)?
@@ -170,7 +188,7 @@ impl AssetService {
                 {
                     continue;
                 }
-                out.push(decode_asset_summary(conn, row)?);
+                out.push(decode_joined_asset_summary(row)?);
             }
             Ok(out)
         })
@@ -199,22 +217,17 @@ impl AssetService {
 
         let is_nsfw = summary.nsfw.as_ref().is_some_and(|v| v.is_nsfw);
         let can_view_pixels = scope.can_read_image_bytes(is_nsfw);
-        let (media_url, thumb_url) = if can_view_pixels {
-            let media = self.signer.sign_media_path(
-                &format!("/api/media/blob/{valid_sha}"),
+        let (media_url, thumb_url, mask_url) = if can_view_pixels {
+            let has_mask = mask_path(&self.data_dir, valid_sha).is_ok_and(|p| p.is_file());
+            let urls = self.signer.sign_asset_urls(
                 valid_sha,
                 scope.media_policy,
                 DEFAULT_MEDIA_URL_TTL,
+                has_mask,
             )?;
-            let thumb = self.signer.sign_media_path(
-                &format!("/api/media/thumb/{valid_sha}"),
-                valid_sha,
-                scope.media_policy,
-                DEFAULT_MEDIA_URL_TTL,
-            )?;
-            (Some(media), Some(thumb))
+            (Some(urls.blob_url), Some(urls.thumb_url), urls.mask_url)
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         Ok(AssetDetail {
@@ -226,7 +239,67 @@ impl AssetService {
             redacted: !can_view_pixels,
             media_url,
             thumb_url,
+            mask_url,
         })
+    }
+
+    pub fn has_subject_mask(&self, sha256: &str) -> bool {
+        mask_path(&self.data_dir, sha256).is_ok_and(|path| path.is_file())
+    }
+
+    pub fn sign_summary(
+        &self,
+        principal: &Principal,
+        summary: AssetSummary,
+    ) -> Result<SignedAssetSummary, AssetError> {
+        let mut signed = self.sign_summaries(principal, vec![summary])?;
+        signed
+            .pop()
+            .ok_or_else(|| AssetError::NotFound("asset summary".to_owned()))
+    }
+
+    pub fn sign_summaries(
+        &self,
+        principal: &Principal,
+        summaries: Vec<AssetSummary>,
+    ) -> Result<Vec<SignedAssetSummary>, AssetError> {
+        if summaries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shas: Vec<String> = summaries.iter().map(|s| s.sha256.clone()).collect();
+        let scopes = self
+            .auth
+            .check_read_batch(principal, ResourceKind::Asset, &shas)?;
+        let mut out = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let is_nsfw = summary.nsfw.as_ref().is_some_and(|v| v.is_nsfw);
+            let scope = scopes.get(&summary.sha256);
+            if let Some(scope) = scope
+                && scope.can_read_image_bytes(is_nsfw)
+            {
+                let has_mask = self.has_subject_mask(&summary.sha256);
+                let urls = self.signer.sign_asset_urls(
+                    &summary.sha256,
+                    scope.media_policy,
+                    DEFAULT_MEDIA_URL_TTL,
+                    has_mask,
+                )?;
+                out.push(SignedAssetSummary {
+                    summary,
+                    image_url: Some(urls.blob_url),
+                    thumb_url: Some(urls.thumb_url),
+                    mask_url: urls.mask_url,
+                });
+            } else {
+                out.push(SignedAssetSummary {
+                    summary,
+                    image_url: None,
+                    thumb_url: None,
+                    mask_url: None,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn add_to_vision_workspace(&self, sha256: &str) -> Result<(), AssetError> {
@@ -277,27 +350,10 @@ impl AssetService {
         let clean_tag = tag.trim().to_owned();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let state_str = user_tag_state_to_str(state);
 
         self.store.with_write(|tx| {
-            let exists: Option<String> = tx
-                .query_row(
-                    "SELECT sha256 FROM assets WHERE sha256 = ?1",
-                    params![valid_sha],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            if exists.is_none() {
-                return Err(AssetError::NotFound(valid_sha.to_owned()));
-            }
-            tx.execute(
-                "INSERT INTO asset_user_tags (sha256, tag, state, updated_at) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT (sha256, tag) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
-                params![valid_sha, &clean_tag, state_str, &now_str],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, AssetError>(())
+            ensure_asset_exists(tx, valid_sha)?;
+            upsert_user_tag_tx(tx, valid_sha, &clean_tag, state, &now_str)
         })?;
 
         Ok(AssetUserTag {

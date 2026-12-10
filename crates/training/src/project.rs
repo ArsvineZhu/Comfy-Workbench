@@ -1,32 +1,31 @@
+use std::collections::HashSet;
+use std::fs;
 use std::time::Duration;
 
 use chrono::Utc;
-use workbench_assets::AssetService;
+use workbench_assets::{AssetService, metadata};
 use workbench_auth::{AuthError, AuthService, MediaUrlSigner};
 use workbench_contracts::{
     AccessLevel, AgentCapability, ColorCalibrationWorkspace, DatasetAuditReport, LoraPreset,
     LoraProjectDetail, LoraProjectItemDto, LoraProjectPaths, LoraProjectSummary, MediaPolicy,
-    PredictionType, Principal, ResourceKind, TrainingPlanConfig, WatermarkRegionRect,
+    NullablePatch, PredictionType, Principal, ResourceKind, TrainingPlanConfig,
+    WatermarkRegionRect,
 };
-use workbench_platform::files::{validate_safe_slug, validate_sha256};
-use workbench_platform::store::{StoreError, StudioStore};
+use workbench_platform::files::validate_safe_slug;
+use workbench_platform::store::{StoreError, StudioStore, params, runtime_state};
 
 use crate::audit::{
     AuditInputItem, build_auto_caption_tags, build_effective_caption_tags, infer_top_rating,
 };
 use crate::calibration::StoredCalibrationState;
 use crate::error::TrainingError;
-use crate::prepare::validate_mask_rect;
 use crate::quick_tags::build_effective_blacklist;
-use crate::store_mutations::{
-    delete_project_row, fetch_item_fields, insert_project_row, to_audit_config, update_project_row,
-    upsert_item_row, validate_project_config,
-};
 use crate::store_ops::{
-    LoraProjectConfig, fetch_asset_is_nsfw, fetch_asset_tags_by_category,
-    fetch_asset_user_tag_revisions, fetch_pending_watermark_candidate_count, fetch_project_items,
-    fetch_project_row, fetch_project_summary, fetch_runtime_state_json, prediction_to_str,
-    preset_to_str,
+    LoraProjectConfig, ProjectWriteRow, StoredProjectRow, categorize_asset_tags,
+    count_pending_watermark_candidates, delete_project_and_state_tx, fetch_project_items,
+    fetch_project_row, fetch_project_summary, insert_project_row, list_project_summaries,
+    prediction_to_str, preset_to_str, split_user_tag_revisions, to_audit_config,
+    update_project_row, validate_project_config,
 };
 
 const SIGNED_MEDIA_TTL: Duration = Duration::from_mins(15);
@@ -59,18 +58,10 @@ pub struct UpsertItemRequest {
     pub mask_rects: Vec<WatermarkRegionRect>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub enum FieldPatch<T> {
-    #[default]
-    Keep,
-    Clear,
-    Set(T),
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct PatchItemRequest {
     pub group_folder: Option<String>,
-    pub caption_override: FieldPatch<String>,
+    pub caption_override: NullablePatch<String>,
     pub excluded: Option<bool>,
     pub mask_rects: Option<Vec<WatermarkRegionRect>>,
 }
@@ -111,6 +102,61 @@ impl TrainingService {
         &self.assets
     }
 
+    pub(crate) fn load_project_row(
+        &self,
+        project_name: &str,
+    ) -> Result<StoredProjectRow, TrainingError> {
+        self.store
+            .with_read(|conn| fetch_project_row(conn, project_name))?
+            .ok_or_else(|| TrainingError::NotFound(project_name.to_owned()))
+    }
+
+    pub(crate) fn load_project_row_with_counts(
+        &self,
+        project_name: &str,
+    ) -> Result<(StoredProjectRow, u32, u32), TrainingError> {
+        self.store.with_read(|conn| {
+            let row = fetch_project_row(conn, project_name)?
+                .ok_or_else(|| TrainingError::NotFound(project_name.to_owned()))?;
+            let summary = fetch_project_summary(conn, &row)?;
+            let active = summary.item_count.saturating_sub(summary.excluded_count);
+            Ok((row, summary.item_count, active))
+        })
+    }
+
+    /// Lightweight query returning only active (non-excluded) item SHA-256 digests for a project.
+    pub fn active_item_shas(
+        &self,
+        principal: &Principal,
+        project_name: &str,
+    ) -> Result<Vec<String>, TrainingError> {
+        let clean_proj = validate_safe_slug(project_name.trim())?;
+        let _scope = self.auth.check_access(
+            principal,
+            ResourceKind::LoraProject,
+            clean_proj,
+            AccessLevel::Read,
+        )?;
+        self.store.with_read(|conn| {
+            if fetch_project_row(conn, clean_proj)?.is_none() {
+                return Err(TrainingError::NotFound(clean_proj.to_owned()));
+            }
+            let mut stmt = conn
+                .prepare(
+                    "SELECT sha256 FROM lora_project_items \
+                     WHERE project_name = ?1 AND excluded = 0 \
+                     ORDER BY group_folder ASC, sha256 ASC",
+                )
+                .map_err(StoreError::from)?;
+            let shas = stmt
+                .query_map(params![clean_proj], |r| r.get::<_, String>(0))
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
+            Ok(shas)
+        })
+    }
+
     pub fn list_projects(
         &self,
         principal: &Principal,
@@ -123,33 +169,13 @@ impl TrainingService {
                 "Agent lacks LoraRead capability".to_owned(),
             )));
         }
-        let allowed = self
+        let allowed: Option<HashSet<String>> = self
             .auth
-            .granted_resource_ids(principal, ResourceKind::LoraProject)?;
+            .granted_resource_ids(principal, ResourceKind::LoraProject)?
+            .map(|ids| ids.into_iter().collect());
 
-        self.store.with_read(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT name FROM lora_projects ORDER BY updated_at DESC, name ASC")
-                .map_err(StoreError::from)?;
-            let names: Vec<String> = stmt
-                .query_map([], |r| r.get(0))
-                .map_err(StoreError::from)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::from)?;
-
-            let mut out = Vec::new();
-            for name in names {
-                if let Some(ref allowed_ids) = allowed
-                    && !allowed_ids.contains(&name)
-                {
-                    continue;
-                }
-                if let Some(row) = fetch_project_row(conn, &name)? {
-                    out.push(fetch_project_summary(conn, &row)?);
-                }
-            }
-            Ok(out)
-        })
+        self.store
+            .with_read(|conn| list_project_summaries(conn, allowed.as_ref()))
     }
 
     pub fn create_project(
@@ -175,13 +201,15 @@ impl TrainingService {
         self.store.with_write(|tx| {
             insert_project_row(
                 tx,
-                clean_name,
-                preset_to_str(req.preset),
-                req.base_model.trim(),
-                prediction_to_str(req.prediction_type),
-                req.trigger_word.trim(),
-                &cfg_json,
-                &now_str,
+                &ProjectWriteRow {
+                    name: clean_name,
+                    preset: preset_to_str(req.preset),
+                    base_model: req.base_model.trim(),
+                    prediction_type: prediction_to_str(req.prediction_type),
+                    trigger_word: req.trigger_word.trim(),
+                    cfg_json: &cfg_json,
+                    now_str: &now_str,
+                },
             )?;
             let row = fetch_project_row(tx, clean_name)?
                 .ok_or_else(|| TrainingError::NotFound(clean_name.to_owned()))?;
@@ -213,13 +241,15 @@ impl TrainingService {
         self.store.with_write(|tx| {
             update_project_row(
                 tx,
-                clean_name,
-                preset_to_str(req.preset),
-                req.base_model.trim(),
-                prediction_to_str(req.prediction_type),
-                req.trigger_word.trim(),
-                &cfg_json,
-                &now_str,
+                &ProjectWriteRow {
+                    name: clean_name,
+                    preset: preset_to_str(req.preset),
+                    base_model: req.base_model.trim(),
+                    prediction_type: prediction_to_str(req.prediction_type),
+                    trigger_word: req.trigger_word.trim(),
+                    cfg_json: &cfg_json,
+                    now_str: &now_str,
+                },
             )?;
             let row = fetch_project_row(tx, clean_name)?
                 .ok_or_else(|| TrainingError::NotFound(clean_name.to_owned()))?;
@@ -235,97 +265,12 @@ impl TrainingService {
         }
         let clean_name = validate_safe_slug(name.trim())?;
         self.store
-            .with_write(|tx| delete_project_row(tx, clean_name))
-    }
-
-    pub fn upsert_item(
-        &self,
-        principal: &Principal,
-        project_name: &str,
-        req: &UpsertItemRequest,
-    ) -> Result<(), TrainingError> {
-        self.patch_item(
-            principal,
-            project_name,
-            &req.sha256,
-            &PatchItemRequest {
-                group_folder: Some(req.group_folder.clone()),
-                caption_override: req
-                    .caption_override
-                    .clone()
-                    .map_or(FieldPatch::Clear, FieldPatch::Set),
-                excluded: Some(req.excluded),
-                mask_rects: Some(req.mask_rects.clone()),
-            },
-        )
-    }
-
-    pub fn patch_item(
-        &self,
-        principal: &Principal,
-        project_name: &str,
-        sha256: &str,
-        req: &PatchItemRequest,
-    ) -> Result<(), TrainingError> {
-        if !principal.is_owner() {
-            return Err(TrainingError::Auth(AuthError::Forbidden(
-                "Only Owner may directly mutate LoRA project items; Agents must use propose_caption_edit".to_owned(),
-            )));
+            .with_write(|tx| delete_project_and_state_tx(tx, clean_name))?;
+        let staging_dir = self.assets.data_dir().join("lora_staging").join(clean_name);
+        if staging_dir.is_dir() {
+            let _ = fs::remove_dir_all(staging_dir);
         }
-        let clean_proj = validate_safe_slug(project_name.trim())?;
-        let sha = validate_sha256(sha256.trim())?;
-        let clean_group = req
-            .group_folder
-            .as_deref()
-            .map(|g| validate_safe_slug(g.trim()))
-            .transpose()?
-            .map(str::to_owned);
-        if let Some(rects) = &req.mask_rects {
-            for rect in rects {
-                validate_mask_rect(rect)?;
-            }
-        }
-        let next_masks_json = req
-            .mask_rects
-            .as_ref()
-            .map(|rects| {
-                if rects.is_empty() {
-                    Ok(None)
-                } else {
-                    serde_json::to_string(rects).map(Some)
-                }
-            })
-            .transpose()?;
-        let now_str = Utc::now().to_rfc3339();
-
-        self.store.with_write(|tx| {
-            let existing = fetch_item_fields(tx, clean_proj, sha)?;
-            let group_folder = clean_group
-                .or_else(|| existing.as_ref().map(|e| e.group_folder.clone()))
-                .unwrap_or_else(|| "default".to_owned());
-            let caption_override = match &req.caption_override {
-                FieldPatch::Keep => existing.as_ref().and_then(|e| e.caption_override.clone()),
-                FieldPatch::Clear => None,
-                FieldPatch::Set(val) => Some(val.clone()),
-            };
-            let excluded = req
-                .excluded
-                .unwrap_or_else(|| existing.as_ref().is_some_and(|e| e.excluded));
-            let masks_json = match &next_masks_json {
-                Some(opt) => opt.clone(),
-                None => existing.as_ref().and_then(|e| e.mask_rects_json.clone()),
-            };
-            upsert_item_row(
-                tx,
-                clean_proj,
-                sha,
-                &group_folder,
-                caption_override.as_deref(),
-                excluded,
-                masks_json.as_deref(),
-                &now_str,
-            )
-        })
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -353,19 +298,29 @@ impl TrainingService {
                 build_effective_blacklist(&audit_cfg.extra_blacklist, &audit_cfg.keep_tags);
             let raw_items = fetch_project_items(conn, clean_proj)?;
 
+            let shas: Vec<String> = raw_items.iter().map(|i| i.sha256.clone()).collect();
+            let nsfw_map = metadata::fetch_nsfw_verdicts_batch(conn, &shas)?;
+            let tags_map = metadata::fetch_asset_tags_batch(conn, &shas)?;
+            let user_tags_map = metadata::fetch_user_tags_batch(conn, &shas)?;
+            let candidates_map = metadata::fetch_watermark_candidates_batch(conn, &shas)?;
+
             let mut dtos = Vec::with_capacity(raw_items.len());
             let mut any_redacted = force_redact;
             for item in raw_items {
-                let is_nsfw = fetch_asset_is_nsfw(conn, &item.sha256)?;
+                let is_nsfw = nsfw_map.get(&item.sha256).is_some_and(|v| v.is_nsfw);
                 let item_redacted = force_redact || !scope.can_read_image_bytes(is_nsfw);
                 if item_redacted {
                     any_redacted = true;
                 }
-                let cats = fetch_asset_tags_by_category(conn, &item.sha256)?;
-                let (user_added, user_removed) =
-                    fetch_asset_user_tag_revisions(conn, &item.sha256)?;
-                let watermark_candidates =
-                    fetch_pending_watermark_candidate_count(conn, &item.sha256, &item.mask_rects)?;
+                let cats = tags_map
+                    .get(&item.sha256)
+                    .map_or_else(Default::default, |t| categorize_asset_tags(t));
+                let (user_added, user_removed) = user_tags_map
+                    .get(&item.sha256)
+                    .map_or_else(Default::default, |u| split_user_tag_revisions(u));
+                let watermark_candidates = candidates_map.get(&item.sha256).map_or(0, |cands| {
+                    count_pending_watermark_candidates(cands, &item.mask_rects)
+                });
                 let rating = infer_top_rating(&cats.rating);
                 let auto_tags = build_auto_caption_tags(&cats.general, &audit_cfg, &blacklist);
                 let audit_in = AuditInputItem {
@@ -423,11 +378,11 @@ impl TrainingService {
             }
 
             let audit_data: Option<DatasetAuditReport> =
-                fetch_runtime_state_json(conn, &format!("lora_audit:{clean_proj}"))?;
+                runtime_state::get_json(conn, &format!("lora_audit:{clean_proj}"))?;
             let plan_summary: Option<TrainingPlanConfig> =
-                fetch_runtime_state_json(conn, &format!("lora_plan:{clean_proj}"))?;
+                runtime_state::get_json(conn, &format!("lora_plan:{clean_proj}"))?;
             let calibration: Option<ColorCalibrationWorkspace> =
-                fetch_runtime_state_json::<StoredCalibrationState>(
+                runtime_state::get_json::<StoredCalibrationState>(
                     conn,
                     &format!("lora_calibration:{clean_proj}"),
                 )

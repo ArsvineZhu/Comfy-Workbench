@@ -6,12 +6,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use workbench_auth::CreateProposalRequest;
 use workbench_contracts::{
-    AccessLevel, AgentProposalPatch, AgentProposalStatus, ApiError, ErrorCode, ResourceKind,
+    AgentProposalPatch, AgentProposalStatus, ApiError, ErrorCode, ResourceKind,
 };
 
 use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{CollectionsEnvelope, ProposalsEnvelope};
-use crate::error::{api_error_from_auth, api_error_from_workflow};
 use crate::server::WorkbenchMcpServer;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -58,7 +57,7 @@ impl WorkbenchMcpServer {
         let collections = match self.services.workflows.list_collections(&principal) {
             Ok(list) => list,
             Err(err) => {
-                let api_err = api_error_from_workflow(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -98,7 +97,7 @@ impl WorkbenchMcpServer {
         {
             Ok(col) => col,
             Err(err) => {
-                let api_err = api_error_from_workflow(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -137,7 +136,7 @@ impl WorkbenchMcpServer {
         ) {
             Ok(res) => res,
             Err(err) => {
-                let api_err = api_error_from_workflow(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -194,7 +193,7 @@ impl WorkbenchMcpServer {
         ) {
             Ok(p) => p,
             Err(err) => {
-                let api_err = api_error_from_auth(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -226,10 +225,14 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ProposalsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let all = match self.services.auth.list_proposals(params.status) {
+        let visible = match self
+            .services
+            .auth
+            .list_proposals_for(&principal, params.status)
+        {
             Ok(list) => list,
             Err(err) => {
-                let api_err = api_error_from_auth(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -239,25 +242,6 @@ impl WorkbenchMcpServer {
                     &api_err,
                 ));
             }
-        };
-        let visible: Vec<_> = if principal.is_owner() {
-            all
-        } else {
-            all.into_iter()
-                .filter(|prop| {
-                    prop.token_id == principal.id()
-                        || self
-                            .services
-                            .auth
-                            .check_access(
-                                &principal,
-                                prop.resource_kind,
-                                &prop.resource_id,
-                                AccessLevel::Read,
-                            )
-                            .is_ok()
-                })
-                .collect()
         };
         let payload = ProposalsEnvelope { proposals: visible };
         ok_structured(

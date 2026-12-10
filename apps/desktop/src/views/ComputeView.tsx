@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cloud, RefreshCw } from "lucide-react";
-import { type ComputeStatusSummary, computeApi } from "@/api/compute";
+import type { ComputeStatusSummary } from "@/api/compute";
+import { workbenchApi } from "@/api/http";
 import { hubQueries } from "@/api/hubQueries";
-import { type ComputeTarget, type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot, type StudioSettings } from "@/api/system";
+import { type ComputeTarget, type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot, type JobSummary, type StudioSettings } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { ComputeColabCard } from "@/components/ComputeColabCard";
 import { ComputeSidebarCards } from "@/components/ComputeLocalCard";
@@ -25,7 +26,7 @@ interface ComputeViewProps {
   activeJob: JobSnapshot | null;
   onRefreshStatus: () => Promise<void>;
   onUpdateSettings: (patch: Partial<StudioSettings>) => Promise<void>;
-  onStartJob: (job: JobSnapshot) => void;
+  onStartJob: (job: JobSummary) => void;
   onOpenConsole: () => void;
   onNotify: (msg: string, tone?: "default" | "error") => void;
 }
@@ -168,14 +169,13 @@ export function ComputeView({
             onAuthAction={(authOk) => (authOk ? setConfirmAction("logout") : setAuthOpen(true))}
             onCreateSshKey={() =>
               void runAction("ssh-key", async () => {
-                await computeApi.createSshKey();
+                await workbenchApi.compute.createSshKey();
                 onNotify(t("compute.sshCreated"));
               })
             }
             onFetchModels={() =>
               void runAction("fetch-models", async () => {
-                const { job } = await computeApi.colabFetchModels({});
-                onStartJob(job);
+                onStartJob(await workbenchApi.compute.colabFetchModels({}));
               })
             }
           />
@@ -223,19 +223,20 @@ export function ComputeView({
                 onUpdateSettings={onUpdateSettings}
                 onStartColab={() =>
                   void runAction("up", async () => {
-                    const { job } = await computeApi.colabUp({
-                      gpu,
-                      session: effectiveSession,
-                      stageProfile: effectiveProfile,
-                      stageInclude: dedupedStageInclude,
-                      stageDriveLoras: effectiveProfile === "all" ? true : stageDriveLoras,
-                    });
-                    onStartJob(job);
+                    onStartJob(
+                      await workbenchApi.compute.colabUp({
+                        gpu,
+                        session: effectiveSession,
+                        stageProfile: effectiveProfile,
+                        stageInclude: dedupedStageInclude,
+                        stageDriveLoras: effectiveProfile === "all" ? true : stageDriveLoras,
+                      }),
+                    );
                   })
                 }
                 onReconnectTunnel={() =>
                   void runAction("tunnel", async () => {
-                    const res = await computeApi.colabTunnel({ session: effectiveSession });
+                    const res = await workbenchApi.compute.colabTunnel({ session: effectiveSession });
                     const url = res.url ?? "";
                     onNotify(
                       res.online
@@ -246,13 +247,12 @@ export function ComputeView({
                 }
                 onHotSync={() =>
                   void runAction("sync", async () => {
-                    const { job } = await computeApi.colabSync({ session: effectiveSession });
-                    onStartJob(job);
+                    onStartJob(await workbenchApi.compute.colabSync({ session: effectiveSession }));
                   })
                 }
                 onCreateShare={() =>
                   void runAction("share", async () => {
-                    const res = await computeApi.colabShare({ session: effectiveSession });
+                    const res = await workbenchApi.compute.colabShare({ session: effectiveSession });
                     setShareUrl(res.url);
                     onNotify(t("compute.shareCreated"));
                   })
@@ -275,7 +275,7 @@ export function ComputeView({
               onOpenUrl={(url) => void openUrl(url)}
               onStartLocal={() =>
                 void runAction("local-start", async () => {
-                  const res = await computeApi.localStart();
+                  const res = await workbenchApi.compute.startLocal();
                   onNotify(
                     res.online
                       ? t("compute.localStarted", { url: res.url })
@@ -285,14 +285,13 @@ export function ComputeView({
               }
               onStopLocal={() =>
                 void runAction("local-stop", async () => {
-                  await computeApi.localStop();
+                  await workbenchApi.compute.stopLocal();
                   onNotify(t("compute.localStopped"));
                 })
               }
               onSyncLocal={() =>
                 void runAction("local-sync", async () => {
-                  const { job } = await computeApi.localSync();
-                  onStartJob(job);
+                  onStartJob(await workbenchApi.compute.syncLocal());
                 })
               }
             />
@@ -323,7 +322,7 @@ export function ComputeView({
         onConfirm={() => {
           if (confirmAction === "down") {
             void runAction("down", async () => {
-              const res = await computeApi.colabStop({ session: effectiveSession });
+              const res = await workbenchApi.compute.colabStop({ session: effectiveSession });
               onNotify(
                 res.stopped
                   ? t("compute.downStopped", { sessions: effectiveSession })
@@ -332,7 +331,7 @@ export function ComputeView({
             });
           } else if (confirmAction === "logout") {
             void runAction("auth-logout", async () => {
-              await computeApi.authLogout();
+              await workbenchApi.compute.colabAuthLogout();
               setAuthOpen(true);
             });
           }

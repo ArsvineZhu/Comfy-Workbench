@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import type { DatasetAuditReport, LoraProjectItemDto } from "@/api/lora";
-import type { TagGroupId } from "@/api/vision";
+import type { TagGroupId } from "@comfy-workbench/protocol";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";

@@ -17,7 +17,7 @@ use workbench_contracts::Principal;
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_mcp::WorkbenchMcpServer;
 
-use crate::client::{ConnectionConfig, DaemonClient, default_data_dir};
+use crate::client::{ConnectionConfig, DaemonClient, default_data_dir, env_non_empty};
 use crate::cmd_agent::{AgentCmd, run_agent};
 use crate::cmd_compute::{ComputeCmd, run_compute};
 use crate::cmd_dict::{DictCmd, run_dict};
@@ -115,10 +115,7 @@ pub async fn execute(cli: Cli) -> Result<(), CliError> {
         }
         remote_cmd => {
             let resolved_dir = cli.data_dir.clone().or_else(|| {
-                std::env::var("WORKBENCH_DATA_DIR")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(PathBuf::from)
+                env_non_empty(&["WORKBENCH_DATA_DIR", "COMFY_STUDIO_DATA_DIR"]).map(PathBuf::from)
             });
             let conn_cfg = ConnectionConfig::resolve(
                 cli.url.as_deref(),
@@ -166,7 +163,7 @@ async fn run_mcp(
     };
     let ephemeral_secrets = std::env::var("COMFY_WORKBENCH_EPHEMERAL_SECRETS")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    let services = AppServices::boot(CoreBootstrapConfig {
+    let services = AppServices::boot(&CoreBootstrapConfig {
         data_dir: resolved_data_dir,
         manifest_path: env_path("COMFY_WORKBENCH_MANIFEST"),
         local_config_path: env_path("COMFY_WORKBENCH_LOCAL_CONFIG"),
@@ -174,6 +171,7 @@ async fn run_mcp(
         ephemeral_secrets,
         ..CoreBootstrapConfig::default()
     })?;
+    services.startup();
 
     let env_agent = std::env::var("WORKBENCH_AGENT_TOKEN")
         .ok()

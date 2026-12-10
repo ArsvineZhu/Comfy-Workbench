@@ -17,7 +17,7 @@ import type {
 import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import { createToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import type { TagCandidate } from "@/lib/dictionary";
 import {
   findCharacterLoraControl,
   findCharacterStrengthControl,

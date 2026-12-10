@@ -1,4 +1,3 @@
-use std::fs;
 use std::time::Duration;
 
 use axum::Json;
@@ -8,13 +7,8 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use chrono::Utc;
 use serde::Deserialize;
-use workbench_contracts::{
-    AccessLevel, AssetSummary, MediaSignedUrls, Principal, ResourceKind, SignedAssetSummary,
-    SignedMediaUrlsResponse,
-};
-use workbench_platform::files::mask_path;
+use workbench_contracts::{AccessLevel, MediaSignedUrls, ResourceKind, SignedMediaUrlsResponse};
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, has_forbidden_query_token};
@@ -27,7 +21,6 @@ struct SignedMediaQuery {
     sig: Option<String>,
     exp: Option<i64>,
     policy: Option<String>,
-    pol: Option<String>,
     max_dim: Option<u32>,
 }
 
@@ -38,61 +31,6 @@ pub fn media_router() -> Router<ApiState> {
         .route("/api/media/blob/{sha}", get(serve_media_blob))
         .route("/api/media/thumb/{sha}", get(serve_media_thumb))
         .route("/api/media/mask/{sha}", get(serve_media_mask))
-}
-
-pub(crate) fn has_subject_mask(state: &ApiState, sha256: &str) -> bool {
-    mask_path(&state.services.data_dir, sha256).is_ok_and(|path| path.is_file())
-}
-
-pub(crate) fn sign_asset_summary(
-    state: &ApiState,
-    principal: &Principal,
-    summary: AssetSummary,
-) -> ApiResult<SignedAssetSummary> {
-    let is_nsfw = summary.nsfw.as_ref().is_some_and(|v| v.is_nsfw);
-    let scope = state.services.auth.check_access(
-        principal,
-        ResourceKind::Asset,
-        &summary.sha256,
-        AccessLevel::Read,
-    )?;
-    if !scope.can_read_image_bytes(is_nsfw) {
-        return Ok(SignedAssetSummary {
-            summary,
-            image_url: None,
-            thumb_url: None,
-            mask_url: None,
-        });
-    }
-    let clean = summary.sha256.to_ascii_lowercase();
-    let image_url = state.services.signer.sign_media_path(
-        &format!("/api/media/blob/{clean}"),
-        &clean,
-        scope.media_policy,
-        SIGNED_MEDIA_TTL,
-    )?;
-    let thumb_url = state.services.signer.sign_media_path(
-        &format!("/api/media/thumb/{clean}"),
-        &clean,
-        scope.media_policy,
-        SIGNED_MEDIA_TTL,
-    )?;
-    let mask_url = if has_subject_mask(state, &clean) {
-        Some(state.services.signer.sign_media_path(
-            &format!("/api/media/mask/{clean}"),
-            &clean,
-            scope.media_policy,
-            SIGNED_MEDIA_TTL,
-        )?)
-    } else {
-        None
-    };
-    Ok(SignedAssetSummary {
-        summary,
-        image_url: Some(image_url),
-        thumb_url: Some(thumb_url),
-        mask_url,
-    })
 }
 
 pub(crate) async fn asset_signed_urls(
@@ -112,39 +50,21 @@ pub(crate) async fn asset_signed_urls(
             "Media policy forbids image access for this asset",
         ));
     }
-    let clean = sha.to_ascii_lowercase();
-    let blob_url = state.services.signer.sign_media_path(
-        &format!("/api/media/blob/{clean}"),
-        &clean,
+    let has_mask = state.services.assets.has_subject_mask(&sha);
+    let signed = state.services.signer.sign_asset_urls(
+        &sha,
         scope.media_policy,
         SIGNED_MEDIA_TTL,
+        has_mask,
     )?;
-    let thumb_url = state.services.signer.sign_media_path(
-        &format!("/api/media/thumb/{clean}"),
-        &clean,
-        scope.media_policy,
-        SIGNED_MEDIA_TTL,
-    )?;
-    let mask_url = if has_subject_mask(&state, &clean) {
-        Some(state.services.signer.sign_media_path(
-            &format!("/api/media/mask/{clean}"),
-            &clean,
-            scope.media_policy,
-            SIGNED_MEDIA_TTL,
-        )?)
-    } else {
-        None
-    };
-    let expires_at = Utc::now()
-        + chrono::Duration::seconds(i64::try_from(SIGNED_MEDIA_TTL.as_secs()).unwrap_or(900));
     Ok(Json(SignedMediaUrlsResponse {
         urls: MediaSignedUrls {
-            blob_url,
-            thumb_url,
+            blob_url: signed.blob_url,
+            thumb_url: signed.thumb_url,
             policy: scope.media_policy,
-            expires_at,
+            expires_at: signed.expires_at,
         },
-        mask_url,
+        mask_url: signed.mask_url,
     }))
 }
 
@@ -170,7 +90,6 @@ fn verify_signed_media(
     let policy_raw = query
         .policy
         .as_deref()
-        .or(query.pol.as_deref())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiResponseError::unauthorized("Missing signed media 'policy' parameter"))?;
 
@@ -199,7 +118,8 @@ async fn serve_media_blob(
     let (bytes, mime) = state
         .services
         .assets
-        .read_bytes_signed(&claims.sha256, claims.media_policy)?;
+        .read_bytes_signed_async(claims.sha256, claims.media_policy)
+        .await?;
     Ok(binary_media_response(bytes, &mime))
 }
 
@@ -211,11 +131,11 @@ async fn serve_media_thumb(
 ) -> ApiResult<Response> {
     let claims = verify_signed_media(&state, &uri, &sha, &query)?;
     let max_dim = query.max_dim.unwrap_or(DEFAULT_THUMB_DIM).clamp(32, 2048);
-    let (bytes, mime) = state.services.assets.thumbnail_bytes_signed(
-        &claims.sha256,
-        claims.media_policy,
-        max_dim,
-    )?;
+    let (bytes, mime) = state
+        .services
+        .assets
+        .thumbnail_bytes_signed_async(claims.sha256, claims.media_policy, max_dim)
+        .await?;
     Ok(binary_media_response(bytes, &mime))
 }
 
@@ -226,23 +146,10 @@ async fn serve_media_mask(
     Query(query): Query<SignedMediaQuery>,
 ) -> ApiResult<Response> {
     let claims = verify_signed_media(&state, &uri, &sha, &query)?;
-    // Enforce signed MediaPolicy + NSFW gating BEFORE reading or exposing subject mask PNG bytes.
-    state
+    let bytes = state
         .services
         .assets
-        .check_signed_media_access(&claims.sha256, claims.media_policy)?;
-    let path = mask_path(&state.services.data_dir, &claims.sha256)?;
-    if !path.is_file() {
-        return Err(ApiResponseError::not_found(format!(
-            "subject mask not found for '{}'",
-            claims.sha256
-        )));
-    }
-    let bytes = fs::read(&path).map_err(|err| {
-        ApiResponseError::new(
-            workbench_contracts::ErrorCode::InternalError,
-            format!("failed to read subject mask: {err}"),
-        )
-    })?;
+        .read_mask_bytes_signed_async(claims.sha256, claims.media_policy)
+        .await?;
     Ok(binary_media_response(bytes, "image/png"))
 }

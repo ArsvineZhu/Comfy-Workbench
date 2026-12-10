@@ -5,14 +5,13 @@ use tempfile::TempDir;
 use workbench_assets::AssetService;
 use workbench_auth::{AuthService, CreateGrantRequest, MediaUrlSigner};
 use workbench_contracts::{
-    AccessLevel, AgentCapability, LoraPreset, MediaPolicy, PredictionType, Principal, ResourceKind,
-    WatermarkRegionRect,
+    AccessLevel, AgentCapability, LoraPreset, MediaPolicy, NullablePatch, PredictionType,
+    Principal, ResourceKind, WatermarkRegionRect,
 };
 use workbench_platform::events::EventBus;
 use workbench_platform::store::StudioStore;
 use workbench_training::{
-    CreateProjectRequest, FieldPatch, LoraProjectConfig, PatchItemRequest, TrainingService,
-    UpsertItemRequest,
+    CreateProjectRequest, LoraProjectConfig, PatchItemRequest, TrainingService, UpsertItemRequest,
 };
 
 #[test]
@@ -71,7 +70,7 @@ fn patch_item_preserves_omitted_fields_and_clears_explicit_caption()
         "patch_proj",
         &asset.sha256,
         &PatchItemRequest {
-            caption_override: FieldPatch::Set("alice_edited, 1girl".to_owned()),
+            caption_override: NullablePatch::Set("alice_edited, 1girl".to_owned()),
             ..PatchItemRequest::default()
         },
     )?;
@@ -95,7 +94,7 @@ fn patch_item_preserves_omitted_fields_and_clears_explicit_caption()
         "patch_proj",
         &asset.sha256,
         &PatchItemRequest {
-            caption_override: FieldPatch::Clear,
+            caption_override: NullablePatch::Clear,
             ..PatchItemRequest::default()
         },
     )?;

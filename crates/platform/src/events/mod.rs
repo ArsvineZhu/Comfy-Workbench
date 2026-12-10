@@ -1,11 +1,12 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use tokio::sync::broadcast;
 use workbench_contracts::{DomainEvent, Principal, ResourceRef, Sensitivity, TaggedEvent};
 
 const DEFAULT_BUS_CAPACITY: usize = 512;
+const DEFAULT_REPLAY_CAPACITY: usize = 512;
 
 /// Authorizes whether a `Principal` may receive a given `TaggedEvent` BEFORE serialization.
 pub trait EventGrantChecker: Send + Sync {
@@ -36,18 +37,31 @@ impl EventGrantChecker for DefaultEventGrantChecker {
     }
 }
 
+#[derive(Debug)]
+struct ReplayState {
+    next_id: u64,
+    buffer: VecDeque<TaggedEvent>,
+}
+
 #[derive(Debug, Clone)]
 pub struct EventBus {
     tx: broadcast::Sender<TaggedEvent>,
-    next_id: Arc<AtomicU64>,
+    replay: Arc<Mutex<ReplayState>>,
+    replay_capacity: usize,
 }
 
 impl EventBus {
     pub fn new(capacity: usize) -> Self {
-        let (tx, _rx) = broadcast::channel(capacity.max(16));
+        let cap = capacity.max(16);
+        let replay_capacity = cap.max(DEFAULT_REPLAY_CAPACITY);
+        let (tx, _rx) = broadcast::channel(cap);
         Self {
             tx,
-            next_id: Arc::new(AtomicU64::new(1)),
+            replay: Arc::new(Mutex::new(ReplayState {
+                next_id: 1,
+                buffer: VecDeque::with_capacity(replay_capacity),
+            })),
+            replay_capacity,
         }
     }
 
@@ -57,15 +71,50 @@ impl EventBus {
         sensitivity: Sensitivity,
         event: DomainEvent,
     ) -> TaggedEvent {
+        let mut state = match self.replay.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let id = state.next_id;
+        state.next_id = state.next_id.saturating_add(1);
         let tagged = TaggedEvent {
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            id,
             timestamp_ms: Utc::now().timestamp_millis(),
             resource_ref,
             sensitivity,
             event,
         };
+        if state.buffer.len() >= self.replay_capacity {
+            state.buffer.pop_front();
+        }
+        state.buffer.push_back(tagged.clone());
         let _ = self.tx.send(tagged.clone());
+        drop(state);
         tagged
+    }
+
+    /// Return the latest published event ID, or `0` if no event has been published yet.
+    pub fn latest_id(&self) -> u64 {
+        let state = match self.replay.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.next_id.saturating_sub(1)
+    }
+
+    /// Return all retained events with `event.id > last_id` in publication order.
+    /// Recorded synchronously inside `publish`, so replay is immune to broadcast lag.
+    pub fn replay_since(&self, last_id: u64) -> Vec<TaggedEvent> {
+        let state = match self.replay.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state
+            .buffer
+            .iter()
+            .filter(|ev| ev.id > last_id)
+            .cloned()
+            .collect()
     }
 
     pub fn subscribe_raw(&self) -> broadcast::Receiver<TaggedEvent> {

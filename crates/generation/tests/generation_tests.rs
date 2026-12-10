@@ -290,8 +290,8 @@ async fn startup_reconciliation_recovers_history_and_fails_missing_runs() {
             for id in ["run-armed-recovered", "run-armed-lost"] {
                 tx.execute(
                     "INSERT INTO runs (submission_id, instance_kind, instance_name, instance_url, \
-                     workflow_id, state, title, positive, negative, documents_json, params_json, raw_json, created_at, updated_at) \
-                     VALUES (?1, 'local', 'Mock', ?2, 'wf.json', 'submitting', 'T', '', '', '{}', '{}', '{}', \
+                     workflow_id, state, title, positive, negative, params_json, created_at, updated_at) \
+                     VALUES (?1, 'local', 'Mock', ?2, 'wf.json', 'submitting', 'T', '', '', '{}', \
                              '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
                     params![id, &base_url],
                 )
@@ -337,9 +337,9 @@ async fn run_detail_hydrates_dimensions_nsfw_and_stage_and_reconciles_stale_batc
         .with_write(|tx| {
             tx.execute(
                 "INSERT INTO runs (submission_id, instance_kind, instance_name, instance_url, \
-                 workflow_id, state, title, positive, negative, documents_json, params_json, raw_json, created_at, updated_at) \
+                 workflow_id, state, title, positive, negative, params_json, created_at, updated_at) \
                  VALUES ('run-hydrated', 'local', 'Local', 'http://127.0.0.1:8188', 'DemoWf', 'succeeded', \
-                         'T', '1girl', '', '{}', '{}', '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                         'T', '1girl', '', '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
                 [],
             )
             .map_err(StoreError::from)?;

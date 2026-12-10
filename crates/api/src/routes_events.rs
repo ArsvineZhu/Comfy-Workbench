@@ -10,9 +10,10 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
 use futures_util::stream::{self, Stream};
 use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
 use workbench_auth::AuthGrantChecker;
-use workbench_contracts::{DomainEvent, TaggedEvent};
-use workbench_platform::events::{EventGrantChecker, ScopedEventReceiver};
+use workbench_contracts::{DomainEvent, Principal, TaggedEvent};
+use workbench_platform::events::{EventBus, EventGrantChecker, ScopedEventReceiver};
 
 use crate::middleware::{ApiState, AuthPrincipal};
 
@@ -24,6 +25,10 @@ struct StreamState {
     pending: VecDeque<TaggedEvent>,
     highest_sent_id: u64,
     receiver: ScopedEventReceiver,
+    bus: EventBus,
+    principal: Principal,
+    checker: Arc<AuthGrantChecker>,
+    shutdown: CancellationToken,
 }
 
 async fn events_stream(
@@ -37,7 +42,10 @@ async fn events_stream(
         .and_then(|s| s.trim().parse::<u64>().ok());
 
     let checker = Arc::new(AuthGrantChecker::new(state.services.auth.clone()));
-    // Subscribe BEFORE reading replay buffer so no events are missed between replay and live stream.
+    // Snapshot baseline ID before subscribing so live events published after subscribe
+    // are never skipped, while lag recovery never replays pre-connection history.
+    let baseline_id = state.services.events.latest_id();
+    // Subscribe BEFORE reading replay ring buffer so no events are missed between replay and live stream.
     let receiver = state
         .services
         .events
@@ -45,7 +53,7 @@ async fn events_stream(
 
     let mut pending = VecDeque::new();
     if let Some(since_id) = last_event_id {
-        for ev in state.replay.since(since_id) {
+        for ev in state.services.events.replay_since(since_id) {
             if checker.can_receive(&principal, &ev) {
                 pending.push_back(ev);
             }
@@ -54,11 +62,18 @@ async fn events_stream(
 
     let initial = StreamState {
         pending,
-        highest_sent_id: last_event_id.unwrap_or(0),
+        highest_sent_id: last_event_id.unwrap_or(baseline_id),
         receiver,
+        bus: state.services.events.clone(),
+        principal,
+        checker,
+        shutdown: state.services.shutdown_token.clone(),
     };
 
     let event_stream = stream::unfold(initial, |mut st| async move {
+        if st.shutdown.is_cancelled() {
+            return None;
+        }
         if let Some(ev) = st.pending.pop_front() {
             st.highest_sent_id = st.highest_sent_id.max(ev.id);
             let sse_event = encode_sse_event(&ev);
@@ -66,7 +81,12 @@ async fn events_stream(
         }
 
         loop {
-            match st.receiver.recv().await {
+            let recv_result = tokio::select! {
+                biased;
+                () = st.shutdown.cancelled() => return None,
+                res = st.receiver.recv() => res,
+            };
+            match recv_result {
                 Ok(ev) => {
                     if ev.id <= st.highest_sent_id {
                         continue;
@@ -75,7 +95,19 @@ async fn events_stream(
                     let sse_event = encode_sse_event(&ev);
                     return Some((Ok(sse_event), st));
                 }
-                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Lagged(_)) => {
+                    // Recover missed events from the synchronous EventBus replay ring buffer.
+                    for ev in st.bus.replay_since(st.highest_sent_id) {
+                        if ev.id > st.highest_sent_id && st.checker.can_receive(&st.principal, &ev)
+                        {
+                            st.pending.push_back(ev);
+                        }
+                    }
+                    if let Some(ev) = st.pending.pop_front() {
+                        st.highest_sent_id = st.highest_sent_id.max(ev.id);
+                        return Some((Ok(encode_sse_event(&ev)), st));
+                    }
+                }
                 Err(RecvError::Closed) => return None,
             }
         }

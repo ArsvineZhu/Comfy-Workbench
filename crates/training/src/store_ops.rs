@@ -1,15 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use workbench_assets::metadata;
 pub use workbench_contracts::LoraProjectConfig;
 use workbench_contracts::{
-    LoraPreset, LoraProjectSummary, PredictionType, WatermarkCandidateDto, WatermarkRegionRect,
+    AssetTag, AssetUserTag, AssetUserTagState, LoraPreset, LoraProjectSummary, PredictionType,
+    WatermarkCandidateDto, WatermarkRegionRect,
 };
-use workbench_platform::store::{Connection, OptionalExtension, StoreError, Transaction, params};
+use workbench_platform::store::{
+    Connection, OptionalExtension, StoreError, Transaction, params, parse_rfc3339_utc,
+    runtime_state,
+};
 
+use crate::audit::AuditConfig;
 use crate::error::TrainingError;
+use crate::quick_tags::validate_quick_tag_groups;
 
 #[derive(Debug, Clone)]
 pub(crate) struct StoredProjectRow {
@@ -33,6 +38,78 @@ pub(crate) struct StoredItemRow {
     pub excluded: bool,
     pub mask_rects: Vec<WatermarkRegionRect>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StoredItemFields {
+    pub group_folder: String,
+    pub caption_override: Option<String>,
+    pub excluded: bool,
+    pub mask_rects_json: Option<String>,
+}
+
+pub(crate) struct ProjectWriteRow<'a> {
+    pub name: &'a str,
+    pub preset: &'a str,
+    pub base_model: &'a str,
+    pub prediction_type: &'a str,
+    pub trigger_word: &'a str,
+    pub cfg_json: &'a str,
+    pub now_str: &'a str,
+}
+
+pub(crate) struct ItemWriteRow<'a> {
+    pub project_name: &'a str,
+    pub sha256: &'a str,
+    pub group_folder: &'a str,
+    pub caption_override: Option<&'a str>,
+    pub excluded: bool,
+    pub masks_json: Option<&'a str>,
+    pub now_str: &'a str,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AssetTagCategories {
+    pub general: BTreeMap<String, f64>,
+    pub character: BTreeMap<String, f64>,
+    pub style: BTreeMap<String, f64>,
+    pub rating: BTreeMap<String, f64>,
+}
+
+pub(crate) fn categorize_asset_tags(tags: &[AssetTag]) -> AssetTagCategories {
+    let mut cats = AssetTagCategories::default();
+    for tag in tags {
+        match tag.category.as_str() {
+            "general" => {
+                cats.general.insert(tag.tag.clone(), tag.score);
+            }
+            "character" => {
+                cats.character.insert(tag.tag.clone(), tag.score);
+            }
+            "style" => {
+                cats.style.insert(tag.tag.clone(), tag.score);
+            }
+            "rating" => {
+                cats.rating.insert(tag.tag.clone(), tag.score);
+            }
+            _ => {}
+        }
+    }
+    cats
+}
+
+pub(crate) fn split_user_tag_revisions(tags: &[AssetUserTag]) -> (Vec<String>, BTreeSet<String>) {
+    let mut added = Vec::new();
+    let mut removed = BTreeSet::new();
+    for entry in tags {
+        match entry.state {
+            AssetUserTagState::Added => added.push(entry.tag.clone()),
+            AssetUserTagState::Removed => {
+                removed.insert(entry.tag.clone());
+            }
+        }
+    }
+    (added, removed)
 }
 
 pub(crate) fn preset_to_str(preset: LoraPreset) -> &'static str {
@@ -65,8 +142,91 @@ pub(crate) fn parse_prediction(raw: &str) -> PredictionType {
     }
 }
 
-pub(crate) fn parse_ts(raw: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(raw).map_or_else(|_| Utc::now(), |dt| dt.with_timezone(&Utc))
+pub(crate) fn validate_project_config(cfg: &LoraProjectConfig) -> Result<(), TrainingError> {
+    if !(50..=50_000).contains(&cfg.target_steps) {
+        return Err(TrainingError::InvalidInput(
+            "targetSteps must be between 50 and 50000".to_owned(),
+        ));
+    }
+    if !(0.05..=0.95).contains(&cfg.general_threshold) {
+        return Err(TrainingError::InvalidInput(
+            "generalThreshold must be between 0.05 and 0.95".to_owned(),
+        ));
+    }
+    if let Some(groups) = &cfg.quick_tag_groups {
+        let _ = validate_quick_tag_groups(groups)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn to_audit_config(row: &StoredProjectRow) -> AuditConfig {
+    AuditConfig {
+        project_name: row.name.clone(),
+        trigger_word: row.trigger_word.clone(),
+        general_threshold: row.config.general_threshold,
+        extra_blacklist: row.config.extra_blacklist.clone(),
+        keep_tags: row.config.keep_tags.clone(),
+        min_short_side_warn: row.config.min_short_side_warn,
+        max_long_side: row.config.max_long_side,
+        dhash_max_distance: row.config.dhash_max_distance,
+        char_quota_warn_pct: row.config.char_quota_warn_pct,
+    }
+}
+
+pub(crate) fn list_project_summaries(
+    conn: &Connection,
+    allowed_names: Option<&HashSet<String>>,
+) -> Result<Vec<LoraProjectSummary>, TrainingError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.name, p.preset, p.base_model, p.prediction_type, p.trigger_word, \
+                    p.created_at, p.updated_at, \
+                    COUNT(i.sha256) AS item_count, \
+                    COALESCE(SUM(CASE WHEN i.excluded != 0 THEN 1 ELSE 0 END), 0) AS excluded_count \
+             FROM lora_projects p \
+             LEFT JOIN lora_project_items i ON i.project_name = p.name \
+             GROUP BY p.name \
+             ORDER BY p.updated_at DESC, p.name ASC",
+        )
+        .map_err(StoreError::from)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+            ))
+        })
+        .map_err(StoreError::from)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (name, preset, base_model, pred, trigger_word, created, updated, total, excluded) in rows {
+        if let Some(allowed) = allowed_names
+            && !allowed.contains(&name)
+        {
+            continue;
+        }
+        out.push(LoraProjectSummary {
+            name,
+            preset: parse_preset(&preset),
+            base_model,
+            prediction_type: parse_prediction(&pred),
+            trigger_word,
+            item_count: u32::try_from(total.max(0)).unwrap_or(u32::MAX),
+            excluded_count: u32::try_from(excluded.max(0)).unwrap_or(u32::MAX),
+            created_at: parse_rfc3339_utc(&created)?,
+            updated_at: parse_rfc3339_utc(&updated)?,
+        });
+    }
+    Ok(out)
 }
 
 pub(crate) fn fetch_project_row(
@@ -100,18 +260,11 @@ pub(crate) fn fetch_project_row(
     let config: LoraProjectConfig = if cfg_json.trim().is_empty() || cfg_json.trim() == "{}" {
         LoraProjectConfig::default()
     } else {
-        match serde_json::from_str::<LoraProjectConfig>(&cfg_json) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                workbench_platform::warn_legacy_json(
-                    "lora_projects",
-                    "config_json",
-                    &name,
-                    &err.to_string(),
-                );
-                LoraProjectConfig::default()
-            }
-        }
+        serde_json::from_str::<LoraProjectConfig>(&cfg_json).map_err(|err| {
+            TrainingError::Store(StoreError::InvalidData(format!(
+                "lora_projects.config_json for '{name}': {err}"
+            )))
+        })?
     };
     Ok(Some(StoredProjectRow {
         name,
@@ -120,8 +273,8 @@ pub(crate) fn fetch_project_row(
         prediction_type: parse_prediction(&pred),
         trigger_word,
         config,
-        created_at: parse_ts(&created),
-        updated_at: parse_ts(&updated),
+        created_at: parse_rfc3339_utc(&created)?,
+        updated_at: parse_rfc3339_utc(&updated)?,
     }))
 }
 
@@ -164,7 +317,7 @@ pub(crate) fn fetch_project_items(
              ORDER BY i.group_folder ASC, i.sha256 ASC",
         )
         .map_err(StoreError::from)?;
-    let rows = stmt
+    let raw_rows = stmt
         .query_map(params![project_name], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -177,18 +330,22 @@ pub(crate) fn fetch_project_items(
                 r.get::<_, String>(7)?,
             ))
         })
+        .map_err(StoreError::from)?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
 
-    let mut out = Vec::new();
-    for row in rows {
-        let (sha256, group_folder, w, h, caption_override, excluded, masks_json, updated_raw) =
-            row.map_err(StoreError::from)?;
+    let shas: Vec<String> = raw_rows.iter().map(|r| r.0.clone()).collect();
+    let mut asset_masks_map = metadata::fetch_watermark_regions_batch(conn, &shas)?;
+
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for (sha256, group_folder, w, h, caption_override, excluded, masks_json, updated_raw) in
+        raw_rows
+    {
         let item_masks: Vec<WatermarkRegionRect> = match masks_json {
             Some(ref s) if !s.trim().is_empty() => serde_json::from_str(s)?,
             _ => Vec::new(),
         };
-        let asset_masks = fetch_asset_watermark_regions(conn, &sha256)?;
-        let mut combined_masks = asset_masks;
+        let mut combined_masks = asset_masks_map.remove(&sha256).unwrap_or_default();
         for rect in item_masks {
             if !combined_masks.contains(&rect) {
                 combined_masks.push(rect);
@@ -202,75 +359,161 @@ pub(crate) fn fetch_project_items(
             caption_override,
             excluded: excluded != 0,
             mask_rects: combined_masks,
-            updated_at: parse_ts(&updated_raw),
+            updated_at: parse_rfc3339_utc(&updated_raw)?,
         });
     }
     Ok(out)
 }
 
-pub(crate) fn fetch_asset_watermark_regions(
+pub(crate) fn fetch_item_fields(
     conn: &Connection,
+    project_name: &str,
     sha256: &str,
-) -> Result<Vec<WatermarkRegionRect>, TrainingError> {
-    let raw: Option<String> = conn
+) -> Result<Option<StoredItemFields>, TrainingError> {
+    let row = conn
         .query_row(
-            "SELECT rects_json FROM asset_watermark_regions WHERE sha256 = ?1",
-            params![sha256],
-            |r| r.get(0),
+            "SELECT group_folder, caption_override, excluded, mask_rects_json \
+             FROM lora_project_items WHERE project_name = ?1 AND sha256 = ?2",
+            params![project_name, sha256],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
         )
         .optional()
         .map_err(StoreError::from)?;
-    match raw {
-        Some(ref json) if !json.trim().is_empty() => Ok(serde_json::from_str(json)?),
-        _ => Ok(Vec::new()),
+    Ok(row.map(
+        |(group_folder, caption_override, excluded, mask_rects_json)| StoredItemFields {
+            group_folder,
+            caption_override,
+            excluded: excluded != 0,
+            mask_rects_json,
+        },
+    ))
+}
+
+pub(crate) fn upsert_item_row(
+    tx: &Transaction<'_>,
+    item: &ItemWriteRow<'_>,
+) -> Result<(), TrainingError> {
+    if fetch_project_row(tx, item.project_name)?.is_none() {
+        return Err(TrainingError::NotFound(item.project_name.to_owned()));
     }
+    tx.execute(
+        "INSERT INTO lora_project_items \
+         (project_name, sha256, group_folder, caption_override, excluded, mask_rects_json, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(project_name, sha256) DO UPDATE SET \
+           group_folder = excluded.group_folder, \
+           caption_override = excluded.caption_override, \
+           excluded = excluded.excluded, \
+           mask_rects_json = excluded.mask_rects_json, \
+           updated_at = excluded.updated_at",
+        params![
+            item.project_name,
+            item.sha256,
+            item.group_folder,
+            item.caption_override,
+            i64::from(item.excluded),
+            item.masks_json,
+            item.now_str,
+        ],
+    )
+    .map_err(StoreError::from)?;
+    Ok(())
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct AssetTagCategories {
-    pub general: BTreeMap<String, f64>,
-    pub character: BTreeMap<String, f64>,
-    pub style: BTreeMap<String, f64>,
-    pub rating: BTreeMap<String, f64>,
-}
-
-pub(crate) fn fetch_asset_tags_by_category(
-    conn: &Connection,
+pub(crate) fn update_item_caption_row(
+    tx: &Transaction<'_>,
+    project_name: &str,
     sha256: &str,
-) -> Result<AssetTagCategories, TrainingError> {
-    let mut stmt = conn
-        .prepare("SELECT category, tag, score FROM asset_tags WHERE sha256 = ?1")
+    caption_override: &str,
+    now_str: &str,
+) -> Result<(), TrainingError> {
+    let updated = tx
+        .execute(
+            "UPDATE lora_project_items SET caption_override = ?1, updated_at = ?2 \
+             WHERE project_name = ?3 AND sha256 = ?4",
+            params![caption_override, now_str, project_name, sha256],
+        )
         .map_err(StoreError::from)?;
-    let rows = stmt
-        .query_map(params![sha256], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, f64>(2)?,
-            ))
-        })
-        .map_err(StoreError::from)?;
-
-    let mut cats = AssetTagCategories::default();
-    for row in rows {
-        let (cat, tag, score) = row.map_err(StoreError::from)?;
-        match cat.as_str() {
-            "general" => {
-                cats.general.insert(tag, score);
-            }
-            "character" => {
-                cats.character.insert(tag, score);
-            }
-            "style" => {
-                cats.style.insert(tag, score);
-            }
-            "rating" => {
-                cats.rating.insert(tag, score);
-            }
-            _ => {}
-        }
+    if updated == 0 {
+        return Err(TrainingError::NotFound(format!(
+            "item '{sha256}' in LoRA project '{project_name}'"
+        )));
     }
-    Ok(cats)
+    Ok(())
+}
+
+pub(crate) fn insert_project_row(
+    tx: &Transaction<'_>,
+    row: &ProjectWriteRow<'_>,
+) -> Result<(), TrainingError> {
+    if fetch_project_row(tx, row.name)?.is_some() {
+        return Err(TrainingError::Conflict(format!(
+            "LoRA project '{}' already exists",
+            row.name
+        )));
+    }
+    tx.execute(
+        "INSERT INTO lora_projects \
+         (name, preset, base_model, prediction_type, trigger_word, config_json, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            row.name,
+            row.preset,
+            row.base_model,
+            row.prediction_type,
+            row.trigger_word,
+            row.cfg_json,
+            row.now_str,
+        ],
+    )
+    .map_err(StoreError::from)?;
+    Ok(())
+}
+
+pub(crate) fn update_project_row(
+    tx: &Transaction<'_>,
+    row: &ProjectWriteRow<'_>,
+) -> Result<(), TrainingError> {
+    let updated = tx
+        .execute(
+            "UPDATE lora_projects \
+             SET preset = ?1, base_model = ?2, prediction_type = ?3, trigger_word = ?4, \
+                 config_json = ?5, updated_at = ?6 \
+             WHERE name = ?7",
+            params![
+                row.preset,
+                row.base_model,
+                row.prediction_type,
+                row.trigger_word,
+                row.cfg_json,
+                row.now_str,
+                row.name,
+            ],
+        )
+        .map_err(StoreError::from)?;
+    if updated == 0 {
+        return Err(TrainingError::NotFound(row.name.to_owned()));
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_project_and_state_tx(
+    tx: &Transaction<'_>,
+    name: &str,
+) -> Result<(), TrainingError> {
+    tx.execute("DELETE FROM lora_projects WHERE name = ?1", params![name])
+        .map_err(StoreError::from)?;
+    for prefix in ["lora_audit:", "lora_plan:", "lora_calibration:"] {
+        let _ = runtime_state::delete(tx, &format!("{prefix}{name}"))?;
+    }
+    Ok(())
 }
 
 fn rect_iou(cand: &WatermarkCandidateDto, mask: &WatermarkRegionRect) -> f64 {
@@ -286,99 +529,13 @@ fn rect_iou(cand: &WatermarkCandidateDto, mask: &WatermarkRegionRect) -> f64 {
     if union <= 1e-9 { 0.0 } else { inter / union }
 }
 
-pub(crate) fn fetch_pending_watermark_candidate_count(
-    conn: &Connection,
-    sha256: &str,
+pub(crate) fn count_pending_watermark_candidates(
+    candidates: &[WatermarkCandidateDto],
     saved_masks: &[WatermarkRegionRect],
-) -> Result<u32, TrainingError> {
-    let row: Option<String> = conn
-        .query_row(
-            "SELECT candidates_json FROM asset_watermark_candidates WHERE sha256 = ?1",
-            params![sha256],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?;
-    let Some(json) = row else {
-        return Ok(0);
-    };
-    if json.trim().is_empty() {
-        return Ok(0);
-    }
-    let candidates: Vec<WatermarkCandidateDto> = serde_json::from_str(&json)?;
+) -> u32 {
     let count = candidates
         .iter()
         .filter(|cand| saved_masks.iter().all(|mask| rect_iou(cand, mask) < 0.45))
         .count();
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-pub(crate) fn fetch_runtime_state_json<T: DeserializeOwned>(
-    conn: &Connection,
-    key: &str,
-) -> Result<Option<T>, TrainingError> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value_json FROM runtime_state WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?;
-    raw.map(|json| serde_json::from_str::<T>(&json))
-        .transpose()
-        .map_err(TrainingError::from)
-}
-
-pub(crate) fn upsert_runtime_state_json<T: Serialize>(
-    tx: &Transaction<'_>,
-    key: &str,
-    value: &T,
-) -> Result<(), TrainingError> {
-    let encoded = serde_json::to_string(value)?;
-    let now_str = Utc::now().to_rfc3339();
-    tx.execute(
-        "INSERT INTO runtime_state (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-        params![key, encoded, now_str],
-    )
-    .map_err(StoreError::from)?;
-    Ok(())
-}
-
-pub(crate) fn fetch_asset_user_tag_revisions(
-    conn: &Connection,
-    sha256: &str,
-) -> Result<(Vec<String>, BTreeSet<String>), TrainingError> {
-    let mut stmt = conn
-        .prepare("SELECT tag, state FROM asset_user_tags WHERE sha256 = ?1 ORDER BY updated_at ASC")
-        .map_err(StoreError::from)?;
-    let rows = stmt
-        .query_map(params![sha256], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(StoreError::from)?;
-    let mut added = Vec::new();
-    let mut removed = BTreeSet::new();
-    for row in rows {
-        let (tag, state) = row.map_err(StoreError::from)?;
-        if state == "added" {
-            added.push(tag);
-        } else if state == "removed" {
-            removed.insert(tag);
-        }
-    }
-    Ok((added, removed))
-}
-
-pub(crate) fn fetch_asset_is_nsfw(conn: &Connection, sha256: &str) -> Result<bool, TrainingError> {
-    let flag: Option<i64> = conn
-        .query_row(
-            "SELECT is_nsfw FROM media_nsfw_cache WHERE cache_key = ?1",
-            params![sha256],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StoreError::from)?;
-    Ok(flag.is_some_and(|v| v != 0))
+    u32::try_from(count).unwrap_or(u32::MAX)
 }

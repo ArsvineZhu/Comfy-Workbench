@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
 import { formatErrorNotice, workbenchApi } from "@/api/http";
+import type { JobSummary } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,6 +12,7 @@ import "./AgentAccessPopover.css";
 
 interface AgentAccessPopoverProps {
   online: boolean;
+  jobs?: JobSummary[];
   onOpenSettings: () => void;
   onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
 }
@@ -26,17 +28,16 @@ function formatTtlCountdown(expiresAt: string | undefined, neverLabel: string, e
   return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
 }
 
-export function AgentAccessPopover({ online, onOpenSettings, onNotify }: AgentAccessPopoverProps) {
+export function AgentAccessPopover({ online, jobs = [], onOpenSettings, onNotify }: AgentAccessPopoverProps) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
 
   const grantsQuery = useQuery({ ...agentQueries.grants(), enabled: online });
   const proposalsQuery = useQuery({ ...agentQueries.proposals("pending"), enabled: online });
-  const jobsQuery = useQuery({ ...agentQueries.rawJobs(50), enabled: online });
   const auditQuery = useQuery({ ...agentQueries.audit(12), enabled: online && open });
 
-  const pendingApprovals = (jobsQuery.data ?? []).filter((job) => job.status === "awaitingApproval");
+  const pendingApprovals = jobs.filter((job) => job.status === "awaitingApproval");
   const pendingProposals = proposalsQuery.data ?? [];
   const grants = grantsQuery.data ?? [];
   const auditEntries = auditQuery.data ?? [];
@@ -51,7 +52,6 @@ export function AgentAccessPopover({ online, onOpenSettings, onNotify }: AgentAc
     mutationFn: ({ jobId, approved }: { jobId: string; approved: boolean }) =>
       workbenchApi.jobs.approveJob(jobId, approved),
     onSuccess: (_res, vars) => {
-      void queryClient.invalidateQueries({ queryKey: agentKeys.rawJobs });
       void queryClient.invalidateQueries({ queryKey: ["runtime", "jobs"] });
       onNotify(t(vars.approved ? "agent.approvedToast" : "agent.rejectedToast"));
     },

@@ -106,6 +106,7 @@ function buildSyntheticSafetensors(): Buffer {
 
 export class WorkbenchE2EHarness {
   public readonly tmpRoot: string;
+  public readonly repoRoot: string;
   public readonly dataDir: string;
   public readonly modelsRoot: string;
   public readonly manifestPath: string;
@@ -134,9 +135,10 @@ export class WorkbenchE2EHarness {
 
   private constructor(tmpRoot: string) {
     this.tmpRoot = tmpRoot;
+    this.repoRoot = path.join(tmpRoot, "repo");
     this.dataDir = path.join(tmpRoot, "data");
     this.modelsRoot = path.join(tmpRoot, "models");
-    this.manifestPath = path.join(tmpRoot, "manifest.toml");
+    this.manifestPath = path.join(this.repoRoot, "manifest.toml");
     this.localConfigPath = path.join(tmpRoot, "local.toml");
     this.simControlFile = path.join(tmpRoot, "sim_control.json");
     this.sshKeyPath = path.join(tmpRoot, "colab_ed25519");
@@ -167,9 +169,11 @@ export class WorkbenchE2EHarness {
       throw new Error(`Missing built desktop SPA at ${this.spaDir}. Run 'pnpm --dir apps/desktop run build' first.`);
     }
 
+    await fsp.mkdir(this.repoRoot, { recursive: true });
     await fsp.mkdir(this.dataDir, { recursive: true });
     await fsp.mkdir(this.modelsRoot, { recursive: true });
     await fsp.mkdir(this.fakeComfyDir, { recursive: true });
+    await this.stageIsolatedRepoRoot();
 
     await this.mockComfy.start();
     this.mockComfy.attachSimStateFile(this.simControlFile);
@@ -191,6 +195,38 @@ export class WorkbenchE2EHarness {
     await this.writeManifestAndLocalConfig();
 
     await this.spawnServer();
+  }
+
+  private async stageIsolatedRepoRoot(): Promise<void> {
+    await fsp.cp(path.join(REPO_ROOT, "workflows"), path.join(this.repoRoot, "workflows"), { recursive: true });
+
+    const configDst = path.join(this.repoRoot, "config");
+    await fsp.mkdir(configDst, { recursive: true });
+    await fsp.copyFile(path.join(REPO_ROOT, "config", "settings.json"), path.join(configDst, "settings.json"));
+
+    const dictSrc = path.join(REPO_ROOT, "data", "tags", "dictionary.wbdict.zst");
+    const dictDst = path.join(this.repoRoot, "data", "tags", "dictionary.wbdict.zst");
+    await fsp.mkdir(path.dirname(dictDst), { recursive: true });
+    try {
+      await fsp.link(dictSrc, dictDst);
+    } catch {
+      await fsp.copyFile(dictSrc, dictDst);
+    }
+
+    const nodeSrc = path.join(REPO_ROOT, "custom_nodes", "ComfyUI-Prompt-IDE");
+    const nodeDst = path.join(this.repoRoot, "custom_nodes", "ComfyUI-Prompt-IDE");
+    const ignoredDirs = new Set(["__pycache__", ".ruff_cache", ".pytest_cache", "tests", "user", "color_profiles"]);
+    await fsp.cp(nodeSrc, nodeDst, {
+      recursive: true,
+      filter: (srcPath) => {
+        const base = path.basename(srcPath);
+        if (ignoredDirs.has(base) || base.startsWith(".venv") || base.endsWith(".pyc")) {
+          return false;
+        }
+        return true;
+      },
+    });
+    await fsp.mkdir(path.join(nodeDst, "prompt_ide", "color_profiles"), { recursive: true });
   }
 
   private async seedVisionModelFiles(): Promise<void> {
@@ -297,7 +333,7 @@ export class WorkbenchE2EHarness {
       "--data-dir",
       this.dataDir,
       "--repo-root",
-      REPO_ROOT,
+      this.repoRoot,
       "--local-config",
       this.localConfigPath,
       "--manifest",
@@ -311,7 +347,7 @@ export class WorkbenchE2EHarness {
       "0",
     ];
     const child = spawn(this.serverBin, args, {
-      cwd: REPO_ROOT,
+      cwd: this.repoRoot,
       env: this.workerEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,

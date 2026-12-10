@@ -5,13 +5,25 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from typing import NamedTuple
+from unittest.mock import patch
 
 from workbench_worker.colab.remote import nvme_stager
 
 
+class _DiskUsage(NamedTuple):
+    total: int
+    used: int
+    free: int
+
+
 class NvmeStagerTests(unittest.TestCase):
     def test_stage_drive_loras_promotes_only_custom_loras_and_respects_none(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        fake_usage = _DiskUsage(total=64 * 1024**3, used=0, free=64 * 1024**3)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(nvme_stager.shutil, "disk_usage", return_value=fake_usage),
+        ):
             root = Path(tmp)
             drive_models = root / "drive" / "models"
             nvme_models = root / "nvme_models"

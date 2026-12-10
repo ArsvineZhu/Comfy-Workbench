@@ -3,17 +3,16 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
 import { hubQueries } from "@/api/hubQueries";
+import { galleryVisionSource, mediaQueries, type StudioMediaItem } from "@/api/media";
 import type { VisionSource } from "@/api/vision";
 import { SafeImage } from "@/components/SafeImage";
+import { StudioMediaGrid } from "@/components/StudioMediaGrid";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CompactSearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useI18n } from "@/i18n";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
-import type { StudioMediaItem } from "@/studio/contracts/media";
-import { galleryImageCheck, galleryVisionSource, mediaItemId, mediaItemKnownVerdict } from "@/studio/lib/media";
-import { studioQueries } from "@/studio/queries";
 
 interface VisionGalleryPickerProps {
   activeInstanceUrl?: string;
@@ -35,12 +34,12 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
     if (!activeInstanceUrl && scope === "remote") setScope("output");
   }, [activeInstanceUrl, scope]);
   const gallery = useInfiniteQuery({
-    ...studioQueries.gallery(scope === "input" ? "input" : "output", query, scope === "remote" ? activeInstanceUrl : "", scope === "remote" ? "remote" : "stored"),
+    ...mediaQueries.gallery(scope === "input" ? "input" : "output", query, scope === "remote" ? activeInstanceUrl : "", scope === "remote" ? "remote" : "stored"),
     enabled: open && scope !== "assets" && (scope !== "remote" || Boolean(activeInstanceUrl)),
   });
   const stored = useQuery({ ...hubQueries.storedAssets(), enabled: open && scope === "assets" });
   const items = useMemo(() => gallery.data?.pages.flatMap((page) => page.items) ?? [], [gallery.data]);
-  const storedAssets = (stored.data?.assets ?? []).filter((asset) =>
+  const storedAssets = (stored.data ?? []).filter((asset) =>
     !query || asset.sha256.includes(query.toLowerCase()));
 
   const pick = async (item: StudioMediaItem) => {
@@ -82,20 +81,12 @@ export function VisionGalleryPicker({ activeInstanceUrl = "", onSendToVision, se
               })}
             </div> : <div className="py-10 text-center text-xs text-[var(--fg-muted)]">{t(stored.isLoading ? "studio.loadingGallery" : stored.isError ? "studio.galleryUnavailable" : "studio.noGalleryImages")}</div>
           ) : items.length ? (
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-              {items.map((item) => {
-                const check = galleryImageCheck(item);
-                return (
-                  <button key={mediaItemId(item)} type="button" disabled={sending} onClick={() => void pick(item)}
-                    title={item.name} aria-label={item.name}
-                    className="relative aspect-square overflow-hidden rounded-lg border border-[var(--border-hairline)] hover:border-[var(--geist-blue)] disabled:opacity-60">
-                    <SafeImage src={resolveBackendUrl(item.thumbUrl ?? item.mediaUrl ?? "")} alt="" check={check} nsfwKey={check.id}
-                      knownVerdict={mediaItemKnownVerdict(item)} showBadge={false} loading="lazy" className="h-full w-full object-cover" />
-                    <span className="absolute inset-x-0 bottom-0 truncate bg-black/70 px-1.5 py-1 text-left text-[10px] text-white">{item.name}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <StudioMediaGrid
+              items={items}
+              disabled={sending}
+              showLabel
+              onSelect={(item) => void pick(item)}
+            />
           ) : <div className="py-10 text-center text-xs text-[var(--fg-muted)]">{t(gallery.isLoading ? "studio.loadingGallery" : gallery.isError ? "studio.galleryUnavailable" : "studio.noGalleryImages")}</div>}
           {scope !== "assets" && gallery.hasNextPage ? (
             <div className="flex justify-center pt-3">

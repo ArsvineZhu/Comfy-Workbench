@@ -149,19 +149,25 @@ def _is_ci() -> bool:
 
 def check_hygiene() -> list[Check]:
     cargo, ci_mode = shutil.which("cargo"), _is_ci()
-    tools = (
-        ("shear", "cargo-shear", [cargo or "cargo", "shear"]),
-        ("deny", "cargo-deny", [cargo or "cargo", "deny", "check", "bans", "licenses", "sources"]),
-        ("typos", "typos", ["typos"]),
-    )
+    c, deny = cargo or "cargo", ("check", "bans", "licenses", "sources")
+    tools: list[tuple[str, str, list[str]]] = [
+        ("shear", "cargo-shear", [c, "shear"]),
+        ("deny", "cargo-deny", [c, "deny", *deny]),
+    ]
+    if TAURI_MANIFEST.is_file():
+        tools += [
+            ("shear-tauri", "cargo-shear", [c, "shear", str(TAURI_MANIFEST.parent)]),
+            ("deny-tauri", "cargo-deny", [c, "deny", "--manifest-path", str(TAURI_MANIFEST), *deny]),
+        ]
+    tools.append(("typos", "typos", ["typos"]))
     results: list[Check] = []
     for label, binary, args in tools:
         resolved = shutil.which(binary)
         if resolved is None or (binary.startswith("cargo-") and cargo is None):
             msg = f"Missing required CI hygiene tool: {binary}" if ci_mode else f"skipped ({binary} not installed)"
             results.append(Check(f"hygiene/{label}", int(ci_mode), 0.0, msg))
-            continue
-        results.append(check(f"hygiene/{label}", [resolved, *args[1:]] if args[0] == binary else args))
+        else:
+            results.append(check(f"hygiene/{label}", [resolved, *args[1:]] if args[0] == binary else args))
     return results
 
 
@@ -503,16 +509,14 @@ def _check_length_scope() -> list[Check]:
 
 
 def run_scope(scope: Scope, options: Options) -> list[Check]:
-    if scope == "contracts":
-        return check_contracts(options)
-    if scope == "prompt-ide":
-        return check_prompt_ide(options)
     dispatch = {
         "rust": check_rust,
+        "contracts": lambda: check_contracts(options),
         "dictionary": check_dictionary,
         "py-worker": check_py_worker,
         "desktop": check_desktop,
         "tauri": check_tauri,
+        "prompt-ide": lambda: check_prompt_ide(options),
         "scripts": check_scripts,
         "hygiene": check_hygiene,
         "length": _check_length_scope,

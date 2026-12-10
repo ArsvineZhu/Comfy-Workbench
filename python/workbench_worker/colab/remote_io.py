@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import math
 import re
 import subprocess
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Protocol, cast
+from typing import IO, Protocol, cast
 
 from . import runner
 from .runner import SessionInfo
@@ -134,9 +137,15 @@ class SshRunFn(Protocol):
     ) -> subprocess.CompletedProcess[bytes]: ...
 
 
+def _open_payload(payload: bytes | Path) -> tuple[contextlib.AbstractContextManager[IO[bytes]], int]:
+    if isinstance(payload, Path):
+        return payload.open("rb"), payload.stat().st_size
+    return contextlib.nullcontext(io.BytesIO(payload)), len(payload)
+
+
 def upload_chunked_or_ssh(
     session: str,
-    payload: bytes,
+    payload: bytes | Path,
     *,
     part_prefix: str,
     part_bytes: int = DEFAULT_PART_BYTES,
@@ -149,24 +158,24 @@ def upload_chunked_or_ssh(
     progress_cb: Callable[[int, int, int], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
 ) -> tuple[list[str], bool]:
-    """Upload binary payload in resumable 4 MiB `.partNNNN` chunks, falling back to SSH stdin."""
+    """Stream binary payload in resumable 4 MiB `.partNNNN` chunks, falling back to SSH stdin."""
     if part_bytes <= 0:
         raise ValueError("partBytes must be positive.")
     do_upload: UploadFn = (
         (lambda s, lp, rp: runner.upload_file(s, lp, rp, cancel_event=cancel_event)) if upload_fn is None else upload_fn
     )
-    do_ssh = runner.ssh_run if ssh_run_fn is None else ssh_run_fn
-    slices = [payload[i : i + part_bytes] for i in range(0, len(payload), part_bytes)] or [b""]
-    total_parts = len(slices)
+    stream_ctx, total_size = _open_payload(payload)
+    total_parts = max(1, math.ceil(total_size / part_bytes))
     part_fs_paths: list[str] = []
     try:
-        with tempfile.TemporaryDirectory(prefix="colab_parts_") as tmp_dir:
+        with tempfile.TemporaryDirectory(prefix="colab_parts_") as tmp_dir, stream_ctx as stream:
             tmp_root = Path(tmp_dir)
-            for idx, chunk in enumerate(slices):
+            for idx in range(total_parts):
                 if cancel_event is not None and cancel_event.is_set():
                     err = ColabCliError("Upload cancelled.")
                     err.error_code = "CANCELLED"
                     raise err
+                chunk = stream.read(part_bytes) if total_size > 0 else b""
                 part_name = f"{part_prefix}.part{idx:04d}"
                 part_fs_paths.append(f"/content/{part_name}")
                 already_present = (
@@ -185,6 +194,7 @@ def upload_chunked_or_ssh(
                 if progress_cb is not None:
                     progress_cb(idx + 1, total_parts, len(chunk))
                 do_upload(session, local_part, f"content/{part_name}")
+                local_part.unlink(missing_ok=True)
         return part_fs_paths, False
     except ColabCliError as upload_exc:
         if cancel_event is not None and cancel_event.is_set():
@@ -194,7 +204,13 @@ def upload_chunked_or_ssh(
         if log_cb is not None:
             log_cb(f"Chunked colab upload failed ({upload_exc}); trying SSH stream fallback...")
         try:
-            ssh_res = do_ssh(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=payload)
+            if ssh_run_fn is not None:
+                raw_bytes = payload.read_bytes() if isinstance(payload, Path) else payload
+                ssh_res = ssh_run_fn(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=raw_bytes)
+            elif isinstance(payload, Path):
+                ssh_res = runner.ssh_run(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_path=payload)
+            else:
+                ssh_res = runner.ssh_run(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=payload)
         except (OSError, subprocess.SubprocessError) as ssh_exc:
             raise ColabCliError(
                 f"Upload failed via colab upload ({upload_exc}) and SSH fallback ({ssh_exc})."

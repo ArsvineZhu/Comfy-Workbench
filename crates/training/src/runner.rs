@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::{ColabCallOptions, ColabRemoteOps, PromptCallback};
+use workbench_compute::{ColabCallOptions, ColabRemoteOps, job_prompt_callback};
 pub use workbench_contracts::ColabTrainJobPayload as ColabTrainRequest;
 pub use workbench_contracts::ColabTrainOutcome;
 use workbench_contracts::{
     AccessLevel, ColabDriveParams, ColabExecParams, ColabKernelStartBgParams,
-    ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobInputPrompt, JobKind, JobPayload,
-    JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, PromptReplyParams, ResourceKind,
-    ResourceRef,
+    ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobKind, JobPayload,
+    JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, ResourceKind, ResourceRef,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
@@ -96,40 +95,6 @@ impl ColabTrainingRunner {
         })?)
     }
 
-    pub(crate) fn build_prompt_bridge(&self, job_id: JobId) -> PromptCallback {
-        let jobs = self.jobs.clone();
-        Arc::new(move |req| {
-            let jobs = jobs.clone();
-            let job_id = job_id.clone();
-            Box::pin(async move {
-                let prompt = JobInputPrompt {
-                    prompt_id: req.prompt_id.clone(),
-                    kind: req.kind,
-                    prompt: req.prompt,
-                    url: req.url,
-                };
-                match jobs.request_input(&job_id, prompt) {
-                    Ok(rx) => {
-                        let mut reply = rx.await.unwrap_or(PromptReplyParams {
-                            prompt_id: req.prompt_id.clone(),
-                            reply: String::new(),
-                            cancelled: true,
-                        });
-                        if reply.prompt_id.trim().is_empty() {
-                            reply.prompt_id = req.prompt_id;
-                        }
-                        reply
-                    }
-                    Err(_) => PromptReplyParams {
-                        prompt_id: req.prompt_id,
-                        reply: String::new(),
-                        cancelled: true,
-                    },
-                }
-            })
-        })
-    }
-
     pub(crate) async fn ensure_session(
         &self,
         req: &ColabTrainRequest,
@@ -210,25 +175,36 @@ impl ColabTrainingRunner {
     ) -> Result<usize, TrainingError> {
         self.report_stage(ctx.job_id, "prepare", Some(ctx.session), None);
         let staging_dir = self.staging_base_dir.join(ctx.project);
-        let prep = self.training.prepare_project(
-            &Principal::Owner,
-            ctx.project,
-            &staging_dir,
-            ctx.req.allow_untagged,
-        )?;
         let tar_path = staging_dir.join("dataset_bundle.tar.gz");
-        let proj_toml = staging_dir.join("project.toml");
-        let _ = build_dataset_tar_gz(
-            &prep.dataset_dir,
-            &[("project.toml", proj_toml.as_path())],
-            &tar_path,
-        )?;
+        let training = self.training.clone();
+        let project = ctx.project.to_owned();
+        let allow_untagged = ctx.req.allow_untagged;
+        let staging_dir_bg = staging_dir.clone();
+        let tar_path_bg = tar_path.clone();
+        let prepared_count =
+            tokio::task::spawn_blocking(move || -> Result<usize, TrainingError> {
+                let prep = training.prepare_project(
+                    &Principal::Owner,
+                    &project,
+                    &staging_dir_bg,
+                    allow_untagged,
+                )?;
+                let proj_toml = staging_dir_bg.join("project.toml");
+                let _ = build_dataset_tar_gz(
+                    &prep.dataset_dir,
+                    &[("project.toml", proj_toml.as_path())],
+                    &tar_path_bg,
+                )?;
+                Ok(prep.prepared_count)
+            })
+            .await
+            .map_err(|err| TrainingError::Internal(format!("prepare task failed: {err}")))??;
 
         self.report_stage(
             ctx.job_id,
             "upload_chunked",
             Some(ctx.session),
-            Some(prep.prepared_count),
+            Some(prepared_count),
         );
         let remote_tar = format!("/content/lora_work/{}/dataset_bundle.tar.gz", ctx.project);
         let _ = self
@@ -247,7 +223,7 @@ impl ColabTrainingRunner {
             )
             .await?;
         let remote_proj_dir = format!("{}/projects/{}", ctx.lora_root, ctx.project);
-        let _ = self
+        let extract_res = self
             .colab
             .exec_script(
                 ColabExecParams {
@@ -261,12 +237,18 @@ impl ColabTrainingRunner {
                 ctx.opts.clone(),
             )
             .await?;
-        Ok(prep.prepared_count)
+        if extract_res.exit_code != 0 {
+            return Err(TrainingError::Internal(format!(
+                "Dataset extraction failed (exit {}): {}",
+                extract_res.exit_code, extract_res.output
+            )));
+        }
+        Ok(prepared_count)
     }
 
     async fn probe_setup_and_launch(&self, ctx: &StageCtx<'_>) -> Result<(), TrainingError> {
         self.report_stage(ctx.job_id, "runtime_probe", Some(ctx.session), None);
-        let (row, _) = self.training.load_prepare_inputs(ctx.project)?;
+        let row = self.training.load_project_row(ctx.project)?;
         let probe_res = self
             .colab
             .exec_script(
@@ -302,7 +284,7 @@ impl ColabTrainingRunner {
             .unwrap_or(false);
         if !(venv_ready && sd_ready) {
             self.report_stage(ctx.job_id, "setup_train_env", Some(ctx.session), None);
-            let _ = self
+            let setup_res = self
                 .colab
                 .exec_script(
                     ColabExecParams {
@@ -316,6 +298,12 @@ impl ColabTrainingRunner {
                     ctx.opts.clone(),
                 )
                 .await?;
+            if setup_res.exit_code != 0 {
+                return Err(TrainingError::Internal(format!(
+                    "Training environment setup failed (exit {}): {}",
+                    setup_res.exit_code, setup_res.output
+                )));
+            }
         }
 
         self.report_stage(ctx.job_id, "start_bg_kernel", Some(ctx.session), None);
@@ -392,27 +380,15 @@ impl ColabTrainingRunner {
         job_id: &JobId,
         req: &ColabTrainRequest,
     ) -> Result<ColabTrainOutcome, TrainingError> {
-        let (_snap, cancel) = self.jobs.mark_running(job_id)?;
-        let outcome = self.run_stages(job_id, req, &cancel).await;
-        match outcome {
-            Ok(res) => {
-                let _ = self
-                    .jobs
-                    .complete(job_id, Some(&JobResultPayload::ColabTrain(res.clone())));
-                Ok(res)
-            }
-            Err(err) if err.is_cancelled() => {
-                let _ = self
-                    .jobs
-                    .append_log(job_id, "info", "Training cancelled by user.");
-                let _ = self.jobs.mark_cancelled(job_id, None);
-                Err(TrainingError::Cancelled)
-            }
-            Err(err) => {
-                let _ = self.jobs.fail(job_id, err.to_string());
-                Err(err)
-            }
-        }
+        self.jobs
+            .run_job(
+                job_id,
+                |cancel| async move { self.run_stages(job_id, req, &cancel).await },
+                |res| Some(JobResultPayload::ColabTrain(res.clone())),
+                TrainingError::is_cancelled,
+                Some("Training cancelled by user."),
+            )
+            .await
     }
 
     async fn run_stages(
@@ -426,7 +402,7 @@ impl ColabTrainingRunner {
         let lora_root = req.lora_root.as_deref().unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
         let opts = ColabCallOptions {
             cancel: cancel.clone(),
-            on_prompt: Some(self.build_prompt_bridge(job_id.clone())),
+            on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
             on_log: None,
         };
 

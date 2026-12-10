@@ -1,48 +1,66 @@
 import { queryOptions } from "@tanstack/react-query";
-import { computeApi } from "./compute";
-import { historyApi } from "./history";
-import { loraApi } from "./lora";
-import { visionApi } from "./vision";
+import { workbenchApi } from "./http";
+import { fetchAssetDetail } from "./vision";
 
 export const hubKeys = {
   runs: ["history", "runs"] as const,
   assets: ["vision", "assets"] as const,
   storedAssets: ["vision", "stored-assets"] as const,
+  watermarksPrefix: ["vision", "watermarks"] as const,
+  watermarks: (sha: string) => ["vision", "watermarks", sha] as const,
+  loraProjectPrefix: ["lora", "project"] as const,
   loraProject: (name: string) => ["lora", "project", name] as const,
 };
 
 export const hubQueries = {
   runs: (limit: number) => queryOptions({
     queryKey: [...hubKeys.runs, limit],
-    queryFn: () => historyApi.listRuns(limit),
+    queryFn: () => workbenchApi.generation.listRunsDetail(limit),
   }),
-  assets: () => queryOptions({ queryKey: hubKeys.assets, queryFn: visionApi.listAssets }),
-  storedAssets: () => queryOptions({ queryKey: hubKeys.storedAssets, queryFn: visionApi.listStoredAssets, staleTime: 15_000 }),
+  assets: () => queryOptions({
+    queryKey: hubKeys.assets,
+    queryFn: ({ signal }) => workbenchApi.vision.listWorkspace(signal),
+  }),
+  storedAssets: () => queryOptions({
+    queryKey: hubKeys.storedAssets,
+    queryFn: ({ signal }) => workbenchApi.assets.listAssets(500, signal),
+    staleTime: 15_000,
+  }),
   asset: (sha: string) => queryOptions({
     queryKey: ["vision", "asset", sha],
-    queryFn: () => visionApi.getAssetDetail(sha),
+    queryFn: () => fetchAssetDetail(sha),
+  }),
+  watermarks: (sha: string) => queryOptions({
+    queryKey: hubKeys.watermarks(sha),
+    queryFn: ({ signal }) => workbenchApi.vision.getWatermarks(sha, signal),
   }),
   characterColors: (sha: string) => queryOptions({
     queryKey: ["vision", "character-colors", sha],
-    queryFn: () => visionApi.getCharacterColors(sha),
+    queryFn: ({ signal }) => workbenchApi.vision.getCharacterColors(sha, signal),
   }),
-  loraProjects: () => queryOptions({ queryKey: ["lora", "projects"], queryFn: loraApi.listProjects }),
-  loraBaseModels: () => queryOptions({ queryKey: ["lora", "base-models"], queryFn: loraApi.listBaseModels }),
+  loraProjects: () => queryOptions({
+    queryKey: ["lora", "projects"],
+    queryFn: ({ signal }) => workbenchApi.training.listProjects(signal),
+  }),
+  loraBaseModels: () => queryOptions({
+    queryKey: ["lora", "base-models"],
+    queryFn: ({ signal }) => workbenchApi.training.listBaseModels(signal),
+  }),
   loraProject: (name: string) => queryOptions({
     queryKey: hubKeys.loraProject(name),
-    queryFn: () => loraApi.getProject(name),
+    queryFn: ({ signal }) => workbenchApi.training.getProject(name, signal),
   }),
   loraReadiness: (name: string) => queryOptions({
     queryKey: ["lora", "readiness", name],
-    queryFn: () => loraApi.getColabReadiness(name),
+    queryFn: ({ signal }) => workbenchApi.training.getColabReadiness(name, undefined, signal),
   }),
   preflight: () => queryOptions({
     queryKey: ["compute", "preflight"],
-    queryFn: ({ signal }) => computeApi.getPreflight(signal),
+    queryFn: ({ signal }) => workbenchApi.compute.preflight(signal),
   }),
   computeStatus: () => queryOptions({
     queryKey: ["runtime", "compute"],
-    queryFn: ({ signal }) => computeApi.getStatus(signal),
+    queryFn: ({ signal }) => workbenchApi.compute.status(signal),
     staleTime: 15_000,
   }),
 };

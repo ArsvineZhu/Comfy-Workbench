@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ImageRegion, type WatermarkCandidate, visionApi } from "@/api/vision";
+import { workbenchApi } from "@/api/http";
+import { hubKeys, hubQueries } from "@/api/hubQueries";
+import type { ImageRegion, WatermarkCandidate } from "@/api/vision";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/utils";
 
@@ -24,8 +26,8 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const queryKey = ["vision", "watermarks", sha256] as const;
-  const cached = useQuery({ queryKey, queryFn: () => visionApi.getWatermarkRegions(sha256), enabled: enabled && Boolean(sha256) });
+  const queryKey = hubKeys.watermarks(sha256);
+  const cached = useQuery({ ...hubQueries.watermarks(sha256), enabled: enabled && Boolean(sha256) });
   const rects = draft ?? cached.data?.maskRects ?? [];
   const rectsRef = useRef(rects);
   const confidenceRef = useRef(minConfidence);
@@ -45,10 +47,10 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
     setDetectingShas((current) => new Set(current).add(sha256));
     setStatus(null);
     const operation = (async () => {
-      const result = await visionApi.detectWatermarks(sha256);
+      const result = await workbenchApi.vision.detectWatermarks(sha256);
       setOverride({ sha: sha256, candidates: result.candidates });
       queryClient.setQueryData(queryKey, (current: typeof cached.data) => current ? { ...current, candidates: result.candidates } : current);
-      void queryClient.invalidateQueries({ queryKey: ["lora", "project"] });
+      void queryClient.invalidateQueries({ queryKey: hubKeys.loraProjectPrefix });
       if (!result.candidates.length) setStatus({ sha: sha256, text: t("vision.watermark.none") });
       return result.candidates;
     })();
@@ -76,10 +78,10 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
 
   const dismiss = async () => {
     try {
-      await visionApi.dismissWatermarkSuggestions(sha256);
+      await workbenchApi.vision.dismissWatermarkSuggestions(sha256);
       setOverride({ sha: sha256, candidates: [] });
       queryClient.setQueryData(queryKey, (current: typeof cached.data) => current ? { ...current, candidates: null } : current);
-      void queryClient.invalidateQueries({ queryKey: ["lora", "project"] });
+      void queryClient.invalidateQueries({ queryKey: hubKeys.loraProjectPrefix });
     } catch (error) {
       setStatus({ sha: sha256, text: errorMessage(error) });
     }

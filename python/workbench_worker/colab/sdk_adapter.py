@@ -11,7 +11,6 @@ import re
 import subprocess
 import threading
 from collections.abc import Callable
-from datetime import datetime
 from importlib import import_module, resources
 from operator import attrgetter
 from typing import Any, Protocol, cast
@@ -40,27 +39,7 @@ class ColabSessionRecord(Protocol):
     token: str
 
 
-class _ColabProxyInfo(Protocol):
-    token: str
-    url: str
-
-    def expires_at(self) -> datetime: ...
-
-
-class _ColabAssignment(Protocol):
-    endpoint: str
-    runtime_proxy_info: _ColabProxyInfo
-
-
-class _ColabSessionStore(Protocol):
-    def get(self, name: str) -> ColabSessionRecord | None: ...
-    def add(self, state: ColabSessionRecord) -> None: ...
-
-
 class _ColabRuntimeState(Protocol):
-    @property
-    def store(self) -> _ColabSessionStore: ...
-    def sync_sessions(self) -> tuple[dict[str, ColabSessionRecord], list[_ColabAssignment]]: ...
     def get_session(self, name: str, ignore_missing_session: bool = False) -> ColabSessionRecord | None: ...
 
 
@@ -70,10 +49,6 @@ class _ColabRuntimeObj(Protocol):
     @property
     def kernel_client(self) -> object: ...
     def stop(self, shutdown_kernel: bool = False) -> None: ...
-
-
-class _ColabStateModule(Protocol):
-    SessionState: Callable[..., ColabSessionRecord]
 
 
 class _ColabIssueRequest(Protocol):
@@ -107,45 +82,6 @@ class _ColabAuthModule(Protocol):
 
 InteractivePromptHandler = Callable[[str, str | None], str]
 _URL_RE = re.compile(r"https://[^\s\"'<>]+")
-
-
-def track_endpoint(endpoint: str, *, variant: str, hardware: str, shape: str) -> str:
-    """Register an untracked Colab assignment in the local `colab_cli` session store."""
-    try:
-        state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
-        records = cast(_ColabStateModule, import_module("colab_cli.state"))
-    except ImportError as exc:
-        raise ColabCliError(
-            "Connecting to a browser-created Colab runtime requires the colab extra (`google-colab-cli`)."
-        ) from exc
-
-    tracked, assignments = state.sync_sessions()
-    for record in tracked.values():
-        if record.endpoint == endpoint:
-            return record.name
-    assignment = next((entry for entry in assignments if entry.endpoint == endpoint), None)
-    if assignment is None:
-        raise ColabCliError(f"Colab runtime '{endpoint}' is no longer active.")
-
-    existing = state.store.get(endpoint)
-    if existing is not None:
-        if existing.endpoint == endpoint:
-            return existing.name
-        raise ColabCliError(f"Colab session name '{endpoint}' is already in use.")
-    proxy = assignment.runtime_proxy_info
-    state.store.add(
-        records.SessionState(
-            name=endpoint,
-            endpoint=assignment.endpoint,
-            token=proxy.token,
-            url=proxy.url,
-            token_expires_at=proxy.expires_at(),
-            variant=variant,
-            accelerator=hardware,
-            machine_shape=shape.upper(),
-        )
-    )
-    return endpoint
 
 
 def _auth_module() -> _ColabAuthModule:
@@ -250,6 +186,12 @@ def unassign_endpoint(endpoint: str) -> None:
         raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
 
 
+def _cancelled_error(message: str) -> ColabCliError:
+    err = ColabCliError(message)
+    err.error_code = "CANCELLED"
+    return err
+
+
 def run_drivemount_interactive(
     exe: str,
     session: str,
@@ -260,6 +202,8 @@ def run_drivemount_interactive(
     cancel_event: threading.Event | None = None,
 ) -> int:
     """Run `colab drivemount` with unbuffered reads and forward interactive confirmation replies."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise _cancelled_error("Interactive drivemount cancelled.")
     proc = subprocess.Popen(
         [exe, "drivemount", "-s", session],
         env=env,
@@ -277,13 +221,32 @@ def run_drivemount_interactive(
     tail = ""
     last_url: str | None = None
     fd = proc.stdout.fileno()
+    done_event = threading.Event()
+    if cancel_event is not None:
+
+        def _watch_cancel(src: threading.Event = cancel_event, done: threading.Event = done_event) -> None:
+            while not done.is_set():
+                if src.is_set():
+                    stop_child(proc)
+                    return
+                done.wait(0.05)
+
+        threading.Thread(target=_watch_cancel, name="drivemount-cancel", daemon=True).start()
+
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 stop_child(proc)
-                raise ColabCliError("Interactive drivemount cancelled.")
-            chunk = os.read(fd, 4096)
+                raise _cancelled_error("Interactive drivemount cancelled.")
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _cancelled_error("Interactive drivemount cancelled.") from None
+                raise
             if not chunk:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _cancelled_error("Interactive drivemount cancelled.")
                 break
             text = decoder.decode(chunk, final=False)
             if text:
@@ -306,6 +269,8 @@ def run_drivemount_interactive(
     except Exception:
         stop_child(proc)
         raise
+    finally:
+        done_event.set()
 
 
 def resolve_session(session_name: str) -> ColabSessionRecord:
@@ -326,9 +291,3 @@ def create_remote_runtime(session_name: str) -> _ColabRuntimeObj:
     except (ImportError, AttributeError) as exc:
         raise ColabCliError("Active Colab kernel execution requires the colab extra.") from exc
     return runtime_cls(record.url, record.token, kernel_id=None, session_id=None)
-
-
-if __name__ == "__main__":
-    # Portable Windows launcher (`colab.exe` shim) invokes the bundled CLI through this module.
-    cli_main = cast(Callable[[], int | None], import_module("colab_cli.cli").main)
-    raise SystemExit(cli_main())

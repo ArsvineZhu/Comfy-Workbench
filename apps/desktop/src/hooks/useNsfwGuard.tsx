@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { subscribeStudioEvents } from "@/api/studioEvents";
-import { visionApi } from "@/api/vision";
+import { checkMediaNsfw } from "@/api/vision";
 import {
   assetNsfwKey,
   type NsfwCheckItem,
@@ -32,7 +32,7 @@ export class NsfwVerdictStore {
   private disposed = false;
   private readonly checkBatch: CheckBatchFn;
 
-  constructor(checkBatch: CheckBatchFn = (items) => visionApi.checkMediaNsfw(items)) {
+  constructor(checkBatch: CheckBatchFn = (items) => checkMediaNsfw(items)) {
     this.checkBatch = checkBatch;
   }
 
@@ -85,7 +85,7 @@ export class NsfwVerdictStore {
   };
 
   requestCheck = (item: NsfwCheckItem): void => {
-    if (!item.id) {
+    if (!item.id || !item.sha256) {
       return;
     }
     this.disposed = false;

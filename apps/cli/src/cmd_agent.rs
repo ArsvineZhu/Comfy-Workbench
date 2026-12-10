@@ -7,7 +7,7 @@ use workbench_contracts::{
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
-use crate::output::{print_json_pretty, print_value};
+use crate::output::print_value;
 
 #[derive(Debug, Subcommand)]
 pub enum AgentCmd {
@@ -91,7 +91,12 @@ pub async fn run_agent(
                     .transpose()?,
             };
             let res: MintTokenResponse = client.post_json("/api/auth/tokens", Some(&body)).await?;
-            print_json_pretty(&res)
+            print_value(&res, as_json, |r| {
+                format!(
+                    "Minted token {} (name={}): {}",
+                    r.summary.id, r.summary.name, r.token
+                )
+            })
         }
         AgentCmd::TokenList => list_tokens(client, as_json).await,
         AgentCmd::TokenRevoke { token_id } => {

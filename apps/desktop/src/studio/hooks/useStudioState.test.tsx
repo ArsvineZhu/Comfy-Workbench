@@ -3,6 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { WorkbenchHttpError } from "@comfy-workbench/client";
 import type { AgentProposal, StoredCollection } from "@comfy-workbench/protocol";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/i18n";
@@ -12,7 +13,7 @@ import { useStudioState } from "./useStudioState";
 import { ProposalDiffBanner } from "@/studio/components/ProposalDiffBanner";
 import { TagDiscoveryPanel } from "@/studio/components/TagDiscoveryPanel";
 
-const studioApiMocks = vi.hoisted(() => ({
+const workflowMocks = vi.hoisted(() => ({
   listPresets: vi.fn(),
   getPreset: vi.fn(),
   listCollections: vi.fn(),
@@ -28,20 +29,44 @@ const authMocks = vi.hoisted(() => ({
   discardProposal: vi.fn(),
 }));
 
+const sseMocks = vi.hoisted(() => {
+  const listeners = new Set<{
+    onCollectionUpdated?: (ev: { collectionId: string; revision: string }) => void;
+  }>();
+  return {
+    subscribeStudioEvents: vi.fn((sub: { onCollectionUpdated?: (ev: { collectionId: string; revision: string }) => void }) => {
+      listeners.add(sub);
+      return () => {
+        listeners.delete(sub);
+      };
+    }),
+    emitCollectionUpdated(collectionId: string, revision: string) {
+      for (const l of listeners) {
+        l.onCollectionUpdated?.({ collectionId, revision });
+      }
+    },
+  };
+});
+
 vi.mock("@/studio/api", () => ({
-  studioApi: studioApiMocks,
+  updateCollectionWithKeepalive: workflowMocks.updateCollection,
 }));
 
-vi.mock("@/api/http", () => ({
-  ApiError: class ApiError extends Error {
-    status = 409;
-    code = "REVISION_MISMATCH";
-  },
-  formatErrorNotice: (err: unknown) => ({ message: String(err) }),
-  workbenchApi: {
-    auth: authMocks,
-  },
+vi.mock("@/api/studioEvents", () => ({
+  subscribeStudioEvents: sseMocks.subscribeStudioEvents,
 }));
+
+vi.mock("@/api/http", async () => {
+  const { WorkbenchHttpError: HttpErr } = await import("@comfy-workbench/client");
+  return {
+    WorkbenchHttpError: HttpErr,
+    formatErrorNotice: (err: unknown) => ({ message: String(err) }),
+    workbenchApi: {
+      auth: authMocks,
+      workflows: workflowMocks,
+    },
+  };
+});
 
 vi.mock("@/hooks/useKeywordSearch", () => ({
   useKeywordSearch: () => [],
@@ -113,12 +138,12 @@ describe("useStudioState.applyServerCollection", () => {
       updatedAt: "2026-01-01T00:02:00Z",
     };
 
-    studioApiMocks.listPresets.mockResolvedValue({ items: [] });
-    studioApiMocks.listCollections.mockResolvedValue({
-      items: [toCollectionSummary(initial, "1", storedInitial.updatedAt)],
-    });
-    studioApiMocks.getCollection.mockResolvedValue(storedInitial);
-    studioApiMocks.updateCollection.mockResolvedValue(storedUndone);
+    workflowMocks.listPresets.mockResolvedValue([]);
+    workflowMocks.listCollections.mockResolvedValue([
+      toCollectionSummary(initial, "1", storedInitial.updatedAt),
+    ]);
+    workflowMocks.getCollection.mockResolvedValue(storedInitial);
+    workflowMocks.updateCollection.mockResolvedValue(storedUndone);
 
     const latestState: { current: ReturnType<typeof useStudioState> | null } = { current: null };
     const onNotify = vi.fn();
@@ -146,7 +171,7 @@ describe("useStudioState.applyServerCollection", () => {
       expect(latestState.current?.dirty).toBe(false);
       expect(latestState.current?.revisionConflict).toBe(false);
       expect(latestState.current?.canUndo).toBe(true);
-      expect(studioApiMocks.updateCollection).not.toHaveBeenCalled();
+      expect(workflowMocks.updateCollection).not.toHaveBeenCalled();
 
       await act(async () => {
         latestState.current?.undo();
@@ -156,8 +181,8 @@ describe("useStudioState.applyServerCollection", () => {
       expect(latestState.current?.activeCollection?.title).toBe("Original Title");
       expect(latestState.current?.canRedo).toBe(true);
       expect(latestState.current?.revisionConflict).toBe(false);
-      expect(studioApiMocks.updateCollection).toHaveBeenCalledTimes(1);
-      expect(studioApiMocks.updateCollection).toHaveBeenCalledWith(
+      expect(workflowMocks.updateCollection).toHaveBeenCalledTimes(1);
+      expect(workflowMocks.updateCollection).toHaveBeenCalledWith(
         initial.id,
         expect.objectContaining({ id: initial.id, title: "Original Title" }),
         "2",
@@ -167,10 +192,141 @@ describe("useStudioState.applyServerCollection", () => {
       await mounted.unmount();
     }
   });
+
+  it("detects 409 WorkbenchHttpError conflicts and reloads clean collections on SSE collection_updated", async () => {
+    const initial = createCollection({ title: "Original Title" });
+    const remoteUpdated = { ...structuredClone(initial), title: "Agent Updated Title" };
+    const storedInitial: StoredCollection = {
+      collection: initial,
+      revision: "1",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const storedRemote: StoredCollection = {
+      collection: remoteUpdated,
+      revision: "2",
+      updatedAt: "2026-01-01T00:01:00Z",
+    };
+
+    workflowMocks.listPresets.mockResolvedValue([]);
+    workflowMocks.listCollections
+      .mockResolvedValueOnce([toCollectionSummary(initial, "1", storedInitial.updatedAt)])
+      .mockResolvedValue([toCollectionSummary(remoteUpdated, "2", storedRemote.updatedAt)]);
+    workflowMocks.getCollection
+      .mockResolvedValueOnce(storedInitial)
+      .mockResolvedValue(storedRemote);
+    workflowMocks.updateCollection.mockRejectedValueOnce(
+      new WorkbenchHttpError("Revision conflict", { code: "CONFLICT", status: 409, retryable: false }),
+    );
+
+    const latestState: { current: ReturnType<typeof useStudioState> | null } = { current: null };
+    const onNotify = vi.fn();
+    function Harness() {
+      latestState.current = useStudioState(onNotify);
+      return null;
+    }
+
+    const mounted = mount(<Harness />);
+    try {
+      await mounted.render();
+      expect(latestState.current?.activeCollection?.title).toBe("Original Title");
+
+      await act(async () => {
+        sseMocks.emitCollectionUpdated(initial.id, "2");
+      });
+      await flush();
+      expect(latestState.current?.activeCollection?.title).toBe("Agent Updated Title");
+
+      await act(async () => {
+        latestState.current?.updateCollection((cur) => ({ ...cur, title: "Local Edit" }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 550));
+      });
+      await flush();
+      expect(latestState.current?.revisionConflict).toBe(true);
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it("ignores own in-flight save SSE event and preserves undo across SSE + applyServerCollection race", async () => {
+    const initial = createCollection({ title: "Original Title" });
+    const edited = { ...structuredClone(initial), title: "Edited Title" };
+    const proposed = { ...structuredClone(edited), title: "Proposed Title" };
+    const storedInitial: StoredCollection = { collection: initial, revision: "1", updatedAt: "2026-01-01T00:00:00Z" };
+    const storedEdited: StoredCollection = { collection: edited, revision: "2", updatedAt: "2026-01-01T00:01:00Z" };
+    const storedProposed: StoredCollection = { collection: proposed, revision: "3", updatedAt: "2026-01-01T00:02:00Z" };
+
+    let resolveSave!: (value: StoredCollection) => void;
+    workflowMocks.listPresets.mockResolvedValue([]);
+    workflowMocks.listCollections.mockResolvedValue([toCollectionSummary(initial, "1", storedInitial.updatedAt)]);
+    workflowMocks.getCollection.mockResolvedValueOnce(storedInitial).mockResolvedValue(storedProposed);
+    workflowMocks.updateCollection.mockImplementationOnce(
+      () => new Promise<StoredCollection>((resolve) => { resolveSave = resolve; }),
+    );
+
+    const latestState: { current: ReturnType<typeof useStudioState> | null } = { current: null };
+    const onNotify = vi.fn();
+    function Harness() {
+      latestState.current = useStudioState(onNotify);
+      return null;
+    }
+
+    const mounted = mount(<Harness />);
+    try {
+      await mounted.render();
+
+      // 1. Trigger local edit -> debounced save starts -> SSE for our own rev "2" arrives BEFORE PUT resolves
+      await act(async () => {
+        latestState.current?.updateCollection((cur) => ({ ...cur, title: "Edited Title" }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 520));
+      });
+      expect(workflowMocks.updateCollection).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        sseMocks.emitCollectionUpdated(initial.id, "2");
+      });
+      await flush();
+      expect(latestState.current?.revisionConflict).toBe(false);
+      expect(onNotify).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveSave(storedEdited);
+      });
+      await flush();
+      expect(latestState.current?.revisionConflict).toBe(false);
+      expect(onNotify).not.toHaveBeenCalled();
+
+      // 2. Proposal apply: SSE for rev "3" arrives AND loads BEFORE applyServerCollection(rev "3") runs
+      await act(async () => {
+        sseMocks.emitCollectionUpdated(initial.id, "3");
+      });
+      await flush();
+      await act(async () => {
+        latestState.current?.applyServerCollection(storedProposed);
+      });
+      await flush();
+
+      expect(latestState.current?.activeCollection?.title).toBe("Proposed Title");
+      expect(latestState.current?.canUndo).toBe(true);
+
+      // Single undo must restore "Edited Title" (no wiped stack, no duplicate history entry)
+      workflowMocks.updateCollection.mockResolvedValueOnce({ ...storedEdited, revision: "4" });
+      await act(async () => {
+        latestState.current?.undo();
+      });
+      await flush();
+      expect(latestState.current?.activeCollection?.title).toBe("Edited Title");
+    } finally {
+      await mounted.unmount();
+    }
+  });
 });
 
 describe("ProposalDiffBanner server collection sync", () => {
-  it("passes returned StoredCollection to onApplyServerCollection without calling onChangeCollection", async () => {
+  it("passes returned StoredCollection to onApplyServerCollection", async () => {
     const col = createCollection({ title: "Demo" });
     const scene = col.scenes[0]!;
     const proposal: AgentProposal = {
@@ -195,7 +351,6 @@ describe("ProposalDiffBanner server collection sync", () => {
       collection: returnedStored,
     });
 
-    const onChangeCollection = vi.fn();
     const onApplyServerCollection = vi.fn();
     const onNotify = vi.fn();
 
@@ -203,7 +358,6 @@ describe("ProposalDiffBanner server collection sync", () => {
       <ProposalDiffBanner
         collection={col}
         scene={scene}
-        onChangeCollection={onChangeCollection}
         onApplyServerCollection={onApplyServerCollection}
         onNotify={onNotify}
       />,
@@ -221,7 +375,6 @@ describe("ProposalDiffBanner server collection sync", () => {
 
       expect(authMocks.applyProposal).toHaveBeenCalledWith("prop-sync-1");
       expect(onApplyServerCollection).toHaveBeenCalledWith(returnedStored);
-      expect(onChangeCollection).not.toHaveBeenCalled();
     } finally {
       await mounted.unmount();
     }

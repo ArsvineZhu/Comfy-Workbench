@@ -43,7 +43,6 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
           limit: query.limit ?? 60,
           source: query.source ?? "all",
           instance: query.instance ?? "",
-          refresh: query.refresh ? 1 : 0,
         },
         signal,
       });
@@ -115,7 +114,6 @@ export function createStudioMediaEndpoints(client: WorkbenchClient) {
           kind: params.kind,
           q: params.q ?? "",
           instance: params.instance ?? "",
-          refresh: params.refresh ? 1 : 0,
         },
         signal,
       });

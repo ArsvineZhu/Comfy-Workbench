@@ -1,8 +1,5 @@
 export const environmentZh = {
   "env.popoverBtn": "环境与模型",
-  "env.title": "运行环境与便携存储",
-  "env.online": "在线",
-  "env.offline": "离线",
   "env.dataDir": "便携数据目录",
   "env.dataDirTip": "模型、SQLite 数据库、素材缓存与 LoRA 工程均存放在此目录，不写入系统盘。",
   "env.visionCompute": "视觉打标默认算力",
@@ -28,9 +25,6 @@ export const environmentZh = {
 
 export const environmentEn: Record<keyof typeof environmentZh, string> = {
   "env.popoverBtn": "Environment & Models",
-  "env.title": "Runtime & Portable Storage",
-  "env.online": "Online",
-  "env.offline": "Offline",
   "env.dataDir": "Portable Data Directory",
   "env.dataDirTip": "Models, SQLite database, asset cache, and LoRA projects live here cleanly off OS drive.",
   "env.visionCompute": "Default Vision Compute",

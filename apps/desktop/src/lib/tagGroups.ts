@@ -1,4 +1,5 @@
-import type { TagGroupId, TagTranslationEntry } from "@/api/vision";
+import type { TagGroupId } from "@comfy-workbench/protocol";
+import type { TagTranslationEntry } from "@/api/vision";
 import type { MessageKey } from "@/i18n";
 
 export const TAG_GROUP_ORDER: readonly TagGroupId[] = [

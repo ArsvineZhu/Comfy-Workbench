@@ -1,6 +1,5 @@
 mod ts_core;
 mod ts_domain;
-mod ts_worker;
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -157,7 +156,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let cfg = Config::from_env().with_out_dir(&staging);
         ts_core::export_core_ts(&cfg)?;
         ts_domain::export_domain_ts(&cfg)?;
-        ts_worker::export_worker_ts(&cfg)?;
         write_barrel_index(&staging)?;
         sync_directory(&staging, &ts_dir)?;
         Ok(())

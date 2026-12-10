@@ -1,6 +1,8 @@
 import type {
   BatchTagsPayload,
   BatchTagsResponse,
+  BatchUpsertLoraItemsPayload,
+  BatchUpsertLoraItemsResponse,
   CalibrateLoraProjectPayload,
   CalibrationOverridePayload,
   ColabReadinessReport,
@@ -74,6 +76,18 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
     ): Promise<UpsertLoraProjectItemResponse> {
       return client.put<UpsertLoraProjectItemResponse>(
         `/api/lora/projects/${encodeURIComponent(name)}/items/${encodeURIComponent(sha256)}`,
+        payload,
+        { signal },
+      );
+    },
+
+    batchUpsertItems(
+      name: string,
+      payload: BatchUpsertLoraItemsPayload,
+      signal?: AbortSignal,
+    ): Promise<BatchUpsertLoraItemsResponse> {
+      return client.post<BatchUpsertLoraItemsResponse>(
+        `/api/lora/projects/${encodeURIComponent(name)}/items/batch`,
         payload,
         { signal },
       );
@@ -202,18 +216,6 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
     ): Promise<JobSnapshot> {
       return client.post<JobSnapshot>(
         `/api/lora/projects/${encodeURIComponent(name)}/colab/${action}`,
-        payload ?? {},
-        { signal },
-      );
-    },
-
-    trainProject(
-      name: string,
-      payload?: Partial<ColabTrainPayload>,
-      signal?: AbortSignal,
-    ): Promise<JobSnapshot> {
-      return client.post<JobSnapshot>(
-        `/api/lora/projects/${encodeURIComponent(name)}/train`,
         payload ?? {},
         { signal },
       );

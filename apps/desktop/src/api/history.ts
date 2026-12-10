@@ -1,10 +1,4 @@
-import type {
-  JsonValue,
-  RunDetail,
-  RunOutputDto,
-  RunParamsSnapshot,
-} from "@comfy-workbench/protocol";
-import { workbenchApi } from "./http";
+import type { JsonValue, RunDetail, RunOutputDto, RunParamsSnapshot } from "@comfy-workbench/protocol";
 
 export type { RunDetail, RunOutputDto, RunParamsSnapshot };
 
@@ -24,15 +18,3 @@ export function extractControlOverrides(
   }
   return out;
 }
-
-export const historyApi = {
-  listRuns: async (limit = 100): Promise<{ runs: RunDetail[] }> => {
-    const runs = await workbenchApi.generation.listRunsDetail(limit);
-    return { runs };
-  },
-
-  getRun: (submissionId: string, signal: AbortSignal): Promise<RunDetail> =>
-    workbenchApi.generation.getRun(submissionId, signal),
-
-  deleteRun: (submissionId: string) => workbenchApi.generation.deleteRun(submissionId),
-};

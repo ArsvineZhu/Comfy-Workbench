@@ -32,10 +32,3 @@ export interface BatchSceneRequest {
   workflowName: string;
   body: WorkflowRunRequest;
 }
-
-export interface CreateBatchRequest {
-  collectionId: string;
-  instanceUrl?: string;
-  requestId?: string;
-  scenes: BatchSceneRequest[];
-}

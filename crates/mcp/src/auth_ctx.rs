@@ -1,20 +1,11 @@
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
-
 use rmcp::ErrorData;
 use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use serde::Serialize;
 use serde_json::{Value, json};
 use workbench_auth::AuditRecordInput;
-use workbench_contracts::{
-    AccessLevel, AgentAuditDecision, AgentCapability, ApiError, ErrorCode, JobId, JobSnapshot,
-    Principal, ResourceKind, ResourceRef,
-};
+use workbench_contracts::{AgentAuditDecision, ApiError, ErrorCode, Principal, ResourceKind};
 use workbench_core::AppServices;
-use workbench_platform::files::validate_safe_slug;
-use workbench_platform::store::{OptionalExtension, StoreError, params};
 
 use crate::error::api_error_to_mcp_error;
 
@@ -44,16 +35,6 @@ pub(crate) fn resolve_principal(
         )));
     };
     Ok(principal.clone())
-}
-
-pub(crate) fn require_meta_read(principal: &Principal) -> Result<(), ApiError> {
-    if principal.is_owner() || principal.has_capability(AgentCapability::MetaRead) {
-        return Ok(());
-    }
-    Err(ApiError::new(
-        ErrorCode::Forbidden,
-        format!("Agent '{}' lacks MetaRead capability", principal.id()),
-    ))
 }
 
 pub(crate) fn record_tool_audit(
@@ -134,145 +115,4 @@ pub(crate) fn ok_structured<T: Serialize>(
         decision,
     );
     Ok(CallToolResult::structured(object_value))
-}
-
-pub(crate) fn lookup_job_resource_ref(
-    services: &AppServices,
-    job_id: &JobId,
-) -> Option<ResourceRef> {
-    let row: Option<(Option<String>, Option<String>)> = services
-        .store
-        .with_read(|conn| {
-            conn.query_row(
-                "SELECT resource_kind, resource_id FROM jobs WHERE id = ?1",
-                params![job_id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(StoreError::from)
-        })
-        .ok()
-        .flatten();
-    let (Some(kind_raw), Some(id)) = row? else {
-        return None;
-    };
-    let kind = match kind_raw.as_str() {
-        "collection" => ResourceKind::Collection,
-        "scene" => ResourceKind::Scene,
-        "run" => ResourceKind::Run,
-        "asset" => ResourceKind::Asset,
-        "loraProject" => ResourceKind::LoraProject,
-        _ => return None,
-    };
-    Some(ResourceRef { kind, id })
-}
-
-/// Redacts sensitive job payload/result/prompt fields for Agents lacking a grant
-/// on the job's underlying resource (or for jobs owned by another principal).
-pub(crate) fn sanitize_job_for_principal(
-    services: &AppServices,
-    principal: &Principal,
-    mut job: JobSnapshot,
-) -> (JobSnapshot, bool) {
-    if principal.is_owner() {
-        return (job, false);
-    }
-    let res_ref = lookup_job_resource_ref(services, &job.id);
-    let has_access = match res_ref.as_ref() {
-        Some(res) => services
-            .auth
-            .check_access(principal, res.kind, &res.id, AccessLevel::Read)
-            .is_ok(),
-        None => job.origin_principal_id == principal.id(),
-    };
-    if has_access {
-        return (job, false);
-    }
-    job.result = None;
-    job.pending_prompt = None;
-    job.error = job.error.map(|_| "[redacted]".to_owned());
-    (job, true)
-}
-
-/// Discovers canonical workflow JSON files under `<repo_root>/workflows` without
-/// ever exposing host filesystem paths.
-pub(crate) fn discover_workflow_files(services: &AppServices) -> BTreeMap<String, PathBuf> {
-    let mut found = BTreeMap::new();
-    let Some(repo_root) = services.repo_root.as_ref() else {
-        return found;
-    };
-    let workflows_dir = repo_root.join("workflows");
-    if !workflows_dir.is_dir() {
-        return found;
-    }
-
-    for rel in &services.manifest.sync.workflows {
-        let path = repo_root.join(rel);
-        if path.is_file()
-            && let Some(name) = path.file_name().and_then(|s| s.to_str())
-        {
-            found.insert(name.to_owned(), path);
-        }
-    }
-
-    if let Ok(entries) = fs::read_dir(&workflows_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file()
-                && path.extension().is_some_and(|ext| ext == "json")
-                && let Some(name) = path.file_name().and_then(|s| s.to_str())
-            {
-                found.entry(name.to_owned()).or_insert(path);
-            }
-        }
-    }
-    found
-}
-
-pub(crate) fn load_workflow_json(
-    services: &AppServices,
-    name: &str,
-) -> Result<(String, Value), ApiError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(ApiError::new(
-            ErrorCode::BadRequest,
-            "workflow name must not be empty",
-        ));
-    }
-    let stem = trimmed.strip_suffix(".json").unwrap_or(trimmed);
-    let _ = validate_safe_slug(stem).map_err(|err| {
-        ApiError::new(
-            ErrorCode::BadRequest,
-            format!("invalid workflow name '{trimmed}': {err}"),
-        )
-    })?;
-
-    let files = discover_workflow_files(services);
-    let canonical = if std::path::Path::new(trimmed)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-    {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}.json")
-    };
-    let path = files
-        .get(&canonical)
-        .or_else(|| files.get(trimmed))
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, format!("workflow '{trimmed}'")))?;
-
-    let raw = fs::read_to_string(path).map_err(|err| {
-        ApiError::new(
-            ErrorCode::InternalError,
-            format!("failed to read workflow '{canonical}': {err}"),
-        )
-    })?;
-    let parsed: Value = serde_json::from_str(&raw).map_err(|err| {
-        ApiError::new(
-            ErrorCode::InternalError,
-            format!("invalid workflow JSON '{canonical}': {err}"),
-        )
-    })?;
-    Ok((canonical, parsed))
 }

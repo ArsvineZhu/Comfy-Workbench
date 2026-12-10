@@ -134,6 +134,16 @@ pre {
   display: none;
 }
 
+.cv-auto-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+}
+
+.cv-auto-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 168px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

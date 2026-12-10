@@ -43,6 +43,7 @@ export function useGlassMotion({
     let origin: Point | null = null;
     let dragged = false;
     let frame = 0;
+    let windowTracking = false;
     let anchor: Anchor = { left: 0, top: 0, width: 1, height: 1 };
     // Measure layout offsets, never the actor's already transformed bounds.
     const measure = () => {
@@ -127,8 +128,28 @@ export function useGlassMotion({
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(paint);
     };
-    const reset = () => {
+    const stopWindowTracking = () => {
+      if (!windowTracking) return;
+      windowTracking = false;
       window.removeEventListener('pointermove', heldMove);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', reset, true);
+      window.removeEventListener('blur', reset);
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+    };
+    const startWindowTracking = () => {
+      if (windowTracking) return;
+      windowTracking = true;
+      if (hoverOnly) window.addEventListener('pointermove', heldMove, { passive: true });
+      window.addEventListener('pointerup', up, true);
+      window.addEventListener('pointercancel', reset, true);
+      window.addEventListener('blur', reset);
+      window.addEventListener('resize', schedule);
+      window.addEventListener('scroll', schedule, true);
+    };
+    const reset = () => {
+      stopWindowTracking();
       pointer = glowPoint = null;
       pressed = false;
       origin = null;
@@ -153,7 +174,7 @@ export function useGlassMotion({
     const down = (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary || !control.contains(event.target as Node)) return;
       pressed = true;
-      if (hoverOnly) window.addEventListener('pointermove', heldMove, { passive: true });
+      startWindowTracking();
       origin = { x: event.clientX, y: event.clientY };
       dragged = false;
       move(event);
@@ -162,7 +183,7 @@ export function useGlassMotion({
       if (!pressed) reset();
     };
     const up = () => {
-      window.removeEventListener('pointermove', heldMove);
+      stopWindowTracking();
       if (hoverOnly && glowPoint) {
         measure();
         if (
@@ -185,11 +206,11 @@ export function useGlassMotion({
       if (!(event.buttons & 1)) up();
     };
     const keydown = (event: KeyboardEvent) => {
-      if (slider && control.contains(event.target as Node)) {
+      if (slider) {
         pointer = null;
         schedule();
       }
-      if (!slider && control.contains(event.target as Node) && ['Enter', ' '].includes(event.key)) {
+      if (!slider && ['Enter', ' '].includes(event.key)) {
         pressed = true;
         schedule();
       }
@@ -198,12 +219,9 @@ export function useGlassMotion({
       if (['Enter', ' '].includes(event.key)) up();
     };
     const hidden = () => {
-      if (document.hidden) reset();
+      if (document.hidden && (pressed || pointer || glowPoint)) reset();
     };
     actor.style.setProperty('--motion-duration', `${reduced ? 0 : 0.2}s`);
-    const observer = new ResizeObserver(schedule);
-    observer.observe(actor);
-    observer.observe(host);
     const inputHost = hoverOnly ? control : host;
     inputHost.addEventListener('pointermove', move, { passive: true });
     if (hoverOnly) {
@@ -213,43 +231,24 @@ export function useGlassMotion({
     // Capture observes Radix controls even when their handlers stop propagation.
     inputHost.addEventListener('pointerdown', down, { capture: true, passive: true });
     host.addEventListener('pointerleave', reset);
-    window.addEventListener('pointerup', up, true);
-    window.addEventListener('pointercancel', reset, true);
-    window.addEventListener('blur', reset);
-    window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, true);
-    window.addEventListener('keydown', keydown, true);
-    window.addEventListener('keyup', keyup, true);
+    control.addEventListener('keydown', keydown, true);
+    control.addEventListener('keyup', keyup, true);
     control.addEventListener('focusout', reset);
     control.addEventListener('lostpointercapture', captureLost);
-    const position = actor.parentElement;
-    const positioned = (event: TransitionEvent) => {
-      if (event.target === position && ['left', 'transform'].includes(event.propertyName))
-        schedule();
-    };
-    position?.addEventListener('transitionend', positioned);
     document.addEventListener('visibilitychange', hidden);
     fine.addEventListener('change', reset);
-    paint();
     return () => {
       cancelAnimationFrame(frame);
-      observer.disconnect();
+      stopWindowTracking();
       inputHost.removeEventListener('pointermove', move);
-      window.removeEventListener('pointermove', heldMove);
       control.removeEventListener('pointerenter', move);
       control.removeEventListener('pointerleave', leaveControl);
       inputHost.removeEventListener('pointerdown', down, true);
       host.removeEventListener('pointerleave', reset);
-      window.removeEventListener('pointerup', up, true);
-      window.removeEventListener('pointercancel', reset, true);
-      window.removeEventListener('blur', reset);
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      window.removeEventListener('keydown', keydown, true);
-      window.removeEventListener('keyup', keyup, true);
+      control.removeEventListener('keydown', keydown, true);
+      control.removeEventListener('keyup', keyup, true);
       control.removeEventListener('focusout', reset);
       control.removeEventListener('lostpointercapture', captureLost);
-      position?.removeEventListener('transitionend', positioned);
       document.removeEventListener('visibilitychange', hidden);
       fine.removeEventListener('change', reset);
       material.classList.remove('lg--pressed');

@@ -104,7 +104,7 @@ impl NsfwScanQueue {
             if cancel_token.is_cancelled() {
                 let _ = self
                     .jobs
-                    .mark_cancelled(job_id, Some("NSFW scan cancelled".to_owned()));
+                    .mark_cancelled(job_id, Some("NSFW scan cancelled"));
                 return Err(VisionError::Cancelled);
             }
             let _ = self.jobs.update_progress(
@@ -133,7 +133,7 @@ impl NsfwScanQueue {
                 ScanOutcome::Cancelled => {
                     let _ = self
                         .jobs
-                        .mark_cancelled(job_id, Some("NSFW scan cancelled".to_owned()));
+                        .mark_cancelled(job_id, Some("NSFW scan cancelled"));
                     return Err(VisionError::Cancelled);
                 }
             }

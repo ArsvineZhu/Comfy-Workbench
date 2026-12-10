@@ -61,11 +61,28 @@ export async function getBackendConfig(): Promise<BackendConfig> {
   if (!isTauriRuntime()) {
     return { baseUrl: "", token: readBrowserBootstrapToken() };
   }
-  if (cachedTauriConfig) {
+  if (cachedTauriConfig && !cachedTauriConfig.spawnError) {
     return cachedTauriConfig;
   }
   pendingTauriConfig ??= invoke<BackendConfig>("get_backend_config")
-    .then((config) => (cachedTauriConfig = config))
+    .then((config) => {
+      cachedTauriConfig = config.spawnError ? null : config;
+      return config;
+    })
+    .finally(() => { pendingTauriConfig = null; });
+  return pendingTauriConfig;
+}
+
+export async function restartBackend(): Promise<BackendConfig> {
+  if (!isTauriRuntime()) {
+    return { baseUrl: "", token: readBrowserBootstrapToken() };
+  }
+  cachedTauriConfig = null;
+  pendingTauriConfig = invoke<BackendConfig>("restart_backend")
+    .then((config) => {
+      cachedTauriConfig = config.spawnError ? null : config;
+      return config;
+    })
     .finally(() => { pendingTauriConfig = null; });
   return pendingTauriConfig;
 }

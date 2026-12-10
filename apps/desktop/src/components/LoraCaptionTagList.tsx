@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Ban, ChevronDown, Copy, X } from "lucide-react";
-import type { TagGroupId, TagTranslationEntry } from "@/api/vision";
+import type { TagGroupId } from "@comfy-workbench/protocol";
+import type { TagTranslationEntry } from "@/api/vision";
 import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,

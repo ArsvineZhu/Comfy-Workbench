@@ -3,17 +3,27 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import type { BatchSummary, SubmitBatchRequest } from "@comfy-workbench/protocol";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { I18nProvider } from "@/i18n";
-import type { BatchSummary, CreateBatchRequest } from "@/studio/contracts/batch";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { createCollection, createScene, createToken } from "@/studio/document/model";
 import { CollectionBatchDialog } from "./CollectionBatchDialog";
 
-const { listBatches, createBatch, updateBatch } = vi.hoisted(() => ({
-  listBatches: vi.fn(), createBatch: vi.fn(), updateBatch: vi.fn(),
+const { listBatches, submitBatch, updateBatchStatus } = vi.hoisted(() => ({
+  listBatches: vi.fn(), submitBatch: vi.fn(), updateBatchStatus: vi.fn(),
 }));
-vi.mock("@/studio/api", () => ({ studioApi: { listBatches, createBatch, updateBatch } }));
+vi.mock("@/api/http", async () => {
+  const actual = await vi.importActual<typeof import("@/api/http")>("@/api/http");
+  return {
+    ...actual,
+    workbenchApi: {
+      ...actual.workbenchApi,
+      generation: { ...actual.workbenchApi.generation, listBatches, submitBatch },
+    },
+  };
+});
+vi.mock("@/studio/api", () => ({ updateBatchStatus }));
 
 it("queues the selected draft scene and resumes missing outputs from a freshly opened workspace", async () => {
   const asset = "a".repeat(64);
@@ -32,8 +42,8 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
   }];
   const getControls = vi.fn(async () => controls);
   let savedBatches: BatchSummary[] = [];
-  listBatches.mockImplementation(async () => ({ batches: savedBatches }));
-  createBatch.mockImplementation(async (data: CreateBatchRequest) => {
+  listBatches.mockImplementation(async () => savedBatches);
+  submitBatch.mockImplementation(async (data: SubmitBatchRequest) => {
     const batchId = data.requestId ?? "batch-fixture";
     const batch: BatchSummary = {
       id: batchId, kind: "batch", collectionId: data.collectionId, title: collection.title, instanceKind: "local",
@@ -47,9 +57,9 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
       })),
     };
     savedBatches = [batch];
-    return batch;
+    return { batch };
   });
-  updateBatch.mockImplementation(async (id: string) => {
+  updateBatchStatus.mockImplementation(async (id: string) => {
     const existing = savedBatches.find((batch) => batch.id === id);
     if (!existing) throw new Error("Missing batch");
     const completed: BatchSummary = {
@@ -101,11 +111,14 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
     await act(async () => boxes[0]?.click());
     await click("Queue selected scenes (1)", first.dialog);
 
-    const request = createBatch.mock.calls[0]?.[0] as CreateBatchRequest | undefined;
+    const request = submitBatch.mock.calls[0]?.[0] as SubmitBatchRequest | undefined;
     expect(request).toMatchObject({ instanceUrl, collectionId: collection.id, scenes: [{
       sceneId: second.id,
       workflowName: "alternate.json",
-      body: { positive: "soft lighting", randomSeed: false, overrides: { "sampler:seed": 43 }, inputAssets: { "input:image": asset } },
+      positive: "soft lighting",
+      randomSeed: false,
+      overrides: { "sampler:seed": 43 },
+      inputAssets: { "input:image": asset },
     }] });
     expect(getControls).toHaveBeenCalledExactlyOnceWith("alternate.json");
     await act(async () => first.root.unmount());
@@ -115,8 +128,8 @@ it("queues the selected draft scene and resumes missing outputs from a freshly o
     expect(reopened.dialog.textContent).toContain("1/2 images received");
     expect([...reopened.dialog.querySelectorAll("button")].some((button) => button.textContent === "Cancel batch")).toBe(false);
     await click("Recover missing images", reopened.dialog);
-    expect(updateBatch).toHaveBeenCalledExactlyOnceWith(request?.requestId, "resume");
-    expect(createBatch).toHaveBeenCalledTimes(1);
+    expect(updateBatchStatus).toHaveBeenCalledExactlyOnceWith(request?.requestId, "resume");
+    expect(submitBatch).toHaveBeenCalledTimes(1);
     expect(reopened.dialog.textContent).toContain("2/2 images received");
     expect(reopened.dialog.textContent).toContain("1/1 scenes completed");
   } finally {

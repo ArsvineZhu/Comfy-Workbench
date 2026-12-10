@@ -16,8 +16,17 @@ export function createJobsEndpoints(client: WorkbenchClient) {
       return client.get<JobSnapshot>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal });
     },
 
-    getJobLogs(jobId: string, signal?: AbortSignal): Promise<JobLogEntry[]> {
-      return client.get<JobLogEntry[]>(`/api/jobs/${encodeURIComponent(jobId)}/logs`, { signal });
+    getJobLogs(
+      jobId: string,
+      sinceOrSignal?: number | AbortSignal,
+      maybeSignal?: AbortSignal,
+    ): Promise<JobLogEntry[]> {
+      const since = typeof sinceOrSignal === "number" ? sinceOrSignal : undefined;
+      const signal = typeof sinceOrSignal === "number" ? maybeSignal : sinceOrSignal;
+      return client.get<JobLogEntry[]>(`/api/jobs/${encodeURIComponent(jobId)}/logs`, {
+        query: since !== undefined ? { since } : undefined,
+        signal,
+      });
     },
 
     approveJob(

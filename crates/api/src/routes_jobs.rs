@@ -4,13 +4,10 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use workbench_contracts::{
-    AccessLevel, JobApprovePayload, JobId, JobInputPayload, JobLogEntry, JobSnapshot, Principal,
-    PromptReplyParams, ResourceKind, ResourceRef,
+    JobApprovePayload, JobId, JobInputPayload, JobLogEntry, JobSnapshot, PromptReplyParams,
 };
-use workbench_core::AppServices;
-use workbench_platform::store::{OptionalExtension, StoreError, params};
 
-use crate::error::{ApiResponseError, ApiResult};
+use crate::error::ApiResult;
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
 #[derive(Debug, Deserialize)]
@@ -42,12 +39,8 @@ async fn list_jobs(
     Query(query): Query<ListJobsQuery>,
 ) -> ApiResult<Json<Vec<JobSnapshot>>> {
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    let jobs = state.services.jobs.list(limit)?;
-    let sanitized = jobs
-        .into_iter()
-        .map(|job| sanitize_job_for_principal(&state.services, &principal, job))
-        .collect();
-    Ok(Json(sanitized))
+    let (jobs, _) = state.services.list_jobs_for(&principal, limit)?;
+    Ok(Json(jobs))
 }
 
 async fn get_job(
@@ -55,17 +48,9 @@ async fn get_job(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let job_id = JobId::from(id.clone());
-    let job = state
-        .services
-        .jobs
-        .snapshot(&job_id)?
-        .ok_or_else(|| ApiResponseError::not_found(format!("job '{id}'")))?;
-    Ok(Json(sanitize_job_for_principal(
-        &state.services,
-        &principal,
-        job,
-    )))
+    let job_id = JobId::from(id);
+    let (job, _, _) = state.services.get_job_for(&principal, &job_id)?;
+    Ok(Json(job))
 }
 
 async fn get_job_logs(
@@ -74,18 +59,12 @@ async fn get_job_logs(
     Path(id): Path<String>,
     Query(query): Query<LogsQuery>,
 ) -> ApiResult<Json<Vec<JobLogEntry>>> {
-    let job_id = JobId::from(id.clone());
-    let job = state
-        .services
-        .jobs
-        .snapshot(&job_id)?
-        .ok_or_else(|| ApiResponseError::not_found(format!("job '{id}'")))?;
-    if !can_view_job_details(&state.services, &principal, &job) {
-        return Err(ApiResponseError::forbidden(
-            "Agent lacks permission to inspect logs for this job",
-        ));
-    }
-    Ok(Json(state.services.jobs.logs_since(&job_id, query.since)?))
+    let job_id = JobId::from(id);
+    Ok(Json(state.services.get_job_logs_for(
+        &principal,
+        &job_id,
+        query.since,
+    )?))
 }
 
 async fn approve_job(
@@ -98,7 +77,7 @@ async fn approve_job(
     let job_id = JobId::from(id);
     let snap = if payload.approved {
         let approved = state.services.jobs.approve(&job_id)?;
-        crate::job_dispatch::spawn_approved_job(state.services.clone(), &approved);
+        state.services.spawn_queued_job(&approved);
         approved
     } else {
         state
@@ -114,18 +93,8 @@ async fn cancel_job(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let job_id = JobId::from(id.clone());
-    let existing = state
-        .services
-        .jobs
-        .snapshot(&job_id)?
-        .ok_or_else(|| ApiResponseError::not_found(format!("job '{id}'")))?;
-    if !principal.is_owner() && existing.origin_principal_id != principal.id() {
-        return Err(ApiResponseError::forbidden(
-            "Agent may only cancel jobs it originated",
-        ));
-    }
-    Ok(Json(state.services.jobs.cancel(&job_id)?))
+    let job_id = JobId::from(id);
+    Ok(Json(state.services.cancel_job_for(&principal, &job_id)?))
 }
 
 async fn submit_job_input(
@@ -145,59 +114,4 @@ async fn submit_job_input(
         },
     )?;
     Ok(Json(snap))
-}
-
-fn lookup_job_resource_ref(services: &AppServices, job_id: &JobId) -> Option<ResourceRef> {
-    let row: Option<(Option<String>, Option<String>)> = services
-        .store
-        .with_read(|conn| {
-            conn.query_row(
-                "SELECT resource_kind, resource_id FROM jobs WHERE id = ?1",
-                params![job_id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(StoreError::from)
-        })
-        .ok()
-        .flatten();
-    let (Some(kind_raw), Some(id)) = row? else {
-        return None;
-    };
-    let kind = match kind_raw.as_str() {
-        "collection" => ResourceKind::Collection,
-        "scene" => ResourceKind::Scene,
-        "run" => ResourceKind::Run,
-        "asset" => ResourceKind::Asset,
-        "loraProject" => ResourceKind::LoraProject,
-        _ => return None,
-    };
-    Some(ResourceRef { kind, id })
-}
-
-fn can_view_job_details(services: &AppServices, principal: &Principal, job: &JobSnapshot) -> bool {
-    if principal.is_owner() {
-        return true;
-    }
-    match lookup_job_resource_ref(services, &job.id) {
-        Some(res) => services
-            .auth
-            .check_access(principal, res.kind, &res.id, AccessLevel::Read)
-            .is_ok(),
-        None => job.origin_principal_id == principal.id(),
-    }
-}
-
-fn sanitize_job_for_principal(
-    services: &AppServices,
-    principal: &Principal,
-    mut job: JobSnapshot,
-) -> JobSnapshot {
-    if can_view_job_details(services, principal, &job) {
-        return job;
-    }
-    job.result = None;
-    job.pending_prompt = None;
-    job.error = job.error.map(|_| "[redacted]".to_owned());
-    job
 }

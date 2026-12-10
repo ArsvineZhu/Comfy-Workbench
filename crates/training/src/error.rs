@@ -2,6 +2,7 @@ use thiserror::Error;
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_compute::ComputeError;
+use workbench_contracts::{ApiError, ErrorCode};
 use workbench_platform::files::FileError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::store::StoreError;
@@ -45,5 +46,27 @@ pub enum TrainingError {
 impl TrainingError {
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled) || matches!(self, Self::Compute(err) if err.is_cancelled())
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        match self {
+            Self::Auth(e) => e.to_api_error(),
+            Self::Asset(e) => e.to_api_error(),
+            Self::Compute(e) => e.to_api_error(),
+            Self::Job(e) => e.to_api_error(),
+            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
+            Self::Conflict(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
+            Self::InvalidInput(msg) => ApiError::new(ErrorCode::ValidationError, msg.clone()),
+            Self::File(e) => e.to_api_error(),
+            Self::Cancelled => ApiError::new(ErrorCode::Cancelled, "Training cancelled"),
+            Self::Store(_)
+            | Self::Io(_)
+            | Self::Image(_)
+            | Self::Json(_)
+            | Self::TomlDe(_)
+            | Self::TomlSer(_)
+            | Self::Internal(_) => ApiError::new(ErrorCode::InternalError, self.to_string()),
+        }
     }
 }

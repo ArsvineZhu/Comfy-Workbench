@@ -44,7 +44,7 @@ export function outputProtection(output: RunOutputDto, prompt: string | undefine
     const check = sha ? nsfwCheckForAssetPixels(sha) : undefined;
     return { check, nsfwKey: check?.id };
   }
-  const check = sha ? nsfwCheckForAsset(sha, prompt) : undefined;
+  const check = sha ? nsfwCheckForAsset(sha) : undefined;
   return { check, nsfwKey: check?.id, knownVerdict: output.nsfw ?? null, promptHint: prompt };
 }
 

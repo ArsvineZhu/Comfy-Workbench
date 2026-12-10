@@ -6,22 +6,9 @@ export interface NsfwVerdict {
   updatedAt?: string;
 }
 
-export interface RemoteStudioMedia {
-  instance: string;
-  version: string;
-  nsfwKey: string;
-}
-
 export interface NsfwCheckItem {
   id: string;
-  sha256?: string;
-  scope?: "output" | "input";
-  path?: string;
-  remote?: RemoteStudioMedia;
-  modelKind?: "lora" | "checkpoint";
-  modelPath?: string;
-  promptText?: string;
-  imageOnly?: boolean;
+  sha256: string;
 }
 
 const EXPLICIT_PROMPT_RE =
@@ -35,50 +22,15 @@ export function assetNsfwKey(sha256: string): string {
   return `asset:${sha256}`;
 }
 
-export function modelNsfwKey(modelKind: "lora" | "checkpoint", modelPath: string): string {
-  return `model:${modelKind}:${modelPath}`;
-}
-
-export function studioMediaNsfwKey(scope: "output" | "input", relPath: string): string {
-  const norm = relPath.replaceAll("\\", "/").replace(/^\/+/, "");
-  return `studio:${scope}:${norm}`;
-}
-
-export function nsfwCheckForAsset(sha256: string, promptText?: string): NsfwCheckItem {
+export function nsfwCheckForAsset(sha256: string): NsfwCheckItem {
   return {
     id: assetNsfwKey(sha256),
     sha256,
-    ...(promptText ? { promptText } : {}),
   };
 }
 
 export function nsfwCheckForAssetPixels(sha256: string): NsfwCheckItem {
-  return { id: `asset-visual:${sha256}`, sha256, imageOnly: true };
-}
-
-export function nsfwCheckForModel(modelKind: "lora" | "checkpoint", modelPath: string): NsfwCheckItem {
-  return {
-    id: modelNsfwKey(modelKind, modelPath),
-    modelKind,
-    modelPath,
-  };
-}
-
-export function nsfwCheckForStudioMedia(
-  scope: "output" | "input",
-  relPath: string,
-  localSha256?: string | null,
-  remote?: RemoteStudioMedia,
-): NsfwCheckItem {
-  if (localSha256) {
-    return nsfwCheckForAsset(localSha256);
-  }
-  return {
-    id: remote?.nsfwKey ?? studioMediaNsfwKey(scope, relPath),
-    scope,
-    path: relPath,
-    ...(remote ? { remote } : {}),
-  };
+  return { id: `asset-visual:${sha256}`, sha256 };
 }
 
 const SOURCE_PRIORITY: Record<string, number> = {

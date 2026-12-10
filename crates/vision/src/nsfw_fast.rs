@@ -6,7 +6,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use workbench_assets::AssetService;
 use workbench_contracts::AssetNsfwVerdict;
-use workbench_dictionary::{is_nsfw_tag, normalize_space_tag};
+use workbench_dictionary::{is_nsfw_tag, normalize_space_tag, strip_weight};
 use workbench_platform::files::validate_sha256;
 use workbench_platform::store::StudioStore;
 
@@ -33,26 +33,6 @@ fn strip_angle_tag_syntax(input: &str) -> String {
     out
 }
 
-fn unwrap_weighted_token(raw: &str) -> String {
-    let mut tok = raw.trim().to_owned();
-    loop {
-        if !(tok.starts_with('(') && tok.ends_with(')')) {
-            break;
-        }
-        let inner = &tok[1..tok.len() - 1];
-        let Some((lhs, rhs)) = inner.rsplit_once(':') else {
-            break;
-        };
-        let weight_ok = !rhs.trim().is_empty() && rhs.trim().parse::<f64>().is_ok();
-        if !weight_ok {
-            break;
-        }
-        tok = lhs.trim().to_owned();
-    }
-    tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ' '))
-        .to_owned()
-}
-
 /// Check prompt keywords for explicit/questionable cues when image metadata is available.
 #[must_use]
 pub fn evaluate_prompt_text_nsfw(prompt_text: &str) -> Option<EvaluatedNsfw> {
@@ -62,7 +42,7 @@ pub fn evaluate_prompt_text_nsfw(prompt_text: &str) -> Option<EvaluatedNsfw> {
     }
     let mut has_questionable = false;
     for raw_part in cleaned.split([',', ';', '\n', '|']) {
-        let tok = unwrap_weighted_token(raw_part);
+        let tok = strip_weight(raw_part);
         if tok.is_empty() || tok.eq_ignore_ascii_case("BREAK") {
             continue;
         }

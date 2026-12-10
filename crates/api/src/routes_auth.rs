@@ -5,15 +5,13 @@ use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use workbench_auth::{CreateGrantRequest, CreateProposalRequest};
 use workbench_contracts::{
-    AgentAuditEntry, AgentGrant, AgentProposal, AgentProposalPatch, AgentProposalStatus,
-    AgentTokenSummary, ApplyProposalResponse, CreateGrantPayload, CreateProposalPayload,
-    MintTokenRequest, MintTokenResponse, Principal, ResourceKind, RevokeAllTokensResponse,
-    RevokeResourceResponse,
+    AgentAuditEntry, AgentGrant, AgentProposal, AgentProposalStatus, AgentTokenSummary,
+    ApplyProposalResponse, CreateGrantPayload, CreateProposalPayload, MintTokenRequest,
+    MintTokenResponse, RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
-use crate::routes_workflows::emit_collection_updated;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,11 +149,12 @@ async fn list_proposals(
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<ProposalsQuery>,
 ) -> ApiResult<Json<Vec<AgentProposal>>> {
-    let mut proposals = state.services.auth.list_proposals(query.status)?;
-    if let Principal::Agent { token_id, .. } = &principal {
-        proposals.retain(|p| p.token_id == *token_id);
-    }
-    Ok(Json(proposals))
+    Ok(Json(
+        state
+            .services
+            .auth
+            .list_proposals_for(&principal, query.status)?,
+    ))
 }
 
 async fn create_proposal(
@@ -180,62 +179,7 @@ async fn apply_proposal(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ApplyProposalResponse>> {
-    require_owner(&principal)?;
-    let existing = state
-        .services
-        .auth
-        .list_proposals(Some(AgentProposalStatus::Pending))?
-        .into_iter()
-        .find(|p| p.id == id);
-
-    if let Some(prop) = existing {
-        match &prop.patch {
-            AgentProposalPatch::SetCaptionOverride { .. }
-                if prop.resource_kind == ResourceKind::LoraProject =>
-            {
-                let proposal = state
-                    .services
-                    .training
-                    .apply_caption_proposal(&principal, &id)?;
-                return Ok(Json(ApplyProposalResponse {
-                    proposal,
-                    collection: None,
-                }));
-            }
-            AgentProposalPatch::PatchScene { .. }
-                if matches!(
-                    prop.resource_kind,
-                    ResourceKind::Collection | ResourceKind::Scene
-                ) =>
-            {
-                let stored = state.services.workflows.apply_scene_proposal_patch(
-                    &principal,
-                    prop.resource_kind,
-                    &prop.resource_id,
-                    &prop.patch,
-                )?;
-                emit_collection_updated(&state.services, &stored);
-                let proposal = state
-                    .services
-                    .auth
-                    .resolve_proposal(&id, AgentProposalStatus::Applied)?;
-                return Ok(Json(ApplyProposalResponse {
-                    proposal,
-                    collection: Some(stored),
-                }));
-            }
-            _ => {}
-        }
-    }
-
-    let proposal = state
-        .services
-        .auth
-        .resolve_proposal(&id, AgentProposalStatus::Applied)?;
-    Ok(Json(ApplyProposalResponse {
-        proposal,
-        collection: None,
-    }))
+    Ok(Json(state.services.apply_proposal(&principal, &id)?))
 }
 
 async fn discard_proposal(

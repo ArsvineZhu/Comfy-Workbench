@@ -11,7 +11,7 @@ Comfy-Workbench/
 ├── Cargo.toml                  # Workspace root (Edition 2024, resolver = "3")
 ├── rust-toolchain.toml         # Pinned stable toolchain (>= 1.97)
 ├── .cargo/config.toml          # TS_RS_EXPORT_DIR & shared workspace env
-├── pnpm-workspace.yaml         # apps/desktop, packages/*
+├── pnpm-workspace.yaml         # apps/desktop, packages/*, e2e
 ├── config/settings.json        # Canonical settings schema & defaults (Rust + TS)
 ├── manifest.toml               # ComfyUI pin, 37 models, all 4 vision models, sync & profiles
 ├── crates/
@@ -36,9 +36,11 @@ Comfy-Workbench/
 ├── packages/
 │   ├── protocol/               # Generated TypeScript contracts from `crates/contracts` (`ts-rs`)
 │   └── client/                 # Unified typed HTTP/SSE client & error handling for Studio, Hub & Web
-└── python/
-    ├── pyproject.toml          # Single slim `uv` compute venv (ML/SDK only; zero HTTP/SQLite)
-    └── workbench_worker/       # 3 isolated stdio NDJSON JSON-RPC 2.0 workers + generated JSON Schemas
+├── python/
+│   ├── pyproject.toml          # Single slim `uv` compute venv (ML/SDK only; zero HTTP/SQLite)
+│   └── workbench_worker/       # 3 isolated stdio NDJSON JSON-RPC 2.0 workers + generated JSON Schemas
+├── tests/                      # Cross-language mode parity, boundary invariants & portable build tests
+└── e2e/                        # Full-stack Playwright suite (server + SPA + CLI + MCP + isolated simulators)
 ```
 
 **Hard Dependency Rules:**

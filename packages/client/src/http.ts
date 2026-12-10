@@ -1,9 +1,14 @@
 import type { HealthResponse } from "@comfy-workbench/protocol";
 import { WorkbenchHttpError, parseHttpError } from "./errors";
 import { WorkbenchEventStream, type WorkbenchEventStreamOptions } from "./events";
+import {
+  type QueryParamValue,
+  type QueryParams,
+  type ResolvedAuthContext,
+  buildRequestUrl,
+} from "./transport";
 
-export type QueryParamValue = string | number | boolean | null | undefined;
-export type QueryParams = Record<string, QueryParamValue>;
+export { buildRequestUrl, type QueryParamValue, type QueryParams, type ResolvedAuthContext };
 
 export interface WorkbenchClientOptions {
   baseUrl?: string | (() => string | Promise<string>);
@@ -20,35 +25,8 @@ export interface WorkbenchRequestInit extends Omit<RequestInit, "body"> {
   timeoutMs?: number;
 }
 
-export interface ResolvedAuthContext {
-  baseUrl: string;
-  token: string | null;
-  credentials: RequestCredentials;
-  fetchImpl: typeof globalThis.fetch;
-  defaultHeaders?: HeadersInit;
-}
-
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "");
-}
-
-export function buildRequestUrl(baseUrl: string, path: string, query?: QueryParams): string {
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const fullPath = `${baseUrl}${normalizedPath}`;
-  if (!query) {
-    return fullPath;
-  }
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== null) {
-      params.set(key, String(value));
-    }
-  }
-  const encoded = params.toString();
-  if (!encoded) {
-    return fullPath;
-  }
-  return fullPath.includes("?") ? `${fullPath}&${encoded}` : `${fullPath}?${encoded}`;
 }
 
 function composeSignal(signal?: AbortSignal | null, timeoutMs?: number): AbortSignal | undefined {

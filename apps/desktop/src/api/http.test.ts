@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, GrantRequiredError, formatErrorNotice, request, resolveBackendUrl } from "./http";
+import { GrantRequiredError } from "@comfy-workbench/client";
+import {
+  WorkbenchHttpError,
+  formatErrorNotice,
+  resolveBackendUrl,
+  workbenchClient,
+} from "./http";
 
 describe("http transport", () => {
   beforeEach(() => {
@@ -12,7 +18,7 @@ describe("http transport", () => {
     vi.restoreAllMocks();
   });
 
-  it("attaches Bearer token and JSON Content-Type headers on request()", async () => {
+  it("attaches Bearer token and JSON Content-Type headers via workbenchClient", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer secret-tok");
@@ -21,15 +27,12 @@ describe("http transport", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const res = await request<{ ok: boolean }>("/api/test", {
-      method: "POST",
-      body: JSON.stringify({ hello: "world" }),
-    });
+    const res = await workbenchClient.post<{ ok: boolean }>("/api/test", { hello: "world" });
     expect(res).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("parses v2 ApiError envelopes and GrantRequiredError cleanly", async () => {
+  it("throws WorkbenchHttpError and GrantRequiredError directly", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -40,13 +43,13 @@ describe("http transport", () => {
       ),
     );
 
-    await expect(request("/api/missing")).rejects.toMatchObject({
-      name: "ApiError",
+    await expect(workbenchClient.get("/api/missing")).rejects.toMatchObject({
+      name: "WorkbenchHttpError",
       message: "missing asset",
       code: "NOT_FOUND",
       status: 404,
     });
-    await expect(request("/api/missing")).rejects.toBeInstanceOf(ApiError);
+    await expect(workbenchClient.get("/api/missing")).rejects.toBeInstanceOf(WorkbenchHttpError);
 
     vi.stubGlobal(
       "fetch",
@@ -68,7 +71,7 @@ describe("http transport", () => {
       ),
     );
 
-    await expect(request("/api/studio/collections/col-1")).rejects.toBeInstanceOf(GrantRequiredError);
+    await expect(workbenchClient.get("/api/studio/collections/col-1")).rejects.toBeInstanceOf(GrantRequiredError);
   });
 
   it("resolves backend URLs without ever appending ?token= query parameters", () => {
@@ -79,10 +82,11 @@ describe("http transport", () => {
     expect(resolveBackendUrl("/api/events")).not.toContain("token=");
   });
 
-  it("formats typed ApiErrorDetails into readable ErrorNotice", () => {
-    const err = new ApiError("ComfyUI 拒绝提交工作流", {
-      code: "COMFY_VALIDATION_ERROR",
+  it("formats typed ApiErrorDetails on WorkbenchHttpError into readable ErrorNotice", () => {
+    const err = new WorkbenchHttpError("ComfyUI 拒绝提交工作流", {
+      code: "UPSTREAM_ERROR",
       status: 400,
+      retryable: false,
       details: {
         kind: "comfyNodeErrors",
         nodeErrors: [
@@ -102,9 +106,10 @@ describe("http transport", () => {
     expect(notice.detail).toContain("Value not in list");
     expect(notice.detail).toContain("image: 'studio/missing.png' not in list");
 
-    const modeErr = new ApiError("模式冲突", {
-      code: "WORKFLOW_MODE_ERROR",
+    const modeErr = new WorkbenchHttpError("模式冲突", {
+      code: "VALIDATION_ERROR",
       status: 400,
+      retryable: false,
       details: {
         kind: "workflowModeError",
         modeErrorCode: "CONTROLNET_MISSING_IMAGE",

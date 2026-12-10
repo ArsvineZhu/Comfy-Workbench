@@ -22,8 +22,8 @@ use crate::store_batches::{
     StoredBatchItem, load_batch_workflow_for_item, reconcile_stale_batch_items,
 };
 use crate::store_runs::{
-    NewRunInput, StoredRunOutputRow, arm_item_and_stage_run, list_unreconciled_runs,
-    patch_run_params_fields, replace_run_outputs, update_run_and_item_state,
+    NewRunInput, RunTransitionUpdate, StoredRunOutputRow, apply_run_transition,
+    arm_item_and_stage_run, list_unreconciled_runs,
 };
 use crate::ws_bridge::{ComfyWsEvent, RunWatchGuard};
 
@@ -57,15 +57,21 @@ impl GenerationService {
         message: &str,
     ) -> Result<(), GenerationError> {
         let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let _ = patch_run_params_fields(self.store(), item_id, None, Some(dur_ms), Some(message));
-        let ts = update_run_and_item_state(
+        let ts = apply_run_transition(
             self.store(),
-            item_id,
-            Some(batch_id),
-            Some(item_id),
-            states,
-            message,
-            false,
+            &RunTransitionUpdate {
+                submission_id: item_id,
+                batch_id: Some(batch_id),
+                item_id: Some(item_id),
+                run_state: states.0,
+                item_status: states.1,
+                error: message,
+                archived: false,
+                prompt_id: None,
+                duration_ms: Some(dur_ms),
+                error_message: Some(message),
+                replace_outputs: None,
+            },
         )?;
         self.emit_run_updated(item_id, states.0, ts);
         Ok(())
@@ -148,25 +154,55 @@ impl GenerationService {
             merge_unique_outputs(&mut all_outputs, extract_history_outputs(&history_entry));
         }
 
-        let archived = self
-            .archive_outputs(&target.url, &item.id, Some(workflow_json), &all_outputs)
-            .await?;
+        let archived = match self
+            .download_and_import_outputs(&target.url, Some(workflow_json), &all_outputs)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let _ = self.fail_or_cancel_run(
+                    batch_id,
+                    &item.id,
+                    started,
+                    ("failed", "failed"),
+                    &err.to_string(),
+                );
+                return Err(err);
+            }
+        };
+        self.finalize_succeeded_item(target, batch_id, &item.id, started, &archived)
+    }
+
+    fn finalize_succeeded_item(
+        &self,
+        target: &ComfyTarget,
+        batch_id: &str,
+        item_id: &str,
+        started: Instant,
+        archived: &[StoredRunOutputRow],
+    ) -> Result<RunDetail, GenerationError> {
         let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let _ = patch_run_params_fields(self.store(), &item.id, None, Some(dur_ms), None);
-        let finished_at = update_run_and_item_state(
+        let finished_at = apply_run_transition(
             self.store(),
-            &item.id,
-            Some(batch_id),
-            Some(&item.id),
-            ("succeeded", "completed"),
-            "",
-            !archived.is_empty(),
+            &RunTransitionUpdate {
+                submission_id: item_id,
+                batch_id: Some(batch_id),
+                item_id: Some(item_id),
+                run_state: "succeeded",
+                item_status: "completed",
+                error: "",
+                archived: !archived.is_empty(),
+                prompt_id: None,
+                duration_ms: Some(dur_ms),
+                error_message: None,
+                replace_outputs: Some((&target.url, archived)),
+            },
         )?;
-        self.emit_run_updated(&item.id, "succeeded", finished_at);
+        self.emit_run_updated(item_id, "succeeded", finished_at);
         self.events().publish(
             Some(ResourceRef {
                 kind: ResourceKind::Run,
-                id: item.id.clone(),
+                id: item_id.to_owned(),
             }),
             Sensitivity::UserContent,
             DomainEvent::BatchStatusChanged {
@@ -175,7 +211,7 @@ impl GenerationService {
                 output_changed: !archived.is_empty(),
             },
         );
-        self.build_run_detail(&item.id, &EffectiveScope::owner())
+        self.build_run_detail(item_id, &EffectiveScope::owner())
     }
 
     async fn stage_input_assets_on_target(
@@ -287,22 +323,22 @@ impl GenerationService {
             )
             .await?;
         ws_guard.bind_comfy_prompt_id(&submitted.prompt_id);
-        let _ = patch_run_params_fields(
-            self.store(),
-            &item.id,
-            Some(&submitted.prompt_id),
-            None,
-            None,
-        );
 
-        let running_at = update_run_and_item_state(
+        let running_at = apply_run_transition(
             self.store(),
-            &item.id,
-            Some(batch_id),
-            Some(&item.id),
-            ("running", "running"),
-            "",
-            false,
+            &RunTransitionUpdate {
+                submission_id: &item.id,
+                batch_id: Some(batch_id),
+                item_id: Some(&item.id),
+                run_state: "running",
+                item_status: "running",
+                error: "",
+                archived: false,
+                prompt_id: Some(&submitted.prompt_id),
+                duration_ms: None,
+                error_message: None,
+                replace_outputs: None,
+            },
         )?;
         self.emit_run_updated(&item.id, "running", running_at);
         Ok((submitted.prompt_id, ws_guard))
@@ -389,10 +425,9 @@ impl GenerationService {
         }
     }
 
-    pub(crate) async fn archive_outputs(
+    async fn download_and_import_outputs(
         &self,
         base_url: &str,
-        submission_id: &str,
         workflow: Option<&Value>,
         outputs: &[ComfyOutputRef],
     ) -> Result<Vec<StoredRunOutputRow>, GenerationError> {
@@ -412,7 +447,7 @@ impl GenerationService {
         let mut stored = Vec::with_capacity(downloads.len());
         for (idx, item, bytes_res) in downloads {
             let (raw_bytes, _) = bytes_res?;
-            let summary = self.assets().import_bytes(&raw_bytes)?;
+            let summary = self.assets().import_bytes_async(raw_bytes).await?;
             let stage = output_stage(workflow, &item.node_execution_id, &item.image_type);
             stored.push(StoredRunOutputRow {
                 position: u32::try_from(idx).unwrap_or(u32::MAX),
@@ -425,10 +460,106 @@ impl GenerationService {
                 width: Some(summary.width),
                 height: Some(summary.height),
                 size_bytes: Some(summary.size_bytes),
+                nsfw: summary.nsfw,
             });
         }
-        replace_run_outputs(self.store(), submission_id, base_url, &stored)?;
         Ok(stored)
+    }
+
+    async fn reconcile_history_outcome(
+        &self,
+        submission_id: &str,
+        instance_url: &str,
+        batch_id: Option<&str>,
+        outcome: Result<Vec<ComfyOutputRef>, GenerationError>,
+    ) -> Result<(), GenerationError> {
+        let item_id = batch_id.map(|_| submission_id);
+        match outcome {
+            Ok(outputs) => {
+                let wf_json = load_batch_workflow_for_item(self.store(), submission_id)
+                    .ok()
+                    .flatten();
+                match self
+                    .download_and_import_outputs(instance_url, wf_json.as_ref(), &outputs)
+                    .await
+                {
+                    Ok(archived) => {
+                        let updated_at = apply_run_transition(
+                            self.store(),
+                            &RunTransitionUpdate {
+                                submission_id,
+                                batch_id,
+                                item_id,
+                                run_state: "succeeded",
+                                item_status: "completed",
+                                error: "",
+                                archived: !archived.is_empty(),
+                                prompt_id: None,
+                                duration_ms: None,
+                                error_message: None,
+                                replace_outputs: Some((instance_url, &archived)),
+                            },
+                        )?;
+                        self.emit_run_updated(submission_id, "succeeded", updated_at);
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "Failed archiving ComfyUI outputs during startup reconcile: {err}"
+                        );
+                        self.mark_reconcile_terminal(
+                            submission_id,
+                            batch_id,
+                            ("failed", "failed"),
+                            &msg,
+                        )?;
+                    }
+                }
+            }
+            Err(GenerationError::Cancelled) => {
+                self.mark_reconcile_terminal(
+                    submission_id,
+                    batch_id,
+                    ("interrupted", "cancelled"),
+                    "Interrupted before ComfyUI completion",
+                )?;
+            }
+            Err(err) => {
+                self.mark_reconcile_terminal(
+                    submission_id,
+                    batch_id,
+                    ("failed", "failed"),
+                    &err.to_string(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_reconcile_terminal(
+        &self,
+        submission_id: &str,
+        batch_id: Option<&str>,
+        states: (&str, &str),
+        message: &str,
+    ) -> Result<(), GenerationError> {
+        let updated_at = apply_run_transition(
+            self.store(),
+            &RunTransitionUpdate {
+                submission_id,
+                batch_id,
+                item_id: batch_id.map(|_| submission_id),
+                run_state: states.0,
+                item_status: states.1,
+                error: message,
+                archived: false,
+                prompt_id: None,
+                duration_ms: None,
+                error_message: Some(message),
+                replace_outputs: None,
+            },
+        )?;
+        self.emit_run_updated(submission_id, states.0, updated_at);
+        Ok(())
     }
 
     /// Reconciles non-terminal / armed runs on server boot against ComfyUI `/history` & `/queue`.
@@ -440,24 +571,15 @@ impl GenerationService {
                 .comfy_client()
                 .history(&instance_url, &submission_id)
                 .await
+                && let Some(outcome) = resolve_history_completion(&history_entry, &submission_id)
             {
-                let wf_json = load_batch_workflow_for_item(self.store(), &submission_id)
-                    .ok()
-                    .flatten();
-                let outputs = extract_history_outputs(&history_entry);
-                let archived = self
-                    .archive_outputs(&instance_url, &submission_id, wf_json.as_ref(), &outputs)
-                    .await?;
-                let updated_at = update_run_and_item_state(
-                    self.store(),
+                self.reconcile_history_outcome(
                     &submission_id,
+                    &instance_url,
                     batch_id.as_deref(),
-                    batch_id.as_ref().map(|_| submission_id.as_str()),
-                    ("succeeded", "completed"),
-                    "",
-                    !archived.is_empty(),
-                )?;
-                self.emit_run_updated(&submission_id, "succeeded", updated_at);
+                    outcome,
+                )
+                .await?;
                 reconciled.push(submission_id);
                 continue;
             }
@@ -466,16 +588,12 @@ impl GenerationService {
             {
                 continue;
             }
-            let updated_at = update_run_and_item_state(
-                self.store(),
+            self.mark_reconcile_terminal(
                 &submission_id,
                 batch_id.as_deref(),
-                batch_id.as_ref().map(|_| submission_id.as_str()),
                 ("failed", "failed"),
                 "Interrupted before ComfyUI completion",
-                false,
             )?;
-            self.emit_run_updated(&submission_id, "failed", updated_at);
             reconciled.push(submission_id);
         }
         let _ = reconcile_stale_batch_items(self.store())?;

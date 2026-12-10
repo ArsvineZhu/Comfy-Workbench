@@ -1,7 +1,3 @@
-use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::OnceLock;
-
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
@@ -12,13 +8,12 @@ use workbench_contracts::{
     AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, HealthResponse, Principal,
     SettingsMap, SettingsSchema, SystemFontsResponse, SystemInfoResponse,
 };
+use workbench_core::AppServices;
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{
     ApiState, AuthPrincipal, SESSION_COOKIE_NAME, constant_time_eq_str, require_meta_read,
 };
-
-static INSTALLED_FONTS_CACHE: OnceLock<Vec<String>> = OnceLock::new();
 
 pub fn public_router() -> Router<ApiState> {
     Router::new().route("/health", get(health)).route(
@@ -111,9 +106,7 @@ async fn system_fonts(
     AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<SystemFontsResponse>> {
     require_meta_read(&principal)?;
-    let fonts = INSTALLED_FONTS_CACHE
-        .get_or_init(enumerate_installed_fonts)
-        .clone();
+    let fonts = AppServices::installed_fonts_async().await?;
     Ok(Json(SystemFontsResponse { fonts }))
 }
 
@@ -137,142 +130,4 @@ async fn put_settings(
     Json(patch): Json<SettingsMap>,
 ) -> ApiResult<Json<SettingsMap>> {
     Ok(Json(state.services.settings.update(&principal, &patch)?))
-}
-
-fn enumerate_installed_fonts() -> Vec<String> {
-    let mut families = BTreeSet::new();
-    #[cfg(windows)]
-    {
-        collect_windows_registry_fonts(&mut families);
-        if families.is_empty()
-            && let Some(windir) = std::env::var_os("WINDIR")
-        {
-            collect_font_dir_stems(&Path::new(&windir).join("Fonts"), &mut families);
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        for dir in [
-            "/System/Library/Fonts",
-            "/Library/Fonts",
-            "/usr/share/fonts",
-            "/usr/local/share/fonts",
-        ] {
-            collect_font_dir_stems(Path::new(dir), &mut families);
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            let home_path = Path::new(&home);
-            collect_font_dir_stems(&home_path.join("Library/Fonts"), &mut families);
-            collect_font_dir_stems(&home_path.join(".local/share/fonts"), &mut families);
-        }
-    }
-    families.into_iter().collect()
-}
-
-#[cfg(windows)]
-fn collect_windows_registry_fonts(out: &mut BTreeSet<String>) {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    for key in [
-        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-        r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-    ] {
-        let Ok(output) = std::process::Command::new("reg")
-            .args(["query", key])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("HKEY_") {
-                continue;
-            }
-            let Some((raw_name, _)) = trimmed.split_once("REG_SZ") else {
-                continue;
-            };
-            let cleaned = strip_font_format_suffix(raw_name.trim());
-            for part in cleaned.split('&') {
-                let family = strip_font_style_suffix(part.trim());
-                if !family.is_empty() {
-                    out.insert(family.to_owned());
-                }
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn strip_font_format_suffix(raw: &str) -> &str {
-    for suffix in ["(TrueType)", "(OpenType)", "(All res)", "(VGA res)"] {
-        if let Some(stripped) = raw.strip_suffix(suffix) {
-            return stripped.trim();
-        }
-    }
-    raw.trim()
-}
-
-#[cfg(windows)]
-fn strip_font_style_suffix(raw: &str) -> &str {
-    let mut current = raw.trim();
-    for suffix in [
-        "Bold Italic",
-        "Bold Oblique",
-        "SemiBold Italic",
-        "Light Italic",
-        "Regular",
-        "Bold",
-        "Italic",
-        "Light",
-        "Medium",
-        "Semibold",
-        "SemiBold",
-        "Semilight",
-        "Semilight Italic",
-        "Black",
-        "ExtraLight",
-        "Thin",
-    ] {
-        if let Some(stripped) = current.strip_suffix(suffix) {
-            let candidate = stripped.trim();
-            if !candidate.is_empty() {
-                current = candidate;
-            }
-        }
-    }
-    current
-}
-
-fn collect_font_dir_stems(dir: &Path, out: &mut BTreeSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_font_dir_stems(&path, out);
-            continue;
-        }
-        let is_font = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "ttf" | "otf" | "ttc" | "woff2"
-                )
-            });
-        if is_font
-            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            && !stem.trim().is_empty()
-        {
-            out.insert(stem.trim().to_owned());
-        }
-    }
 }

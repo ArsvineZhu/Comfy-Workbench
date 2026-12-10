@@ -5,7 +5,7 @@ import type { SceneOverride, WardrobeMode } from "@/studio/contracts/document";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import { createToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import type { TagCandidate } from "@/lib/dictionary";
 import { QuickAddInput } from "./QuickAddInput";
 import { TokenPopover } from "./TokenPopover";
 import { SceneTokenDropZone, type MoveSceneToken, type SceneTokenDestination } from "./SceneTokenDrag";

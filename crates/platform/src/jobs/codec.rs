@@ -5,7 +5,7 @@ use workbench_contracts::{
 };
 
 use super::JobError;
-use crate::store::{OptionalExtension, StoreError, params};
+use crate::store::{OptionalExtension, StoreError, params, parse_rfc3339_utc};
 
 pub(super) fn reconcile_orphans_tx(
     tx: &rusqlite::Transaction<'_>,
@@ -29,14 +29,18 @@ pub(super) fn reconcile_orphans_tx(
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for (id, kind_raw, rk_raw, rid_raw) in rows {
+    if !rows.is_empty() {
         tx.execute(
             "UPDATE jobs SET status = 'failed', error = ?1, pending_prompt_json = NULL, \
-             finished_at = ?2, updated_at = ?2 WHERE id = ?3",
-            params!["Interrupted by server restart", now_str, &id],
+             finished_at = ?2, updated_at = ?2 \
+             WHERE status IN ('queued', 'running', 'waitingInput', 'cancelling', 'reconciling')",
+            params!["Interrupted by server restart", now_str],
         )
         .map_err(StoreError::from)?;
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, kind_raw, rk_raw, rid_raw) in rows {
         let kind = parse_job_kind(&kind_raw)?;
         let resource_ref = parse_resource_ref(rk_raw.as_deref(), rid_raw.as_deref())?;
         out.push((JobId(id), kind, resource_ref));
@@ -81,7 +85,7 @@ pub(super) fn apply_submit_input_tx(
     job_id: &JobId,
     now_str: &str,
     reply: &mut PromptReplyParams,
-) -> Result<(JobKind, Option<ResourceRef>), JobError> {
+) -> Result<(JobKind, Option<ResourceRef>, JobSnapshot), JobError> {
     let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
     if current != JobStatus::WaitingInput {
         return Err(JobError::InvalidTransition {
@@ -120,7 +124,8 @@ pub(super) fn apply_submit_input_tx(
         params![now_str, job_id.as_str()],
     )
     .map_err(StoreError::from)?;
-    Ok((kind, resource_ref))
+    let snap = require_snapshot_in(tx, job_id)?;
+    Ok((kind, resource_ref, snap))
 }
 
 pub(super) fn fetch_job_meta(
@@ -144,19 +149,34 @@ pub(super) fn fetch_job_meta(
     ))
 }
 
+pub(super) fn require_snapshot_in(
+    conn: &rusqlite::Connection,
+    job_id: &JobId,
+) -> Result<JobSnapshot, JobError> {
+    select_snapshot_by_id(conn, job_id)?.ok_or_else(|| JobError::NotFound(job_id.0.clone()))
+}
+
 pub(super) fn select_snapshot_by_id(
     conn: &rusqlite::Connection,
     job_id: &JobId,
 ) -> Result<Option<JobSnapshot>, JobError> {
+    Ok(select_snapshot_with_ref(conn, job_id)?.map(|(snap, _)| snap))
+}
+
+pub(super) fn select_snapshot_with_ref(
+    conn: &rusqlite::Connection,
+    job_id: &JobId,
+) -> Result<Option<(JobSnapshot, Option<ResourceRef>)>, JobError> {
     let row = conn
         .query_row(
             "SELECT j.id, j.kind, j.label, j.status, j.origin_principal_id, \
              j.created_at, j.started_at, j.finished_at, j.progress_json, j.result_json, \
              j.error, j.pending_prompt_json, \
-             (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id) \
+             (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id), \
+             j.resource_kind, j.resource_id \
              FROM jobs j WHERE j.id = ?1",
             params![job_id.as_str()],
-            row_to_snapshot,
+            row_to_snapshot_with_ref,
         )
         .optional()
         .map_err(StoreError::from)?;
@@ -178,17 +198,12 @@ pub(super) fn select_payload(
     let Some(text) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    match serde_json::from_str::<JobPayload>(text) {
-        Ok(payload) => Ok(Some(payload)),
-        Err(err) => {
-            tracing::warn!(
-                job_id = %job_id,
-                %err,
-                "ignoring legacy or untagged job payload_json"
-            );
-            Ok(None)
-        }
-    }
+    let parsed = serde_json::from_str::<JobPayload>(text).map_err(|err| {
+        JobError::Store(StoreError::InvalidData(format!(
+            "jobs.payload_json for '{job_id}': {err}"
+        )))
+    })?;
+    Ok(Some(parsed))
 }
 
 pub(super) fn select_logs_since(
@@ -220,7 +235,7 @@ pub(super) fn select_logs_since(
             Ok(JobLogEntry {
                 job_id: JobId(id),
                 seq,
-                timestamp: parse_timestamp(&ts)?,
+                timestamp: parse_rfc3339_utc(&ts)?,
                 level,
                 message,
             })
@@ -232,21 +247,44 @@ pub(super) fn select_job_list(
     conn: &rusqlite::Connection,
     cap: i64,
 ) -> Result<Vec<JobSnapshot>, JobError> {
+    Ok(select_job_list_with_refs(conn, cap)?
+        .into_iter()
+        .map(|(snap, _)| snap)
+        .collect())
+}
+
+pub(super) fn select_job_list_with_refs(
+    conn: &rusqlite::Connection,
+    cap: i64,
+) -> Result<Vec<(JobSnapshot, Option<ResourceRef>)>, JobError> {
     let mut stmt = conn
         .prepare(
             "SELECT j.id, j.kind, j.label, j.status, j.origin_principal_id, \
              j.created_at, j.started_at, j.finished_at, j.progress_json, j.result_json, \
              j.error, j.pending_prompt_json, \
-             (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id) \
+             (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id), \
+             j.resource_kind, j.resource_id \
              FROM jobs j ORDER BY j.created_at DESC, j.id DESC LIMIT ?1",
         )
         .map_err(StoreError::from)?;
     let mapped = stmt
-        .query_map(params![cap], row_to_snapshot)
+        .query_map(params![cap], row_to_snapshot_with_ref)
         .map_err(StoreError::from)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
     mapped.into_iter().collect()
+}
+
+fn row_to_snapshot_with_ref(
+    row: &rusqlite::Row<'_>,
+) -> Result<Result<(JobSnapshot, Option<ResourceRef>), JobError>, rusqlite::Error> {
+    let snap_res = row_to_snapshot(row)?;
+    let rk: Option<String> = row.get(13)?;
+    let rid: Option<String> = row.get(14)?;
+    Ok(snap_res.and_then(|snap| {
+        let rref = parse_resource_ref(rk.as_deref(), rid.as_deref())?;
+        Ok((snap, rref))
+    }))
 }
 
 fn row_to_snapshot(
@@ -271,18 +309,18 @@ fn row_to_snapshot(
             &id,
             "progress_json",
             progress_raw.as_deref(),
-        );
+        )?;
         let result =
-            decode_optional_json::<JobResultPayload>(&id, "result_json", result_raw.as_deref());
+            decode_optional_json::<JobResultPayload>(&id, "result_json", result_raw.as_deref())?;
         Ok(JobSnapshot {
             id: JobId(id),
             kind: parse_job_kind(&kind_raw)?,
             label,
             status: parse_job_status(&status_raw)?,
             origin_principal_id,
-            created_at: parse_timestamp(&created_raw)?,
-            started_at: started_raw.as_deref().map(parse_timestamp).transpose()?,
-            finished_at: finished_raw.as_deref().map(parse_timestamp).transpose()?,
+            created_at: parse_rfc3339_utc(&created_raw)?,
+            started_at: started_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
+            finished_at: finished_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
             progress,
             result,
             error,
@@ -300,57 +338,66 @@ fn decode_optional_json<T: serde::de::DeserializeOwned>(
     job_id: &str,
     column: &str,
     raw: Option<&str>,
-) -> Option<T> {
-    let text = raw?.trim();
-    if text.is_empty() || text == "null" {
-        return None;
-    }
-    match serde_json::from_str::<T>(text) {
-        Ok(parsed) => Some(parsed),
-        Err(err) => {
-            tracing::warn!(
-                job_id,
-                column,
-                %err,
-                "falling back to None for legacy untagged job JSON column"
-            );
-            None
-        }
-    }
-}
-
-pub(super) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, JobError> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            JobError::Store(StoreError::InvalidData(format!("timestamp '{raw}': {err}")))
-        })
-}
-
-pub(super) fn parse_job_kind(raw: &str) -> Result<JobKind, JobError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_owned()))
-        .map_err(|err| JobError::Store(StoreError::InvalidData(format!("job kind '{raw}': {err}"))))
-}
-
-pub(super) fn parse_job_status(raw: &str) -> Result<JobStatus, JobError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_owned())).map_err(|err| {
+) -> Result<Option<T>, JobError> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty() && *s != "null") else {
+        return Ok(None);
+    };
+    serde_json::from_str::<T>(text).map(Some).map_err(|err| {
         JobError::Store(StoreError::InvalidData(format!(
-            "job status '{raw}': {err}"
+            "jobs.{column} for '{job_id}': {err}"
         )))
     })
 }
 
+pub(super) fn parse_job_kind(raw: &str) -> Result<JobKind, JobError> {
+    match raw {
+        "colabUp" => Ok(JobKind::ColabUp),
+        "colabSync" => Ok(JobKind::ColabSync),
+        "colabFetchModels" => Ok(JobKind::ColabFetchModels),
+        "colabTrain" => Ok(JobKind::ColabTrain),
+        "colabAttachTrain" => Ok(JobKind::ColabAttachTrain),
+        "localSync" => Ok(JobKind::LocalSync),
+        "modelDownload" => Ok(JobKind::ModelDownload),
+        "loraWatermarkScan" => Ok(JobKind::LoraWatermarkScan),
+        "studioBatch" => Ok(JobKind::StudioBatch),
+        "visionAnalyze" => Ok(JobKind::VisionAnalyze),
+        other => Err(JobError::Store(StoreError::InvalidData(format!(
+            "unknown job kind '{other}'"
+        )))),
+    }
+}
+
+pub(super) fn parse_job_status(raw: &str) -> Result<JobStatus, JobError> {
+    match raw {
+        "queued" => Ok(JobStatus::Queued),
+        "running" => Ok(JobStatus::Running),
+        "awaitingApproval" => Ok(JobStatus::AwaitingApproval),
+        "waitingInput" => Ok(JobStatus::WaitingInput),
+        "cancelling" => Ok(JobStatus::Cancelling),
+        "cancelled" => Ok(JobStatus::Cancelled),
+        "succeeded" => Ok(JobStatus::Succeeded),
+        "failed" => Ok(JobStatus::Failed),
+        "reconciling" => Ok(JobStatus::Reconciling),
+        other => Err(JobError::Store(StoreError::InvalidData(format!(
+            "unknown job status '{other}'"
+        )))),
+    }
+}
+
 pub(super) fn serialize_resource_ref(
     resource_ref: Option<&ResourceRef>,
-) -> Result<(Option<String>, Option<String>), JobError> {
+) -> (Option<&'static str>, Option<&str>) {
     let Some(rref) = resource_ref else {
-        return Ok((None, None));
+        return (None, None);
     };
-    let kind_val = serde_json::to_value(rref.kind)?;
-    let kind_str = kind_val.as_str().map(str::to_owned).ok_or_else(|| {
-        JobError::Store(StoreError::InvalidData("invalid resource kind".to_owned()))
-    })?;
-    Ok((Some(kind_str), Some(rref.id.clone())))
+    let kind_str = match rref.kind {
+        ResourceKind::Collection => "collection",
+        ResourceKind::Scene => "scene",
+        ResourceKind::Run => "run",
+        ResourceKind::Asset => "asset",
+        ResourceKind::LoraProject => "loraProject",
+    };
+    (Some(kind_str), Some(rref.id.as_str()))
 }
 
 pub(super) fn parse_resource_ref(
@@ -360,12 +407,18 @@ pub(super) fn parse_resource_ref(
     let (Some(kind_str), Some(id_str)) = (kind_raw, id_raw) else {
         return Ok(None);
     };
-    let kind: ResourceKind = serde_json::from_value(serde_json::Value::String(kind_str.to_owned()))
-        .map_err(|err| {
-            JobError::Store(StoreError::InvalidData(format!(
-                "resource kind '{kind_str}': {err}"
-            )))
-        })?;
+    let kind = match kind_str {
+        "collection" => ResourceKind::Collection,
+        "scene" => ResourceKind::Scene,
+        "run" => ResourceKind::Run,
+        "asset" => ResourceKind::Asset,
+        "loraProject" => ResourceKind::LoraProject,
+        other => {
+            return Err(JobError::Store(StoreError::InvalidData(format!(
+                "unknown resource kind '{other}'"
+            ))));
+        }
+    };
     Ok(Some(ResourceRef {
         kind,
         id: id_str.to_owned(),

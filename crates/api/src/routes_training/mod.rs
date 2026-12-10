@@ -6,12 +6,13 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use workbench_contracts::{
-    AgentCapability, CreateLoraProjectPayload, DatasetAuditReport, ErrorCode, LoraBaseModelEntry,
-    LoraConfigPatch, LoraProjectDetail, LoraProjectSummary, NullablePatch, PredictionType,
+    AgentCapability, BatchUpsertLoraItemsPayload, BatchUpsertLoraItemsResponse,
+    CreateLoraProjectPayload, DatasetAuditReport, ErrorCode, LoraBaseModelEntry, LoraConfigPatch,
+    LoraProjectDetail, LoraProjectSummary, NullablePatch, PredictionType,
     PrepareLoraProjectPayload, PrepareLoraProjectSummary, UpdateLoraProjectItemPayload,
     UpsertLoraProjectItemResponse,
 };
-use workbench_training::{CreateProjectRequest, FieldPatch, PatchItemRequest};
+use workbench_training::{CreateProjectRequest, PatchItemRequest};
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
@@ -26,6 +27,10 @@ pub fn router() -> Router<ApiState> {
         .route(
             "/api/lora/projects/{name}",
             get(get_project).patch(patch_project),
+        )
+        .route(
+            "/api/lora/projects/{name}/items/batch",
+            post(batch_upsert_project_items),
         )
         .route(
             "/api/lora/projects/{name}/items/{sha}",
@@ -43,10 +48,6 @@ pub fn router() -> Router<ApiState> {
         .route("/api/lora/projects/{name}/audit", post(audit_project))
         .route("/api/lora/projects/{name}/prepare", post(prepare_project))
         .route("/api/lora/projects/{name}/plan", post(ops::plan_project))
-        .route(
-            "/api/lora/projects/{name}/train",
-            post(colab::enqueue_train),
-        )
         .route(
             "/api/lora/projects/{name}/watermark-scan",
             post(ops::watermark_scan),
@@ -201,11 +202,6 @@ async fn upsert_project_item(
     Path((name, sha)): Path<(String, String)>,
     Json(payload): Json<UpdateLoraProjectItemPayload>,
 ) -> ApiResult<Json<UpsertLoraProjectItemResponse>> {
-    let caption_override = match payload.caption_override {
-        NullablePatch::Keep => FieldPatch::Keep,
-        NullablePatch::Clear => FieldPatch::Clear,
-        NullablePatch::Set(val) => FieldPatch::Set(val),
-    };
     let mask_rects = match payload.mask_rects {
         NullablePatch::Keep => None,
         NullablePatch::Clear => Some(Vec::new()),
@@ -217,7 +213,7 @@ async fn upsert_project_item(
         &sha,
         &PatchItemRequest {
             group_folder: payload.group_folder,
-            caption_override,
+            caption_override: payload.caption_override,
             excluded: payload.excluded,
             mask_rects,
         },
@@ -226,6 +222,23 @@ async fn upsert_project_item(
         updated: true,
         project: name,
         sha256: sha,
+    }))
+}
+
+async fn batch_upsert_project_items(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(name): Path<String>,
+    Json(payload): Json<BatchUpsertLoraItemsPayload>,
+) -> ApiResult<Json<BatchUpsertLoraItemsResponse>> {
+    let updated_count =
+        state
+            .services
+            .training
+            .batch_upsert_items(&principal, &name, &payload.items)?;
+    Ok(Json(BatchUpsertLoraItemsResponse {
+        ok: true,
+        updated_count,
     }))
 }
 

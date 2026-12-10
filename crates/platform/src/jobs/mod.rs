@@ -1,6 +1,8 @@
 mod codec;
 
 use std::collections::HashMap;
+use std::fmt::Display;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -8,16 +10,18 @@ use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    DomainEvent, JobId, JobInputPrompt, JobKind, JobLogEntry, JobPayload, JobProgressSnapshot,
-    JobResultPayload, JobSnapshot, JobStatus, PromptReplyParams, ResourceRef, Sensitivity,
+    ApiError, DomainEvent, ErrorCode, JobId, JobInputPrompt, JobKind, JobLogEntry, JobPayload,
+    JobProgressSnapshot, JobResultPayload, JobSnapshot, JobStatus, PromptReplyParams, ResourceRef,
+    Sensitivity,
 };
 
 use self::codec::{
-    fetch_job_meta, insert_log_tx, reconcile_orphans_tx, select_job_list, select_logs_since,
-    select_payload, select_snapshot_by_id, serialize_resource_ref,
+    fetch_job_meta, insert_log_tx, reconcile_orphans_tx, require_snapshot_in, select_job_list,
+    select_job_list_with_refs, select_logs_since, select_payload, select_snapshot_by_id,
+    select_snapshot_with_ref, serialize_resource_ref,
 };
 use crate::events::EventBus;
-use crate::store::{StoreError, StudioStore, params};
+use crate::store::{StoreError, StudioStore, Transaction, params};
 
 #[derive(Debug, Error)]
 pub enum JobError {
@@ -45,6 +49,20 @@ pub enum JobError {
     Poisoned,
 }
 
+impl JobError {
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        match self {
+            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
+            Self::InvalidPromptId { .. } => ApiError::new(ErrorCode::BadRequest, self.to_string()),
+            Self::InvalidTransition { .. } => ApiError::new(ErrorCode::Conflict, self.to_string()),
+            Self::Store(_) | Self::Sqlite(_) | Self::Json(_) | Self::Poisoned => {
+                ApiError::new(ErrorCode::InternalError, self.to_string())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EnqueueJobRequest {
     pub kind: JobKind,
@@ -55,10 +73,18 @@ pub struct EnqueueJobRequest {
     pub requires_approval: bool,
 }
 
-#[derive(Default)]
 struct ActiveControl {
     cancel_token: CancellationToken,
     input_waiter: Option<oneshot::Sender<PromptReplyParams>>,
+}
+
+impl Default for ActiveControl {
+    fn default() -> Self {
+        Self {
+            cancel_token: CancellationToken::new(),
+            input_waiter: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -66,6 +92,13 @@ pub struct JobScheduler {
     store: StudioStore,
     events: EventBus,
     controls: Arc<Mutex<HashMap<JobId, ActiveControl>>>,
+}
+
+fn extract_batch_id(payload: &JobPayload) -> Option<&str> {
+    match payload {
+        JobPayload::StudioBatch { batch_id } => Some(batch_id.as_str()),
+        _ => None,
+    }
 }
 
 impl JobScheduler {
@@ -98,7 +131,12 @@ impl JobScheduler {
         Ok(ids)
     }
 
-    pub fn enqueue(&self, req: EnqueueJobRequest) -> Result<JobSnapshot, JobError> {
+    /// Insert a new job row inside an existing SQLite write transaction.
+    /// Callers MUST call `emit_enqueued` after the transaction commits.
+    pub fn enqueue_tx(
+        tx: &Transaction<'_>,
+        req: &EnqueueJobRequest,
+    ) -> Result<JobSnapshot, JobError> {
         let id = JobId::new();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -108,36 +146,58 @@ impl JobScheduler {
             JobStatus::Queued
         };
         let payload_json = serde_json::to_string(&req.payload)?;
-        let (rk, rid) = serialize_resource_ref(req.resource_ref.as_ref())?;
+        let (rk, rid) = serialize_resource_ref(req.resource_ref.as_ref());
+        let batch_id = extract_batch_id(&req.payload);
 
-        self.store.with_write(|tx| {
-            tx.execute(
-                "INSERT INTO jobs (id, kind, label, status, origin_principal_id, resource_kind, \
-                 resource_id, payload_json, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    id.as_str(),
-                    req.kind.as_str(),
-                    &req.label,
-                    status.as_str(),
-                    &req.origin_principal_id,
-                    rk,
-                    rid,
-                    &payload_json,
-                    &now_str,
-                ],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, JobError>(())
-        })?;
+        tx.execute(
+            "INSERT INTO jobs (id, kind, label, status, origin_principal_id, resource_kind, \
+             resource_id, batch_id, payload_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                id.as_str(),
+                req.kind.as_str(),
+                &req.label,
+                status.as_str(),
+                &req.origin_principal_id,
+                rk,
+                rid,
+                batch_id,
+                &payload_json,
+                &now_str,
+            ],
+        )
+        .map_err(StoreError::from)?;
 
-        self.emit_state_changed(&id, req.kind, status, None, None, req.resource_ref);
-        self.require_snapshot(&id)
+        Ok(JobSnapshot {
+            id,
+            kind: req.kind,
+            label: req.label.clone(),
+            status,
+            origin_principal_id: req.origin_principal_id.clone(),
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+            progress: None,
+            result: None,
+            error: None,
+            pending_prompt: None,
+            next_log_seq: 1,
+        })
+    }
+
+    pub fn emit_enqueued(&self, snap: &JobSnapshot, resource_ref: Option<ResourceRef>) {
+        self.emit_state_changed(&snap.id, snap.kind, snap.status, None, None, resource_ref);
+    }
+
+    pub fn enqueue(&self, req: EnqueueJobRequest) -> Result<JobSnapshot, JobError> {
+        let snap = self.store.with_write(|tx| Self::enqueue_tx(tx, &req))?;
+        self.emit_enqueued(&snap, req.resource_ref);
+        Ok(snap)
     }
 
     pub fn approve(&self, job_id: &JobId) -> Result<JobSnapshot, JobError> {
         let now_str = Utc::now().to_rfc3339();
-        let (kind, resource_ref) = self.store.with_write(|tx| {
+        let (kind, resource_ref, snap) = self.store.with_write(|tx| {
             let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
             if current != JobStatus::AwaitingApproval {
                 return Err(JobError::InvalidTransition {
@@ -151,11 +211,12 @@ impl JobScheduler {
                 params![&now_str, job_id.as_str()],
             )
             .map_err(StoreError::from)?;
-            Ok::<_, JobError>((kind, resource_ref))
+            let snap = require_snapshot_in(tx, job_id)?;
+            Ok::<_, JobError>((kind, resource_ref, snap))
         })?;
 
         self.emit_state_changed(job_id, kind, JobStatus::Queued, None, None, resource_ref);
-        self.require_snapshot(job_id)
+        Ok(snap)
     }
 
     pub fn mark_running(
@@ -163,7 +224,9 @@ impl JobScheduler {
         job_id: &JobId,
     ) -> Result<(JobSnapshot, CancellationToken), JobError> {
         let now_str = Utc::now().to_rfc3339();
-        let (kind, resource_ref) = self.store.with_write(|tx| {
+        let token = CancellationToken::new();
+        let mut control_registered = false;
+        let write_result = self.store.with_write(|tx| {
             let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
             if current != JobStatus::Queued {
                 return Err(JobError::InvalidTransition {
@@ -178,23 +241,72 @@ impl JobScheduler {
                 params![&now_str, job_id.as_str()],
             )
             .map_err(StoreError::from)?;
-            Ok::<_, JobError>((kind, resource_ref))
-        })?;
+            let snap = require_snapshot_in(tx, job_id)?;
+            // Register ActiveControl before releasing the write lock so a concurrent
+            // cancel_with_reason that sees 'running' can never miss the CancellationToken.
+            {
+                let mut map = self.controls.lock().map_err(|_| JobError::Poisoned)?;
+                map.insert(
+                    job_id.clone(),
+                    ActiveControl {
+                        cancel_token: token.clone(),
+                        input_waiter: None,
+                    },
+                );
+                control_registered = true;
+            }
+            Ok::<_, JobError>((kind, resource_ref, snap))
+        });
 
-        let token = CancellationToken::new();
-        {
-            let mut map = self.controls.lock().map_err(|_| JobError::Poisoned)?;
-            map.insert(
-                job_id.clone(),
-                ActiveControl {
-                    cancel_token: token.clone(),
-                    input_waiter: None,
-                },
-            );
-        }
+        let (kind, resource_ref, snap) = match write_result {
+            Ok(val) => val,
+            Err(err) => {
+                if control_registered && let Ok(mut map) = self.controls.lock() {
+                    map.remove(job_id);
+                }
+                return Err(err);
+            }
+        };
 
         self.emit_state_changed(job_id, kind, JobStatus::Running, None, None, resource_ref);
-        Ok((self.require_snapshot(job_id)?, token))
+        Ok((snap, token))
+    }
+
+    /// Unified async job execution wrapper: transitions `Queued -> Running`, runs `work(cancel)`,
+    /// and transitions to `Succeeded`, `Cancelled`, or `Failed`.
+    pub async fn run_job<T, E, F, Fut, R>(
+        &self,
+        job_id: &JobId,
+        work: F,
+        to_result: R,
+        is_cancelled: impl Fn(&E) -> bool,
+        cancel_log: Option<&str>,
+    ) -> Result<T, E>
+    where
+        E: From<JobError> + Display,
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        R: FnOnce(&T) -> Option<JobResultPayload>,
+    {
+        let (_snap, cancel) = self.mark_running(job_id)?;
+        match work(cancel).await {
+            Ok(val) => {
+                let result_payload = to_result(&val);
+                let _ = self.complete(job_id, result_payload.as_ref());
+                Ok(val)
+            }
+            Err(err) if is_cancelled(&err) => {
+                if let Some(msg) = cancel_log {
+                    let _ = self.append_log(job_id, "info", msg);
+                }
+                let _ = self.mark_cancelled(job_id, None);
+                Err(err)
+            }
+            Err(err) => {
+                let _ = self.fail(job_id, err.to_string());
+                Err(err)
+            }
+        }
     }
 
     pub fn request_input(
@@ -204,8 +316,10 @@ impl JobScheduler {
     ) -> Result<oneshot::Receiver<PromptReplyParams>, JobError> {
         let now_str = Utc::now().to_rfc3339();
         let prompt_json = serde_json::to_string(&prompt)?;
-        let (kind, resource_ref) = self.store.with_write(|tx| {
-            let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+        let (tx, rx) = oneshot::channel();
+        let mut tx_slot = Some(tx);
+        let (kind, resource_ref) = self.store.with_write(|tx_db| {
+            let (current, kind, resource_ref) = fetch_job_meta(tx_db, job_id)?;
             if current != JobStatus::Running {
                 return Err(JobError::InvalidTransition {
                     job_id: job_id.0.clone(),
@@ -213,21 +327,18 @@ impl JobScheduler {
                     to: JobStatus::WaitingInput,
                 });
             }
-            tx.execute(
-                "UPDATE jobs SET status = 'waitingInput', pending_prompt_json = ?1, \
-                 updated_at = ?2 WHERE id = ?3",
-                params![&prompt_json, &now_str, job_id.as_str()],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, JobError>((kind, resource_ref))
-        })?;
-
-        let (tx, rx) = oneshot::channel();
-        {
+            tx_db
+                .execute(
+                    "UPDATE jobs SET status = 'waitingInput', pending_prompt_json = ?1, \
+                     updated_at = ?2 WHERE id = ?3",
+                    params![&prompt_json, &now_str, job_id.as_str()],
+                )
+                .map_err(StoreError::from)?;
             let mut map = self.controls.lock().map_err(|_| JobError::Poisoned)?;
             let ctrl = map.entry(job_id.clone()).or_default();
-            ctrl.input_waiter = Some(tx);
-        }
+            ctrl.input_waiter = tx_slot.take();
+            Ok::<_, JobError>((kind, resource_ref))
+        })?;
 
         self.emit_state_changed(
             job_id,
@@ -246,7 +357,7 @@ impl JobScheduler {
         mut reply: PromptReplyParams,
     ) -> Result<JobSnapshot, JobError> {
         let now_str = Utc::now().to_rfc3339();
-        let (kind, resource_ref) = self
+        let (kind, resource_ref, snap) = self
             .store
             .with_write(|tx| codec::apply_submit_input_tx(tx, job_id, &now_str, &mut reply))?;
 
@@ -260,7 +371,7 @@ impl JobScheduler {
         }
 
         self.emit_state_changed(job_id, kind, JobStatus::Running, None, None, resource_ref);
-        self.require_snapshot(job_id)
+        Ok(snap)
     }
 
     pub fn cancel(&self, job_id: &JobId) -> Result<JobSnapshot, JobError> {
@@ -276,36 +387,38 @@ impl JobScheduler {
             .map(|r| r.trim().to_owned())
             .filter(|r| !r.is_empty());
         let now_str = Utc::now().to_rfc3339();
-        let (next_status, kind, resource_ref) = self.store.with_write(|tx| {
+        let (transitioned, next_status, kind, resource_ref, snap) = self.store.with_write(|tx| {
             let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
-            if current.is_terminal() {
-                return Ok::<_, JobError>((current, kind, resource_ref));
-            }
-            let next = match current {
-                JobStatus::Queued | JobStatus::AwaitingApproval => {
-                    tx.execute(
-                        "UPDATE jobs SET status = 'cancelled', error = COALESCE(?1, error), \
-                         pending_prompt_json = NULL, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
-                        params![clean_reason.as_deref(), &now_str, job_id.as_str()],
-                    )
-                    .map_err(StoreError::from)?;
-                    JobStatus::Cancelled
-                }
-                JobStatus::Running | JobStatus::WaitingInput | JobStatus::Reconciling => {
-                    tx.execute(
-                        "UPDATE jobs SET status = 'cancelling', error = COALESCE(?1, error), \
-                         pending_prompt_json = NULL, updated_at = ?2 WHERE id = ?3",
-                        params![clean_reason.as_deref(), &now_str, job_id.as_str()],
-                    )
-                    .map_err(StoreError::from)?;
+            let next = if current.is_terminal() {
+                current
+            } else {
+                match current {
+                    JobStatus::Queued | JobStatus::AwaitingApproval => {
+                        tx.execute(
+                            "UPDATE jobs SET status = 'cancelled', error = COALESCE(?1, error), \
+                             pending_prompt_json = NULL, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
+                            params![clean_reason.as_deref(), &now_str, job_id.as_str()],
+                        )
+                        .map_err(StoreError::from)?;
+                        JobStatus::Cancelled
+                    }
+                    JobStatus::Running | JobStatus::WaitingInput | JobStatus::Reconciling => {
+                        tx.execute(
+                            "UPDATE jobs SET status = 'cancelling', error = COALESCE(?1, error), \
+                             pending_prompt_json = NULL, updated_at = ?2 WHERE id = ?3",
+                            params![clean_reason.as_deref(), &now_str, job_id.as_str()],
+                        )
+                        .map_err(StoreError::from)?;
+                        JobStatus::Cancelling
+                    }
                     JobStatus::Cancelling
+                    | JobStatus::Cancelled
+                    | JobStatus::Succeeded
+                    | JobStatus::Failed => current,
                 }
-                JobStatus::Cancelling
-                | JobStatus::Cancelled
-                | JobStatus::Succeeded
-                | JobStatus::Failed => current,
             };
-            Ok((next, kind, resource_ref))
+            let snap = require_snapshot_in(tx, job_id)?;
+            Ok::<_, JobError>((next != current, next, kind, resource_ref, snap))
         })?;
 
         let (token, waiter) = {
@@ -331,8 +444,17 @@ impl JobScheduler {
             });
         }
 
-        self.emit_state_changed(job_id, kind, next_status, clean_reason, None, resource_ref);
-        self.require_snapshot(job_id)
+        if transitioned {
+            self.emit_state_changed(
+                job_id,
+                kind,
+                next_status,
+                snap.error.clone(),
+                None,
+                resource_ref,
+            );
+        }
+        Ok(snap)
     }
 
     pub fn complete(
@@ -344,13 +466,14 @@ impl JobScheduler {
     }
 
     pub fn fail(&self, job_id: &JobId, error: impl Into<String>) -> Result<JobSnapshot, JobError> {
-        self.finish_job(job_id, JobStatus::Failed, None, Some(error.into()))
+        let msg = error.into();
+        self.finish_job(job_id, JobStatus::Failed, None, Some(msg.as_str()))
     }
 
     pub fn mark_cancelled(
         &self,
         job_id: &JobId,
-        reason: Option<String>,
+        reason: Option<&str>,
     ) -> Result<JobSnapshot, JobError> {
         self.finish_job(job_id, JobStatus::Cancelled, None, reason)
     }
@@ -360,33 +483,53 @@ impl JobScheduler {
         job_id: &JobId,
         status: JobStatus,
         result: Option<&JobResultPayload>,
-        error: Option<String>,
+        error: Option<&str>,
     ) -> Result<JobSnapshot, JobError> {
         let now_str = Utc::now().to_rfc3339();
         let result_json = result.map(serde_json::to_string).transpose()?;
-        let (kind, resource_ref) = self.store.with_write(|tx| {
-            let (_current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
-            tx.execute(
+        let (transitioned, kind, resource_ref, snap) = self.store.with_write(|tx| {
+            let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+            if current.is_terminal() {
+                let snap = require_snapshot_in(tx, job_id)?;
+                return Ok::<_, JobError>((false, kind, resource_ref, snap));
+            }
+            let sql = if status == JobStatus::Cancelled {
+                "UPDATE jobs SET status = ?1, result_json = ?2, error = COALESCE(error, ?3), \
+                 pending_prompt_json = NULL, finished_at = ?4, updated_at = ?4 WHERE id = ?5"
+            } else {
                 "UPDATE jobs SET status = ?1, result_json = ?2, error = ?3, \
-                 pending_prompt_json = NULL, finished_at = ?4, updated_at = ?4 WHERE id = ?5",
+                 pending_prompt_json = NULL, finished_at = ?4, updated_at = ?4 WHERE id = ?5"
+            };
+            tx.execute(
+                sql,
                 params![
                     status.as_str(),
                     result_json,
-                    error.as_deref(),
+                    error,
                     &now_str,
                     job_id.as_str()
                 ],
             )
             .map_err(StoreError::from)?;
-            Ok::<_, JobError>((kind, resource_ref))
+            let snap = require_snapshot_in(tx, job_id)?;
+            Ok::<_, JobError>((true, kind, resource_ref, snap))
         })?;
 
         if let Ok(mut map) = self.controls.lock() {
             map.remove(job_id);
         }
 
-        self.emit_state_changed(job_id, kind, status, error, None, resource_ref);
-        self.require_snapshot(job_id)
+        if transitioned {
+            self.emit_state_changed(
+                job_id,
+                kind,
+                snap.status,
+                snap.error.clone(),
+                None,
+                resource_ref,
+            );
+        }
+        Ok(snap)
     }
 
     pub fn update_progress(
@@ -442,6 +585,14 @@ impl JobScheduler {
             .with_read(|conn| select_snapshot_by_id(conn, job_id))
     }
 
+    pub fn snapshot_with_ref(
+        &self,
+        job_id: &JobId,
+    ) -> Result<Option<(JobSnapshot, Option<ResourceRef>)>, JobError> {
+        self.store
+            .with_read(|conn| select_snapshot_with_ref(conn, job_id))
+    }
+
     pub fn payload(&self, job_id: &JobId) -> Result<Option<JobPayload>, JobError> {
         self.store.with_read(|conn| select_payload(conn, job_id))
     }
@@ -456,9 +607,13 @@ impl JobScheduler {
         self.store.with_read(|conn| select_job_list(conn, cap))
     }
 
-    fn require_snapshot(&self, job_id: &JobId) -> Result<JobSnapshot, JobError> {
-        self.snapshot(job_id)?
-            .ok_or_else(|| JobError::NotFound(job_id.0.clone()))
+    pub fn list_with_refs(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(JobSnapshot, Option<ResourceRef>)>, JobError> {
+        let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+        self.store
+            .with_read(|conn| select_job_list_with_refs(conn, cap))
     }
 
     fn emit_state_changed(

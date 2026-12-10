@@ -28,7 +28,7 @@ import { copyText } from "@/lib/platform";
 import { isExplicitRating, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { formatTagCount, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import type { TagCandidate } from "@/lib/dictionary";
 
 interface LoraCaptionEditorDialogProps {
   open: boolean;

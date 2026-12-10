@@ -1,5 +1,4 @@
 import type {
-  JobApprovePayload,
   JobKind as ProtocolJobKind,
   JobLogEntry,
   JobSnapshot as ProtocolJobSnapshot,
@@ -69,12 +68,17 @@ export function getTrainingProgress(
   return job?.progress?.kind === "trainingMetrics" ? job.progress : null;
 }
 
-export function withJobLogs(job: ProtocolJobSnapshot, logs: JobLogEntry[] = []): JobSnapshot {
+export function withJobLogs(
+  job: ProtocolJobSnapshot,
+  logs: JobLogEntry[] = [],
+  baseOffset = 0,
+): JobSnapshot {
   const lines = logs.map((entry) => entry.message);
+  const lastSeq = logs.at(-1)?.seq ?? 0;
   return {
     ...job,
     lines,
-    nextOffset: lines.length,
+    nextOffset: Math.max(baseOffset + lines.length, lastSeq),
   };
 }
 
@@ -85,81 +89,37 @@ function normalizeSettings(raw: Record<string, string>): StudioSettings {
   };
 }
 
-export const systemApi = {
-  getSystemInfo: async (): Promise<SystemInfo> => {
-    const [info, rawSettings] = await Promise.all([
-      workbenchApi.system.info(),
-      workbenchApi.system.getSettings(),
-    ]);
-    const normalizedDir = (info.dataDir ?? "").replace(/[\\/]+$/, "");
-    return {
-      ...info,
-      loraProjectsDir: normalizedDir ? `${normalizedDir}/lora_projects` : "",
-      blobsDir: normalizedDir ? `${normalizedDir}/assets/blobs` : "",
-      settings: normalizeSettings(rawSettings),
-    };
-  },
+export async function fetchSystemInfo(): Promise<SystemInfo> {
+  const [info, rawSettings] = await Promise.all([
+    workbenchApi.system.info(),
+    workbenchApi.system.getSettings(),
+  ]);
+  const normalizedDir = (info.dataDir ?? "").replace(/[\\/]+$/, "");
+  return {
+    ...info,
+    loraProjectsDir: normalizedDir ? `${normalizedDir}/lora_projects` : "",
+    blobsDir: normalizedDir ? `${normalizedDir}/assets/blobs` : "",
+    settings: normalizeSettings(rawSettings),
+  };
+}
 
-  listSystemFonts: () => workbenchApi.system.listFonts(),
+export async function updateStudioSettings(patch: Partial<StudioSettings>): Promise<StudioSettings> {
+  const cleanPatch: Record<string, string> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (typeof v === "string") cleanPatch[k] = v;
+  }
+  return normalizeSettings(await workbenchApi.system.updateSettings(cleanPatch));
+}
 
-  updateSettings: async (patch: Partial<StudioSettings>): Promise<{ settings: StudioSettings }> => {
-    const cleanPatch: Record<string, string> = {};
-    for (const [k, v] of Object.entries(patch)) {
-      if (typeof v === "string") cleanPatch[k] = v;
-    }
-    const updated = await workbenchApi.system.updateSettings(cleanPatch);
-    return { settings: normalizeSettings(updated) };
-  },
-
-  listJobs: async (): Promise<{ jobs: JobSummary[] }> => {
-    const jobs = await workbenchApi.jobs.listJobs(100);
-    return { jobs };
-  },
-
-  getJob: async (jobId: string, offset = 0, signal?: AbortSignal): Promise<JobSnapshot> => {
-    const [job, logs] = await Promise.all([
-      workbenchApi.jobs.getJob(jobId, signal),
-      workbenchApi.jobs.getJobLogs(jobId, signal),
-    ]);
-    const snap = withJobLogs(job, logs);
-    if (offset > 0 && offset <= snap.lines.length) {
-      return {
-        ...snap,
-        lines: snap.lines.slice(offset),
-        nextOffset: snap.lines.length,
-      };
-    }
-    return snap;
-  },
-
-  approveJob: async (jobId: string, payload: boolean | JobApprovePayload = true): Promise<JobSnapshot> => {
-    const job = await workbenchApi.jobs.approveJob(jobId, payload);
-    return withJobLogs(job);
-  },
-
-  sendJobInput: async (jobId: string, text = "\n", promptId = ""): Promise<JobSnapshot> => {
-    const job = await workbenchApi.jobs.submitJobInput(jobId, {
-      promptId,
-      reply: text,
-      cancelled: false,
-    });
-    return withJobLogs(job);
-  },
-
-  cancelJob: async (jobId: string): Promise<JobSnapshot> => {
-    const job = await workbenchApi.jobs.cancelJob(jobId);
-    return withJobLogs(job);
-  },
-
-  getModelsStatus: async (): Promise<{ models: ModelEntry[] }> => {
-    const inv = await workbenchApi.models.listModels();
-    return { models: inv.entries };
-  },
-
-  verifyModel: (id: string): Promise<ModelEntry> => workbenchApi.models.verifyModel(id),
-
-  downloadModel: async (id: string): Promise<{ ok: boolean; job: JobSnapshot }> => {
-    const job = await workbenchApi.models.downloadModel(id);
-    return { ok: true, job: withJobLogs(job) };
-  },
-};
+export async function fetchJobSnapshot(
+  jobId: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<JobSnapshot> {
+  const since = offset > 0 ? offset + 1 : 0;
+  const [job, logs] = await Promise.all([
+    workbenchApi.jobs.getJob(jobId, signal),
+    workbenchApi.jobs.getJobLogs(jobId, since, signal),
+  ]);
+  return withJobLogs(job, logs, offset);
+}

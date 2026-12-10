@@ -235,6 +235,7 @@ test.describe("10 LoRA Dataset Audit, Multi-Regime Calibration, Plan/Capacity & 
     // LoraCapacityBar (Scheme A inside LoraProjectToolbar): expand, edit Dim/Alpha/Conv/LR, save, collapse & reset
     const capacityToggle = main.getByRole("button", { name: /网络容量与学习率/ });
     await capacityToggle.click();
+    await expect(capacityToggle).toHaveAttribute("data-state", "open");
     await main.locator("#lora-cap-dim").fill("64");
     await main.locator("#lora-cap-alpha").fill("32");
     await main.locator("#lora-cap-conv-dim").fill("32");
@@ -243,13 +244,18 @@ test.describe("10 LoRA Dataset Audit, Multi-Regime Calibration, Plan/Capacity & 
     await expect(main.locator("#lora-cap-lr")).toHaveValue("0.0001");
     await main.locator("#lora-cap-lr").fill("0.00015");
     await main.getByRole("button", { name: "保存容量配置" }).click();
-    await expect(main.getByText("自定义", { exact: true })).toBeVisible({ timeout: 10_000 });
+    const resetCapacityBtn = main.getByRole("button", { name: "恢复预设默认" });
+    await expect(resetCapacityBtn).toBeEnabled({ timeout: 10_000 });
+    await expect(main.getByText("自定义", { exact: true })).toHaveCount(0);
     await capacityToggle.click();
+    await expect(capacityToggle).toHaveAttribute("data-state", "closed");
     await expect(main.getByText("64 / 32")).toBeVisible();
     await capacityToggle.click();
-    await main.getByRole("button", { name: "恢复预设默认" }).click();
-    await expect(main.getByText("自定义", { exact: true })).toBeHidden({ timeout: 10_000 });
+    await expect(capacityToggle).toHaveAttribute("data-state", "open");
+    await resetCapacityBtn.click();
+    await expect(resetCapacityBtn).toBeDisabled({ timeout: 10_000 });
     await capacityToggle.click();
+    await expect(capacityToggle).toHaveAttribute("data-state", "closed");
     await expect(main.getByText("32 / 16")).toBeVisible();
 
     // Generate Plan

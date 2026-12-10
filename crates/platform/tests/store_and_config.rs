@@ -329,3 +329,52 @@ fn open_rejects_legacy_v1_schema_without_mutating_it() {
     drop(v2_store);
     assert!(StudioStore::open(&v2_path).is_ok());
 }
+
+#[tokio::test]
+async fn wal_read_pool_supports_concurrent_reads_and_async_runtime_state() {
+    use std::sync::{Arc, Barrier};
+    use workbench_platform::store::runtime_state;
+
+    let dir = tempdir().unwrap();
+    let store = StudioStore::open(dir.path().join("wal.sqlite3")).unwrap();
+
+    store
+        .with_write_async(|tx| {
+            runtime_state::set_json(tx, "k:alpha", &serde_json::json!({ "v": 1 }))?;
+            runtime_state::set_json(tx, "k:beta", &serde_json::json!({ "v": 2 }))?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+
+    // Two concurrent readers enter with_read simultaneously and synchronize via a barrier,
+    // proving they hold distinct read-pool connections instead of serializing on a single Mutex.
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for key in ["k:alpha", "k:beta"] {
+        let st = store.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            st.with_read(|conn| {
+                b.wait();
+                runtime_state::get_json::<serde_json::Value>(conn, key)
+            })
+            .unwrap()
+        }));
+    }
+    let r1 = handles.remove(0).join().unwrap().unwrap();
+    let r2 = handles.remove(0).join().unwrap().unwrap();
+    assert_eq!(r1["v"], 1);
+    assert_eq!(r2["v"], 2);
+
+    let removed = store
+        .with_write_async(|tx| runtime_state::delete_prefix(tx, "k:"))
+        .await
+        .unwrap();
+    assert_eq!(removed, 2);
+    let remaining: Option<serde_json::Value> = store
+        .with_read_async(|conn| runtime_state::get_json(conn, "k:alpha"))
+        .await
+        .unwrap();
+    assert!(remaining.is_none());
+}

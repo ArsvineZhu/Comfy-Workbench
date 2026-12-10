@@ -1,12 +1,12 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layers, Loader2, RefreshCw } from "lucide-react";
-import { formatErrorNotice } from "@/api/http";
+import { formatErrorNotice, workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn, formatTime } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
+import { updateBatchStatus } from "@/studio/api";
 import {
   type BatchItemStatus,
   type BatchItemSummary,
@@ -190,9 +190,10 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
   const saveBatch = async (batch: BatchSummary) => {
     setSelectedId(batch.id);
     await queryClient.cancelQueries({ queryKey: options.queryKey });
-    queryClient.setQueryData(options.queryKey, (previous) => ({
-      batches: [batch, ...(previous?.batches.filter((entry) => entry.id !== batch.id) ?? [])],
-    }));
+    queryClient.setQueryData(options.queryKey, (previous) => [
+      batch,
+      ...(previous?.filter((entry) => entry.id !== batch.id) ?? []),
+    ]);
     void queryClient.invalidateQueries({ queryKey: options.queryKey });
   };
   const showError = (error: unknown) => {
@@ -207,7 +208,24 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
       const signature = JSON.stringify(request);
       const id = lastAttempt.current?.signature === signature ? lastAttempt.current.id : createUuid();
       lastAttempt.current = { signature, id };
-      return studioApi.createBatch({ ...request, requestId: id });
+      const res = await workbenchApi.generation.submitBatch({
+        requestId: id,
+        collectionId: request.collectionId,
+        title: request.collectionId,
+        instanceUrl: request.instanceUrl,
+        scenes: request.scenes.map((scene) => ({
+          sceneId: scene.sceneId,
+          title: scene.title,
+          workflowName: scene.workflowName,
+          positive: scene.body.positive,
+          negative: scene.body.negative,
+          overrides: scene.body.overrides ?? {},
+          inputAssets: scene.body.inputAssets ?? {},
+          randomSeed: scene.body.randomSeed ?? true,
+          batchSize: scene.body.batchSize ?? 1,
+        })),
+      });
+      return res.batch;
     },
     onSuccess: async (batch) => {
       lastAttempt.current = undefined;
@@ -217,7 +235,7 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
     onError: showError,
   });
   const update = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "resume" | "cancel" }) => studioApi.updateBatch(id, action),
+    mutationFn: ({ id, action }: { id: string; action: "resume" | "cancel" }) => updateBatchStatus(id, action),
     onSuccess: saveBatch,
     onError: showError,
   });
@@ -245,7 +263,7 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
             </div>
             {queue.isLoading ? <p role="status" className="text-xs text-[var(--fg-muted)]">{t("studio.batchLoading")}</p> : null}
             {queue.isError ? <p role="status" className="text-xs text-[var(--fg-muted)]">{t("studio.batchQueueUnavailable")}</p> : null}
-            {queue.data ? <BatchesView batches={queue.data.batches} selectedId={selectedId} onSelectBatch={setSelectedId}
+            {queue.data ? <BatchesView batches={queue.data} selectedId={selectedId} onSelectBatch={setSelectedId}
               onUpdateBatch={(id, action) => update.mutate({ id, action })} updating={update.isPending} /> : null}
           </section>
         </div>

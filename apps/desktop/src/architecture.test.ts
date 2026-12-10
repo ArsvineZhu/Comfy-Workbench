@@ -111,10 +111,14 @@ describe("frontend architecture boundaries", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("prevents src/api/ from importing src/studio/", () => {
+  it("prevents src/api/, src/components/, and src/hooks/ from importing src/studio/", () => {
     const offenders: string[] = [];
     for (const entry of prodEntries) {
-      if (!entry.rel.startsWith("api/")) {
+      if (
+        !entry.rel.startsWith("api/") &&
+        !entry.rel.startsWith("components/") &&
+        !entry.rel.startsWith("hooks/")
+      ) {
         continue;
       }
       for (const spec of extractImports(entry.content)) {

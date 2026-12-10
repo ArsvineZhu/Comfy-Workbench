@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { workbenchApi } from "@/api/http";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
 import type {
   LintRulesDocument,
   TagCategory,
@@ -14,8 +14,7 @@ import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import { lintCompiledPrompt } from "@/studio/document/lint";
 import { normalizeTokenKey, stripWeightFromRaw } from "@/studio/document/raw";
-import { applyCustomTags, lookupAndCheckTags } from "@/studio/integrations/keyword/keywordClient";
-import type { SpellcheckHit } from "@/studio/integrations/keyword/keywordTypes";
+import { invalidateDictionaryCaches, lookupAndCheckTags, type SpellcheckHit } from "@/lib/dictionary";
 import { studioQueries } from "@/studio/queries";
 
 const EMPTY_TRANSLATIONS: ReadonlyMap<string, string | null> = new Map();
@@ -111,14 +110,14 @@ export function usePromptIntelligence(options: {
   }, [knownHits, lintRules, options.compiled, options.lintEnabled, t]);
 
   const whitelistTag = useCallback(async (tag: string, category?: TagCategory, translation?: string) => {
-    const updated = await studioApi.addWhitelistTag(tag, category, translation);
-    await applyCustomTags(updated);
+    await workbenchApi.dictionary.addWhitelistTag({ tag, category, translation });
+    invalidateDictionaryCaches();
     setCheckNonce((n) => n + 1);
     onNotifyRef.current(tRef.current("studio.tagAllowlisted", { tag }));
   }, []);
 
   const saveLintRules = useCallback(async (next: LintRulesDocument) => {
-    const saved = await studioApi.saveLintRules(next);
+    const saved = await workbenchApi.dictionary.updateLintRules(next);
     const { queryKey } = studioQueries.lintRules();
     await queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData(queryKey, saved);
@@ -127,7 +126,7 @@ export function usePromptIntelligence(options: {
   }, [queryClient]);
 
   const saveLlmSettings = useCallback(async (patch: UpdateLlmSettingsPayload) => {
-    const saved = await studioApi.saveLlmSettings(patch);
+    const saved = await workbenchApi.studioIntelligence.saveLlmSettings(patch);
     const { queryKey } = studioQueries.llmSettings();
     await queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData(queryKey, saved);
@@ -143,8 +142,8 @@ export function usePromptIntelligence(options: {
     whitelistTag,
     saveLintRules,
     saveLlmSettings,
-    testLlmConnection: () => studioApi.testLlmConnection(),
+    testLlmConnection: () => workbenchApi.studioIntelligence.testLlmConnection(),
     sceneToTags: (description: string, includeSensitive: boolean, useLlm: boolean) =>
-      studioApi.sceneToTags(description, includeSensitive, useLlm),
+      workbenchApi.studioIntelligence.sceneToTags({ description, includeSensitive, useLlm }),
   };
 }

@@ -4,15 +4,10 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use workbench_contracts::{AccessLevel, ApiError, ErrorCode, JobId, LoraPreset, ResourceKind};
-use workbench_training::{ColabTrainRequest, ColabTrainingRunner};
+use workbench_contracts::{ColabTrainPayload, JobId, JobStatus, LoraPreset, ResourceKind};
 
-use crate::auth_ctx::{
-    audit_and_map_err, lookup_job_resource_ref, ok_structured, require_meta_read,
-    sanitize_job_for_principal,
-};
+use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{ComputeInstancesEnvelope, JobsEnvelope, LoraProjectsEnvelope};
-use crate::error::{api_error_from_compute, api_error_from_job, api_error_from_training};
 use crate::server::WorkbenchMcpServer;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -80,7 +75,7 @@ impl WorkbenchMcpServer {
         let projects = match self.services.training.list_projects(&principal) {
             Ok(list) => list,
             Err(err) => {
-                let api_err = api_error_from_training(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -120,7 +115,7 @@ impl WorkbenchMcpServer {
         ) {
             Ok(proj) => proj,
             Err(err) => {
-                let api_err = api_error_from_training(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -160,7 +155,7 @@ impl WorkbenchMcpServer {
         {
             Ok(res) => res,
             Err(err) => {
-                let api_err = api_error_from_training(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -204,7 +199,7 @@ impl WorkbenchMcpServer {
         ) {
             Ok(prop) => prop,
             Err(err) => {
-                let api_err = api_error_from_training(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -236,32 +231,29 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<LoraStartTrainingParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let staging_root = self.services.data_dir.join("lora_staging");
-        let runner = ColabTrainingRunner::new(
-            self.services.training.clone(),
-            self.services.jobs.clone(),
-            self.services.compute.colab_ops(),
-            staging_root,
+        let req = self.services.build_colab_train_request(
+            params.project_name.clone(),
+            ColabTrainPayload {
+                session: params.session,
+                gpu: params.gpu,
+                preset: params.preset,
+                resume: params.resume.unwrap_or(false),
+                target_steps: params.target_steps,
+                auto_deploy: params.auto_deploy.unwrap_or(true),
+                drive_root: None,
+                lora_root: None,
+                allow_untagged: params.allow_untagged.unwrap_or(false),
+                checkpoint_name: None,
+            },
         );
-        let req = ColabTrainRequest {
-            project_name: params.project_name.clone(),
-            session: params.session,
-            gpu: params
-                .gpu
-                .unwrap_or_else(|| self.services.manifest.colab_defaults.gpu.clone()),
-            preset: params.preset,
-            resume: params.resume.unwrap_or(false),
-            target_steps: params.target_steps,
-            auto_deploy: params.auto_deploy.unwrap_or(true),
-            drive_root: None,
-            lora_root: None,
-            allow_untagged: params.allow_untagged.unwrap_or(false),
-            checkpoint_name: None,
-        };
-        let job = match runner.enqueue_train_job(&principal, &req) {
+        let job = match self
+            .services
+            .training_runner
+            .enqueue_train_job(&principal, &req)
+        {
             Ok(snap) => snap,
             Err(err) => {
-                let api_err = api_error_from_training(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -272,11 +264,8 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        if job.status == workbench_contracts::JobStatus::Queued {
-            let job_id = job.id.clone();
-            tokio::spawn(async move {
-                let _ = runner.execute_train_job(&job_id, &req).await;
-            });
+        if job.status == JobStatus::Queued {
+            self.services.spawn_colab_train(job.id.clone(), req);
         }
         ok_structured(
             &self.services,
@@ -301,7 +290,7 @@ impl WorkbenchMcpServer {
         let instances = match self.services.compute.list_instances(&principal).await {
             Ok(list) => list,
             Err(err) => {
-                let api_err = api_error_from_compute(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -336,7 +325,7 @@ impl WorkbenchMcpServer {
         let status = match self.services.compute.status(&principal).await {
             Ok(summary) => summary,
             Err(err) => {
-                let api_err = api_error_from_compute(&err);
+                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
@@ -368,39 +357,22 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<JobsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "jobs_list",
-                None,
-                None,
-                &err,
-            ));
-        }
-        let raw_jobs = match self.services.jobs.list(params.limit.unwrap_or(50)) {
-            Ok(list) => list,
+        let (jobs, any_redacted) = match self
+            .services
+            .list_jobs_for(&principal, params.limit.unwrap_or(50))
+        {
+            Ok(pair) => pair,
             Err(err) => {
-                let api_err = api_error_from_job(&err);
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "jobs_list",
                     None,
                     None,
-                    &api_err,
+                    &err,
                 ));
             }
         };
-        let mut any_redacted = false;
-        let jobs: Vec<_> = raw_jobs
-            .into_iter()
-            .map(|job| {
-                let (clean, redacted) = sanitize_job_for_principal(&self.services, &principal, job);
-                any_redacted |= redacted;
-                clean
-            })
-            .collect();
         let payload = JobsEnvelope { jobs };
         ok_structured(
             &self.services,
@@ -423,61 +395,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<JobGetParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "job_get",
-                None,
-                Some(&params.job_id),
-                &err,
-            ));
-        }
         let job_id = JobId(params.job_id.clone());
-        let job_opt = match self.services.jobs.snapshot(&job_id) {
-            Ok(opt) => opt,
+        let (clean, res_ref, redacted) = match self.services.get_job_for(&principal, &job_id) {
+            Ok(triple) => triple,
             Err(err) => {
-                let api_err = api_error_from_job(&err);
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "job_get",
                     None,
                     Some(&params.job_id),
-                    &api_err,
+                    &err,
                 ));
             }
         };
-        let Some(job) = job_opt else {
-            let api_err = ApiError::new(ErrorCode::NotFound, format!("job '{}'", params.job_id));
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "job_get",
-                None,
-                Some(&params.job_id),
-                &api_err,
-            ));
-        };
-        let res_ref = lookup_job_resource_ref(&self.services, &job.id);
-        if !principal.is_owner()
-            && let Some(res) = res_ref.as_ref()
-            && let Err(auth_err) =
-                self.services
-                    .auth
-                    .check_access(&principal, res.kind, &res.id, AccessLevel::Read)
-        {
-            let api_err = auth_err.to_api_error();
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "job_get",
-                Some(res.kind),
-                Some(&res.id),
-                &api_err,
-            ));
-        }
-        let (clean, redacted) = sanitize_job_for_principal(&self.services, &principal, job);
         let rk = res_ref.as_ref().map(|r| r.kind);
         let rid = res_ref
             .as_ref()

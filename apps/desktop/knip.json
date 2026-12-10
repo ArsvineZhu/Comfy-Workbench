@@ -1,9 +1,9 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
-    "src/studio/integrations/keyword/keyword.worker.ts",
+    "src/main.tsx!",
     "src/**/*.test.{ts,tsx}"
   ],
-  "project": ["src/**/*.{ts,tsx}"],
+  "project": ["src/**/*.{ts,tsx}!"],
   "ignoreDependencies": ["tailwindcss"]
 }

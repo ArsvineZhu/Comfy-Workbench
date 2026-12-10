@@ -9,6 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use thiserror::Error;
+use workbench_contracts::{ApiError, ErrorCode};
 
 pub use fingerprint::{FileFingerprint, file_fingerprint};
 pub use lru::{LruEvictionReport, evict_lru_cache_dir};
@@ -30,6 +31,13 @@ pub enum FileError {
     InvalidSlug(String, &'static str),
     #[error("invalid relative path '{0}': {1}")]
     InvalidPath(String, &'static str),
+}
+
+impl FileError {
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        ApiError::new(ErrorCode::BadRequest, self.to_string())
+    }
 }
 
 pub fn validate_sha256(sha: &str) -> Result<&str, FileError> {

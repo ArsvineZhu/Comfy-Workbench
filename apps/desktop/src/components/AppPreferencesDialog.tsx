@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Globe, Monitor, Moon, Palette, Search, ShieldCheck, Sun, Type } from "lucide-react";
-import { systemApi, type AppearanceMode, type Locale, type UiFontSize } from "@/api/system";
+import { workbenchApi } from "@/api/http";
+import type { AppearanceMode, Locale, UiFontSize } from "@/api/system";
 import { AgentPreferencesPane } from "@/components/AgentPreferencesPane";
 import { FontCombobox } from "@/components/FontCombobox";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -107,7 +108,7 @@ export function AppPreferencesDialog({
   }, [initialPage, open]);
   const { data } = useQuery({
     queryKey: ["runtime", "system-fonts"],
-    queryFn: systemApi.listSystemFonts,
+    queryFn: ({ signal }) => workbenchApi.system.listFonts(signal),
     enabled: open && (page === "typography" || search.trim() !== ""),
     staleTime: Infinity,
   });

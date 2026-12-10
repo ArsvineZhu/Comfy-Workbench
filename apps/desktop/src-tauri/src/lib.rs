@@ -22,6 +22,14 @@ async fn get_backend_config(app: tauri::AppHandle) -> Result<BackendConfig, Stri
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn restart_backend(app: tauri::AppHandle) -> Result<BackendConfig, String> {
+    let sidecar = Arc::clone(app.state::<Arc<Sidecar>>().inner());
+    tauri::async_runtime::spawn_blocking(move || sidecar.restart())
+        .await
+        .map_err(|error| error.to_string())
+}
+
 fn encode_png(bytes: &[u8], width: u32, height: u32) -> Result<String, String> {
     let mut png = Vec::new();
     PngEncoder::new(&mut png)
@@ -31,20 +39,24 @@ fn encode_png(bytes: &[u8], width: u32, height: u32) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn read_clipboard_image_png() -> Result<Option<String>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-    let image = match clipboard.get_image() {
-        Ok(image) => image,
-        Err(arboard::Error::ContentNotAvailable) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let width = u32::try_from(image.width).map_err(|error| error.to_string())?;
-    let height = u32::try_from(image.height).map_err(|error| error.to_string())?;
-    encode_png(&image.bytes, width, height).map(Some)
+async fn read_clipboard_image_png() -> Result<Option<String>, String> {
+    async_runtime::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+        let image = match clipboard.get_image() {
+            Ok(image) => image,
+            Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let width = u32::try_from(image.width).map_err(|error| error.to_string())?;
+        let height = u32::try_from(image.height).map_err(|error| error.to_string())?;
+        encode_png(&image.bytes, width, height).map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn write_clipboard_text(text: String) -> Result<(), String> {
+fn write_clipboard_text(text: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_text(text))
         .map_err(|error| error.to_string())
@@ -107,11 +119,14 @@ async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, Str
     let Some(image) = frame.map_err(|error| error.to_string())?? else {
         return Ok(None);
     };
-    encode_png(image.as_raw(), image.width(), image.height()).map(Some)
+    async_runtime::spawn_blocking(move || encode_png(image.as_raw(), image.width(), image.height()))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Some)
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+fn open_external_url(url: &str) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("仅支持 HTTP 或 HTTPS 地址".into());
     }
@@ -133,7 +148,7 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 }
 
 #[tauri::command]
-fn open_local_path(path: String) -> Result<(), String> {
+fn open_local_path(path: &str) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("路径不能为空".into());
@@ -180,6 +195,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_config,
+            restart_backend,
             read_clipboard_image_png,
             write_clipboard_text,
             capture_screen_png,

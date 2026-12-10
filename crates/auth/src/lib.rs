@@ -11,5 +11,5 @@ pub use error::AuthError;
 pub use governance::{AuditRecordInput, AuthGrantChecker, CreateProposalRequest};
 pub use grants::{CreateGrantRequest, EffectiveScope};
 pub use service::{AuthService, MintedToken, TOKEN_PREFIX};
-pub use signer::{MediaUrlSigner, SignedMediaClaims};
+pub use signer::{MediaUrlSigner, SignedAssetMediaUrls, SignedMediaClaims};
 pub use workbench_platform::events::EventGrantChecker;

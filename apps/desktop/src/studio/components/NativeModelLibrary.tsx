@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, RefreshCw } from "lucide-react";
+import { workbenchApi } from "@/api/http";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { cn, errorMessage } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
 import { studioQueries } from "@/studio/queries";
 import { useI18n } from "@/i18n";
 
@@ -34,7 +34,7 @@ export function NativeModelLibrary({
   const refreshModels = async () => {
     await queryClient.fetchQuery({
       ...options,
-      queryFn: () => studioApi.listModels(kind, "", true, activeInstanceUrl),
+      queryFn: ({ signal }) => workbenchApi.studioMedia.listModels({ kind, q: "", refresh: true, instance: activeInstanceUrl }, signal),
       staleTime: 0,
     }).catch(() => undefined);
   };

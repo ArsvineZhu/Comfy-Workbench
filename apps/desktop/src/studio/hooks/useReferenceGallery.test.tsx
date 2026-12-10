@@ -3,12 +3,24 @@ import { act } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import type { StudioMediaListResponse } from "@comfy-workbench/protocol";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
-import type { StudioMediaListResponse } from "@/studio/contracts/media";
 import { useReferenceGallery } from "./useReferenceGallery";
 
 const { listImages } = vi.hoisted(() => ({ listImages: vi.fn() }));
-vi.mock("@/studio/api", () => ({ studioApi: { listRecentReferenceImages: listImages } }));
+vi.mock("@/api/http", async () => {
+  const actual = await vi.importActual<typeof import("@/api/http")>("@/api/http");
+  return {
+    ...actual,
+    workbenchApi: {
+      ...actual.workbenchApi,
+      studioMedia: {
+        ...actual.workbenchApi.studioMedia,
+        listImages,
+      },
+    },
+  };
+});
 
 function page(scope: "output" | "input", filename: string, modifiedAt: number): StudioMediaListResponse {
   return {
@@ -38,8 +50,8 @@ function page(scope: "output" | "input", filename: string, modifiedAt: number): 
 it("shows stored references while cloud output is pending and reuses both tabs when reopened", async () => {
   const deferred: { resolve?: (response: StudioMediaListResponse) => void } = {};
   const remote = new Promise<StudioMediaListResponse>((resolve) => { deferred.resolve = resolve; });
-  listImages.mockImplementation((scope: "output" | "input", source: string) => (
-    source === "remote" ? remote : Promise.resolve(page(scope, `${scope}.png`, 1))
+  listImages.mockImplementation((params: { scope: "output" | "input"; source?: string }) => (
+    params.source === "remote" ? remote : Promise.resolve(page(params.scope, `${params.scope}.png`, 1))
   ));
   function Picker({ open, scope }: { open: boolean; scope: "output" | "input" }) {
     const gallery = useReferenceGallery(open, scope, "http://127.0.0.1:8189");

@@ -17,7 +17,7 @@ fn boot_isolated() -> (tempfile::TempDir, std::sync::Arc<AppServices>) {
         in_memory_db: true,
         ..Default::default()
     };
-    let services = AppServices::boot(cfg).unwrap();
+    let services = AppServices::boot(&cfg).unwrap();
     (dir, services)
 }
 
@@ -38,7 +38,7 @@ async fn boot_startup_reconciles_orphans_and_shuts_down_cleanly() {
         .unwrap();
     let _ = services.jobs.mark_running(&job.id).unwrap();
 
-    services.startup().await;
+    services.startup();
 
     let snap = services.jobs.snapshot(&job.id).unwrap().unwrap();
     assert_eq!(snap.status, JobStatus::Failed);

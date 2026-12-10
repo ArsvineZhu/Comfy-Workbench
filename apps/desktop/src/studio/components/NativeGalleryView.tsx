@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CloudDownload, Eye, ImagePlus, RefreshCw, Send, Trash2 } from "lucide-react";
 import type { VisionSource } from "@/api/vision";
-import { formatErrorNotice, resolveBackendUrl } from "@/api/http";
+import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { RunParamsCard } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
@@ -11,11 +11,10 @@ import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { copyText } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { studioApi } from "@/studio/api";
-import type { StudioMediaItem } from "@/studio/contracts/media";
 import {
   galleryImageCheck,
   galleryVisionSource,
+  invalidateStudioMedia,
   mediaItemId,
   mediaItemKnownVerdict,
   mediaItemPath,
@@ -23,9 +22,9 @@ import {
   parseA1111Parameters,
   stagedWidgetValue,
   stageGalleryItem,
-} from "@/studio/lib/media";
+  type StudioMediaItem,
+} from "@/api/media";
 import { GALLERY_PAGE_SIZE, studioQueries } from "@/studio/queries";
-import { invalidateStudioMedia } from "@/studio/queryKeys";
 import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeGalleryViewProps {
@@ -77,7 +76,7 @@ export function NativeGalleryView({
     await queryClient.fetchQuery({
       queryKey: options.queryKey,
       queryFn: async ({ signal }) => ({
-        pages: [await studioApi.listGalleryImages(scope, debouncedQuery, 0, GALLERY_PAGE_SIZE, { signal, refresh: true, instance: activeInstanceUrl })],
+        pages: [await workbenchApi.studioMedia.listImages({ scope, q: debouncedQuery, offset: 0, limit: GALLERY_PAGE_SIZE, refresh: true, instance: activeInstanceUrl }, signal)],
         pageParams: [0],
       }),
       staleTime: 0,
@@ -112,7 +111,7 @@ export function NativeGalleryView({
   const handleDelete = async (item: StudioMediaItem) => {
     try {
       const itemScope = mediaItemScope(item);
-      await studioApi.deleteGalleryImage({
+      await workbenchApi.studioMedia.deleteFile({
         scope: itemScope,
         path: mediaItemPath(item),
         sha256: item.sha256,
@@ -130,7 +129,7 @@ export function NativeGalleryView({
   const handleSyncRemote = async () => {
     setSyncing(true);
     try {
-      const res = await studioApi.syncGalleryOutputs(activeInstanceUrl);
+      const res = await workbenchApi.studioMedia.sync(activeInstanceUrl);
       onNotify(
         t("studio.cloudSyncDone", {
           added: res.synced,
@@ -185,8 +184,8 @@ export function NativeGalleryView({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) {
-                  void studioApi
-                    .uploadInputImage(file, activeInstanceUrl || undefined)
+                  void workbenchApi.studioMedia
+                    .upload(file, file.type || "application/octet-stream", activeInstanceUrl || undefined)
                     .then(() => {
                       setScope("input");
                       setSelection(null);
@@ -246,7 +245,7 @@ export function NativeGalleryView({
                     <SafeImage
                       src={resolveBackendUrl(thumbUrl)}
                       alt={item.name}
-                      nsfwKey={check.id}
+                      nsfwKey={check?.id}
                       check={check}
                       knownVerdict={mediaItemKnownVerdict(item)}
                       loading="lazy"
@@ -281,7 +280,7 @@ export function NativeGalleryView({
               <SafeImage
                 src={resolveBackendUrl(selected.mediaUrl ?? selected.thumbUrl ?? "")}
                 alt={selected.name}
-                nsfwKey={galleryImageCheck(selected).id}
+                nsfwKey={galleryImageCheck(selected)?.id}
                 check={galleryImageCheck(selected)}
                 knownVerdict={mediaItemKnownVerdict(selected)}
                 allowReveal

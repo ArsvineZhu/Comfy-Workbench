@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use serde_json::Value;
-use workbench_contracts::{WorkflowCompileRequest, WorkflowSummary};
+use workbench_contracts::{CompiledWorkflow, WorkflowCompileRequest, WorkflowSummary};
 use workbench_workflows::WorkflowSchema;
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
-use crate::output::{print_json_pretty, print_value};
+use crate::output::print_value;
 
 #[derive(Debug, Subcommand)]
 pub enum WorkflowsCmd {
@@ -91,8 +91,14 @@ pub async fn run_workflows(
                 seed,
             };
             let path = format!("/api/workflows/{name}/compile");
-            let compiled: Value = client.post_json(&path, Some(&body)).await?;
-            print_json_pretty(&compiled)
+            let compiled: CompiledWorkflow = client.post_json(&path, Some(&body)).await?;
+            print_value(&compiled, as_json, |c| {
+                format!(
+                    "Compiled {} prompt nodes (seed={:?})",
+                    c.prompt.len(),
+                    c.seed_used
+                )
+            })
         }
     }
 }

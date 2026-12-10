@@ -10,17 +10,16 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react";
-import { formatErrorNotice } from "@/api/http";
+import { formatErrorNotice, workbenchApi } from "@/api/http";
 import { hubQueries } from "@/api/hubQueries";
 import { createWorkbenchQueryClient } from "@/api/queryClient";
-import { type VisionSource, visionApi } from "@/api/vision";
+import { addToVisionWorkspace, type VisionSource } from "@/api/vision";
 import {
   type AppSpace,
   type HubTab,
   isJobActiveStatus,
-  type JobSnapshot,
+  type JobSummary,
   type VisionComputeMode,
-  systemApi,
 } from "@/api/system";
 import { AgentAccessPopover } from "@/components/AgentAccessPopover";
 import type { PreferencesPageId } from "@/components/AppPreferencesDialog";
@@ -32,6 +31,7 @@ import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { type JobLogStore, useJobLastLine } from "@/hooks/jobLogStore";
 import { useBackendRuntime } from "@/hooks/useBackendRuntime";
 import { useJobPoller } from "@/hooks/useJobPoller";
 import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
@@ -92,6 +92,11 @@ export function App({ initialAppearance }: { initialAppearance: AppearanceSettin
       </I18nProvider>
     </QueryClientProvider>
   );
+}
+
+function FooterTerminalLine({ store, enabled }: { store: JobLogStore; enabled: boolean }) {
+  const line = useJobLastLine(store, enabled);
+  return line ? <span className="app-status__terminal-line">{line}</span> : null;
 }
 
 function AppShell({
@@ -159,6 +164,8 @@ function AppShell({
     refreshAfterJobRef.current();
   });
 
+  const handleStartJobRef = useRef<(job: JobSummary) => void>(() => undefined);
+
   const runtime = useBackendRuntime({
     space,
     hubTab,
@@ -166,6 +173,7 @@ function AppShell({
     onPrefsChange,
     activeJobIdRef: jobPoller.activeJobIdRef,
     onDiscoverRunningJob: jobPoller.selectJobId,
+    onStartJob: (job) => handleStartJobRef.current(job),
     onNotify: notify,
     messages: {
       modelsDone: t("env.modelsDone"),
@@ -214,12 +222,13 @@ function AppShell({
     sendingVisionRef.current = true;
     setSendingToVision(true);
     try {
-      const { asset } = await visionApi.addToWorkspace(source);
+      const asset = await addToVisionWorkspace(source);
       const queryKey = hubQueries.assets().queryKey;
       await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, (previous) => ({
-        assets: [asset, ...(previous?.assets ?? []).filter((item) => item.sha256 !== asset.sha256)],
-      }));
+      queryClient.setQueryData(queryKey, (previous) => [
+        asset,
+        ...(previous ?? []).filter((item) => item.sha256 !== asset.sha256),
+      ]);
       setInboundVisionSha(asset.sha256);
       navigateTo("hub", "vision");
       void queryClient.invalidateQueries({ queryKey });
@@ -271,11 +280,12 @@ function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hubTab, navigateTo]);
 
-  const handleStartJob = (job: JobSnapshot) => {
+  const handleStartJob = (job: JobSummary) => {
     jobPoller.attachJob(job);
     setTerminalMode((m) => (m === "closed" ? "floating" : m));
     void runtime.refreshJobsList();
   };
+  handleStartJobRef.current = handleStartJob;
 
   const sendDraftToStudio = (draft: Omit<StudioInboundDraft, "id">) => {
     setInboundDraft({ ...draft, id: crypto.randomUUID() });
@@ -288,9 +298,6 @@ function AppShell({
   ];
 
   const runningJobs = runtime.jobs.filter((j) => isJobActiveStatus(j.status)).length;
-  const terminalLine = terminalMode === "closed" && !jobPoller.missing
-    ? jobPoller.activeJob?.lines.at(-1)
-    : undefined;
 
   return (
     <NsfwGuardProvider enabled={backendReady}>
@@ -347,6 +354,7 @@ function AppShell({
             />
             <AgentAccessPopover
               online={runtime.backendOnline}
+              jobs={runtime.jobs}
               onOpenSettings={() => {
                 setPrefsInitialPage("agent");
                 setPrefsOpen(true);
@@ -422,9 +430,14 @@ function AppShell({
         ) : null}
 
         {runtime.spawnError ? (
-          <div className="m-6 flex items-center gap-3 rounded-xl border border-[var(--geist-red)]/40 bg-[var(--geist-red-soft)] p-4 text-xs text-[var(--geist-red)]">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{runtime.spawnError}</span>
+          <div className="m-6 flex items-center justify-between gap-3 rounded-xl border border-[var(--geist-red)]/40 bg-[var(--geist-red-soft)] p-4 text-xs text-[var(--geist-red)]">
+            <div className="flex items-center gap-3 min-w-0">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="break-words">{runtime.spawnError}</span>
+            </div>
+            <Button size="sm" variant="secondary" onClick={runtime.retryBoot} className="shrink-0">
+              {t("studio.retry")}
+            </Button>
           </div>
         ) : !backendReady ? (
           <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
@@ -493,7 +506,7 @@ function AppShell({
             ) : null}
           </div>
 
-          {terminalLine ? <span className="app-status__terminal-line">{terminalLine}</span> : null}
+          <FooterTerminalLine store={jobPoller.logStore} enabled={terminalMode === "closed" && !jobPoller.missing} />
           <button
             type="button"
             className="app-status__terminal-button"
@@ -508,6 +521,7 @@ function AppShell({
         {TerminalTray && <TerminalTray
           mode={terminalMode}
           job={jobPoller.activeJob}
+          logStore={jobPoller.logStore}
           reconnecting={jobPoller.reconnecting}
           missing={jobPoller.missing}
           jobs={runtime.jobs}
@@ -517,7 +531,7 @@ function AppShell({
             setTerminalMode((m) => (m === "closed" ? "floating" : m));
           }}
           onCancel={(id) =>
-            void systemApi
+            void workbenchApi.jobs
               .cancelJob(id)
               .then(() => runtime.refreshJobsList())
               .catch((e) => {
@@ -526,7 +540,7 @@ function AppShell({
               })
           }
           onApprove={(id, approved, reason) =>
-            systemApi
+            workbenchApi.jobs
               .approveJob(id, reason ? { approved, reason } : { approved })
               .then((updated) => {
                 jobPoller.attachJob(updated);
@@ -543,10 +557,13 @@ function AppShell({
             notify(t("common.copied"));
           }}
           onSubmitInput={(id, text, promptId) =>
-            systemApi.sendJobInput(id, text, promptId).then(() => undefined).catch((e) => {
-              const notice = formatErrorNotice(e);
-              notify(notice.message, "error", notice.detail);
-            })
+            workbenchApi.jobs
+              .submitJobInput(id, { promptId: promptId ?? "", reply: text ?? "\n", cancelled: false })
+              .then(() => undefined)
+              .catch((e) => {
+                const notice = formatErrorNotice(e);
+                notify(notice.message, "error", notice.detail);
+              })
           }
         />}
 

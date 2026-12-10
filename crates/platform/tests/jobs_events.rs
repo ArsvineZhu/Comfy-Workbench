@@ -282,7 +282,7 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
     assert_eq!(cancelling.status, JobStatus::Cancelling);
     assert!(tok2.is_cancelled());
     let cancelled = scheduler
-        .mark_cancelled(&job2.id, Some("user cancelled".to_owned()))
+        .mark_cancelled(&job2.id, Some("user cancelled"))
         .unwrap();
     assert_eq!(cancelled.status, JobStatus::Cancelled);
 
@@ -331,18 +331,18 @@ async fn job_scheduler_cancel_and_orphan_reconciliation() {
 }
 
 #[test]
-fn legacy_untagged_job_json_falls_back_gracefully_and_cancel_reason_persists() {
+fn corrupt_job_json_returns_error_and_cancel_reason_persists() {
     let store = StudioStore::open_in_memory().unwrap();
     let bus = EventBus::new(32);
     let scheduler = JobScheduler::new(store.clone(), bus);
 
-    // Insert historical untagged progress_json, result_json, and payload_json directly
+    // Corrupt untagged progress_json/result_json/payload_json must fail loudly rather than silently dropping data
     store
         .with_write(|tx| {
             tx.execute(
                 "INSERT INTO jobs (id, kind, label, status, origin_principal_id, created_at, \
                  updated_at, payload_json, progress_json, result_json) \
-                 VALUES ('legacy-job-1', 'colabSync', 'Legacy', 'succeeded', 'owner', \
+                 VALUES ('bad-job-1', 'colabSync', 'Bad', 'succeeded', 'owner', \
                  '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', \
                  '{\"untagged\":true}', '{\"step\":3}', '{\"ok\":true}')",
                 [],
@@ -351,18 +351,18 @@ fn legacy_untagged_job_json_falls_back_gracefully_and_cancel_reason_persists() {
         })
         .unwrap();
 
-    let snap = scheduler
-        .snapshot(&workbench_contracts::JobId::from("legacy-job-1"))
-        .unwrap()
-        .expect("legacy job snapshot should load without error");
-    assert!(snap.progress.is_none());
-    assert!(snap.result.is_none());
-    assert!(
-        scheduler
-            .payload(&workbench_contracts::JobId::from("legacy-job-1"))
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        scheduler.snapshot(&workbench_contracts::JobId::from("bad-job-1")),
+        Err(JobError::Store(
+            workbench_platform::store::StoreError::InvalidData(_)
+        ))
+    ));
+    assert!(matches!(
+        scheduler.payload(&workbench_contracts::JobId::from("bad-job-1")),
+        Err(JobError::Store(
+            workbench_platform::store::StoreError::InvalidData(_)
+        ))
+    ));
 
     // Rejection reason persists when cancelling an awaitingApproval job
     let pending = scheduler
@@ -380,4 +380,128 @@ fn legacy_untagged_job_json_falls_back_gracefully_and_cancel_reason_persists() {
         .unwrap();
     assert_eq!(rejected.status, JobStatus::Cancelled);
     assert_eq!(rejected.error.as_deref(), Some("Budget limit exceeded"));
+}
+
+#[tokio::test]
+async fn event_bus_replay_since_recovers_after_broadcast_lag() {
+    let bus = EventBus::new(16);
+    let mut rx = bus.subscribe_raw();
+
+    for i in 0..25_u32 {
+        bus.publish(
+            None,
+            Sensitivity::Public,
+            DomainEvent::InstanceStatusChanged {
+                active_url: Some(format!("http://127.0.0.1:{}", 8188 + i)),
+                online: true,
+            },
+        );
+    }
+
+    // Receiver lagged behind the 16-slot broadcast channel, while replay ring retains all 25 events.
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+    ));
+    let replayed = bus.replay_since(3);
+    let ids: Vec<u64> = replayed.iter().map(|e| e.id).collect();
+    let expected: Vec<u64> = (4..=25).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(bus.latest_id(), 25);
+}
+
+#[tokio::test]
+async fn event_bus_concurrent_publish_maintains_strict_id_order() {
+    let bus = EventBus::new(256);
+    assert_eq!(bus.latest_id(), 0);
+    let mut rx = bus.subscribe_raw();
+
+    let mut handles = Vec::new();
+    for t in 0..4_u32 {
+        let b = bus.clone();
+        handles.push(std::thread::spawn(move || {
+            for i in 0..30_u32 {
+                b.publish(
+                    None,
+                    Sensitivity::Public,
+                    DomainEvent::InstanceStatusChanged {
+                        active_url: Some(format!("http://127.0.0.1:{}", 8000 + t * 100 + i)),
+                        online: true,
+                    },
+                );
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    assert_eq!(bus.latest_id(), 120);
+    let replay_ids: Vec<u64> = bus.replay_since(0).into_iter().map(|e| e.id).collect();
+    let expected: Vec<u64> = (1..=120).collect();
+    assert_eq!(replay_ids, expected);
+    let mut rx_ids = Vec::with_capacity(120);
+    while let Ok(ev) = rx.try_recv() {
+        rx_ids.push(ev.id);
+    }
+    assert_eq!(rx_ids, expected);
+}
+
+#[test]
+fn job_scheduler_preserves_cancel_reason_terminal_state_and_log_order() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(64);
+    let scheduler = JobScheduler::new(store, bus);
+
+    let snap = scheduler
+        .enqueue(EnqueueJobRequest {
+            kind: JobKind::ColabSync,
+            label: "Reason test".to_owned(),
+            origin_principal_id: "owner".to_owned(),
+            resource_ref: None,
+            payload: JobPayload::LocalSync,
+            requires_approval: false,
+        })
+        .unwrap();
+    let (_, tok) = scheduler.mark_running(&snap.id).unwrap();
+
+    // Concurrent append_log calls allocate contiguous sequences without PK collisions.
+    let mut log_threads = Vec::new();
+    for worker in 0..4_u32 {
+        let sched = scheduler.clone();
+        let jid = snap.id.clone();
+        log_threads.push(std::thread::spawn(move || {
+            for step in 0..10_u32 {
+                sched
+                    .append_log(&jid, "info", &format!("w{worker}:{step}"))
+                    .unwrap();
+            }
+        }));
+    }
+    for h in log_threads {
+        h.join().unwrap();
+    }
+    let seqs: Vec<i64> = scheduler
+        .logs_since(&snap.id, 1)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.seq)
+        .collect();
+    assert_eq!(seqs, (1..=40).collect::<Vec<_>>());
+
+    // Cancel with reason -> mark_cancelled(None) preserves reason; later fail/complete cannot overwrite.
+    let cancelling = scheduler
+        .cancel_with_reason(&snap.id, Some("Budget exceeded".to_owned()))
+        .unwrap();
+    assert_eq!(cancelling.status, JobStatus::Cancelling);
+    assert!(tok.is_cancelled());
+    let cancelled = scheduler.mark_cancelled(&snap.id, None).unwrap();
+    assert_eq!(cancelled.status, JobStatus::Cancelled);
+    assert_eq!(cancelled.error.as_deref(), Some("Budget exceeded"));
+
+    let after_fail = scheduler.fail(&snap.id, "late error").unwrap();
+    assert_eq!(after_fail.status, JobStatus::Cancelled);
+    assert_eq!(after_fail.error.as_deref(), Some("Budget exceeded"));
+    let after_complete = scheduler.complete(&snap.id, None).unwrap();
+    assert_eq!(after_complete.status, JobStatus::Cancelled);
 }

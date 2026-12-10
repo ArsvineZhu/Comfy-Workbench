@@ -64,7 +64,7 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
         None => generate_owner_token()?,
     };
 
-    let services = AppServices::boot(CoreBootstrapConfig {
+    let services = AppServices::boot(&CoreBootstrapConfig {
         data_dir: data_dir.clone(),
         repo_root: repo_root.clone(),
         manifest_path: args.manifest.clone(),
@@ -75,7 +75,7 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
     })
     .map_err(|err| format!("failed to boot AppServices: {err}"))?;
 
-    services.startup().await;
+    services.startup();
 
     let spa_dir = resolve_spa_dir(&args, services.repo_root.as_deref());
     let router = build_router(
@@ -83,10 +83,15 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
         ApiConfig::new(owner_token.clone()).with_spa_dist_dir(spa_dir),
     );
 
-    let bind_addr = format!("{}:{}", args.host, args.effective_port());
-    let listener = TcpListener::bind(&bind_addr)
+    let bind_host = args
+        .host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let port = args.effective_port();
+    let listener = TcpListener::bind((bind_host, port))
         .await
-        .map_err(|err| format!("failed to bind {bind_addr}: {err}"))?;
+        .map_err(|err| format!("failed to bind {}:{port}: {err}", args.host))?;
     let actual_port = listener
         .local_addr()
         .map_err(|err| format!("failed to inspect bound address: {err}"))?
@@ -120,8 +125,12 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
     )
     .map_err(|err| format!("failed to write ready output: {err}"))?;
 
+    let shutdown_token = services.shutdown_token.clone();
     let serve_result = axum::serve(listener, router)
-        .with_graceful_shutdown(wait_for_shutdown(args.desktop_sidecar))
+        .with_graceful_shutdown(async move {
+            wait_for_shutdown(args.desktop_sidecar).await;
+            shutdown_token.cancel();
+        })
         .await;
 
     info!("shutting down Comfy Workbench server");
@@ -142,7 +151,7 @@ async fn handle_already_locked(args: &ServerArgs, data_dir: &Path) -> Result<(),
         ));
     }
     let network = NetworkHub::new().map_err(|err| format!("failed to build HTTP client: {err}"))?;
-    let Some(existing) = probe_existing_instance(data_dir, &network).await else {
+    let Some(existing) = probe_existing_instance(data_dir, &args.host, &network).await else {
         return Err(format!(
             "data_dir '{}' is locked, but existing runtime did not answer /health",
             data_dir.display()

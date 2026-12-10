@@ -1,3 +1,4 @@
+use workbench_assets::metadata;
 use workbench_contracts::{
     AccessLevel, CharacterColorDto, ComputeReceipt, EffectiveAssetTags, MediaPolicy, Principal,
     VisionAnalysisResult, WatermarkCandidateDto, WatermarkRegionRect,
@@ -5,10 +6,7 @@ use workbench_contracts::{
 
 use crate::error::VisionError;
 use crate::service::VisionService;
-use crate::store_ops::{
-    load_asset_tags, load_character_colors, load_nsfw_verdict, load_palettes, load_user_tags,
-    load_watermark_candidates, load_watermark_regions,
-};
+use crate::store_ops::load_character_colors;
 use crate::tags::{build_analysis_result, build_effective_tags};
 
 impl VisionService {
@@ -22,16 +20,18 @@ impl VisionService {
         load_character_colors(self.store(), valid_sha)
     }
 
-    /// Returns persisted watermark mask rects and auto-detected candidates for an asset.
+    /// Returns persisted watermark mask rects and auto-detected candidates for an asset in one read.
     pub fn get_watermarks(
         &self,
         principal: &Principal,
         sha256: &str,
     ) -> Result<(Vec<WatermarkRegionRect>, Vec<WatermarkCandidateDto>), VisionError> {
         let (valid_sha, _, _) = self.authorize_asset(principal, sha256, AccessLevel::Read)?;
-        let rects = load_watermark_regions(self.store(), valid_sha)?;
-        let candidates = load_watermark_candidates(self.store(), valid_sha)?;
-        Ok((rects, candidates))
+        self.store().with_read(|conn| {
+            let rects = metadata::fetch_watermark_regions(conn, valid_sha)?;
+            let candidates = metadata::fetch_watermark_candidates(conn, valid_sha)?;
+            Ok((rects, candidates))
+        })
     }
 
     /// Merge raw model `asset_tags` with `asset_user_tags` (`added` / `removed`),
@@ -43,13 +43,23 @@ impl VisionService {
     ) -> Result<EffectiveAssetTags, VisionError> {
         let (valid_sha, is_owner, media_policy) =
             self.authorize_asset(principal, sha256, AccessLevel::Read)?;
+        // Fetch all SQLite rows in ONE read BEFORE acquiring the DictionaryIndex RwLock.
+        let (raw_tags, user_tags, nsfw) = self.store().with_read(|conn| {
+            let raw_tags = metadata::fetch_asset_tags(conn, valid_sha)?;
+            let user_tags: Vec<_> = metadata::fetch_user_tags(conn, valid_sha)?
+                .into_iter()
+                .map(|u| (u.tag, u.state))
+                .collect();
+            let nsfw = metadata::fetch_nsfw_verdict(conn, valid_sha)?;
+            Ok::<_, VisionError>((raw_tags, user_tags, nsfw))
+        })?;
         let dictionary = self.read_dictionary()?;
 
         Ok(build_effective_tags(
             valid_sha,
-            load_asset_tags(self.store(), valid_sha)?,
-            load_user_tags(self.store(), valid_sha)?,
-            load_nsfw_verdict(self.store(), valid_sha)?,
+            raw_tags,
+            user_tags,
+            nsfw,
             &dictionary,
             is_owner,
             media_policy,
@@ -64,15 +74,31 @@ impl VisionService {
         used_cloud: bool,
         compute: ComputeReceipt,
     ) -> Result<VisionAnalysisResult, VisionError> {
+        // Fetch all vision tables atomically in ONE read BEFORE acquiring DictionaryIndex RwLock.
+        let (raw_tags, palettes, colors, candidates, regions, nsfw) =
+            self.store().with_read(|conn| {
+                let raw_tags = metadata::fetch_asset_tags(conn, valid_sha)?;
+                let palettes = metadata::fetch_palettes(conn, valid_sha)?;
+                let colors: Vec<CharacterColorDto> =
+                    metadata::fetch_character_colors(conn, valid_sha)?
+                        .into_iter()
+                        .map(|hex| CharacterColorDto { hex, label: None })
+                        .collect();
+                let candidates = metadata::fetch_watermark_candidates(conn, valid_sha)?;
+                let regions = metadata::fetch_watermark_regions(conn, valid_sha)?;
+                let nsfw = metadata::fetch_nsfw_verdict(conn, valid_sha)?;
+                Ok::<_, VisionError>((raw_tags, palettes, colors, candidates, regions, nsfw))
+            })?;
         let dictionary = self.read_dictionary()?;
+
         Ok(build_analysis_result(
             valid_sha,
-            load_asset_tags(self.store(), valid_sha)?,
-            load_palettes(self.store(), valid_sha)?,
-            load_character_colors(self.store(), valid_sha)?.unwrap_or_default(),
-            load_watermark_candidates(self.store(), valid_sha)?,
-            load_watermark_regions(self.store(), valid_sha)?,
-            load_nsfw_verdict(self.store(), valid_sha)?,
+            raw_tags,
+            palettes,
+            colors,
+            candidates,
+            regions,
+            nsfw,
             &dictionary,
             is_owner,
             media_policy,

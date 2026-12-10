@@ -28,7 +28,6 @@ export const loraZh = {
   "lora.config.generatePlan": "生成训练配置",
 
   "lora.capacity.title": "网络容量与学习率",
-  "lora.capacity.custom": "自定义",
   "lora.capacity.mainNetwork": "主网络容量",
   "lora.capacity.convLayer": "卷积层容量",
   "lora.capacity.unetLr": "UNet 学习率",
@@ -267,7 +266,6 @@ export const loraEn: Record<keyof typeof loraZh, string> = {
   "lora.config.generatePlan": "Generate Plan",
 
   "lora.capacity.title": "Network Capacity & LR",
-  "lora.capacity.custom": "Custom",
   "lora.capacity.mainNetwork": "Base Rank",
   "lora.capacity.convLayer": "Conv Rank",
   "lora.capacity.unetLr": "UNet LR",

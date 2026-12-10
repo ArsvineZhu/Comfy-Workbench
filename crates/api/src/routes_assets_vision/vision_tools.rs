@@ -19,8 +19,6 @@ use workbench_platform::files::validate_sha256;
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
-use super::media::sign_asset_summary;
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceJsonPayload {
@@ -32,11 +30,9 @@ pub(super) async fn list_vision_workspace(
     AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<Vec<SignedAssetSummary>>> {
     let items = state.services.assets.list_summaries(&principal, true)?;
-    let signed = items
-        .into_iter()
-        .map(|summary| sign_asset_summary(&state, &principal, summary))
-        .collect::<ApiResult<Vec<_>>>()?;
-    Ok(Json(signed))
+    Ok(Json(
+        state.services.assets.sign_summaries(&principal, items)?,
+    ))
 }
 
 pub(super) async fn add_vision_workspace(
@@ -67,7 +63,11 @@ pub(super) async fn add_vision_workspace(
             .assets
             .get_summary(&principal, &parsed.sha256)?
     } else {
-        let imported = state.services.assets.import_bytes(&body)?;
+        let imported = state
+            .services
+            .assets
+            .import_bytes_async(body.to_vec())
+            .await?;
         state
             .services
             .assets
@@ -77,7 +77,9 @@ pub(super) async fn add_vision_workspace(
             .assets
             .get_summary(&principal, &imported.sha256)?
     };
-    Ok(Json(sign_asset_summary(&state, &principal, summary)?))
+    Ok(Json(
+        state.services.assets.sign_summary(&principal, summary)?,
+    ))
 }
 
 pub(super) async fn remove_vision_workspace(
@@ -264,11 +266,6 @@ pub(super) async fn enqueue_nsfw_scan(
         .services
         .nsfw_queue
         .enqueue_scan(&principal, &payload.sha256s)?;
-    let queue = state.services.nsfw_queue.clone();
-    let job_id = snapshot.id.clone();
-    let shas = payload.sha256s;
-    tokio::spawn(async move {
-        let _ = queue.run_scan_job(&job_id, &shas).await;
-    });
+    state.services.spawn_queued_job(&snapshot);
     Ok(Json(snapshot))
 }

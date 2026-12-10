@@ -135,6 +135,19 @@ impl ModelService {
         })
     }
 
+    /// Async wrapper running disk probing and optional full-file SHA-256 verification on a
+    /// blocking thread so Tokio worker threads are never stalled.
+    pub async fn inventory_async(
+        &self,
+        group: Option<String>,
+        full_sha256: bool,
+    ) -> Result<ModelInventorySummary, ModelError> {
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || svc.inventory(group.as_deref(), full_sha256))
+            .await
+            .map_err(|err| ModelError::Io(std::io::Error::other(err.to_string())))?
+    }
+
     /// Internal disk path resolver for local compute/vision services. Never returned to Agents.
     pub fn resolve_local_path(&self, model_id: &str) -> Option<PathBuf> {
         let spec = find_spec_by_id(&self.manifest, model_id)?;
@@ -253,9 +266,7 @@ impl ModelService {
                 Ok(result)
             }
             Err(TransferError::Cancelled) => {
-                let _ = self
-                    .jobs
-                    .mark_cancelled(job_id, Some("Download cancelled".to_owned()));
+                let _ = self.jobs.mark_cancelled(job_id, Some("Download cancelled"));
                 Err(ModelError::Transfer(TransferError::Cancelled))
             }
             Err(err) => {

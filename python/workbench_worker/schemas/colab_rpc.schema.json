@@ -488,11 +488,24 @@
             "null"
           ]
         },
+        "isTracked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "session": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "verifyTimeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         }
       }
     },
@@ -728,12 +741,6 @@
           }
         },
         "maskPath": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "maskPngBase64": {
           "type": [
             "string",
             "null"

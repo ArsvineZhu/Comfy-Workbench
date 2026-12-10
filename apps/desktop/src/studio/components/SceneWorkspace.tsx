@@ -17,7 +17,7 @@ import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedTokenEntry } from "@/studio/document/inheritance";
 import { createSection, createToken, moveSceneToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
-import type { TagCandidate } from "@/studio/integrations/keyword/keywordTypes";
+import type { TagCandidate } from "@/lib/dictionary";
 import { CompiledPreviewDrawer } from "./CompiledPreviewDrawer";
 import { DiagnosticsPopoverButton } from "./DiagnosticsDrawer";
 import { InheritedContextStrip } from "./InheritedContextStrip";
@@ -305,8 +305,8 @@ export function SceneWorkspace({
       <ProposalDiffBanner
         collection={collection}
         scene={scene}
-        onChangeCollection={onChangeCollection}
         onApplyServerCollection={onApplyServerCollection}
+        onReloadFromServer={onReloadFromServer}
         onNotify={onNotify}
       />
 

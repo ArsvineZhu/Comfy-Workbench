@@ -6,7 +6,6 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::{ColabUpRequest, SshTunnelSpec, resolve_colab_exe};
 use workbench_contracts::{
     ActiveInstanceRequest, AgentCapability, ColabAuthCompleteParams, ColabAuthStartResult,
     ColabOkResult, ColabSessionStopResult, ColabStopPayload, ColabTunnelPayload, ColabUpPayload,
@@ -70,7 +69,8 @@ async fn list_models(
         state
             .services
             .models
-            .inventory(query.group.as_deref(), query.full_sha256)?,
+            .inventory_async(query.group, query.full_sha256)
+            .await?,
     ))
 }
 
@@ -80,7 +80,7 @@ async fn verify_model(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ModelEntry>> {
     require_model_read(&principal)?;
-    let inventory = state.services.models.inventory(None, true)?;
+    let inventory = state.services.models.inventory_async(None, true).await?;
     let entry = inventory
         .entries
         .into_iter()
@@ -104,11 +104,7 @@ async fn download_model(
     };
     let snap = state.services.models.enqueue_download(&principal, &req)?;
     if snap.status == JobStatus::Queued {
-        let models = state.services.models.clone();
-        let jid = snap.id.clone();
-        tokio::spawn(async move {
-            let _ = models.execute_download_job(&jid, &req).await;
-        });
+        state.services.spawn_model_download(snap.id.clone(), req);
     }
     Ok(Json(snap))
 }
@@ -214,94 +210,10 @@ async fn colab_up(
     payload: Option<Json<ColabUpPayload>>,
 ) -> ApiResult<Json<JobSnapshot>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let defaults = &state.services.manifest.colab_defaults;
-    let overrides = &state.services.local_overrides.colab;
-
-    let session = body
-        .session
-        .or_else(|| overrides.session.clone())
-        .unwrap_or_else(|| defaults.session.clone());
-    let key_path = body
-        .key_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || crate::routes_compute_ops::resolve_ssh_key_path(&state),
-            crate::routes_compute_ops::expand_home_path,
-        );
-
-    let mut req = ColabUpRequest::new(session, key_path);
-    req.gpu = body
-        .gpu
-        .or_else(|| overrides.gpu.clone())
-        .or_else(|| Some(defaults.gpu.clone()));
-    req.drive_root = body
-        .drive_root
-        .or_else(|| overrides.drive_root.clone())
-        .unwrap_or_else(|| defaults.drive_root.clone());
-    req.remote_comfy_root = overrides
-        .remote_comfy_root
-        .clone()
-        .unwrap_or_else(|| defaults.remote_comfy_root.clone());
-    req.remote_nvme_models = overrides
-        .remote_nvme_models
-        .clone()
-        .unwrap_or_else(|| defaults.remote_nvme_models.clone());
-    req.local_port = body
-        .port
-        .or(body.local_port)
-        .or(overrides.local_port)
-        .unwrap_or(defaults.local_port);
-    req.remote_port = body
-        .remote_port
-        .or(overrides.remote_port)
-        .unwrap_or(defaults.remote_port);
-    req.colab_exe = body
-        .colab_exe
-        .unwrap_or_else(|| resolve_colab_exe(state.services.repo_root.as_deref(), "colab"));
-    req.stage_profile = body
-        .stage_profile
-        .or(body.profile)
-        .or_else(|| overrides.stage_profile.clone())
-        .or_else(|| Some(defaults.stage_profile.clone()));
-    req.stage_include = body.stage_include;
-    req.stage_drive_loras = body
-        .stage_drive_loras
-        .unwrap_or_else(|| req.stage_profile.as_deref() != Some("none"));
-    req.stage_source = body
-        .stage_source
-        .or_else(|| overrides.stage_source.clone())
-        .or_else(|| Some(defaults.stage_source.clone()));
-    req.ephemeral = body
-        .ephemeral
-        .or(overrides.ephemeral_output)
-        .unwrap_or(defaults.ephemeral_output);
-    req.pin_commits = overrides.pin_commits.unwrap_or(defaults.pin_commits);
-    req.ssh_connect_timeout = overrides
-        .ssh_connect_timeout
-        .unwrap_or(defaults.ssh_connect_timeout);
-    req.ssh_startup_timeout = overrides
-        .ssh_startup_timeout
-        .unwrap_or(defaults.ssh_startup_timeout);
-    if let Some(mount) = body.mount_drive {
-        req.mount_drive = mount;
-    }
-    if let Some(deploy) = body.deploy_comfyui {
-        req.deploy_comfyui = deploy;
-    }
-    if let Some(open) = body.open_tunnel {
-        req.open_tunnel = open;
-    }
-    req.pre_approved = body.pre_approved;
-
+    let req = state.services.build_colab_up_request(body);
     let snap = state.services.compute.colab_up(&principal, &req)?;
     if snap.status == JobStatus::Queued {
-        let compute = state.services.compute.clone();
-        let jid = snap.id.clone();
-        tokio::spawn(async move {
-            let _ = compute.execute_colab_up_job(&jid, &req).await;
-        });
+        state.services.spawn_colab_up(snap.id.clone(), req);
     }
     Ok(Json(snap))
 }
@@ -312,41 +224,7 @@ async fn colab_tunnel(
     payload: Option<Json<ColabTunnelPayload>>,
 ) -> ApiResult<Json<TunnelStatus>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let defaults = &state.services.manifest.colab_defaults;
-    let overrides = &state.services.local_overrides.colab;
-    let session = body
-        .session
-        .or_else(|| overrides.session.clone())
-        .unwrap_or_else(|| defaults.session.clone());
-    let key_path = body
-        .key_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || crate::routes_compute_ops::resolve_ssh_key_path(&state),
-            crate::routes_compute_ops::expand_home_path,
-        );
-    let local_port = body
-        .local_port
-        .or(overrides.local_port)
-        .unwrap_or(defaults.local_port);
-    let mut spec = SshTunnelSpec::new(session, key_path, local_port);
-    spec.remote_port = body
-        .remote_port
-        .or(overrides.remote_port)
-        .unwrap_or(defaults.remote_port);
-    spec.colab_exe = body
-        .colab_exe
-        .unwrap_or_else(|| resolve_colab_exe(state.services.repo_root.as_deref(), "colab"));
-    spec.connect_timeout_secs = overrides
-        .ssh_connect_timeout
-        .unwrap_or(defaults.ssh_connect_timeout);
-    spec.startup_timeout = Duration::from_secs(
-        overrides
-            .ssh_startup_timeout
-            .unwrap_or(defaults.ssh_startup_timeout),
-    );
+    let spec = state.services.build_colab_tunnel_spec(body);
     let status = state
         .services
         .compute

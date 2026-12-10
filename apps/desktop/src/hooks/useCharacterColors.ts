@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { workbenchApi } from "@/api/http";
 import { hubQueries } from "@/api/hubQueries";
-import { visionApi } from "@/api/vision";
 import { errorMessage } from "@/lib/utils";
 
 export function useCharacterColors(sha: string, enabled: boolean) {
@@ -23,7 +23,7 @@ export function useCharacterColors(sha: string, enabled: boolean) {
       return next;
     });
     const operation = (async () => {
-      const result = await visionApi.extractCharacterColors(sha, reuseCached);
+      const result = await workbenchApi.vision.extractCharacterColors(sha, reuseCached);
       await client.cancelQueries({ queryKey: options.queryKey });
       client.setQueryData(options.queryKey, result);
       return result.colors;

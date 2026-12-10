@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+const EMBEDDED_MANIFEST_TOML: &str = include_str!("../../../../manifest.toml");
+static EMBEDDED_MANIFEST_CACHE: OnceLock<Result<Manifest, String>> = OnceLock::new();
 
 #[derive(Debug, Error)]
 pub enum ManifestError {
@@ -208,6 +212,16 @@ impl Manifest {
             model.sha256 = model.sha256.to_ascii_lowercase();
         }
         Ok(parsed)
+    }
+
+    /// Returns a clone of the workspace-embedded `manifest.toml` (parsed once and cached).
+    pub fn embedded_default() -> Result<Self, ManifestError> {
+        let cached = EMBEDDED_MANIFEST_CACHE
+            .get_or_init(|| Self::from_str_toml(EMBEDDED_MANIFEST_TOML).map_err(|e| e.to_string()));
+        match cached {
+            Ok(manifest) => Ok(manifest.clone()),
+            Err(_) => Self::from_str_toml(EMBEDDED_MANIFEST_TOML),
+        }
     }
 
     /// Returns all 4 vision models, merging `[vision_models.*]` in `manifest.toml`

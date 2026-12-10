@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import cast
 
 _FORWARD_RE = re.compile(r"^(\d+):127\.0\.0\.1:(\d+)$")
-_OVERRIDE_DIR = Path(__file__).resolve().parent / "py_override"
+_SIM_PKG_DIR = Path(__file__).resolve().parent / "py_override" / "workbench_worker"
 
 
 def _parse_local_port(argv: list[str]) -> int | None:
@@ -89,8 +89,8 @@ def _close_all(active_sockets: set[socket.socket], sockets_lock: threading.Lock)
 
 
 def main() -> int:
-    sys.path.insert(0, str(_OVERRIDE_DIR))
-    from workbench_worker import sim_state
+    sys.path.insert(0, str(_SIM_PKG_DIR))
+    import sim_state
 
     argv = sys.argv[1:]
     local_port = _parse_local_port(argv)

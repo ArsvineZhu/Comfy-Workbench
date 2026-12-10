@@ -23,9 +23,8 @@ import type { WorkbenchClient } from "../http";
 
 export function createComputeEndpoints(client: WorkbenchClient) {
   return {
-    listInstances(refresh = false, signal?: AbortSignal): Promise<InstanceDescriptor[]> {
+    listInstances(_refresh = false, signal?: AbortSignal): Promise<InstanceDescriptor[]> {
       return client.get<InstanceDescriptor[]>("/api/compute/instances", {
-        query: refresh ? { refresh: 1 } : undefined,
         signal,
       });
     },
