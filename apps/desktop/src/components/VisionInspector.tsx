@@ -1,12 +1,18 @@
-import { FolderPlus, ListMinus, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { FolderPlus, ListMinus, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
+import { workbenchApi } from "@/api/http";
+import { hubQueries } from "@/api/hubQueries";
 import type { VisionComputeMode } from "@/api/system";
 import { VisionWatermarkPanel } from "@/components/VisionWatermarkPanel";
+import { useNsfwGuard, useNsfwVerdict } from "@/hooks/useNsfwGuard";
 import type { WatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n";
+import { assetNsfwKey } from "@/lib/nsfw";
 import "./VisionInspector.css";
 
 interface VisionInspectorProps {
@@ -75,6 +81,29 @@ export function VisionInspector({
   onDiscardRegions,
 }: VisionInspectorProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const { store } = useNsfwGuard();
+  const lowerSha = selectedSha?.toLowerCase() ?? "";
+  const nsfwVerdict = useNsfwVerdict(lowerSha ? assetNsfwKey(lowerSha) : "");
+  const [savingNsfw, setSavingNsfw] = useState(false);
+  const isNsfw = Boolean(nsfwVerdict?.isNsfw);
+  const isManualNsfw = nsfwVerdict?.source === "manual";
+
+  const handleToggleNsfw = async () => {
+    if (!lowerSha || savingNsfw) return;
+    setSavingNsfw(true);
+    try {
+      const next = await workbenchApi.vision.setNsfwOverride(lowerSha, !isNsfw);
+      store.seedVerdict(assetNsfwKey(lowerSha), next);
+      store.seedVerdict(`asset-visual:${lowerSha}`, next);
+      void queryClient.invalidateQueries({ queryKey: hubQueries.asset(lowerSha).queryKey });
+      void queryClient.invalidateQueries({ queryKey: hubQueries.assets().queryKey });
+    } catch {
+      // keep existing state on error
+    } finally {
+      setSavingNsfw(false);
+    }
+  };
 
   return (
     <aside className="flex w-[276px] shrink-0 min-h-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)]/50">
@@ -157,6 +186,30 @@ export function VisionInspector({
         confidence={watermarkConfidence} onConfidenceChange={onWatermarkConfidenceChange} editing={regionEditing}
         onEditingChange={onRegionEditingChange} dirty={regionDirty} saving={regionSaving}
         onSave={onSaveRegions} onDiscard={onDiscardRegions} />
+      {lowerSha ? (
+        <div className="vision-inspector__section space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-[var(--fg-primary)]">{t("nsfw.safetyGroup")}</span>
+            <span className="text-[var(--fg-secondary)]">
+              {t(
+                isManualNsfw
+                  ? (isNsfw ? "nsfw.statusManualNsfw" : "nsfw.statusManualSafe")
+                  : (isNsfw ? "nsfw.statusNsfw" : "nsfw.statusSafe"),
+              )}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="w-full"
+            disabled={savingNsfw}
+            onClick={() => void handleToggleNsfw()}
+          >
+            {isNsfw ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+            {t(isNsfw ? "nsfw.markSafe" : "nsfw.markNsfw")}
+          </Button>
+        </div>
+      ) : null}
       <div className="vision-inspector__section space-y-1">
           <span className="text-[11px] text-[var(--fg-secondary)]">{t("vision.inspector.computeLocation")}</span>
           <Select value={visionCompute} onValueChange={(v) => onVisionComputeChange(v as VisionComputeMode)}>

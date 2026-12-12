@@ -34,13 +34,14 @@ use workbench_contracts::{
     PromptCollection, PromptScene, QuickTagGroup, RecomputePalettePayload, ResolvedTokenEntry,
     RunActiveFlag, RunControlSnapshot, RunDetail, RunInputImageRef, RunListResponse, RunOutputDto,
     RunParamsSnapshot, RunParamsSummary, RunSummary, SavedColabTunnel, SceneFolder, SceneOverride,
-    SceneWorkflowState, SignedAssetSummary, SignedMediaUrlsResponse, SkippedItem, StageCatalog,
-    StageModelCategory, StageModelOption, StageProfileOption, StoredCollection, StoredPreset,
-    SubmitBatchRequest, SubmitBatchSceneItem, SubmitGenerationRequest, TagGroupId, TagLookupItem,
-    TagLookupResult, TagProjectPayload, TagProjectResponse, TagSection, TagToken, TokenPolarity,
-    TrainingPlanConfig, TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload,
-    UpdateLoraProjectItemPayload, UpsertLoraProjectItemResponse, VisionAnalysisResult,
-    VisionAnalyzePayload, VisionAnalyzeRequest, WardrobeMode, WatermarkCandidateDto,
+    SceneWorkflowState, SetNsfwOverridePayload, SignedAssetSummary, SignedMediaUrlsResponse,
+    SkippedItem, StageCatalog, StageModelCategory, StageModelOption, StageModelTier,
+    StageProfileOption, StoredCollection, StoredPreset, SubmitBatchRequest, SubmitBatchSceneItem,
+    SubmitGenerationRequest, TagGroupId, TagLookupItem, TagLookupResult, TagProjectPayload,
+    TagProjectResponse, TagSection, TagToken, TokenPolarity, TrainingPlanConfig,
+    TrainingProgressSnapshot, TunnelStatus, UpdateAssetTagsPayload, UpdateLoraProjectItemPayload,
+    UpsertLoraProjectItemResponse, VisionAnalysisResult, VisionAnalyzePayload,
+    VisionAnalyzeRequest, VisionComputeMode, WardrobeMode, WatermarkCandidateDto,
     WatermarkRegionRect, WatermarkScanPayload, WatermarksPayload, WatermarksResponse,
     WhitelistTagRequest, WhitelistTagResponse, WorkflowControlField, WorkflowSchema,
     WorkflowSummary,
@@ -71,6 +72,7 @@ fn export_assets_and_vision(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<ModelEntry>(cfg)?;
     export_ts_type::<ModelInventorySummary>(cfg)?;
     export_ts_type::<ComputeReceipt>(cfg)?;
+    export_ts_type::<VisionComputeMode>(cfg)?;
     export_ts_type::<VisionAnalyzeRequest>(cfg)?;
     export_ts_type::<WatermarkRegionRect>(cfg)?;
     export_ts_type::<WatermarkCandidateDto>(cfg)?;
@@ -91,6 +93,7 @@ fn export_assets_and_vision(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<DetectWatermarksPayload>(cfg)?;
     export_ts_type::<NsfwScanPayload>(cfg)?;
     export_ts_type::<NsfwCheckPayload>(cfg)?;
+    export_ts_type::<SetNsfwOverridePayload>(cfg)?;
     Ok(())
 }
 
@@ -169,6 +172,7 @@ fn export_generation_and_compute(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<ColabUsageSummary>(cfg)?;
     export_ts_type::<LocalConfigSummary>(cfg)?;
     export_ts_type::<StageModelCategory>(cfg)?;
+    export_ts_type::<StageModelTier>(cfg)?;
     export_ts_type::<StageModelOption>(cfg)?;
     export_ts_type::<StageProfileOption>(cfg)?;
     export_ts_type::<StageCatalog>(cfg)?;

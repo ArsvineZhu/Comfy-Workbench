@@ -51,6 +51,7 @@ fn unified_inventory_probes_external_roots_and_caches_remote_catalog() {
         save_as: "test_ckpt.safetensors".to_owned(),
         source: "hf".to_owned(),
         group: "test".to_owned(),
+        stage_tier: None,
         bytes: payload.len() as u64,
         sha256: sha.clone(),
         url: "https://example.invalid/test.safetensors".to_owned(),
@@ -153,6 +154,7 @@ async fn agent_download_requires_approval_then_streams_and_verifies_sha() {
         save_as: "tiny.safetensors".to_owned(),
         source: "hf".to_owned(),
         group: "core".to_owned(),
+        stage_tier: None,
         bytes: payload.len() as u64,
         sha256: expected_sha.clone(),
         url: format!("http://{addr}/model.bin"),
@@ -214,6 +216,79 @@ async fn agent_download_requires_approval_then_streams_and_verifies_sha() {
     // Owner enqueue skips approval gate directly into Queued
     let owner_snap = svc.enqueue_download(&Principal::Owner, &req).unwrap();
     assert_eq!(owner_snap.status, JobStatus::Queued);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn ensure_local_model_auto_downloads_and_deduplicates_concurrent_callers() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let payload: Vec<u8> = (0_u32..4096).map(|i| (i % 239) as u8).collect();
+    let expected_sha = {
+        let tmp = dir.path().join("vision_expected.bin");
+        std::fs::write(&tmp, &payload).unwrap();
+        workbench_platform::files::sha256_file(&tmp).unwrap()
+    };
+
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let payload_arc = Arc::new(payload.clone());
+    let hits_clone = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/wm.onnx",
+        get(move || {
+            let body = Arc::clone(&payload_arc);
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                (StatusCode::OK, (*body).clone())
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut manifest = repo_manifest();
+    manifest.vision_models.insert(
+        "watermark_detector".to_owned(),
+        workbench_platform::config::VisionModelSpec {
+            id: "watermark_detector".to_owned(),
+            name: "Watermark Detector".to_owned(),
+            path: "watermark/yolo11.onnx".to_owned(),
+            url: format!("http://{addr}/wm.onnx"),
+            size_bytes: Some(payload.len() as u64),
+            sha256: Some(expected_sha),
+            license: None,
+        },
+    );
+
+    let store = StudioStore::open_in_memory().unwrap();
+    let bus = EventBus::new(64);
+    let jobs = JobScheduler::new(store.clone(), bus);
+    let transfer = TransferEngine::new(NetworkHub::new().unwrap());
+    let svc = ModelService::new(
+        manifest,
+        dir.path().join("models"),
+        dir.path().join("vision"),
+        store,
+        jobs,
+        transfer,
+        Arc::new(MemorySecretStore::new()),
+    );
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (p1, p2) = tokio::join!(
+        svc.ensure_local_model("watermark_detector", cancel.clone()),
+        svc.ensure_local_model("watermark_detector", cancel),
+    );
+    let p1 = p1.unwrap();
+    let p2 = p2.unwrap();
+    assert_eq!(p1, p2);
+    assert!(p1.is_file());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     server.abort();
 }

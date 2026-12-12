@@ -62,7 +62,6 @@ pub struct CreateGrantRequest {
 
 impl AuthService {
     pub fn grant_resource(&self, req: CreateGrantRequest) -> Result<AgentGrant, AuthError> {
-        let id = Uuid::new_v4().simple().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let exp_str = req.expires_at.map(|dt| dt.to_rfc3339());
@@ -70,7 +69,7 @@ impl AuthService {
         let access_str = access_level_to_str(req.access_level);
         let media_str = media_policy_to_str(req.media_policy);
 
-        self.store().with_write(|tx| {
+        let (grant_id, action) = self.store().with_write(|tx| {
             let token_exists: Option<String> = tx
                 .query_row(
                     "SELECT id FROM agent_tokens WHERE id = ?1",
@@ -85,22 +84,57 @@ impl AuthService {
                     req.token_id
                 )));
             }
-            tx.execute(
-                "INSERT INTO agent_grants (id, token_id, resource_kind, resource_id, access_level, media_policy, created_at, expires_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    &id,
-                    &req.token_id,
-                    kind_str,
-                    &req.resource_id,
-                    access_str,
-                    media_str,
-                    &now_str,
-                    exp_str
-                ],
-            )
-            .map_err(StoreError::from)?;
-            Ok::<_, AuthError>(())
+
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM agent_grants \
+                     WHERE token_id = ?1 AND resource_kind = ?2 AND resource_id = ?3 \
+                     ORDER BY created_at DESC, id DESC",
+                )
+                .map_err(StoreError::from)?;
+            let existing_ids: Vec<String> = stmt
+                .query_map(params![&req.token_id, kind_str, &req.resource_id], |row| {
+                    row.get(0)
+                })
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
+            drop(stmt);
+
+            if let Some(keep_id) = existing_ids.into_iter().next() {
+                tx.execute(
+                    "UPDATE agent_grants \
+                     SET access_level = ?1, media_policy = ?2, created_at = ?3, expires_at = ?4 \
+                     WHERE id = ?5",
+                    params![access_str, media_str, &now_str, exp_str, &keep_id],
+                )
+                .map_err(StoreError::from)?;
+                tx.execute(
+                    "DELETE FROM agent_grants \
+                     WHERE token_id = ?1 AND resource_kind = ?2 AND resource_id = ?3 AND id != ?4",
+                    params![&req.token_id, kind_str, &req.resource_id, &keep_id],
+                )
+                .map_err(StoreError::from)?;
+                Ok::<_, AuthError>((keep_id, "updated".to_owned()))
+            } else {
+                let id = Uuid::new_v4().simple().to_string();
+                tx.execute(
+                    "INSERT INTO agent_grants (id, token_id, resource_kind, resource_id, access_level, media_policy, created_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        &id,
+                        &req.token_id,
+                        kind_str,
+                        &req.resource_id,
+                        access_str,
+                        media_str,
+                        &now_str,
+                        exp_str
+                    ],
+                )
+                .map_err(StoreError::from)?;
+                Ok((id, "granted".to_owned()))
+            }
         })?;
 
         self.events().publish(
@@ -111,13 +145,13 @@ impl AuthService {
             Sensitivity::Public,
             DomainEvent::AgentGrantChanged {
                 token_id: req.token_id.clone(),
-                grant_id: Some(id.clone()),
-                action: "granted".to_owned(),
+                grant_id: Some(grant_id.clone()),
+                action,
             },
         );
 
         Ok(AgentGrant {
-            id,
+            id: grant_id,
             token_id: req.token_id,
             resource_kind: req.resource_kind,
             resource_id: req.resource_id,

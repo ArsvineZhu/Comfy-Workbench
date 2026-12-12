@@ -53,6 +53,50 @@ fn decode_injected_cfg(script: &str) -> serde_json::Value {
 }
 
 #[test]
+fn stage_catalog_separates_required_and_optional_tiers() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let manifest = Manifest::from_file(repo_root.join("manifest.toml")).unwrap();
+    let catalog = build_stage_catalog(&manifest, &LocalOverrides::default());
+    let tier_of = |id: &str| {
+        catalog
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.tier)
+            .unwrap()
+    };
+    assert_eq!(
+        tier_of("wai"),
+        workbench_contracts::StageModelTier::Required
+    );
+    assert_eq!(
+        tier_of("si_illustrious"),
+        workbench_contracts::StageModelTier::StyleLora
+    );
+    assert_eq!(
+        tier_of("cunnystyle"),
+        workbench_contracts::StageModelTier::StyleLora
+    );
+    assert_eq!(
+        tier_of("kaltsit_esperanta"),
+        workbench_contracts::StageModelTier::CharacterLora
+    );
+    assert_eq!(
+        tier_of("lindverne_v2"),
+        workbench_contracts::StageModelTier::CharacterLora
+    );
+    assert_eq!(
+        tier_of("noobai_eps_11"),
+        workbench_contracts::StageModelTier::OptionalExtra
+    );
+}
+
+#[test]
 fn remote_script_builders_render_manifest_payloads_and_share_urls() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -82,9 +126,9 @@ fn remote_script_builders_render_manifest_payloads_and_share_urls() {
     let catalog = build_stage_catalog(&manifest, &overrides);
     assert_eq!(catalog.default_profile, "wai");
     let wai_opt = catalog.profiles.iter().find(|p| p.id == "wai").unwrap();
-    assert_eq!(wai_opt.model_count, 22);
+    assert_eq!(wai_opt.model_count, 21);
     assert!(wai_opt.model_ids.contains(&"wai".to_owned()));
-    assert!(wai_opt.model_ids.contains(&"si_illustrious".to_owned()));
+    assert!(!wai_opt.model_ids.contains(&"si_illustrious".to_owned()));
     assert!(!wai_opt.model_ids.contains(&"noobai_vpred_10".to_owned()));
 
     let noob_opt = catalog.profiles.iter().find(|p| p.id == "noobai").unwrap();
@@ -102,7 +146,7 @@ fn remote_script_builders_render_manifest_payloads_and_share_urls() {
     assert_eq!(setup_cfg["stage_profile"], "wai");
     assert_eq!(setup_cfg["stage_drive_loras"], true);
     let stage_models = setup_cfg["stage_models"].as_array().unwrap();
-    assert_eq!(stage_models.len(), 23);
+    assert_eq!(stage_models.len(), 22);
     assert!(
         stage_models
             .iter()

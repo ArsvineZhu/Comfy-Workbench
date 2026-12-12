@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
 use uuid::Uuid;
 use workbench_contracts::{
@@ -92,6 +94,130 @@ impl AuthService {
             },
         );
         Ok(proposal)
+    }
+
+    pub fn get_token_name(&self, token_id: &str) -> Result<Option<String>, AuthError> {
+        let name = self.store().with_read(|conn| {
+            conn.query_row(
+                "SELECT name FROM agent_tokens WHERE id = ?1",
+                params![token_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })?;
+        Ok(name)
+    }
+
+    pub fn create_proposals_batch(
+        &self,
+        principal: &Principal,
+        reqs: Vec<CreateProposalRequest>,
+    ) -> Result<Vec<AgentProposal>, AuthError> {
+        const MAX_BATCH_PROPOSALS: usize = 500;
+        if reqs.is_empty() {
+            return Err(AuthError::InvalidInput(
+                "proposals must not be empty".to_owned(),
+            ));
+        }
+        if reqs.len() > MAX_BATCH_PROPOSALS {
+            return Err(AuthError::InvalidInput(format!(
+                "proposals exceeds max batch size of {MAX_BATCH_PROPOSALS}"
+            )));
+        }
+        for req in &reqs {
+            let _ = self.check_access(
+                principal,
+                req.resource_kind,
+                &req.resource_id,
+                AccessLevel::Propose,
+            )?;
+        }
+
+        let token_id = principal.id().to_owned();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let mut prepared = Vec::with_capacity(reqs.len());
+        for req in reqs {
+            let id = Uuid::new_v4().simple().to_string();
+            let patch_json = serde_json::to_string(&req.patch)?;
+            let proposal = AgentProposal {
+                id,
+                token_id: token_id.clone(),
+                resource_kind: req.resource_kind,
+                resource_id: req.resource_id,
+                summary: req.summary,
+                patch: req.patch,
+                status: AgentProposalStatus::Pending,
+                created_at: now,
+                resolved_at: None,
+            };
+            prepared.push((proposal, patch_json));
+        }
+
+        self.store().with_write(|tx| {
+            for (prop, patch_json) in &prepared {
+                let kind_str = resource_kind_to_str(prop.resource_kind);
+                tx.execute(
+                    "INSERT INTO agent_proposals (id, token_id, resource_kind, resource_id, summary, patch_json, status, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+                    params![
+                        &prop.id,
+                        &prop.token_id,
+                        kind_str,
+                        &prop.resource_id,
+                        &prop.summary,
+                        patch_json,
+                        &now_str
+                    ],
+                )
+                .map_err(StoreError::from)?;
+            }
+            Ok::<_, AuthError>(())
+        })?;
+
+        let mut out = Vec::with_capacity(prepared.len());
+        for (prop, _) in prepared {
+            self.events().publish(
+                Some(ResourceRef {
+                    kind: prop.resource_kind,
+                    id: prop.resource_id.clone(),
+                }),
+                Sensitivity::UserContent,
+                DomainEvent::AgentProposalCreated {
+                    proposal: Box::new(prop.clone()),
+                },
+            );
+            out.push(prop);
+        }
+        Ok(out)
+    }
+
+    pub fn discard_proposals_batch(
+        &self,
+        proposal_ids: &[String],
+    ) -> Result<Vec<String>, AuthError> {
+        let mut seen = HashSet::new();
+        let mut clean_ids = Vec::with_capacity(proposal_ids.len());
+        for raw in proposal_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                clean_ids.push(trimmed.to_owned());
+            }
+        }
+        if clean_ids.is_empty() {
+            return Err(AuthError::InvalidInput(
+                "proposalIds must not be empty".to_owned(),
+            ));
+        }
+        self.store().with_write(|tx| {
+            let mut resolved = Vec::with_capacity(clean_ids.len());
+            for id in &clean_ids {
+                let prop = Self::resolve_proposal_tx(tx, id, AgentProposalStatus::Discarded)?;
+                resolved.push(prop.id);
+            }
+            Ok(resolved)
+        })
     }
 
     pub fn get_proposal(&self, proposal_id: &str) -> Result<Option<AgentProposal>, AuthError> {
@@ -300,6 +426,15 @@ impl AuthService {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)?;
             rows.into_iter().map(decode_audit).collect()
+        })
+    }
+
+    pub fn clear_audit_entries(&self) -> Result<usize, AuthError> {
+        self.store().with_write(|tx| {
+            let deleted = tx
+                .execute("DELETE FROM agent_audit_log", [])
+                .map_err(StoreError::from)?;
+            Ok::<_, AuthError>(deleted)
         })
     }
 }

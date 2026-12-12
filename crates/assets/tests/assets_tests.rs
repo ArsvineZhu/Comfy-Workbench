@@ -202,6 +202,21 @@ fn nsfw_fast_visual_never_overwrites_authoritative_pixai_verdict() {
     assert!(upgraded.is_nsfw);
     assert_eq!(upgraded.source, "pixai");
 
+    // 3b. Manual override takes top priority and cannot be overwritten by pixai
+    assets
+        .set_nsfw_verdict(&second_img.sha256, false, "safe", 1.0, "manual")
+        .unwrap();
+    assets
+        .set_nsfw_verdict(&second_img.sha256, true, "explicit", 0.99, "pixai")
+        .unwrap();
+    let manual = assets
+        .nsfw_verdict(&second_img.sha256)
+        .unwrap()
+        .expect("manual verdict must exist");
+    assert!(!manual.is_nsfw);
+    assert_eq!(manual.source, "manual");
+    assert_eq!(manual.level, "safe");
+
     // 4. delete_asset removes DB row, media_nsfw_cache, blob, and thumbnails
     let _ = assets
         .thumbnail_bytes(&Principal::Owner, &first_img.sha256, 64)

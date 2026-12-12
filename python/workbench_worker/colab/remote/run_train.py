@@ -188,104 +188,112 @@ def main() -> None:
     args = parser.parse_args()
 
     proj_dir = args.project_dir.resolve()
-    drive_subset = proj_dir / "02_dataset" / "1_style"
+    drive_subset = proj_dir / "02_dataset" / "1_subject"
     drive_out = proj_dir / "04_output"
     drive_ckpts = drive_out / "checkpoints"
     drive_state = drive_out / "state"
     model_path = resolve_model(args.drive_root.resolve(), args.base_model, args.model_url, args.model_sha256)
     saved_comfy = ensure_vram_handoff()
-    gpu_name, gpu_total_mib = query_gpu_info()
+    try:
+        gpu_name, gpu_total_mib = query_gpu_info()
 
-    work_root = pathlib.Path("/content/lora_work") / proj_dir.name
-    local_subset = work_root / "dataset" / "1_style"
-    local_out = work_root / "output"
-    for d in (local_out / "checkpoints", local_out / "logs", local_out / "state"):
-        d.mkdir(parents=True, exist_ok=True)
-    if local_subset.exists():
-        shutil.rmtree(local_subset)
-    shutil.copytree(drive_subset, local_subset)
+        work_root = pathlib.Path("/content/lora_work") / proj_dir.name
+        local_subset = work_root / "dataset" / "1_subject"
+        local_out = work_root / "output"
+        for d in (local_out / "checkpoints", local_out / "logs", local_out / "state"):
+            d.mkdir(parents=True, exist_ok=True)
+        if local_subset.exists():
+            shutil.rmtree(local_subset)
+        shutil.copytree(drive_subset, local_subset)
 
-    train_cfg_path = args.train_config.resolve()
-    train_cfg = tomllib.loads(train_cfg_path.read_text(encoding="utf-8"))
-    train_sec = cast(dict[str, object], train_cfg.get("training_arguments", {}))
-    mixed_prec = str(train_sec.get("mixed_precision", "bf16")).strip() or "bf16"
-    print(
-        f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_total_mib} tier={vram_tier(gpu_total_mib or None)} "
-        f"model={model_path} {probe_venv_torch(VENV_DIR / 'bin' / 'python')}",
-        flush=True,
-    )
+        train_cfg_path = args.train_config.resolve()
+        local_cfg_copy = (local_out / "train_config.toml").resolve()
+        if train_cfg_path != local_cfg_copy:
+            shutil.copy2(train_cfg_path, local_cfg_copy)
+        train_cfg = tomllib.loads(train_cfg_path.read_text(encoding="utf-8"))
+        train_sec = cast(dict[str, object], train_cfg.get("training_arguments", {}))
+        mixed_prec = str(train_sec.get("mixed_precision", "bf16")).strip() or "bf16"
+        print(
+            f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_total_mib} tier={vram_tier(gpu_total_mib or None)} "
+            f"model={model_path} {probe_venv_torch(VENV_DIR / 'bin' / 'python')}",
+            flush=True,
+        )
 
-    cmd = [
-        str(VENV_DIR / "bin" / "accelerate"),
-        "launch",
-        "--num_cpu_threads_per_process",
-        "2",
-        "--mixed_precision",
-        mixed_prec,
-        str(SD_SCRIPTS_DIR / "sdxl_train_network.py"),
-        "--config_file",
-        str(train_cfg_path),
-    ]
-    if args.resume:
-        latest_state = find_latest_resume_state(drive_ckpts, drive_state, args.steps_per_epoch)
-        if latest_state is not None:
-            completed_epoch, completed_step = read_resume_progress(latest_state, args.steps_per_epoch)
-            if completed_epoch >= args.max_train_epochs:
+        cmd = [
+            str(VENV_DIR / "bin" / "accelerate"),
+            "launch",
+            "--num_cpu_threads_per_process",
+            "2",
+            "--mixed_precision",
+            mixed_prec,
+            str(SD_SCRIPTS_DIR / "sdxl_train_network.py"),
+            "--config_file",
+            str(train_cfg_path),
+            "--pretrained_model_name_or_path",
+            str(model_path),
+        ]
+        if args.resume:
+            latest_state = find_latest_resume_state(drive_ckpts, drive_state, args.steps_per_epoch)
+            if latest_state is not None:
+                completed_epoch, completed_step = read_resume_progress(latest_state, args.steps_per_epoch)
+                if completed_step >= args.total_steps or completed_epoch >= args.max_train_epochs:
+                    print(
+                        f"[run_train] Already completed step {completed_step}/{args.total_steps} "
+                        f"(epoch {completed_epoch}/{args.max_train_epochs}) in {latest_state.name}.",
+                        flush=True,
+                    )
+                    raise SystemExit(2)
+                local_resume = work_root / "resume_state" / latest_state.name
+                if local_resume.exists():
+                    shutil.rmtree(local_resume)
+                shutil.copytree(latest_state, local_resume)
+                (local_resume / "train_state.json").write_text(
+                    json.dumps({"current_epoch": completed_epoch, "current_step": completed_step}), encoding="utf-8"
+                )
                 print(
-                    f"[run_train] Already completed {completed_epoch}/{args.max_train_epochs} in {latest_state.name}.",
+                    f"[run_train] Resuming {latest_state.name}: epoch {completed_epoch}/{args.max_train_epochs}"
+                    f" (step {completed_step}/{args.total_steps}) -> epoch {completed_epoch + 1}",
                     flush=True,
                 )
-                raise SystemExit(2)
-            local_resume = work_root / "resume_state" / latest_state.name
-            if local_resume.exists():
-                shutil.rmtree(local_resume)
-            shutil.copytree(latest_state, local_resume)
-            (local_resume / "train_state.json").write_text(
-                json.dumps({"current_epoch": completed_epoch, "current_step": completed_step}), encoding="utf-8"
-            )
-            print(
-                f"[run_train] Resuming {latest_state.name}: epoch {completed_epoch}/{args.max_train_epochs}"
-                f" (step {completed_step}/{args.total_steps}) -> epoch {completed_epoch + 1}",
-                flush=True,
-            )
-            cmd.extend(["--resume", str(local_resume), "--initial_epoch", str(completed_epoch + 1)])
-    elif clear_resume_states(drive_ckpts, drive_state):
-        print("[run_train] Cleared stale checkpoints/*-state directories for fresh run.", flush=True)
+                cmd.extend(["--resume", str(local_resume), "--initial_epoch", str(completed_epoch + 1)])
+        elif clear_resume_states(drive_ckpts, drive_state):
+            print("[run_train] Cleared stale checkpoints/*-state directories for fresh run.", flush=True)
 
-    def _sync_all() -> None:
-        _sync_outputs(local_out, drive_out)
-        sync_latent_caches(local_subset, drive_subset)
+        def _sync_all() -> None:
+            _sync_outputs(local_out, drive_out)
+            sync_latent_caches(local_subset, drive_subset)
 
-    stop_sync = threading.Event()
+        stop_sync = threading.Event()
 
-    def _sync_worker() -> None:
-        while not stop_sync.wait(60.0):
+        def _sync_worker() -> None:
+            while not stop_sync.wait(60.0):
+                _sync_all()
+
+        syncer = threading.Thread(target=_sync_worker, daemon=True)
+        syncer.start()
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env.setdefault("TRITON_DEFAULT_FP_FUSION", "0")
+        env.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+        env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        proc = subprocess.Popen(cmd, env=env)
+
+        def _forward_sigterm(_signum: int, _frame: object) -> None:
+            if proc.poll() is None:
+                proc.terminate()
+
+        signal.signal(signal.SIGTERM, _forward_sigterm)
+        try:
+            print("+", " ".join(cmd), flush=True)
+            rc = proc.wait()
+            if rc != 0:
+                raise SystemExit(rc)
+        finally:
+            stop_sync.set()
+            syncer.join(timeout=10.0)
             _sync_all()
-
-    syncer = threading.Thread(target=_sync_worker, daemon=True)
-    syncer.start()
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    env.setdefault("TRITON_DEFAULT_FP_FUSION", "0")
-    env.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    proc = subprocess.Popen(cmd, env=env)
-
-    def _forward_sigterm(_signum: int, _frame: object) -> None:
-        if proc.poll() is None:
-            proc.terminate()
-
-    signal.signal(signal.SIGTERM, _forward_sigterm)
-    try:
-        print("+", " ".join(cmd), flush=True)
-        rc = proc.wait()
-        if rc != 0:
-            raise SystemExit(rc)
+            print("LORA_TRAIN_SYNCED", drive_out, flush=True)
     finally:
-        stop_sync.set()
-        syncer.join(timeout=10.0)
-        _sync_all()
-        print("LORA_TRAIN_SYNCED", drive_out, flush=True)
         restore_comfy(saved_comfy)
 
 

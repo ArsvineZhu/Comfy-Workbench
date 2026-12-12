@@ -4,7 +4,8 @@ mod vision_tools;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::handler::Handler;
 use axum::routing::{delete, get, post, put};
 use serde::Deserialize;
 use workbench_contracts::{
@@ -28,7 +29,10 @@ struct ListAssetsQuery {
 pub fn router() -> Router<ApiState> {
     Router::new()
         .route("/api/assets", get(list_assets))
-        .route("/api/assets/import", post(import_asset))
+        .route(
+            "/api/assets/import",
+            post(import_asset).layer(DefaultBodyLimit::max(crate::MAX_IMAGE_UPLOAD_BYTES)),
+        )
         .route("/api/assets/{sha}", get(get_asset))
         .route("/api/assets/{sha}/signed-urls", get(asset_signed_urls))
         .route("/api/assets/{sha}/tags", put(update_asset_tags))
@@ -38,7 +42,10 @@ pub fn router() -> Router<ApiState> {
         )
         .route(
             "/api/vision/workspace",
-            get(vision_tools::list_vision_workspace).post(vision_tools::add_vision_workspace),
+            get(vision_tools::list_vision_workspace).post(
+                vision_tools::add_vision_workspace
+                    .layer(DefaultBodyLimit::max(crate::MAX_IMAGE_UPLOAD_BYTES)),
+            ),
         )
         .route(
             "/api/vision/workspace/{sha}",
@@ -66,6 +73,10 @@ pub fn router() -> Router<ApiState> {
             post(vision_tools::recompute_palette),
         )
         .route("/api/vision/nsfw/check", post(vision_tools::nsfw_check))
+        .route(
+            "/api/vision/nsfw/{sha}",
+            put(vision_tools::set_nsfw_override),
+        )
         .route(
             "/api/vision/nsfw-scan",
             post(vision_tools::enqueue_nsfw_scan),

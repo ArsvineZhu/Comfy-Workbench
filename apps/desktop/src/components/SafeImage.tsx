@@ -24,6 +24,12 @@ interface SafeMediaBaseProps {
   presentation?: "compact" | "featured";
 }
 
+function isUnverifiedNsfwSource(source: string | undefined): boolean {
+  if (!source) return true;
+  const key = source.trim().toLowerCase();
+  return key === "pending" || key === "missing" || key === "none" || key === "error" || key === "unavailable";
+}
+
 function useBlurSizing(ref: RefObject<HTMLElement | null>, active: boolean, key: string | undefined, nested: boolean) {
   useLayoutEffect(() => {
     const filtered = ref.current;
@@ -78,9 +84,13 @@ function useResolvedNsfwBlur(props: SafeMediaBaseProps, shouldRequestCheck = tru
     store,
   ]);
 
+  const manualVerdict = verdict?.source === "manual" ? verdict : undefined;
   const promptExplicit = props.promptHint ? hasExplicitPromptTags(props.promptHint) : false;
-  const explicit = Boolean(props.explicitHint || promptExplicit || verdict?.isNsfw);
-  const checking = Boolean(!explicit && !verdict && checkId && blurEnabled && !revealed);
+  const explicit = manualVerdict
+    ? manualVerdict.isNsfw
+    : Boolean(props.explicitHint || promptExplicit || verdict?.isNsfw);
+  const unverified = !verdict || isUnverifiedNsfwSource(verdict.source);
+  const checking = Boolean(!explicit && unverified && checkId && blurEnabled && !revealed);
   const shouldBlur = Boolean(blurEnabled && !revealed && (explicit || checking));
 
   return {
@@ -136,7 +146,7 @@ function SafeMediaOverlay({ state, showBadge, allowReveal, presentation, frame }
       ) : showBadge && state.shouldBlur && state.explicit ? (
         <span className={cn("safe-media__badge", frame && "safe-media__badge--frame")}>{t("nsfw.badge")}</span>
       ) : null}
-      {allowReveal && state.blurEnabled && state.explicit && (!featured || state.revealed) ? (
+      {allowReveal && state.blurEnabled && (state.explicit || state.checking) && (!featured || state.revealed) ? (
         <button ref={rehideButton} type="button" onClick={toggle}
           aria-label={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
           title={state.revealed ? t("nsfw.rehide") : t("nsfw.reveal")}

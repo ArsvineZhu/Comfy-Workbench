@@ -136,6 +136,7 @@ fn encode_sse_event(tagged: &TaggedEvent) -> Event {
 fn domain_event_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::JobStateChanged { .. } => "job_state_changed",
+        DomainEvent::JobProgress { .. } => "job_progress",
         DomainEvent::JobLogAppended { .. } => "job_log_appended",
         DomainEvent::BatchStatusChanged { .. } => "batch_status_changed",
         DomainEvent::RunUpdated { .. } => "run_updated",

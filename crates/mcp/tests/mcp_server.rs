@@ -46,9 +46,14 @@ async fn mcp_http_auth_tools_list_and_ungranted_agent_grant_required()
 
     let direct_server = WorkbenchMcpServer::new(Arc::clone(&fx.services));
     let names = direct_server.tool_names();
-    assert!(names.len() >= 25, "expected >=25 MCP tools, got {names:?}");
+    assert!(names.len() >= 40, "expected >=40 MCP tools, got {names:?}");
     assert!(names.contains(&"dictionary_search".to_owned()));
     assert!(names.contains(&"lora_start_training".to_owned()));
+    assert!(names.contains(&"agent_whoami".to_owned()));
+    assert!(names.contains(&"lora_propose_captions_batch".to_owned()));
+    assert!(names.contains(&"asset_image_read".to_owned()));
+    assert!(names.contains(&"job_logs".to_owned()));
+    assert!(names.contains(&"compute_preflight".to_owned()));
 
     let url = spawn_mcp_http_server(Arc::clone(&fx.services)).await?;
 
@@ -267,5 +272,83 @@ async fn mcp_http_proposals_training_approval_and_audit() -> Result<(), Box<dyn 
             .iter()
             .any(|e| e.decision == AgentAuditDecision::Allow)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_http_whoami_batch_captions_image_read_and_job_logs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fx = setup_fixture()?;
+    grant_all_safe(&fx)?;
+    let url = spawn_mcp_http_server(Arc::clone(&fx.services)).await?;
+
+    let mut agent = McpHttpClient::new(url.clone(), Some(fx.agent_token.clone()));
+    let _ = agent.initialize().await?;
+
+    let whoami = extract_tool_json(&agent.call_tool("agent_whoami", json!({})).await?)?;
+    assert_eq!(whoami["tokenName"], "mcp-test-agent");
+    assert_eq!(whoami["grants"].as_array().map(Vec::len), Some(4));
+
+    let short_sha = &fx.nsfw_sha[..12];
+    let bad_batch = agent
+        .call_tool(
+            "lora_propose_captions_batch",
+            json!({
+                "projectName": fx.lora_project,
+                "items": [{ "sha256": short_sha, "caption": "wrong_trigger, 1girl" }]
+            }),
+        )
+        .await?;
+    assert_eq!(bad_batch["error"]["data"]["code"], "VALIDATION_ERROR");
+
+    let batch = extract_tool_json(
+        &agent
+            .call_tool(
+                "lora_propose_captions_batch",
+                json!({
+                    "projectName": fx.lora_project,
+                    "items": [{ "sha256": short_sha, "caption": "alice_char, 1girl, upper body" }]
+                }),
+            )
+            .await?,
+    )?;
+    assert_eq!(batch["proposals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(batch["proposals"][0]["status"], "pending");
+
+    let forbidden_img = agent
+        .call_tool("asset_image_read", json!({ "sha256": fx.nsfw_sha }))
+        .await?;
+    assert_eq!(forbidden_img["error"]["data"]["code"], "FORBIDDEN");
+
+    let train_job = extract_tool_json(
+        &agent
+            .call_tool(
+                "lora_start_training",
+                json!({ "projectName": fx.lora_project, "gpu": "L4" }),
+            )
+            .await?,
+    )?;
+    let job_id = train_job["id"].as_str().ok_or("missing job id")?;
+    let logs = extract_tool_json(
+        &agent
+            .call_tool("job_logs", json!({ "jobId": job_id }))
+            .await?,
+    )?;
+    assert!(logs["logs"].is_array());
+
+    let mut owner = McpHttpClient::new(url, Some(OWNER_TOKEN.to_owned()));
+    let _ = owner.initialize().await?;
+    let img_resp = owner
+        .call_tool(
+            "asset_image_read",
+            json!({ "sha256": fx.nsfw_sha, "fullSize": true }),
+        )
+        .await?;
+    let contents = img_resp["result"]["content"]
+        .as_array()
+        .ok_or("missing content array")?;
+    assert_eq!(contents[0]["type"], "image");
+    assert_eq!(contents[0]["mimeType"], "image/png");
+    assert!(!contents[0]["data"].as_str().unwrap_or("").is_empty());
     Ok(())
 }

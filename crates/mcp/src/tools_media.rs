@@ -7,9 +7,7 @@ use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
-use workbench_contracts::{
-    BatchJobResponse, JobStatus, ResourceKind, SubmitGenerationRequest, VisionAnalyzeRequest,
-};
+use workbench_contracts::{BatchJobResponse, JobStatus, ResourceKind, SubmitGenerationRequest};
 
 use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::RunsEnvelope;
@@ -55,36 +53,6 @@ pub struct GenerationSubmitParams {
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AssetShaParams {
-    pub sha256: String,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VisionAnalyzeParams {
-    pub sha256: String,
-    #[serde(default)]
-    pub tag: Option<bool>,
-    #[serde(default)]
-    pub palette: Option<bool>,
-    #[serde(default)]
-    pub use_subject_mask: Option<bool>,
-    #[serde(default)]
-    pub character_colors: Option<bool>,
-    #[serde(default)]
-    pub watermarks: Option<bool>,
-    #[serde(default)]
-    pub prefer_cloud: Option<bool>,
-    #[serde(default)]
-    pub raw_threshold: Option<f64>,
-    #[serde(default)]
-    pub color_count: Option<u32>,
-    #[serde(default)]
-    pub watermark_threshold: Option<f64>,
-}
-
 #[tool_router(router = media_router, vis = "pub(crate)")]
 impl WorkbenchMcpServer {
     #[tool(
@@ -104,18 +72,16 @@ impl WorkbenchMcpServer {
         {
             Ok(list) => list,
             Err(err) => {
-                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "runs_list",
                     Some(ResourceKind::Run),
                     None,
-                    &api_err,
+                    &err.to_api_error(),
                 ));
             }
         };
-        let payload = RunsEnvelope { runs };
         ok_structured(
             &self.services,
             &principal,
@@ -123,7 +89,7 @@ impl WorkbenchMcpServer {
             Some(ResourceKind::Run),
             None,
             false,
-            &payload,
+            &RunsEnvelope { runs },
         )
     }
 
@@ -144,14 +110,13 @@ impl WorkbenchMcpServer {
         {
             Ok(run) => run,
             Err(err) => {
-                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "run_get",
                     Some(ResourceKind::Run),
                     Some(&params.submission_id),
-                    &api_err,
+                    &err.to_api_error(),
                 ));
             }
         };
@@ -239,14 +204,13 @@ impl WorkbenchMcpServer {
             {
                 Ok(pair) => pair,
                 Err(err) => {
-                    let api_err = err.to_api_error();
                     return Err(audit_and_map_err(
                         &self.services,
                         &principal,
                         "generation_submit",
                         Some(res_kind),
                         res_id.as_deref(),
-                        &api_err,
+                        &err.to_api_error(),
                     ));
                 }
             };
@@ -264,131 +228,6 @@ impl WorkbenchMcpServer {
             Some(&batch_id),
             false,
             &payload,
-        )
-    }
-
-    #[tool(
-        name = "asset_get",
-        description = "Read asset metadata, tags, palettes, and signed media URLs (enforces Asset grant and MediaPolicy redaction)"
-    )]
-    pub async fn asset_get(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<AssetShaParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let detail = match self.services.assets.get_detail(&principal, &params.sha256) {
-            Ok(asset) => asset,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "asset_get",
-                    Some(ResourceKind::Asset),
-                    Some(&params.sha256),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "asset_get",
-            Some(ResourceKind::Asset),
-            Some(&params.sha256),
-            detail.redacted,
-            &detail,
-        )
-    }
-
-    #[tool(
-        name = "asset_effective_tags",
-        description = "Read effective merged model + user tags for an asset with dictionary enrichment and MediaPolicy NSFW redaction"
-    )]
-    pub async fn asset_effective_tags(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<AssetShaParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let effective = match self
-            .services
-            .vision
-            .effective_tags(&principal, &params.sha256)
-        {
-            Ok(tags) => tags,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "asset_effective_tags",
-                    Some(ResourceKind::Asset),
-                    Some(&params.sha256),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "asset_effective_tags",
-            Some(ResourceKind::Asset),
-            Some(&params.sha256),
-            effective.redacted,
-            &effective,
-        )
-    }
-
-    #[tool(
-        name = "vision_analyze",
-        description = "Analyze a granted asset via local vision workers (tagging, Oklab palette, character colors, watermark detection)"
-    )]
-    pub async fn vision_analyze(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<VisionAnalyzeParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let req = VisionAnalyzeRequest {
-            tag: params.tag.unwrap_or(true),
-            palette: params.palette.unwrap_or(true),
-            use_subject_mask: params.use_subject_mask.unwrap_or(true),
-            character_colors: params.character_colors.unwrap_or(false),
-            watermarks: params.watermarks.unwrap_or(false),
-            prefer_cloud: params.prefer_cloud.unwrap_or(false),
-            raw_threshold: params.raw_threshold,
-            color_count: params.color_count,
-            watermark_threshold: params.watermark_threshold,
-        };
-        let result = match self
-            .services
-            .vision
-            .analyze_asset(&principal, &params.sha256, &req, ctx.ct)
-            .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "vision_analyze",
-                    Some(ResourceKind::Asset),
-                    Some(&params.sha256),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "vision_analyze",
-            Some(ResourceKind::Asset),
-            Some(&params.sha256),
-            result.redacted,
-            &result,
         )
     }
 }

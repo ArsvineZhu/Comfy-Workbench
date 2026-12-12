@@ -266,7 +266,8 @@ impl TestHarness {
             jobs.clone(),
             transfer,
             Arc::new(MemorySecretStore::new()),
-        );
+        )
+        .with_auto_download(seed_models);
 
         let nsfw_asset = assets.import_bytes(TINY_PNG)?;
         let safe_asset = assets.import_bytes(TINY_PNG_B)?;

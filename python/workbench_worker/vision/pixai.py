@@ -145,7 +145,7 @@ class PixaiOnnxTagger:
         config_path: Path,
         *,
         prefer_gpu: bool = True,
-        allow_directml: bool = False,
+        allow_directml: bool = True,
         session: OrtSession | None = None,
     ) -> None:
         self._catalog = TagCatalog.load(config_path)

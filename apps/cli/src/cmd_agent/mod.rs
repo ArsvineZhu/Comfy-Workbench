@@ -1,16 +1,26 @@
+mod helpers;
+
 use clap::Subcommand;
 use workbench_contracts::{
-    AccessLevel, AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal, AgentTokenSummary,
-    ApplyProposalResponse, CreateGrantPayload, MediaPolicy, MintTokenRequest, MintTokenResponse,
-    ResourceKind, RevokeAllTokensResponse, RevokeResourceResponse,
+    AgentAuditEntry, AgentGrant, AgentProposal, AgentProposalStatus, AgentTokenSummary,
+    ApplyProposalResponse, AuthWhoamiResponse, BatchResolveProposalsPayload,
+    BatchResolveProposalsResponse, CreateGrantPayload, MintTokenRequest, MintTokenResponse,
+    Principal, PurgeCountResponse, ResourceKind, RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
 use crate::client::DaemonClient;
 use crate::error::CliError;
 use crate::output::print_value;
 
+pub use helpers::print_guide;
+use helpers::{parse_access_level, parse_capability, parse_media_policy, parse_resource_kind};
+
 #[derive(Debug, Subcommand)]
 pub enum AgentCmd {
+    /// Inspect caller identity, granted resources, pending proposals, and endpoints
+    Whoami,
+    /// Print concise CLI/HTTP/MCP guide for scoped Agents
+    Guide,
     /// Mint a new scoped agent bearer token (`cw_ag_...`)
     TokenCreate {
         name: String,
@@ -25,6 +35,8 @@ pub enum AgentCmd {
     TokenRevoke { token_id: String },
     /// Immediately revoke all active agent tokens
     TokenRevokeAll,
+    /// Permanently remove revoked agent tokens from token history (Owner only)
+    TokenPurgeRevoked,
     /// Grant an agent token scoped access to a single resource
     Grant {
         #[arg(long)]
@@ -56,11 +68,25 @@ pub enum AgentCmd {
     ProposalApply { proposal_id: String },
     /// Discard a staged agent proposal
     ProposalDiscard { proposal_id: String },
+    /// Batch-apply pending proposals by ID or for a whole LoRA project (Owner only)
+    ProposalsApply {
+        #[arg(long)]
+        project: Option<String>,
+        proposal_ids: Vec<String>,
+    },
+    /// Batch-discard pending proposals by ID or for a whole LoRA project (Owner only)
+    ProposalsDiscard {
+        #[arg(long)]
+        project: Option<String>,
+        proposal_ids: Vec<String>,
+    },
     /// Show recent agent access audit log entries
     Audit {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
+    /// Clear agent access audit log history (Owner only)
+    AuditClear,
 }
 
 pub async fn run_agent(
@@ -69,35 +95,13 @@ pub async fn run_agent(
     as_json: bool,
 ) -> Result<(), CliError> {
     match cmd {
+        AgentCmd::Whoami => whoami(client, as_json).await,
+        AgentCmd::Guide => print_guide(as_json),
         AgentCmd::TokenCreate {
             name,
             capabilities,
             expires_at,
-        } => {
-            let parsed_caps = capabilities
-                .iter()
-                .map(|raw| parse_capability(raw))
-                .collect::<Result<Vec<_>, _>>()?;
-            let body = MintTokenRequest {
-                name,
-                capabilities: parsed_caps,
-                expires_at: expires_at
-                    .as_deref()
-                    .map(|raw| {
-                        chrono::DateTime::parse_from_rfc3339(raw)
-                            .map(|dt| dt.with_timezone(&chrono::Utc))
-                            .map_err(|err| CliError::Usage(format!("invalid --expires-at: {err}")))
-                    })
-                    .transpose()?,
-            };
-            let res: MintTokenResponse = client.post_json("/api/auth/tokens", Some(&body)).await?;
-            print_value(&res, as_json, |r| {
-                format!(
-                    "Minted token {} (name={}): {}",
-                    r.summary.id, r.summary.name, r.token
-                )
-            })
-        }
+        } => create_token(client, name, capabilities, expires_at, as_json).await,
         AgentCmd::TokenList => list_tokens(client, as_json).await,
         AgentCmd::TokenRevoke { token_id } => {
             let res: RevokeResourceResponse = client
@@ -111,6 +115,12 @@ pub async fn run_agent(
                 .await?;
             print_value(&res, as_json, |r| {
                 format!("Revoked {} agent token(s).", r.revoked)
+            })
+        }
+        AgentCmd::TokenPurgeRevoked => {
+            let res: PurgeCountResponse = client.delete_json("/api/auth/tokens/revoked").await?;
+            print_value(&res, as_json, |r| {
+                format!("Purged {} revoked agent token(s).", r.deleted)
             })
         }
         AgentCmd::Grant {
@@ -147,8 +157,56 @@ pub async fn run_agent(
         AgentCmd::ProposalDiscard { proposal_id } => {
             discard_proposal(client, &proposal_id, as_json).await
         }
+        AgentCmd::ProposalsApply {
+            project,
+            proposal_ids,
+        } => resolve_proposals_batch(client, project.as_deref(), proposal_ids, true, as_json).await,
+        AgentCmd::ProposalsDiscard {
+            project,
+            proposal_ids,
+        } => {
+            resolve_proposals_batch(client, project.as_deref(), proposal_ids, false, as_json).await
+        }
         AgentCmd::Audit { limit } => list_audit(client, limit, as_json).await,
+        AgentCmd::AuditClear => {
+            let res: PurgeCountResponse = client.delete_json("/api/auth/audit").await?;
+            print_value(&res, as_json, |r| {
+                format!("Cleared {} audit entry(ies).", r.deleted)
+            })
+        }
     }
+}
+
+async fn create_token(
+    client: &DaemonClient,
+    name: String,
+    capabilities: Vec<String>,
+    expires_at: Option<String>,
+    as_json: bool,
+) -> Result<(), CliError> {
+    let parsed_caps = capabilities
+        .iter()
+        .map(|raw| parse_capability(raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    let body = MintTokenRequest {
+        name,
+        capabilities: parsed_caps,
+        expires_at: expires_at
+            .as_deref()
+            .map(|raw| {
+                chrono::DateTime::parse_from_rfc3339(raw)
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .map_err(|err| CliError::Usage(format!("invalid --expires-at: {err}")))
+            })
+            .transpose()?,
+    };
+    let res: MintTokenResponse = client.post_json("/api/auth/tokens", Some(&body)).await?;
+    print_value(&res, as_json, |r| {
+        format!(
+            "Minted token {} (name={}): {}",
+            r.summary.id, r.summary.name, r.token
+        )
+    })
 }
 
 async fn list_tokens(client: &DaemonClient, as_json: bool) -> Result<(), CliError> {
@@ -206,67 +264,6 @@ async fn create_grant(
             g.id, g.resource_kind, g.resource_id, g.access_level, g.media_policy
         )
     })
-}
-
-fn parse_capability(raw: &str) -> Result<AgentCapability, CliError> {
-    match raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', ':'], "")
-        .as_str()
-    {
-        "metaread" => Ok(AgentCapability::MetaRead),
-        "sceneread" => Ok(AgentCapability::SceneRead),
-        "scenepropose" => Ok(AgentCapability::ScenePropose),
-        "scenewrite" => Ok(AgentCapability::SceneWrite),
-        "runread" => Ok(AgentCapability::RunRead),
-        "runsubmit" => Ok(AgentCapability::RunSubmit),
-        "assetread" => Ok(AgentCapability::AssetRead),
-        "loraread" => Ok(AgentCapability::LoraRead),
-        "lorawrite" => Ok(AgentCapability::LoraWrite),
-        "computeread" => Ok(AgentCapability::ComputeRead),
-        "computecontrol" => Ok(AgentCapability::ComputeControl),
-        _ => Err(CliError::Usage(format!("unknown agent capability: {raw}"))),
-    }
-}
-
-fn parse_resource_kind(raw: &str) -> Result<ResourceKind, CliError> {
-    match raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', '-'], "")
-        .as_str()
-    {
-        "collection" => Ok(ResourceKind::Collection),
-        "scene" => Ok(ResourceKind::Scene),
-        "run" => Ok(ResourceKind::Run),
-        "asset" => Ok(ResourceKind::Asset),
-        "loraproject" | "lora" => Ok(ResourceKind::LoraProject),
-        _ => Err(CliError::Usage(format!("unknown resource kind: {raw}"))),
-    }
-}
-
-fn parse_access_level(raw: &str) -> Result<AccessLevel, CliError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "read" => Ok(AccessLevel::Read),
-        "propose" => Ok(AccessLevel::Propose),
-        "run" => Ok(AccessLevel::Run),
-        _ => Err(CliError::Usage(format!("unknown access level: {raw}"))),
-    }
-}
-
-fn parse_media_policy(raw: &str) -> Result<MediaPolicy, CliError> {
-    match raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', '-'], "")
-        .as_str()
-    {
-        "metadataonly" => Ok(MediaPolicy::MetadataOnly),
-        "safeimagesonly" => Ok(MediaPolicy::SafeImagesOnly),
-        "includensfw" => Ok(MediaPolicy::IncludeNsfw),
-        _ => Err(CliError::Usage(format!("unknown media policy: {raw}"))),
-    }
 }
 
 async fn list_grants(
@@ -372,5 +369,81 @@ async fn list_audit(client: &DaemonClient, limit: usize, as_json: bool) -> Resul
             })
             .collect::<Vec<_>>()
             .join("\n")
+    })
+}
+
+async fn whoami(client: &DaemonClient, as_json: bool) -> Result<(), CliError> {
+    let info: AuthWhoamiResponse = client.get_json("/api/auth/whoami", &[]).await?;
+    print_value(&info, as_json, |w| {
+        let mut lines = match &w.principal {
+            Principal::Owner => vec![format!(
+                "Principal: owner (pendingProposals={})",
+                w.pending_proposal_count
+            )],
+            Principal::Agent {
+                token_id,
+                capabilities,
+                ..
+            } => vec![format!(
+                "Principal: agent {} (name={}, caps={:?}, pendingProposals={})",
+                token_id,
+                w.token_name.as_deref().unwrap_or("-"),
+                capabilities,
+                w.pending_proposal_count
+            )],
+        };
+        if w.grants.is_empty() {
+            lines.push("Grants: none".to_owned());
+        } else {
+            for g in &w.grants {
+                lines.push(format!(
+                    "  grant {}: {:?}:{} access={:?} media={:?}",
+                    g.id, g.resource_kind, g.resource_id, g.access_level, g.media_policy
+                ));
+            }
+        }
+        lines.join("\n")
+    })
+}
+
+async fn resolve_proposals_batch(
+    client: &DaemonClient,
+    project: Option<&str>,
+    mut proposal_ids: Vec<String>,
+    apply: bool,
+    as_json: bool,
+) -> Result<(), CliError> {
+    if let Some(proj_name) = project {
+        let pending: Vec<AgentProposal> = client
+            .get_json("/api/auth/proposals", &[("status", "pending".to_owned())])
+            .await?;
+        for prop in pending {
+            if prop.resource_kind == ResourceKind::LoraProject
+                && prop.resource_id == proj_name
+                && prop.status == AgentProposalStatus::Pending
+            {
+                proposal_ids.push(prop.id);
+            }
+        }
+    }
+    if proposal_ids.is_empty() {
+        return Err(CliError::Usage(
+            "no matching proposal IDs found (pass IDs or --project <name>)".to_owned(),
+        ));
+    }
+    let path = if apply {
+        "/api/auth/proposals/batch-apply"
+    } else {
+        "/api/auth/proposals/batch-discard"
+    };
+    let resp: BatchResolveProposalsResponse = client
+        .post_json(path, Some(&BatchResolveProposalsPayload { proposal_ids }))
+        .await?;
+    print_value(&resp, as_json, |r| {
+        format!(
+            "{} {} proposal(s).",
+            if apply { "Applied" } else { "Discarded" },
+            r.resolved_count
+        )
     })
 }

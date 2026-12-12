@@ -358,6 +358,7 @@ pub(super) fn parse_job_kind(raw: &str) -> Result<JobKind, JobError> {
         "colabAttachTrain" => Ok(JobKind::ColabAttachTrain),
         "localSync" => Ok(JobKind::LocalSync),
         "modelDownload" => Ok(JobKind::ModelDownload),
+        "loraTag" => Ok(JobKind::LoraTag),
         "loraWatermarkScan" => Ok(JobKind::LoraWatermarkScan),
         "studioBatch" => Ok(JobKind::StudioBatch),
         "visionAnalyze" => Ok(JobKind::VisionAnalyze),

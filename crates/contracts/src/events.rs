@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::auth::{AgentProposal, ResourceKind};
-use crate::jobs::{JobId, JobInputPrompt, JobKind, JobLogEntry, JobStatus};
+use crate::jobs::{JobId, JobInputPrompt, JobKind, JobLogEntry, JobProgressSnapshot, JobStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +35,11 @@ pub enum DomainEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         pending_prompt: Option<JobInputPrompt>,
+    },
+    #[serde(rename_all = "camelCase")]
+    JobProgress {
+        job_id: JobId,
+        progress: JobProgressSnapshot,
     },
     #[serde(rename_all = "camelCase")]
     JobLogAppended { entry: JobLogEntry },

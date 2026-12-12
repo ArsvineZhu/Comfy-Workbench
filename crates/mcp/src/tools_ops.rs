@@ -4,48 +4,45 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use workbench_contracts::{ColabTrainPayload, JobId, JobStatus, LoraPreset, ResourceKind};
+use tokio_util::sync::CancellationToken;
+use workbench_contracts::{
+    ActiveInstanceRequest, AgentCapability, ApiError, ColabStopPayload, ColabTunnelPayload,
+    ColabUpPayload, ErrorCode, JobId, JobStatus,
+};
 
 use crate::auth_ctx::{audit_and_map_err, ok_structured};
-use crate::envelopes::{ComputeInstancesEnvelope, JobsEnvelope, LoraProjectsEnvelope};
+use crate::envelopes::{ComputeInstancesEnvelope, JobLogsEnvelope, JobsEnvelope};
 use crate::server::WorkbenchMcpServer;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct LoraProjectParams {
-    pub project_name: String,
-    #[serde(default)]
-    pub redact_images: Option<bool>,
+pub struct ComputeSelectParams {
+    pub url: String,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct LoraProposeCaptionParams {
-    pub project_name: String,
-    pub sha256: String,
-    pub caption: String,
-    #[serde(default)]
-    pub summary: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct LoraStartTrainingParams {
-    pub project_name: String,
-    #[serde(default)]
-    pub session: Option<String>,
+pub struct ComputeColabUpParams {
     #[serde(default)]
     pub gpu: Option<String>,
     #[serde(default)]
-    pub preset: Option<LoraPreset>,
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeColabStopParams {
     #[serde(default)]
-    pub resume: Option<bool>,
+    pub session: Option<String>,
     #[serde(default)]
-    pub target_steps: Option<u32>,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeColabTunnelParams {
     #[serde(default)]
-    pub auto_deploy: Option<bool>,
-    #[serde(default)]
-    pub allow_untagged: Option<bool>,
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -61,223 +58,16 @@ pub struct JobGetParams {
     pub job_id: String,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobLogsParams {
+    pub job_id: String,
+    #[serde(default)]
+    pub since: Option<i64>,
+}
+
 #[tool_router(router = ops_router, vis = "pub(crate)")]
 impl WorkbenchMcpServer {
-    #[tool(
-        name = "lora_projects_list",
-        description = "List LoRA training projects visible to the caller (scoped to granted projects for Agents)"
-    )]
-    pub async fn lora_projects_list(
-        &self,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let projects = match self.services.training.list_projects(&principal) {
-            Ok(list) => list,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "lora_projects_list",
-                    Some(ResourceKind::LoraProject),
-                    None,
-                    &api_err,
-                ));
-            }
-        };
-        let payload = LoraProjectsEnvelope { projects };
-        ok_structured(
-            &self.services,
-            &principal,
-            "lora_projects_list",
-            Some(ResourceKind::LoraProject),
-            None,
-            false,
-            &payload,
-        )
-    }
-
-    #[tool(
-        name = "lora_project_get",
-        description = "Read a LoRA training project and its items (enforces LoraProject grant and MediaPolicy image redaction)"
-    )]
-    pub async fn lora_project_get(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<LoraProjectParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let detail = match self.services.training.get_project_detail(
-            &principal,
-            &params.project_name,
-            params.redact_images.unwrap_or(false),
-        ) {
-            Ok(proj) => proj,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "lora_project_get",
-                    Some(ResourceKind::LoraProject),
-                    Some(&params.project_name),
-                    &api_err,
-                ));
-            }
-        };
-        let any_redacted = detail.items.iter().any(|item| item.redacted);
-        ok_structured(
-            &self.services,
-            &principal,
-            "lora_project_get",
-            Some(ResourceKind::LoraProject),
-            Some(&params.project_name),
-            any_redacted,
-            &detail,
-        )
-    }
-
-    #[tool(
-        name = "lora_dataset_audit",
-        description = "Audit a granted LoRA project dataset for resolution, SDXL buckets, duplicates, lighting, and caption quality"
-    )]
-    pub async fn lora_dataset_audit(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<LoraProjectParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let report = match self
-            .services
-            .training
-            .audit_project(&principal, &params.project_name)
-        {
-            Ok(res) => res,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "lora_dataset_audit",
-                    Some(ResourceKind::LoraProject),
-                    Some(&params.project_name),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "lora_dataset_audit",
-            Some(ResourceKind::LoraProject),
-            Some(&params.project_name),
-            false,
-            &report,
-        )
-    }
-
-    #[tool(
-        name = "lora_propose_caption",
-        description = "Stage an AgentProposal to edit a dataset item's caption without mutating the project directly"
-    )]
-    pub async fn lora_propose_caption(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<LoraProposeCaptionParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let summary_text = params
-            .summary
-            .unwrap_or_else(|| format!("Update caption for asset {}", params.sha256));
-        let proposal = match self.services.training.propose_caption_edit(
-            &principal,
-            &params.project_name,
-            &params.sha256,
-            &params.caption,
-            &summary_text,
-        ) {
-            Ok(prop) => prop,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "lora_propose_caption",
-                    Some(ResourceKind::LoraProject),
-                    Some(&params.project_name),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "lora_propose_caption",
-            Some(ResourceKind::LoraProject),
-            Some(&params.project_name),
-            false,
-            &proposal,
-        )
-    }
-
-    #[tool(
-        name = "lora_start_training",
-        description = "Enqueue a detached Colab LoRA training job (automatically enters awaitingApproval for Agents)"
-    )]
-    pub async fn lora_start_training(
-        &self,
-        ctx: RequestContext<RoleServer>,
-        Parameters(params): Parameters<LoraStartTrainingParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let req = self.services.build_colab_train_request(
-            params.project_name.clone(),
-            ColabTrainPayload {
-                session: params.session,
-                gpu: params.gpu,
-                preset: params.preset,
-                resume: params.resume.unwrap_or(false),
-                target_steps: params.target_steps,
-                auto_deploy: params.auto_deploy.unwrap_or(true),
-                drive_root: None,
-                lora_root: None,
-                allow_untagged: params.allow_untagged.unwrap_or(false),
-                checkpoint_name: None,
-            },
-        );
-        let job = match self
-            .services
-            .training_runner
-            .enqueue_train_job(&principal, &req)
-        {
-            Ok(snap) => snap,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "lora_start_training",
-                    Some(ResourceKind::LoraProject),
-                    Some(&params.project_name),
-                    &api_err,
-                ));
-            }
-        };
-        if job.status == JobStatus::Queued {
-            self.services.spawn_colab_train(job.id.clone(), req);
-        }
-        ok_structured(
-            &self.services,
-            &principal,
-            "lora_start_training",
-            Some(ResourceKind::LoraProject),
-            Some(&params.project_name),
-            false,
-            &job,
-        )
-    }
-
     #[tool(
         name = "compute_instances_list",
         description = "List discovered local, Colab, and external ComfyUI compute instances (zero host paths or secrets)"
@@ -290,18 +80,16 @@ impl WorkbenchMcpServer {
         let instances = match self.services.compute.list_instances(&principal).await {
             Ok(list) => list,
             Err(err) => {
-                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "compute_instances_list",
                     None,
                     None,
-                    &api_err,
+                    &err.to_api_error(),
                 ));
             }
         };
-        let payload = ComputeInstancesEnvelope { instances };
         ok_structured(
             &self.services,
             &principal,
@@ -309,7 +97,7 @@ impl WorkbenchMcpServer {
             None,
             None,
             false,
-            &payload,
+            &ComputeInstancesEnvelope { instances },
         )
     }
 
@@ -325,14 +113,13 @@ impl WorkbenchMcpServer {
         let status = match self.services.compute.status(&principal).await {
             Ok(summary) => summary,
             Err(err) => {
-                let api_err = err.to_api_error();
                 return Err(audit_and_map_err(
                     &self.services,
                     &principal,
                     "compute_status",
                     None,
                     None,
-                    &api_err,
+                    &err.to_api_error(),
                 ));
             }
         };
@@ -340,6 +127,217 @@ impl WorkbenchMcpServer {
             &self.services,
             &principal,
             "compute_status",
+            None,
+            None,
+            false,
+            &status,
+        )
+    }
+
+    #[tool(
+        name = "compute_preflight",
+        description = "Return sanitized Colab auth, SSH/worker readiness, and GPU quota preflight checks"
+    )]
+    pub async fn compute_preflight(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        if !principal.is_owner()
+            && !principal.has_capability(AgentCapability::MetaRead)
+            && !principal.has_capability(AgentCapability::ComputeRead)
+            && !principal.has_capability(AgentCapability::ComputeControl)
+        {
+            let err = ApiError::new(ErrorCode::Forbidden, "Agent lacks ComputeRead capability");
+            return Err(audit_and_map_err(
+                &self.services,
+                &principal,
+                "compute_preflight",
+                None,
+                None,
+                &err,
+            ));
+        }
+        let preflight = self.services.build_compute_preflight(&principal).await;
+        ok_structured(
+            &self.services,
+            &principal,
+            "compute_preflight",
+            None,
+            None,
+            false,
+            &preflight,
+        )
+    }
+
+    #[tool(
+        name = "compute_select_instance",
+        description = "Switch the active ComfyUI inference instance URL (requires ComputeControl)"
+    )]
+    pub async fn compute_select_instance(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<ComputeSelectParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let req = ActiveInstanceRequest {
+            url: params.url.clone(),
+        };
+        let status = match self
+            .services
+            .compute
+            .set_active_instance(&principal, &req.url)
+            .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "compute_select_instance",
+                    None,
+                    Some(&req.url),
+                    &err.to_api_error(),
+                ));
+            }
+        };
+        ok_structured(
+            &self.services,
+            &principal,
+            "compute_select_instance",
+            None,
+            Some(&req.url),
+            false,
+            &status,
+        )
+    }
+
+    #[tool(
+        name = "compute_colab_up",
+        description = "Enqueue a Colab GPU startup job (requires ComputeControl; enters awaitingApproval for Agents)"
+    )]
+    pub async fn compute_colab_up(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<ComputeColabUpParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let req = self.services.build_colab_up_request(ColabUpPayload {
+            gpu: params.gpu,
+            session: params.session,
+            ..ColabUpPayload::default()
+        });
+        let snap = match self.services.compute.colab_up(&principal, &req) {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "compute_colab_up",
+                    None,
+                    None,
+                    &err.to_api_error(),
+                ));
+            }
+        };
+        if snap.status == JobStatus::Queued {
+            self.services.spawn_colab_up(snap.id.clone(), req);
+        }
+        ok_structured(
+            &self.services,
+            &principal,
+            "compute_colab_up",
+            None,
+            None,
+            false,
+            &snap,
+        )
+    }
+
+    #[tool(
+        name = "compute_colab_stop",
+        description = "Stop an active Colab tunnel and session (requires ComputeControl)"
+    )]
+    pub async fn compute_colab_stop(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<ComputeColabStopParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let payload = ColabStopPayload {
+            session: params.session,
+            endpoint: params.endpoint,
+        };
+        let res = match self
+            .services
+            .compute
+            .colab_stop(
+                &principal,
+                payload.session,
+                payload.endpoint,
+                CancellationToken::new(),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "compute_colab_stop",
+                    None,
+                    None,
+                    &err.to_api_error(),
+                ));
+            }
+        };
+        ok_structured(
+            &self.services,
+            &principal,
+            "compute_colab_stop",
+            None,
+            None,
+            false,
+            &res,
+        )
+    }
+
+    #[tool(
+        name = "compute_colab_tunnel",
+        description = "Establish an SSH tunnel to an active Colab ComfyUI session (requires ComputeControl)"
+    )]
+    pub async fn compute_colab_tunnel(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<ComputeColabTunnelParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let spec = self.services.build_colab_tunnel_spec(ColabTunnelPayload {
+            session: params.session,
+            ..ColabTunnelPayload::default()
+        });
+        let status = match self
+            .services
+            .compute
+            .colab_tunnel(&principal, &spec, CancellationToken::new())
+            .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "compute_colab_tunnel",
+                    None,
+                    None,
+                    &err.to_api_error(),
+                ));
+            }
+        };
+        ok_structured(
+            &self.services,
+            &principal,
+            "compute_colab_tunnel",
             None,
             None,
             false,
@@ -373,7 +371,6 @@ impl WorkbenchMcpServer {
                 ));
             }
         };
-        let payload = JobsEnvelope { jobs };
         ok_structured(
             &self.services,
             &principal,
@@ -381,7 +378,7 @@ impl WorkbenchMcpServer {
             None,
             None,
             any_redacted,
-            &payload,
+            &JobsEnvelope { jobs },
         )
     }
 
@@ -421,6 +418,80 @@ impl WorkbenchMcpServer {
             Some(rid),
             redacted,
             &clean,
+        )
+    }
+
+    #[tool(
+        name = "job_logs",
+        description = "Read log lines for a durable job (supports optional incremental `since` sequence cursor)"
+    )]
+    pub async fn job_logs(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<JobLogsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let job_id = JobId(params.job_id.clone());
+        let logs =
+            match self
+                .services
+                .get_job_logs_for(&principal, &job_id, params.since.unwrap_or(0))
+            {
+                Ok(list) => list,
+                Err(err) => {
+                    return Err(audit_and_map_err(
+                        &self.services,
+                        &principal,
+                        "job_logs",
+                        None,
+                        Some(&params.job_id),
+                        &err,
+                    ));
+                }
+            };
+        ok_structured(
+            &self.services,
+            &principal,
+            "job_logs",
+            None,
+            Some(&params.job_id),
+            false,
+            &JobLogsEnvelope { logs },
+        )
+    }
+
+    #[tool(
+        name = "job_cancel",
+        description = "Cancel a queued, awaitingApproval, or running durable job (Agents may only cancel jobs they originated)"
+    )]
+    pub async fn job_cancel(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<JobGetParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let job_id = JobId(params.job_id.clone());
+        let snap = match self.services.cancel_job_for(&principal, &job_id) {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(audit_and_map_err(
+                    &self.services,
+                    &principal,
+                    "job_cancel",
+                    None,
+                    Some(&params.job_id),
+                    &err,
+                ));
+            }
+        };
+        ok_structured(
+            &self.services,
+            &principal,
+            "job_cancel",
+            None,
+            Some(&params.job_id),
+            false,
+            &snap,
         )
     }
 }

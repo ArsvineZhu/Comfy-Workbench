@@ -22,6 +22,8 @@ pub enum AuthError {
     NotFound(String),
     #[error("invalid transition: {0}")]
     InvalidState(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error("invalid media url signature")]
     InvalidSignature,
     #[error("signed media url has expired")]
@@ -48,6 +50,7 @@ impl AuthError {
             Self::Forbidden(msg) => ApiError::new(ErrorCode::Forbidden, msg.clone()),
             Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
             Self::InvalidState(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
+            Self::InvalidInput(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),
             Self::Store(_) | Self::Json(_) | Self::Crypto(_) => {
                 ApiError::new(ErrorCode::InternalError, self.to_string())
             }

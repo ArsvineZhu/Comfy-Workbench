@@ -222,6 +222,7 @@ fn four_tier_vram_ladder_vpred_toml_and_state_pruning() -> Result<(), Box<dyn st
         gpu_vram_mib: Some(81_920),
         has_alpha_masks: true,
         base_model_path: None,
+        runtime_dataset_config_path: None,
         runtime_subset_dir: "/content/lora_work/alice/dataset".to_owned(),
         runtime_output_dir: "/content/lora_work/alice/out".to_owned(),
         runtime_logging_dir: "/content/lora_work/alice/logs".to_owned(),
@@ -240,6 +241,8 @@ fn four_tier_vram_ladder_vpred_toml_and_state_pruning() -> Result<(), Box<dyn st
     assert!(train_toml.contains("zero_terminal_snr = true"));
     assert!(train_toml.contains("scale_v_pred_loss_like_noise_pred = true"));
     assert!(train_toml.contains("masked_loss = true"));
+    assert!(train_toml.contains("max_train_steps = "));
+    assert!(!train_toml.contains("max_train_epochs = "));
     let ds_toml = fs::read_to_string(&built.dataset_config_path)?;
     assert!(ds_toml.contains("alpha_mask = true"));
 
@@ -280,6 +283,15 @@ fn kohya_progress_parser_and_cielab_calibration() -> Result<(), Box<dyn std::err
     );
     let snap = parsed.to_snapshot("training");
     assert_eq!(snap.step, Some(190));
+
+    let zero_pct_lines = vec![
+        "steps:   0%|          | 12/5400 [00:25<3:45:00, 2.10s/it, avr_loss=0.0812]".to_owned(),
+    ];
+    let zero_parsed = parse_train_progress(&zero_pct_lines, Some(200))
+        .ok_or("expected progress for 0% empty bar")?;
+    assert_eq!(zero_parsed.session_step, 12);
+    assert_eq!(zero_parsed.total_steps, 5400);
+    assert_eq!(zero_parsed.avr_loss, Some(0.0812));
 
     let tmp = TempDir::new()?;
     let day_png = tmp.path().join("day_skin.png");
@@ -349,5 +361,36 @@ fn kohya_progress_parser_and_cielab_calibration() -> Result<(), Box<dyn std::err
             .map(Vec::len),
         Some(5)
     );
+    Ok(())
+}
+
+#[test]
+fn kohya_resume_progress_parser_avoids_epoch_and_step_drift()
+-> Result<(), Box<dyn std::error::Error>> {
+    let resumed_reset_lines = vec![
+        "[run_train] Resuming FemmeSoule_LoCon_locon-000085-state: epoch 85/130 (step 2295/3500) -> epoch 86".to_owned(),
+        "epoch 1/130".to_owned(),
+        "2026-12-10 12:21:37 INFO     epoch is incremented. current_epoch: dataset.py:551 (0, epoch: 1)".to_owned(),
+        "steps:   1%|          | 31/3500 [01:08<2:08:36, 2.22s/it, avr_loss=0.0572]".to_owned(),
+    ];
+    let resumed_reset = parse_train_progress(&resumed_reset_lines, Some(130))
+        .ok_or("expected progress for resumed reset-epoch run")?;
+    assert!(resumed_reset.resumed);
+    assert_eq!(resumed_reset.current_epoch, Some(86));
+    assert_eq!(resumed_reset.total_epochs, Some(130));
+    assert_eq!(resumed_reset.cumulative_step, 2326);
+    assert_eq!(resumed_reset.total_steps, 3500);
+    assert!((resumed_reset.percent - 66.5).abs() < 0.05);
+    assert_eq!(resumed_reset.eta_seconds, Some(2606));
+
+    let resumed_continued_lines = vec![
+        "[run_train] Resuming FemmeSoule_LoCon_locon-000085-state: epoch 85/130 (step 2295/3500) -> epoch 86".to_owned(),
+        "epoch 86/130".to_owned(),
+        "steps:  66%|██████    | 2326/3500 [01:08<43:26, 2.22s/it, avr_loss=0.0572]".to_owned(),
+    ];
+    let resumed_continued = parse_train_progress(&resumed_continued_lines, Some(130))
+        .ok_or("expected progress for resumed non-reset run")?;
+    assert_eq!(resumed_continued.current_epoch, Some(86));
+    assert_eq!(resumed_continued.cumulative_step, 2326);
     Ok(())
 }

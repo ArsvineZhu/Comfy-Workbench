@@ -278,8 +278,8 @@ pub(crate) fn resolve_stored_or_tag_nsfw(
     Ok(None)
 }
 
-/// Evaluate a batch of SHA-256 assets in native Rust (cached/tags -> PNG prompt metadata -> 96x96 fast visual)
-/// and persist new verdicts in `media_nsfw_cache`.
+/// Evaluate a batch of SHA-256 assets via cache/tags -> PNG prompt metadata -> 96x96 fast visual.
+/// Preserves stronger verdicts (`manual`, `pixai`, `prompt_meta`) over `fast_visual`.
 pub(crate) fn evaluate_fast_nsfw_batch(
     store: &StudioStore,
     assets: &AssetService,

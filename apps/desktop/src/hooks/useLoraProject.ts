@@ -17,6 +17,27 @@ import { isSupportedImageFile } from "@/lib/files";
 import { toDisplayTag } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
 
+const WINDOWS_RESERVED_SLUGS = new Set([
+  "CON", "PRN", "AUX", "NUL",
+  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+  "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+]);
+
+function normalizeGroupToken(raw: string): string {
+  const replaced = raw.trim().replace(/[^A-Za-z0-9._-]+/g, "_").replace(/_+/g, "_");
+  const trimmed = replaced.replace(/^[._-]+|[._-]+$/g, "").slice(0, 128).replace(/^[._-]+|[._-]+$/g, "");
+  if (!trimmed || trimmed === "." || trimmed === "..") {
+    return "";
+  }
+  const stem = trimmed.split(".")[0]?.toUpperCase() ?? "";
+  return WINDOWS_RESERVED_SLUGS.has(stem) ? "" : trimmed;
+}
+
+/** Normalize an arbitrary folder or user group label into a backend-safe slug. */
+function sanitizeGroupSlug(raw: string, fallback = "default"): string {
+  return normalizeGroupToken(raw) || normalizeGroupToken(fallback) || "default";
+}
+
 export function useLoraProject({
   active,
   trainingOpen,
@@ -132,10 +153,9 @@ export function useLoraProject({
 
   const tagProject = (visionCompute: VisionComputeMode) =>
     run("tag", async () => {
-      const res = await workbenchApi.training.tagProject(selectedName, { preferCloud: visionCompute === "cloud" });
-      await reloadDetailOnly(selectedName, false);
-      const backendTag = visionCompute === "cloud" ? t("prompts.instanceCloud") : t("prompts.instanceLocal");
-      onNotify(t("lora.toast.tagged", { backend: backendTag, added: res.newlyTagged, cached: res.cachedHits }));
+      onStartJob(
+        await workbenchApi.training.tagProject(selectedName, { computeMode: visionCompute }),
+      );
     });
 
   const scanWatermarks = () => run("watermark-scan", async () => {
@@ -286,32 +306,45 @@ export function useLoraProject({
     }
   };
 
-  const batchImport = async (fileList: FileList | null, importGroup: string) => {
-    if (!selectedName || !fileList || fileList.length === 0) {
+  const batchImport = async (fileList: FileList | File[] | null, importGroup: string) => {
+    const files = fileList ? Array.from(fileList) : [];
+    if (!selectedName || files.length === 0) {
       return;
     }
-    const imageFiles = Array.from(fileList).filter(isSupportedImageFile);
+    const imageFiles = files.filter(isSupportedImageFile);
     if (imageFiles.length === 0) {
       onNotify(t("lora.toast.noSupportedFiles"), "error");
       return;
     }
+    const safeDefaultGroup = sanitizeGroupSlug(importGroup, "default");
     await run("import", async () => {
       const items: Array<{ sha256: string; groupFolder: string; excluded: boolean }> = [];
+      const failures: string[] = [];
       for (const file of imageFiles) {
         const rel = file.webkitRelativePath;
         const segments = rel ? rel.split("/").filter(Boolean) : [];
-        const inferredGroup = segments.length >= 2 ? segments[segments.length - 2] ?? importGroup : importGroup;
-        items.push({
-          sha256: (await workbenchApi.assets.importAsset(file)).sha256,
-          groupFolder: inferredGroup || "default",
-          excluded: false,
-        });
+        const rawGroup = segments.length >= 2 ? segments[segments.length - 2] ?? safeDefaultGroup : safeDefaultGroup;
+        const groupFolder = sanitizeGroupSlug(rawGroup, safeDefaultGroup);
+        try {
+          items.push({
+            sha256: (await workbenchApi.assets.importAsset(file)).sha256,
+            groupFolder,
+            excluded: false,
+          });
+        } catch (err) {
+          failures.push(`${file.name}: ${errorMessage(err)}`);
+        }
       }
-      const res = await workbenchApi.training.batchUpsertItems(selectedName, { items });
-      void queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets });
-      await reloadDetailOnly(selectedName, false);
-      void loadReadiness(selectedName);
-      onNotify(t("lora.toast.batchImported", { count: res.updatedCount }));
+      if (items.length > 0) {
+        const res = await workbenchApi.training.batchUpsertItems(selectedName, { items });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.storedAssets });
+        await reloadDetailOnly(selectedName, false);
+        void loadReadiness(selectedName);
+        onNotify(t("lora.toast.batchImported", { count: res.updatedCount }));
+      }
+      if (failures.length > 0) {
+        onNotify(`${failures.length} 个文件导入失败：${failures[0]}`, "error");
+      }
     });
   };
 

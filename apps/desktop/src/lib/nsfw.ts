@@ -38,12 +38,15 @@ const SOURCE_PRIORITY: Record<string, number> = {
   unavailable: 0,
   none: 1,
   missing: 1,
+  pending: 1,
   fast_visual: 2,
   visual_heuristic: 2,
   prompt_tags: 3,
+  prompt_meta: 4,
   prompt_metadata: 4,
   pixai_tags: 5,
   pixai: 6,
+  manual: 10,
 };
 
 function verdictPriority(source: string): number {

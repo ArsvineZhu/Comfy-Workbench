@@ -1,4 +1,4 @@
-"""Typed, lazy ONNX Runtime session factory with Windows DirectML safety guards."""
+"""Typed, lazy ONNX Runtime session factory (GPU-first with automatic CPU fallback)."""
 
 from __future__ import annotations
 
@@ -101,10 +101,10 @@ def _runtime() -> _OrtModule:
         raise OrtUnavailableError("ONNX Runtime is unavailable in the workbench worker environment.") from exc
 
 
-def select_providers(*, prefer_gpu: bool = True, allow_directml: bool = False) -> list[str]:
-    """Select ONNX Runtime execution providers, keeping DirectML opt-in only for crash isolation."""
+def select_providers(*, prefer_gpu: bool = True, allow_directml: bool = True) -> list[str]:
+    """Select ONNX Runtime execution providers (GPU-first, with DirectML opt-out via allow_directml=False)."""
     available = _runtime().get_available_providers()
-    # DirectML device hangs/TDR can terminate a shared worker; only opt in from an isolated process.
+    # DirectML runs inside the crash-isolated vision worker subprocess; pass allow_directml=False to opt out.
     gpu_order: tuple[str, ...] = (
         ("CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider", "DmlExecutionProvider")
         if allow_directml
@@ -118,7 +118,7 @@ def create_session(
     model_path: Path,
     *,
     prefer_gpu: bool = True,
-    allow_directml: bool = False,
+    allow_directml: bool = True,
     intra_op_num_threads: int = 0,
     inter_op_num_threads: int = 0,
     enable_mem_pattern: bool = True,
@@ -140,5 +140,10 @@ def create_session(
     if session_configs is not None:
         for key, value in session_configs.items():
             options.add_session_config_entry(key, value)
-    session = _Session(ort.InferenceSession(str(model_path), options, providers))
+    try:
+        session = _Session(ort.InferenceSession(str(model_path), options, providers))
+    except Exception:
+        if providers == ["CPUExecutionProvider"]:
+            raise
+        session = _Session(ort.InferenceSession(str(model_path), options, ["CPUExecutionProvider"]))
     return session, session.get_providers()

@@ -91,7 +91,10 @@ impl AppServices {
             infra.jobs.clone(),
             compute.colab_ops(),
             env.data_dir.join("lora_staging"),
-        );
+        )
+        .with_manifest(env.manifest.clone())
+        .with_secrets(Arc::clone(&infra.secrets))
+        .with_hf_endpoint(env.local_overrides.models.hf_endpoint.clone());
         let settings = SettingsService::new(infra.store.clone(), infra.events.clone())?;
         let shutdown_token = CancellationToken::new();
         let dispatcher = JobDispatcher::new(shutdown_token.clone());

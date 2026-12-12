@@ -62,13 +62,19 @@ pub(super) async fn colab_readiness(
     Path(name): Path<String>,
     Query(query): Query<ReadinessQuery>,
 ) -> ApiResult<Json<ColabReadinessReport>> {
+    let drive_root = state.services.resolve_colab_drive_root(query.drive_root);
+    let lora_root = query
+        .lora_root
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| workbench_training::remote_scripts::default_lora_root(&drive_root));
     let (report_res, preflight) = tokio::join!(
         state.services.training_runner.check_readiness(
             &principal,
             &name,
             query.session.as_deref(),
-            query.drive_root.as_deref(),
-            query.lora_root.as_deref(),
+            Some(drive_root.as_str()),
+            Some(lora_root.as_str()),
             CancellationToken::new(),
         ),
         state.services.build_compute_preflight(&principal),

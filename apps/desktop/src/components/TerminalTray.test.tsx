@@ -211,4 +211,59 @@ describe("TerminalTray interactive prompt banner, approval bar, and job contract
     expect(delta.lines).toEqual(["third"]);
     expect(delta.nextOffset).toBe(3);
   });
+
+  it("renders live LoRA tagging progress bar with backend badge and counters", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const tagJob: JobSnapshot = {
+      id: "job-tag",
+      kind: "loraTag",
+      label: "LoRA auto-tag: demo",
+      status: "running",
+      originPrincipalId: "owner",
+      createdAt: "2026-12-10T00:00:00Z",
+      startedAt: "2026-12-10T00:00:00Z",
+      progress: {
+        kind: "loraTag",
+        current: 12,
+        total: 38,
+        newlyTagged: 10,
+        cachedHits: 2,
+        failed: 0,
+        backend: "cloud",
+      },
+      nextLogSeq: 1,
+      lines: ["Colab vision ('comfy-l4'): uploading 36 image(s)..."],
+      nextOffset: 1,
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider locale="zh-CN">
+            <TooltipProvider>
+              <TerminalTray
+                mode="floating"
+                job={tagJob}
+                reconnecting={false}
+                missing={false}
+                jobs={[tagJob]}
+                onModeChange={() => undefined}
+                onSelectJob={() => undefined}
+                onCancel={() => undefined}
+                onCopy={() => undefined}
+              />
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+      });
+      const text = container.textContent ?? "";
+      expect(text).toContain("云端 GPU");
+      expect(text).toContain("自动打标 12/38");
+      expect(text).toContain("新增 10 · 缓存 2 · 失败 0");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

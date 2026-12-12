@@ -86,6 +86,10 @@ export function useJobPoller(onJobFinished: () => void) {
         if (cancelled || entry.jobId !== activeJobId) return;
         logStore.appendLive(activeJobId, entry.message);
       },
+      onJobProgress: (ev) => {
+        if (cancelled || ev.jobId !== activeJobId) return;
+        setActiveJob((prev) => (prev && prev.id === activeJobId ? { ...prev, progress: ev.progress } : prev));
+      },
       onJobState: (ev) => {
         if (cancelled || ev.jobId !== activeJobId) return;
         setActiveJob((prev) => {

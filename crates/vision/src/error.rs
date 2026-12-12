@@ -52,6 +52,12 @@ impl VisionError {
         matches!(self, Self::Cancelled)
             || matches!(self, Self::Compute(err) if err.is_cancelled())
             || matches!(self, Self::Rpc(err) if err.is_cancelled())
+            || matches!(
+                self,
+                Self::Model(ModelError::Transfer(
+                    workbench_platform::transfer::TransferError::Cancelled
+                ))
+            )
     }
 
     #[must_use]

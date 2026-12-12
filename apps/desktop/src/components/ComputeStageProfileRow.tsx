@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Plus, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Lock, Plus, X } from "lucide-react";
 import type { StageCatalog, StageModelOption, StageProfileOption } from "@/api/compute";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -70,6 +70,7 @@ export function ComputeStageProfileRow({
 }: ComputeStageProfileRowProps) {
   const { t } = useI18n();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [requiredOpen, setRequiredOpen] = useState(false);
 
   const modelById = useMemo(() => {
     const map = new Map<string, StageModelOption>();
@@ -124,28 +125,42 @@ export function ComputeStageProfileRow({
     return out;
   }, [baseModelIdSet, modelById, stageInclude]);
 
+  const baseModels = useMemo(
+    () =>
+      (activeProfileOption?.modelIds ?? [])
+        .map((id) => modelById.get(id))
+        .filter((item): item is StageModelOption => item !== undefined),
+    [activeProfileOption?.modelIds, modelById],
+  );
+
   const supplementCandidates = useMemo(
     () => (catalog?.models ?? []).filter((model) => !baseModelIdSet.has(model.id)),
     [baseModelIdSet, catalog?.models],
   );
 
   const candidateGroups = useMemo(() => {
-    const checkpoints = supplementCandidates.filter((m) => m.category === "checkpoint");
-    const loras = supplementCandidates.filter((m) => m.category === "lora");
-    const utilities = supplementCandidates.filter(
-      (m) => m.category === "controlnet" || m.category === "utility",
-    );
+    const categoryOrder = { checkpoint: 0, controlnet: 1, lora: 2, utility: 3 } as const;
+    const styleLoras = supplementCandidates.filter((m) => m.tier === "styleLora");
+    const characterLoras = supplementCandidates.filter((m) => m.tier === "characterLora");
+    const optionalExtras = supplementCandidates
+      .filter((m) => m.tier !== "styleLora" && m.tier !== "characterLora")
+      .sort((a, b) => categoryOrder[a.category] - categoryOrder[b.category]);
     return [
-      { id: "checkpoint", title: t("compute.stageProfile.groupCheckpoint"), items: checkpoints },
-      { id: "lora", title: t("compute.stageProfile.groupLora"), items: loras },
-      { id: "utility", title: t("compute.stageProfile.groupUtility"), items: utilities },
+      { id: "styleLora", title: t("compute.stageProfile.groupStyleLora"), items: styleLoras },
+      {
+        id: "characterLora",
+        title: t("compute.stageProfile.groupCharacterLora"),
+        items: characterLoras,
+      },
+      {
+        id: "optionalExtra",
+        title: t("compute.stageProfile.groupOptionalExtra"),
+        items: optionalExtras,
+      },
     ].filter((g) => g.items.length > 0);
   }, [supplementCandidates, t]);
 
   const baseChips = useMemo(() => {
-    const baseModels = (activeProfileOption?.modelIds ?? [])
-      .map((id) => modelById.get(id))
-      .filter((item): item is StageModelOption => item !== undefined);
     if (baseModels.length === 0) {
       return [
         stageDriveLoras
@@ -204,7 +219,7 @@ export function ComputeStageProfileRow({
       chips.push(t("compute.stageProfile.driveAllChip"));
     }
     return chips;
-  }, [activeProfileOption, modelById, stageDriveLoras, t]);
+  }, [activeProfileOption?.includesAllDriveModels, baseModels, stageDriveLoras, t]);
 
   const profileMeta = (item: StageProfileOption) => {
     if (item.id === "wai") {
@@ -252,6 +267,21 @@ export function ComputeStageProfileRow({
       onChangeInclude(effectiveExtraModels.map((m) => m.id).filter((x) => x !== id));
     } else {
       onChangeInclude([...effectiveExtraModels.map((m) => m.id), id]);
+    }
+  };
+
+  const toggleGroup = (items: StageModelOption[]) => {
+    const groupIds = items.map((m) => m.id);
+    const allSelected = groupIds.every((id) => extraIdsSet.has(id));
+    if (allSelected) {
+      const drop = new Set(groupIds);
+      onChangeInclude(effectiveExtraModels.map((m) => m.id).filter((id) => !drop.has(id)));
+    } else {
+      const next = new Set(effectiveExtraModels.map((m) => m.id));
+      for (const id of groupIds) {
+        next.add(id);
+      }
+      onChangeInclude(Array.from(next));
     }
   };
 
@@ -311,6 +341,12 @@ export function ComputeStageProfileRow({
       <div className="stage-profile__summary">
         <div className="stage-profile__chips-row">
           <div className="stage-profile__chips">
+            {baseModels.length > 0 ? (
+              <span className="stage-profile__tier-badge">
+                <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                {t("compute.stageProfile.requiredTitle")}
+              </span>
+            ) : null}
             {baseChips.map((chip) => (
               <span key={chip} className="stage-profile__chip">
                 {chip}
@@ -330,21 +366,50 @@ export function ComputeStageProfileRow({
             ))}
           </div>
 
-          {supplementCandidates.length > 0 ? (
-            <button
-              type="button"
-              aria-expanded={pickerOpen}
-              className="stage-profile__toggle-more"
-              onClick={() => setPickerOpen((prev) => !prev)}
-            >
-              {pickerOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-              <span>
-                {pickerOpen ? t("compute.stageProfile.hideMore") : t("compute.stageProfile.addMore")}
-              </span>
-              {!pickerOpen ? <ChevronDown className="h-3 w-3" /> : null}
-            </button>
-          ) : null}
+          <div className="stage-profile__summary-actions">
+            {baseModels.length > 0 ? (
+              <button
+                type="button"
+                aria-expanded={requiredOpen}
+                className="stage-profile__toggle-subtle"
+                onClick={() => setRequiredOpen((prev) => !prev)}
+              >
+                <span>
+                  {requiredOpen
+                    ? t("compute.stageProfile.hideRequired")
+                    : t("compute.stageProfile.showRequired")}
+                </span>
+              </button>
+            ) : null}
+            {supplementCandidates.length > 0 ? (
+              <button
+                type="button"
+                aria-expanded={pickerOpen}
+                className="stage-profile__toggle-more"
+                onClick={() => setPickerOpen((prev) => !prev)}
+              >
+                {pickerOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                <span>
+                  {pickerOpen ? t("compute.stageProfile.hideMore") : t("compute.stageProfile.addMore")}
+                </span>
+                {!pickerOpen ? <ChevronDown className="h-3 w-3" /> : null}
+              </button>
+            ) : null}
+          </div>
         </div>
+
+        {requiredOpen && baseModels.length > 0 ? (
+          <div className="stage-profile__required-list">
+            {baseModels.map((model) => (
+              <div key={model.id} className="stage-profile__required-item" title={model.saveAs}>
+                <span className="stage-profile__required-name">{modelLabel(model)}</span>
+                <span className="tabular-mono stage-profile__pick-size">
+                  {formatModelBytes(model.bytes)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
 
         <div className="stage-profile__drive-row">
           <div className="stage-profile__labels">
@@ -387,44 +452,66 @@ export function ComputeStageProfileRow({
             ) : null}
           </div>
 
-          {candidateGroups.map((group) => (
-            <div key={group.id} className="stage-profile__group">
-              <div className="stage-profile__group-title">{group.title}</div>
-              <div className="stage-profile__grid">
-                {group.items.map((model) => {
-                  const checked = extraIdsSet.has(model.id);
-                  return (
-                    <button
-                      key={model.id}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      title={model.saveAs}
-                      className="stage-profile__pick"
-                      onClick={() => toggleExtra(model.id)}
-                    >
-                      <span className="stage-profile__pick-left">
-                        <span className="stage-profile__checkbox" aria-hidden="true">
-                          <Check className="h-3 w-3" strokeWidth={2.5} />
+          {candidateGroups.map((group) => {
+            const allSelected = group.items.every((item) => extraIdsSet.has(item.id));
+            return (
+              <div key={group.id} className="stage-profile__group">
+                <div className="stage-profile__group-head">
+                  <span className="stage-profile__group-title">
+                    {group.title} ({group.items.length})
+                  </span>
+                  <button
+                    type="button"
+                    className="stage-profile__clear"
+                    onClick={() => toggleGroup(group.items)}
+                  >
+                    {t(allSelected ? "compute.stageProfile.clearGroup" : "compute.stageProfile.selectGroup")}
+                  </button>
+                </div>
+                <div className="stage-profile__grid">
+                  {group.items.map((model) => {
+                    const checked = extraIdsSet.has(model.id);
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        title={model.saveAs}
+                        className="stage-profile__pick"
+                        onClick={() => toggleExtra(model.id)}
+                      >
+                        <span className="stage-profile__pick-left">
+                          <span className="stage-profile__checkbox" aria-hidden="true">
+                            <Check className="h-3 w-3" strokeWidth={2.5} />
+                          </span>
+                          <span className="stage-profile__pick-name">{modelLabel(model)}</span>
                         </span>
-                        <span className="stage-profile__pick-name">{modelLabel(model)}</span>
-                      </span>
-                      <span className="tabular-mono stage-profile__pick-size">
-                        {formatModelBytes(model.bytes)}
-                      </span>
-                    </button>
-                  );
-                })}
+                        <span className="tabular-mono stage-profile__pick-size">
+                          {formatModelBytes(model.bytes)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           <div className="stage-profile__footnote">
             <span>
-              {t("compute.stageProfile.totalEstimate", {
-                count: totalCount,
-                size: totalCount > 0 ? formatModelBytes(totalBytes) : "0",
-              })}
+              {effectiveExtraModels.length > 0
+                ? t("compute.stageProfile.breakdownSummary", {
+                    baseCount: activeProfileOption?.modelCount ?? 0,
+                    baseSize: formatModelBytes(activeProfileOption?.totalBytes ?? 0),
+                    extraCount: effectiveExtraModels.length,
+                    extraSize: formatModelBytes(extraBytes),
+                    totalSize: formatModelBytes(totalBytes),
+                  })
+                : t("compute.stageProfile.totalEstimate", {
+                    count: totalCount,
+                    size: totalCount > 0 ? formatModelBytes(totalBytes) : "0",
+                  })}
               {isAllProfile || stageDriveLoras ? (
                 <>
                   {" "}

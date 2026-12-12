@@ -88,7 +88,7 @@ fn resolve_existing_batch_tx(
     let existing_job: Option<(String, String)> = tx
         .query_row(
             "SELECT id, origin_principal_id FROM jobs \
-             WHERE kind = 'studioBatch' AND batch_id = ?1 \
+             WHERE kind = 'studioBatch' AND json_extract(payload_json, '$.batchId') = ?1 \
              ORDER BY created_at DESC, id DESC LIMIT 1",
             params![&existing.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -262,7 +262,7 @@ fn fetch_batch_summary_in(
             "SELECT EXISTS( \
                 SELECT 1 FROM jobs \
                 WHERE kind = 'studioBatch' \
-                  AND batch_id = ?1 \
+                  AND json_extract(payload_json, '$.batchId') = ?1 \
                   AND status IN ('cancelling', 'cancelled') \
              )",
             params![&raw.0],
@@ -420,8 +420,8 @@ fn hydrate_batch_rows_in(
     }
 
     let cancel_sql = format!(
-        "SELECT DISTINCT batch_id FROM jobs \
-         WHERE kind = 'studioBatch' AND batch_id IN ({placeholders}) \
+        "SELECT DISTINCT json_extract(payload_json, '$.batchId') FROM jobs \
+         WHERE kind = 'studioBatch' AND json_extract(payload_json, '$.batchId') IN ({placeholders}) \
            AND status IN ('cancelling', 'cancelled')"
     );
     let mut cancel_stmt = conn.prepare(&cancel_sql).map_err(StoreError::from)?;
@@ -663,7 +663,7 @@ pub(crate) fn reconcile_stale_batch_items(store: &StudioStore) -> Result<usize, 
                    AND NOT EXISTS ( \
                        SELECT 1 FROM jobs j \
                        WHERE j.kind = 'studioBatch' \
-                         AND j.batch_id = batch_items.batch_id \
+                         AND json_extract(j.payload_json, '$.batchId') = batch_items.batch_id \
                          AND j.status IN ('queued', 'running', 'awaitingApproval', 'waitingInput') \
                    )",
                 [],

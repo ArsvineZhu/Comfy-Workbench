@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use axum::response::{IntoResponse, Response};
@@ -100,7 +100,10 @@ pub fn router() -> Router<ApiState> {
         .route("/api/studio/media/metadata", get(get_media_metadata))
         .route("/api/studio/media/file", delete(delete_media_file))
         .route("/api/studio/media/stage-output", post(stage_output))
-        .route("/api/studio/media/upload", post(upload_media))
+        .route(
+            "/api/studio/media/upload",
+            post(upload_media).layer(DefaultBodyLimit::max(crate::MAX_IMAGE_UPLOAD_BYTES)),
+        )
         .route("/api/studio/media/sync", post(sync_media))
         .route("/api/studio/media/vision", post(add_media_to_vision))
         .route("/api/studio/media/models", get(list_media_models))

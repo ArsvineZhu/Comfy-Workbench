@@ -1,14 +1,18 @@
 import { McpHttpClient, McpStdioClient, extractToolJson, runWorkbenchCli } from "../src/cli_mcp.ts";
 import { expect, test } from "../src/fixtures.ts";
 
-const ALL_27_MCP_TOOLS = [
-  "workbench_health", "dictionary_search", "dictionary_lookup", "dictionary_lint",
-  "workflows_list", "workflow_schema", "models_inventory", "collections_list",
-  "collection_get", "scene_compile_prompt", "proposal_create", "proposals_list",
-  "runs_list", "run_get", "generation_submit", "asset_get", "asset_effective_tags",
-  "vision_analyze", "lora_projects_list", "lora_project_get", "lora_dataset_audit",
-  "lora_propose_caption", "lora_start_training", "compute_instances_list",
-  "compute_status", "jobs_list", "job_get",
+const ALL_47_MCP_TOOLS = [
+  "agent_whoami", "asset_effective_tags", "asset_get", "asset_image_read", "assets_list",
+  "collection_get", "collections_list", "compute_colab_stop", "compute_colab_tunnel",
+  "compute_colab_up", "compute_instances_list", "compute_preflight", "compute_select_instance",
+  "compute_status", "dictionary_lint", "dictionary_lookup", "dictionary_search",
+  "generation_submit", "job_cancel", "job_get", "job_logs", "jobs_list", "lora_attach_train",
+  "lora_dataset_audit", "lora_deploy", "lora_item_exclude", "lora_plan", "lora_prepare_dataset",
+  "lora_project_config_update", "lora_project_get", "lora_projects_list", "lora_propose_caption",
+  "lora_propose_captions_batch", "lora_readiness", "lora_start_training", "lora_watermark_scan",
+  "models_inventory", "proposal_create", "proposals_list", "run_get", "runs_list",
+  "scene_compile_prompt", "vision_analyze", "vision_nsfw_check", "workbench_health",
+  "workflow_schema", "workflows_list",
 ] as const;
 
 interface SignedAssetDto { sha256: string; imageUrl?: string | null; thumbUrl?: string | null; maskUrl?: string | null }
@@ -32,32 +36,36 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
   }) => {
     await harness.updateSimState({ authenticated: true, driveMounted: true, sessions: [COLAB_SESSION] });
 
-    // 1. AgentPreferencesPane: mint token, copy secret/stdio/HTTP URL, dismiss secret
+    // 1. AgentPreferencesPane + AgentMintTokenDialog: mint token, copy secret/stdio/HTTP URL, dismiss secret
     await authedPage.getByRole("button", { name: "设置", exact: true }).click();
     const prefsDialog = authedPage.getByRole("dialog");
     await prefsDialog.getByRole("button", { name: "Agent 访问" }).click();
 
-    await prefsDialog.getByLabel("令牌名称").fill("e2e-ui-agent");
-    for (const cap of ["assetRead", "loraRead", "loraWrite", "computeRead", "computeControl"]) {
-      const capBtn = prefsDialog.getByRole("button", { name: cap, exact: true });
-      if ((await capBtn.getAttribute("aria-pressed")) !== "true") {
-        await capBtn.click();
-      }
+    await prefsDialog.getByRole("button", { name: "新建令牌" }).click();
+    const mintDialog = authedPage.getByRole("dialog", { name: "新建 Agent 令牌" });
+    await mintDialog.getByLabel("令牌名称").fill("e2e-ui-agent");
+    // Choose "完整运维协作" preset (includes scene/run/asset/lora/computeRead) and add computeControl via custom caps
+    await mintDialog.getByRole("button", { name: /完整运维协作/ }).click();
+    await mintDialog.getByRole("button", { name: /自定义能力范围/ }).click();
+    const computeCtrlBox = mintDialog.getByRole("checkbox", { name: /控制算力实例/ });
+    if ((await computeCtrlBox.getAttribute("aria-checked")) !== "true") {
+      await computeCtrlBox.click();
     }
-    await prefsDialog.getByRole("button", { name: "签发令牌" }).click();
+    await mintDialog.getByRole("button", { name: "签发令牌" }).click();
 
-    const secretCode = prefsDialog.locator("code.agent-prefs__code").first();
+    const secretCode = mintDialog.locator("code.agent-mint-dialog__code").first();
     await expect(secretCode).toContainText(/^cw_ag_/, { timeout: 10_000 });
     const agentSecret = ((await secretCode.textContent()) ?? "").trim();
 
     // Exercise copy buttons for secret, stdio cmd, and HTTP endpoint
-    const copyBtns = prefsDialog.getByRole("button", { name: "复制", exact: true });
+    const copyBtns = mintDialog.getByRole("button", { name: "复制", exact: true });
     expect(await copyBtns.count()).toBeGreaterThanOrEqual(3);
     await copyBtns.nth(0).click();
     await copyBtns.nth(1).click();
     await copyBtns.nth(2).click();
 
-    await prefsDialog.getByRole("button", { name: "我已复制" }).click();
+    await mintDialog.getByRole("button", { name: "我已复制" }).click();
+    await expect(mintDialog).toBeHidden();
     await expect(prefsDialog.getByText("e2e-ui-agent")).toBeVisible();
     await authedPage.keyboard.press("Escape");
     await expect(prefsDialog).toBeHidden();
@@ -188,9 +196,9 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
     await shareDialog.getByRole("button", { name: "永不" }).click();
     await shareDialog.getByRole("button", { name: "授予访问权限" }).click();
     await expect(shareDialog.getByText("此资源的现有授权")).toBeVisible({ timeout: 10_000 });
-    await expect(shareDialog.getByText(/inline-temp-agent \(run/)).toBeVisible();
+    await expect(shareDialog.getByText(/inline-temp-agent \(可运行/)).toBeVisible();
     await shareDialog.getByRole("button", { name: "撤销" }).first().click();
-    await expect(shareDialog.getByText(/inline-temp-agent \(run/)).toHaveCount(0, { timeout: 10_000 });
+    await expect(shareDialog.getByText(/inline-temp-agent \(可运行/)).toHaveCount(0, { timeout: 10_000 });
 
     // Now grant collection propose + safeImagesOnly + 1h to e2e-ui-agent via ShareWithAgentDialog UI
     await shareDialog.getByRole("combobox").click();
@@ -199,7 +207,7 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
     await shareDialog.getByRole("button", { name: "仅安全图片" }).click();
     await shareDialog.getByRole("button", { name: "1 小时" }).click();
     await shareDialog.getByRole("button", { name: "授予访问权限" }).click();
-    await expect(shareDialog.getByText(/e2e-ui-agent \(propose, safeImagesOnly\)/)).toBeVisible({ timeout: 10_000 });
+    await expect(shareDialog.getByText(/e2e-ui-agent \(可提案 · 仅安全图片\)/)).toBeVisible({ timeout: 10_000 });
     await shareDialog.getByRole("button", { name: "关闭" }).first().click();
     await expect(shareDialog).toBeHidden({ timeout: 5_000 });
 
@@ -298,7 +306,7 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
     // Revoke collection grant individually via AgentAccessPopover UI -> verify immediate 403
     const colGrantRow = agentPopover
       .locator(".agent-access-popover__row")
-      .filter({ hasText: `collection: ${colId}` })
+      .filter({ hasText: `提示词集合 · ${colId}` })
       .first();
     await expect(colGrantRow).toBeVisible({ timeout: 10_000 });
     await colGrantRow.getByRole("button", { name: "撤销" }).click();
@@ -308,14 +316,21 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
       })
       .toBe(403);
 
-    // Open Settings via AgentAccessPopover "管理令牌" -> revoke inline-temp-agent token via AgentPreferencesPane UI + check Audit Log
+    // Open Settings via AgentAccessPopover "管理令牌" -> revoke inline-temp-agent token via AgentPreferencesPane UI + check History & Audit tabs
     await agentPopover.getByRole("button", { name: "管理令牌" }).click();
     const settingsDlg = authedPage.getByRole("dialog");
-    await expect(settingsDlg.getByText("访问审计日志")).toBeVisible({ timeout: 10_000 });
     const tempTokRow = settingsDlg.locator(".agent-prefs__row").filter({ hasText: "inline-temp-agent" }).first();
-    await expect(tempTokRow).toBeVisible();
+    await expect(tempTokRow).toBeVisible({ timeout: 10_000 });
     await tempTokRow.getByRole("button", { name: "撤销" }).click();
-    await expect(tempTokRow.getByText("已撤销")).toBeVisible({ timeout: 10_000 });
+    await expect(tempTokRow).toHaveCount(0, { timeout: 10_000 });
+
+    await settingsDlg.getByRole("tab", { name: /历史记录/ }).click();
+    const historyRow = settingsDlg.locator(".agent-prefs__row").filter({ hasText: "inline-temp-agent" }).first();
+    await expect(historyRow.getByText("已撤销")).toBeVisible({ timeout: 10_000 });
+
+    await settingsDlg.getByRole("tab", { name: "访问审计" }).click();
+    await expect(settingsDlg.locator(".agent-prefs__row").first()).toBeVisible({ timeout: 10_000 });
+
     await authedPage.keyboard.press("Escape");
     await expect(settingsDlg).toBeHidden({ timeout: 5_000 });
 
@@ -505,11 +520,11 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
     await cliJson(["agent", "grant-revoke", cliGrant.id]);
     await cliJson(["agent", "token-revoke", cliTok.summary.id]);
 
-    // 4. Real MCP over Streamable HTTP (/mcp) + Stdio (workbench mcp) across ALL 27 tools
+    // 4. Real MCP over Streamable HTTP (/mcp) + Stdio (workbench mcp) across ALL 47 tools
     const httpOwner = new McpHttpClient(`${harness.baseUrl}/mcp`, harness.ownerToken);
     await httpOwner.initialize();
     const httpTools = await httpOwner.listTools();
-    expect(httpTools.map((t) => t.name).sort()).toEqual([...ALL_27_MCP_TOOLS].sort());
+    expect(httpTools.map((t) => t.name).sort()).toEqual([...ALL_47_MCP_TOOLS].sort());
 
     const healthMcp = extractToolJson<{ status: string; dictionaryEntries: number }>(
       await httpOwner.callTool("workbench_health"),
@@ -541,7 +556,7 @@ test.describe("07 Agent Security, Share/Prefs/Popover/Proposal UI, All 10 CLI Su
     try {
       await stdioAgent.initialize();
       const stdioTools = await stdioAgent.listTools();
-      expect(stdioTools.map((t) => t.name).sort()).toEqual([...ALL_27_MCP_TOOLS].sort());
+      expect(stdioTools.map((t) => t.name).sort()).toEqual([...ALL_47_MCP_TOOLS].sort());
       const deniedTool = await stdioAgent.callTool("collection_get", { collectionId: cols[0]!.id });
       expect(deniedTool.error || deniedTool.result?.isError).toBeTruthy();
 

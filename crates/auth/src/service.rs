@@ -216,6 +216,15 @@ impl AuthService {
         Ok(revoked_ids.len())
     }
 
+    pub fn purge_revoked_tokens(&self) -> Result<usize, AuthError> {
+        self.store.with_write(|tx| {
+            let deleted = tx
+                .execute("DELETE FROM agent_tokens WHERE revoked_at IS NOT NULL", [])
+                .map_err(StoreError::from)?;
+            Ok::<_, AuthError>(deleted)
+        })
+    }
+
     /// Verifies that an Agent principal's token has neither expired nor been revoked in SQLite.
     pub fn ensure_principal_active(&self, principal: &Principal) -> Result<(), AuthError> {
         let Principal::Agent {

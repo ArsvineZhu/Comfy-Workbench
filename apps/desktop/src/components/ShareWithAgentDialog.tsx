@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessLevel, AgentCapability, MediaPolicy, ResourceKind } from "@comfy-workbench/protocol";
 import { Copy, Plus } from "lucide-react";
@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { type MessageKey, useI18n } from "@/i18n";
+import { accessLevelLabel, mediaPolicyLabel, resourceKindLabel } from "@/lib/agentLabels";
 import { copyText } from "@/lib/platform";
 import "./ShareWithAgentDialog.css";
 
@@ -70,6 +71,24 @@ export function ShareWithAgentDialog({
   const resourceGrants = (grantsQuery.data ?? []).filter(
     (g) => g.resourceKind === resourceKind && g.resourceId === resourceId,
   );
+  const existingGrant = resourceGrants.find((g) => g.tokenId === effectiveTokenId);
+  const lastSyncedKeyRef = useRef("");
+
+  useEffect(() => {
+    if (!open) {
+      lastSyncedKeyRef.current = "";
+      return;
+    }
+    const syncKey = `${effectiveTokenId}:${existingGrant?.id ?? "none"}`;
+    if (syncKey === lastSyncedKeyRef.current) {
+      return;
+    }
+    lastSyncedKeyRef.current = syncKey;
+    if (existingGrant) {
+      setAccessLevel(existingGrant.accessLevel);
+      setMediaPolicy(existingGrant.mediaPolicy);
+    }
+  }, [effectiveTokenId, existingGrant, open]);
 
   const showError = (err: unknown) => {
     const notice = formatErrorNotice(err);
@@ -102,8 +121,9 @@ export function ShareWithAgentDialog({
         expiresAt: computeExpiresAt(ttl),
       }),
     onSuccess: () => {
+      const wasExisting = Boolean(existingGrant);
       void queryClient.invalidateQueries({ queryKey: agentKeys.grants() });
-      onNotify(t("agent.grantCreated"));
+      onNotify(t(wasExisting ? "agent.grantUpdated" : "agent.grantCreated"));
     },
     onError: showError,
   });
@@ -150,7 +170,7 @@ export function ShareWithAgentDialog({
         <DialogTitle>{t("agent.shareTitle")}</DialogTitle>
 
         <div className="share-agent-dialog__resource">
-          <span className="share-agent-dialog__resource-kind">{resourceKind}</span>
+          <span className="share-agent-dialog__resource-kind">{resourceKindLabel(t, resourceKind)}</span>
           <span>{resourceLabel}</span>
         </div>
 
@@ -248,6 +268,8 @@ export function ShareWithAgentDialog({
           />
         </div>
 
+        {existingGrant ? <p className="share-agent-dialog__hint">{t("agent.grantExistsHint")}</p> : null}
+
         {resourceGrants.length > 0 ? (
           <div className="share-agent-dialog__grants">
             <span className="share-agent-dialog__label">{t("agent.existingGrants")}</span>
@@ -257,7 +279,7 @@ export function ShareWithAgentDialog({
               return (
                 <div key={grant.id} className="share-agent-dialog__grant-row">
                   <span>
-                    {tokenName} ({grant.accessLevel}, {grant.mediaPolicy})
+                    {tokenName} ({accessLevelLabel(t, grant.accessLevel)} · {mediaPolicyLabel(t, grant.mediaPolicy)})
                   </span>
                   <Button
                     size="sm"
@@ -283,7 +305,7 @@ export function ShareWithAgentDialog({
             disabled={!effectiveTokenId || grantMutation.isPending}
             onClick={() => grantMutation.mutate()}
           >
-            {t("agent.grantSubmit")}
+            {t(existingGrant ? "agent.grantUpdate" : "agent.grantSubmit")}
           </Button>
         </div>
       </DialogContent>

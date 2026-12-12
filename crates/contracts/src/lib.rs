@@ -18,14 +18,16 @@ pub mod workflows;
 
 pub use api::{
     ActiveInstanceRequest, AddMediaToVisionResponse, ApplyProposalResponse,
-    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, BatchJobResponse,
-    CancelBatchResponse, CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse,
-    DeleteResourceResponse, DictionaryLintRequest, DictionaryLookupRequest, JobApprovePayload,
-    JobInputPayload, LlmConnectionTestResponse, LlmSettingsView, MediaSignedUrls, MintTokenRequest,
-    MintTokenResponse, OkResponse, RevokeAllTokensResponse, RevokeResourceResponse,
-    SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload, SceneToTagsResponse,
-    SettingsChoiceSpec, SettingsMap, SettingsSchema, StageOutputPayload, StageOutputResponse,
-    StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
+    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, AuthWhoamiResponse,
+    BatchCreateProposalsPayload, BatchCreateProposalsResponse, BatchJobResponse,
+    BatchResolveProposalsPayload, BatchResolveProposalsResponse, CancelBatchResponse,
+    CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse, DeleteResourceResponse,
+    DictionaryLintRequest, DictionaryLookupRequest, JobApprovePayload, JobInputPayload,
+    LlmConnectionTestResponse, LlmSettingsView, MediaSignedUrls, MintTokenRequest,
+    MintTokenResponse, OkResponse, PurgeCountResponse, RevokeAllTokensResponse,
+    RevokeResourceResponse, SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload,
+    SceneToTagsResponse, SettingsChoiceSpec, SettingsMap, SettingsSchema, StageOutputPayload,
+    StageOutputResponse, StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
     StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload, SyncMediaResponse,
     SystemFontsResponse, SystemInfoResponse, UpdateLlmSettingsPayload, UploadMediaResponse,
     VisionImportPayload, WorkflowCompileRequest,
@@ -46,7 +48,7 @@ pub use compute::{
     ComputePreflightResponse, ComputeStatusSummary, CreateSshKeyResponse, InstanceDescriptor,
     InstanceHardware, InstanceKind, LocalConfigSummary, LocalStopResponse, ModelDownloadPayload,
     PreflightGoogleAuthStatus, PreflightPathStatus, SavedColabTunnel, StageCatalog,
-    StageModelCategory, StageModelOption, StageProfileOption, TunnelStatus,
+    StageModelCategory, StageModelOption, StageModelTier, StageProfileOption, TunnelStatus,
 };
 pub use dictionary::{
     CustomTagEntryDto, CustomTagsResponse, DictionaryEntryDto, DictionarySearchResult,
@@ -86,9 +88,9 @@ pub use vision::{
     CharacterColorDto, CharacterColorsExtractPayload, CharacterColorsResponse, ComputeReceipt,
     DetectWatermarksPayload, DetectWatermarksResponse, EffectiveAssetTagItem, EffectiveAssetTags,
     ExtractedCharacterColorsResponse, NsfwCheckPayload, NsfwCheckResponse, NsfwScanPayload,
-    NsfwScanSummary, RecomputePalettePayload, VisionAnalysisResult, VisionAnalyzePayload,
-    VisionAnalyzeRequest, WatermarkCandidateDto, WatermarkRegionRect, WatermarksPayload,
-    WatermarksResponse,
+    NsfwScanSummary, RecomputePalettePayload, SetNsfwOverridePayload, VisionAnalysisResult,
+    VisionAnalyzePayload, VisionAnalyzeRequest, VisionComputeMode, WatermarkCandidateDto,
+    WatermarkRegionRect, WatermarksPayload, WatermarksResponse,
 };
 pub use worker_colab::*;
 pub use worker_rpc::*;

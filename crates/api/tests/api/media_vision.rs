@@ -220,16 +220,73 @@ async fn vision_watermarks_character_colors_and_nsfw_check() {
         .await;
     assert_eq!(dismiss["ok"], true);
 
+    let untagged_sha = srv
+        .services
+        .assets
+        .import_bytes(&crate::common::make_png_64())
+        .unwrap()
+        .sha256;
     let check_raw = srv
         .post_ok(
             "/api/vision/nsfw/check",
             OWNER_TOKEN,
-            json!({ "shas": [sha] }),
+            json!({ "shas": [sha, untagged_sha] }),
         )
         .await;
     assert!(check_raw.get("enqueuedJobId").is_none());
     let check: NsfwCheckResponse = serde_json::from_value(check_raw).unwrap();
     assert!(!check.results[&sha].as_ref().unwrap().is_nsfw);
+    let untagged_verdict = check.results[&untagged_sha]
+        .as_ref()
+        .expect("untagged PNG without prompt metadata should fall back to fast_visual");
+    assert_eq!(untagged_verdict.source, "fast_visual");
+    assert!(untagged_verdict.is_nsfw);
+
+    // Agent cannot set manual NSFW override (Owner-only).
+    let agent_override = srv
+        .req(
+            Method::PUT,
+            &format!("/api/vision/nsfw/{untagged_sha}"),
+            &agent.token,
+            Some(json!({ "isNsfw": true })),
+        )
+        .await;
+    assert_eq!(agent_override.status(), StatusCode::FORBIDDEN);
+
+    // Owner manual NSFW override persists with source = "manual" and is returned by nsfw/check.
+    let marked_safe = srv
+        .ok(
+            Method::PUT,
+            &format!("/api/vision/nsfw/{untagged_sha}"),
+            OWNER_TOKEN,
+            Some(json!({ "isNsfw": false })),
+        )
+        .await;
+    assert_eq!(marked_safe["isNsfw"], false);
+    assert_eq!(marked_safe["source"], "manual");
+
+    let check_after_raw = srv
+        .post_ok(
+            "/api/vision/nsfw/check",
+            OWNER_TOKEN,
+            json!({ "shas": [untagged_sha] }),
+        )
+        .await;
+    let check_after: NsfwCheckResponse = serde_json::from_value(check_after_raw).unwrap();
+    let manual_verdict = check_after.results[&untagged_sha].as_ref().unwrap();
+    assert!(!manual_verdict.is_nsfw);
+    assert_eq!(manual_verdict.source, "manual");
+
+    let marked_nsfw = srv
+        .ok(
+            Method::PUT,
+            &format!("/api/vision/nsfw/{untagged_sha}"),
+            OWNER_TOKEN,
+            Some(json!({ "isNsfw": true })),
+        )
+        .await;
+    assert_eq!(marked_nsfw["isNsfw"], true);
+    assert_eq!(marked_nsfw["source"], "manual");
 }
 
 #[tokio::test]
@@ -406,4 +463,41 @@ async fn studio_media_upload_metadata_delete_vision_remote_view_and_ssrf_guard()
         400
     );
     comfy_handle.abort();
+}
+
+#[tokio::test]
+async fn import_asset_accepts_png_larger_than_default_2mib_limit() {
+    let srv = spawn_server().await;
+    let mut img = image::RgbImage::new(1024, 1024);
+    let mut state: u32 = 0x1234_5678;
+    for px in img.pixels_mut() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let r = (state >> 24) as u8;
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let g = (state >> 24) as u8;
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let b = (state >> 24) as u8;
+        *px = image::Rgb([r, g, b]);
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    let png_bytes = buf.into_inner();
+    assert!(
+        png_bytes.len() > 2 * 1024 * 1024,
+        "test fixture must exceed Axum 2 MiB default body limit, got {} bytes",
+        png_bytes.len()
+    );
+
+    let resp = srv
+        .client
+        .post(format!("{}/api/assets/import", srv.base_url))
+        .header("authorization", format!("Bearer {OWNER_TOKEN}"))
+        .header("content-type", "image/png")
+        .body(png_bytes)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let summary: Value = resp.json().await.unwrap();
+    assert_eq!(summary["sha256"].as_str().map(str::len), Some(64));
 }

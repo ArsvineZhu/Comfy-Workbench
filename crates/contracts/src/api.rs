@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::auth::{
-    AccessLevel, AgentCapability, AgentProposal, AgentProposalPatch, AgentTokenSummary,
+    AccessLevel, AgentCapability, AgentGrant, AgentProposal, AgentProposalPatch, AgentTokenSummary,
     MediaPolicy, Principal, ResourceKind,
 };
 use crate::workflows::StoredCollection;
@@ -27,7 +27,7 @@ pub use media::{
     UploadMediaResponse, VisionImportPayload,
 };
 pub use responses::{
-    BatchJobResponse, CancelBatchResponse, DeleteResourceResponse, OkResponse,
+    BatchJobResponse, CancelBatchResponse, DeleteResourceResponse, OkResponse, PurgeCountResponse,
     RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
@@ -122,6 +122,43 @@ pub struct ApplyProposalResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub collection: Option<StoredCollection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthWhoamiResponse {
+    pub principal: Principal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub token_name: Option<String>,
+    pub grants: Vec<AgentGrant>,
+    pub pending_proposal_count: u32,
+    pub endpoints: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCreateProposalsPayload {
+    pub proposals: Vec<CreateProposalPayload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCreateProposalsResponse {
+    pub proposals: Vec<AgentProposal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResolveProposalsPayload {
+    pub proposal_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResolveProposalsResponse {
+    pub resolved_count: u32,
+    pub proposal_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

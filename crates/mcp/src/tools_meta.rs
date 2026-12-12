@@ -4,7 +4,9 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::{
+    AgentProposalStatus, ApiError, AuthWhoamiResponse, ErrorCode, Principal,
+};
 use workbench_core::require_meta_read;
 use workbench_dictionary::{
     SearchOptions, TagCategory, default_lint_rules, lint_prompt, load_lint_rules,
@@ -70,6 +72,95 @@ fn split_prompt_tags(raw: &str) -> Vec<String> {
 
 #[tool_router(router = meta_router, vis = "pub(crate)")]
 impl WorkbenchMcpServer {
+    #[tool(
+        name = "agent_whoami",
+        description = "Inspect caller principal, token name, granted resources, pending proposal count, and available endpoints"
+    )]
+    pub async fn agent_whoami(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let principal = self.resolve_principal(&ctx)?;
+        let (token_name, grants, pending_count) = match &principal {
+            Principal::Owner => (
+                None,
+                Vec::new(),
+                self.services
+                    .auth
+                    .list_proposals(Some(AgentProposalStatus::Pending))
+                    .map_err(|e| {
+                        audit_and_map_err(
+                            &self.services,
+                            &principal,
+                            "agent_whoami",
+                            None,
+                            None,
+                            &e.to_api_error(),
+                        )
+                    })?
+                    .len(),
+            ),
+            Principal::Agent { token_id, .. } => (
+                self.services.auth.get_token_name(token_id).map_err(|e| {
+                    audit_and_map_err(
+                        &self.services,
+                        &principal,
+                        "agent_whoami",
+                        None,
+                        None,
+                        &e.to_api_error(),
+                    )
+                })?,
+                self.services
+                    .auth
+                    .list_grants(Some(token_id))
+                    .map_err(|e| {
+                        audit_and_map_err(
+                            &self.services,
+                            &principal,
+                            "agent_whoami",
+                            None,
+                            None,
+                            &e.to_api_error(),
+                        )
+                    })?,
+                self.services
+                    .auth
+                    .list_proposals_for(&principal, Some(AgentProposalStatus::Pending))
+                    .map_err(|e| {
+                        audit_and_map_err(
+                            &self.services,
+                            &principal,
+                            "agent_whoami",
+                            None,
+                            None,
+                            &e.to_api_error(),
+                        )
+                    })?
+                    .len(),
+            ),
+        };
+        let payload = AuthWhoamiResponse {
+            principal: principal.clone(),
+            token_name,
+            grants,
+            pending_proposal_count: u32::try_from(pending_count).unwrap_or(u32::MAX),
+            endpoints: vec![
+                "MCP: agent_whoami, dictionary_*, workflows_list, workflow_schema, collections_*, scene_compile_prompt, proposal_*, runs_*, run_get, generation_submit, assets_list, asset_get, asset_image_read, asset_effective_tags, vision_*, lora_*, compute_*, jobs_list, job_get, job_logs, job_cancel".to_owned(),
+                "CLI: workbench agent|collections|assets|vision|lora|compute|jobs|runs|workflows|dict|models".to_owned(),
+            ],
+        };
+        ok_structured(
+            &self.services,
+            &principal,
+            "agent_whoami",
+            None,
+            None,
+            false,
+            &payload,
+        )
+    }
+
     #[tool(
         name = "workbench_health",
         description = "Return Comfy Workbench runtime health, dictionary stats, and workflow count (never includes host paths)"

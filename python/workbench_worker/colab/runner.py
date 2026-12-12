@@ -358,9 +358,20 @@ def upload_file(
 
 
 def check_drive_mounted(name: str, drive_root: str, *, cancel_event: threading.Event | None = None) -> bool:
+    cleaned = drive_root.rstrip("/") or "/"
+    mount_base = (
+        "/content/drive/MyDrive"
+        if (cleaned == "/content/drive/MyDrive" or cleaned.startswith("/content/drive/MyDrive/"))
+        else cleaned
+    )
     probe = (
         "import os, sys\n"
-        f"ok = os.path.isdir({drive_root!r})\n"
+        f"mount_base = {mount_base!r}\n"
+        f"drive_root = {cleaned!r}\n"
+        "ok = os.path.isdir(mount_base)\n"
+        "if ok:\n"
+        "    os.makedirs(drive_root, exist_ok=True)\n"
+        "    ok = os.path.isdir(drive_root)\n"
         "print('DRIVE_MOUNTED_OK' if ok else 'DRIVE_MOUNTED_NO')\n"
         "if not ok: sys.exit(2)\n"
     )

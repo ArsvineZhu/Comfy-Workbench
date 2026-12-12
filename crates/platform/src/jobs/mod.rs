@@ -94,13 +94,6 @@ pub struct JobScheduler {
     controls: Arc<Mutex<HashMap<JobId, ActiveControl>>>,
 }
 
-fn extract_batch_id(payload: &JobPayload) -> Option<&str> {
-    match payload {
-        JobPayload::StudioBatch { batch_id } => Some(batch_id.as_str()),
-        _ => None,
-    }
-}
-
 impl JobScheduler {
     pub fn new(store: StudioStore, events: EventBus) -> Self {
         Self {
@@ -147,12 +140,11 @@ impl JobScheduler {
         };
         let payload_json = serde_json::to_string(&req.payload)?;
         let (rk, rid) = serialize_resource_ref(req.resource_ref.as_ref());
-        let batch_id = extract_batch_id(&req.payload);
 
         tx.execute(
             "INSERT INTO jobs (id, kind, label, status, origin_principal_id, resource_kind, \
-             resource_id, batch_id, payload_json, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+             resource_id, payload_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![
                 id.as_str(),
                 req.kind.as_str(),
@@ -161,7 +153,6 @@ impl JobScheduler {
                 &req.origin_principal_id,
                 rk,
                 rid,
-                batch_id,
                 &payload_json,
                 &now_str,
             ],
@@ -539,18 +530,29 @@ impl JobScheduler {
     ) -> Result<(), JobError> {
         let now_str = Utc::now().to_rfc3339();
         let encoded = serde_json::to_string(&progress)?;
-        self.store.with_write(|tx| {
-            let updated = tx
-                .execute(
-                    "UPDATE jobs SET progress_json = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![&encoded, &now_str, job_id.as_str()],
-                )
-                .map_err(StoreError::from)?;
-            if updated == 0 {
-                return Err(JobError::NotFound(job_id.0.clone()));
-            }
-            Ok::<_, JobError>(())
-        })
+        let resource_ref = self.store.with_write(|tx| {
+            let (_status, _kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+            tx.execute(
+                "UPDATE jobs SET progress_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![&encoded, &now_str, job_id.as_str()],
+            )
+            .map_err(StoreError::from)?;
+            Ok::<_, JobError>(resource_ref)
+        })?;
+        let sensitivity = if resource_ref.is_some() {
+            Sensitivity::UserContent
+        } else {
+            Sensitivity::Public
+        };
+        self.events.publish(
+            resource_ref,
+            sensitivity,
+            DomainEvent::JobProgress {
+                job_id: job_id.clone(),
+                progress: progress.clone(),
+            },
+        );
+        Ok(())
     }
 
     pub fn append_log(

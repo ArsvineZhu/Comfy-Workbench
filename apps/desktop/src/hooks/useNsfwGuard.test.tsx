@@ -98,22 +98,65 @@ describe("NsfwVerdictStore", () => {
     }
   });
 
-  it("upgrades fast_visual verdicts when live pixai verdict arrives", () => {
+  it("caches pending verdict with source and level pending when backend returns no verdict", async () => {
+    vi.useFakeTimers();
+    try {
+      const checkBatch = vi.fn(async () => ({ results: {} }));
+      const store = new NsfwVerdictStore(checkBatch);
+
+      store.requestCheck({ id: "asset:unscanned", sha256: "unscanned" });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(checkBatch).toHaveBeenCalledTimes(1);
+      expect(store.getVerdict("asset:unscanned")).toEqual({
+        isNsfw: false,
+        level: "pending",
+        score: 0,
+        source: "pending",
+      });
+
+      // fast_visual and pixai supersede pending smoothly
+      store.seedVerdict("asset:unscanned", {
+        isNsfw: false,
+        level: "safe",
+        score: 0.05,
+        source: "fast_visual",
+      });
+      expect(store.getVerdict("asset:unscanned")?.source).toBe("fast_visual");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("upgrades pending -> fast_visual -> pixai -> manual and preserves manual overrides", () => {
     const store = new NsfwVerdictStore(async () => ({ results: {} }));
     const listener = vi.fn();
     store.subscribeKey("asset:live", listener);
 
+    store.seedVerdict("asset:live", { isNsfw: false, level: "pending", score: 0, source: "pending" });
+    expect(store.getVerdict("asset:live")?.source).toBe("pending");
+
     store.seedVerdict("asset:live", { isNsfw: false, level: "safe", score: 0.1, source: "fast_visual" });
-    expect(store.getVerdict("asset:live")?.isNsfw).toBe(false);
+    expect(store.getVerdict("asset:live")?.source).toBe("fast_visual");
 
     store.seedVerdict("asset:live", { isNsfw: true, level: "explicit", score: 0.98, source: "pixai" });
     expect(store.getVerdict("asset:live")?.isNsfw).toBe(true);
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(3);
 
     // Lower-confidence verdict must NOT downgrade pixai verdict
     store.seedVerdict("asset:live", { isNsfw: false, level: "safe", score: 0.1, source: "fast_visual" });
     expect(store.getVerdict("asset:live")?.isNsfw).toBe(true);
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    // Manual override supersedes pixai and cannot be overwritten by subsequent pixai scans
+    store.seedVerdict("asset:live", { isNsfw: false, level: "safe", score: 1.0, source: "manual" });
+    expect(store.getVerdict("asset:live")?.isNsfw).toBe(false);
+    expect(store.getVerdict("asset:live")?.source).toBe("manual");
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    store.seedVerdict("asset:live", { isNsfw: true, level: "explicit", score: 0.99, source: "pixai" });
+    expect(store.getVerdict("asset:live")?.isNsfw).toBe(false);
+    expect(store.getVerdict("asset:live")?.source).toBe("manual");
+    expect(listener).toHaveBeenCalledTimes(4);
   });
 });
 

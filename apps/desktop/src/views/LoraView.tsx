@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardCheck, FolderOpen, Layers, Loader2, Plus, Rocket, ScanSearch, Sparkles } from "lucide-react";
+import { ClipboardCheck, FolderOpen, Layers, Loader2, Plus, Rocket, ScanSearch, Share2, Sparkles } from "lucide-react";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
 import type { LoraProjectItemDto } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, type JobSnapshot, type JobSummary, type VisionComputeMode } from "@/api/system";
@@ -11,9 +11,11 @@ import { LoraCaptionEditorDialog } from "@/components/LoraCaptionEditorDialog";
 import { LoraColabPanel } from "@/components/LoraColabPanel";
 import { LoraColorCalibrationPanel } from "@/components/LoraColorCalibrationPanel";
 import { LoraProjectToolbar } from "@/components/LoraProjectToolbar";
+import { LoraProposalsBanner } from "@/components/LoraProposalsBanner";
 import { LoraQuickTagEditor } from "@/components/LoraQuickTagEditor";
 import { type GalleryFilter, LoraRawGallery } from "@/components/LoraRawGallery";
 import { LoraTagFilterBar } from "@/components/LoraTagFilterBar";
+import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -64,6 +66,7 @@ export function LoraView({
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>("all");
   const [inspectOrder, setInspectOrder] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [editingSha, setEditingSha] = useState<string | null>(null);
 
   const trainingOpen = section === "train";
@@ -81,6 +84,7 @@ export function LoraView({
     onNotify,
   });
   const { detail, selectedName, effectiveBusy, anyBusy, preset, targetSteps } = lora;
+  const taggingProject = activeJob?.kind === "loraTag" && isJobActiveStatus(activeJob.status);
   const scanningWatermarks = activeJob?.kind === "loraWatermarkScan" && isJobActiveStatus(activeJob.status);
 
   useEffect(() => {
@@ -154,8 +158,9 @@ export function LoraView({
         accept="image/*"
         className="hidden"
         onChange={(e) => {
-          void lora.batchImport(e.target.files, importGroup);
+          const picked = Array.from(e.target.files ?? []);
           e.target.value = "";
+          void lora.batchImport(picked, importGroup);
         }}
       />
       <input
@@ -164,8 +169,9 @@ export function LoraView({
         multiple
         className="hidden"
         onChange={(e) => {
-          void lora.batchImport(e.target.files, importGroup);
+          const picked = Array.from(e.target.files ?? []);
           e.target.value = "";
+          void lora.batchImport(picked, importGroup);
         }}
       />
 
@@ -207,6 +213,12 @@ export function LoraView({
         ) : null}
         </>
       )}>
+        {detail ? (
+          <Button size="sm" variant="outline" onClick={() => setShareOpen(true)}>
+            <Share2 className="h-3.5 w-3.5" />
+            {t("agent.shareButton")}
+          </Button>
+        ) : null}
         {detail && canOpenLocalPath() ? (
           <Button
             size="sm"
@@ -241,16 +253,22 @@ export function LoraView({
         <div className="flex-1 min-h-0 overflow-y-auto p-4">
           {section === "samples" ? (
             <div className="mx-auto max-w-[1440px] space-y-4 pb-8">
+              <LoraProposalsBanner
+                projectName={detail.summary.name}
+                items={detail.items}
+                onNotify={onNotify}
+              />
+
               <Card>
                 <CardContent className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={anyBusy}
+                      disabled={anyBusy || taggingProject || detail.items.length === 0}
                       onClick={() => void lora.tagProject(visionCompute)}
                     >
-                      {effectiveBusy === "tag" ? (
+                      {effectiveBusy === "tag" || taggingProject ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Sparkles className="h-3.5 w-3.5" />
@@ -384,7 +402,6 @@ export function LoraView({
                   onTargetStepsChange={lora.setTargetSteps}
                   onPlan={() => void lora.planProject()}
                   onPatchConfig={(patch) => void lora.patchConfig(patch)}
-                  onNotify={onNotify}
                   footer={(
                     <LoraCapacityBar
                       config={detail.config}
@@ -424,6 +441,17 @@ export function LoraView({
         onAddToBlacklist={lora.addToBlacklist}
         onNotify={onNotify}
       />
+
+      {detail ? (
+        <ShareWithAgentDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          resourceKind="loraProject"
+          resourceId={detail.summary.name}
+          resourceLabel={detail.summary.name}
+          onNotify={onNotify}
+        />
+      ) : null}
     </div>
   );
 }

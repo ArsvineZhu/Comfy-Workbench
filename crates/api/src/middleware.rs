@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,7 +12,8 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use workbench_contracts::{ErrorCode, Principal};
+use workbench_auth::AuditRecordInput;
+use workbench_contracts::{AgentAuditDecision, ErrorCode, Principal, ResourceKind};
 use workbench_core::AppServices;
 
 use crate::error::{ApiResponseError, ApiResult};
@@ -48,13 +50,18 @@ where
 {
     type Rejection = ApiResponseError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
-            .extensions
-            .get::<Principal>()
-            .cloned()
-            .map(Self)
-            .ok_or_else(|| ApiResponseError::unauthorized("Authentication required"))
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(
+            parts
+                .extensions
+                .get::<Principal>()
+                .cloned()
+                .map(Self)
+                .ok_or_else(|| ApiResponseError::unauthorized("Authentication required")),
+        )
     }
 }
 
@@ -94,6 +101,32 @@ pub fn extract_cookie<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str>
     None
 }
 
+fn infer_audit_resource(path: &str) -> (Option<ResourceKind>, Option<String>) {
+    let trimmed = path.trim_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    match parts.as_slice() {
+        ["api", "lora", "projects"] => (Some(ResourceKind::LoraProject), None),
+        ["api", "lora", "projects", name, ..] if !name.is_empty() => {
+            (Some(ResourceKind::LoraProject), Some((*name).to_owned()))
+        }
+        ["api", "studio", "collections"] => (Some(ResourceKind::Collection), None),
+        ["api", "studio", "collections", id, ..]
+            if !id.is_empty() && !matches!(*id, "export" | "import") =>
+        {
+            (Some(ResourceKind::Collection), Some((*id).to_owned()))
+        }
+        ["api", "runs"] => (Some(ResourceKind::Run), None),
+        ["api", "runs", id, ..] if !id.is_empty() => {
+            (Some(ResourceKind::Run), Some((*id).to_owned()))
+        }
+        ["api", "assets", sha, ..] | ["api", "vision", "assets", sha, ..] if !sha.is_empty() => {
+            (Some(ResourceKind::Asset), Some((*sha).to_owned()))
+        }
+        ["api", "assets"] | ["api", "vision", ..] => (Some(ResourceKind::Asset), None),
+        _ => (None, None),
+    }
+}
+
 /// Authenticates Bearer tokens (Owner or `cw_ag_*` Agent) and Owner HttpOnly session cookies,
 /// rejecting `?token=` query auth and inserting `Principal` into `Request::extensions()` BEFORE
 /// routing so both REST handlers and `/mcp` StreamableHttpService receive the exact `Principal`.
@@ -109,8 +142,48 @@ pub async fn authenticate_principal(
     }
 
     let principal = resolve_principal_from_headers(&state, req.headers())?;
+    let agent_token_id = match &principal {
+        Principal::Agent { token_id, .. } => Some(token_id.clone()),
+        Principal::Owner => None,
+    };
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let transport = req
+        .headers()
+        .get("x-workbench-transport")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cli"));
+
     req.extensions_mut().insert(principal);
-    Ok(next.run(req).await)
+    let response = next.run(req).await;
+
+    if let Some(token_id) = agent_token_id
+        && !path.starts_with("/mcp")
+    {
+        let (resource_kind, resource_id) = infer_audit_resource(&path);
+        let decision = if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            AgentAuditDecision::Deny
+        } else {
+            AgentAuditDecision::Allow
+        };
+        let _ = state.services.auth.record_audit(AuditRecordInput {
+            token_id,
+            transport: if transport {
+                "cli".to_owned()
+            } else {
+                "http".to_owned()
+            },
+            action: format!("{method} {path}"),
+            resource_kind,
+            resource_id,
+            decision,
+        });
+    }
+
+    Ok(response)
 }
 
 fn resolve_principal_from_headers(

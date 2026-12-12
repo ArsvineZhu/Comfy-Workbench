@@ -8,6 +8,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useI18n } from "@/i18n";
+import {
+  accessLevelLabel,
+  auditDecisionLabel,
+  mediaPolicyLabel,
+  resourceKindLabel,
+  transportLabel,
+} from "@/lib/agentLabels";
 import "./AgentAccessPopover.css";
 
 interface AgentAccessPopoverProps {
@@ -36,11 +43,13 @@ export function AgentAccessPopover({ online, jobs = [], onOpenSettings, onNotify
   const grantsQuery = useQuery({ ...agentQueries.grants(), enabled: online });
   const proposalsQuery = useQuery({ ...agentQueries.proposals("pending"), enabled: online });
   const auditQuery = useQuery({ ...agentQueries.audit(12), enabled: online && open });
+  const tokensQuery = useQuery({ ...agentQueries.tokens(), enabled: online && open });
 
   const pendingApprovals = jobs.filter((job) => job.status === "awaitingApproval");
   const pendingProposals = proposalsQuery.data ?? [];
   const grants = grantsQuery.data ?? [];
   const auditEntries = auditQuery.data ?? [];
+  const tokenNameById = new Map((tokensQuery.data ?? []).map((tok) => [tok.id, tok.name]));
   const attentionCount = pendingApprovals.length + pendingProposals.length;
 
   const showError = (err: unknown) => {
@@ -148,11 +157,11 @@ export function AgentAccessPopover({ online, jobs = [], onOpenSettings, onNotify
               <div key={grant.id} className="agent-access-popover__row">
                 <div className="agent-access-popover__meta">
                   <span className="agent-access-popover__primary">
-                    {grant.resourceKind}: {grant.resourceId}
+                    {resourceKindLabel(t, grant.resourceKind)} · {grant.resourceId}
                   </span>
                   <span className="agent-access-popover__sub">
-                    <span>{grant.accessLevel}</span>
-                    <span>{grant.mediaPolicy}</span>
+                    <span>{accessLevelLabel(t, grant.accessLevel)}</span>
+                    <span>{mediaPolicyLabel(t, grant.mediaPolicy)}</span>
                     <span>
                       {formatTtlCountdown(grant.expiresAt, t("agent.ttlNever"), t("agent.ttlExpired"))}
                     </span>
@@ -178,28 +187,32 @@ export function AgentAccessPopover({ online, jobs = [], onOpenSettings, onNotify
           {auditEntries.length === 0 ? (
             <p className="agent-access-popover__empty">{t("agent.auditEmpty")}</p>
           ) : (
-            auditEntries.slice(0, 6).map((entry) => (
-              <div key={entry.id} className="agent-access-popover__row">
-                <div className="agent-access-popover__meta">
-                  <span className="agent-access-popover__primary">{entry.action}</span>
-                  <span className="agent-access-popover__sub">
-                    <span>{entry.transport}</span>
-                    {entry.resourceKind ? <span>{entry.resourceKind}</span> : null}
-                  </span>
+            auditEntries.slice(0, 6).map((entry) => {
+              const tokenLabel = tokenNameById.get(entry.tokenId);
+              return (
+                <div key={entry.id} className="agent-access-popover__row">
+                  <div className="agent-access-popover__meta">
+                    <span className="agent-access-popover__primary">{entry.action}</span>
+                    <span className="agent-access-popover__sub">
+                      <span>{transportLabel(t, entry.transport)}</span>
+                      {tokenLabel ? <span>{tokenLabel}</span> : null}
+                      {entry.resourceKind ? <span>{resourceKindLabel(t, entry.resourceKind)}</span> : null}
+                    </span>
+                  </div>
+                  <Badge
+                    variant={
+                      entry.decision === "allow"
+                        ? "green"
+                        : entry.decision === "redacted"
+                          ? "amber"
+                          : "red"
+                    }
+                  >
+                    {auditDecisionLabel(t, entry.decision)}
+                  </Badge>
                 </div>
-                <Badge
-                  variant={
-                    entry.decision === "allow"
-                      ? "green"
-                      : entry.decision === "redacted"
-                        ? "amber"
-                        : "red"
-                  }
-                >
-                  {entry.decision}
-                </Badge>
-              </div>
-            ))
+              );
+            })
           )}
         </section>
 

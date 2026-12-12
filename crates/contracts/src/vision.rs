@@ -23,6 +23,15 @@ pub struct ComputeReceipt {
     pub fallback_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum VisionComputeMode {
+    #[default]
+    Auto,
+    Cloud,
+    Local,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -38,7 +47,7 @@ pub struct VisionAnalyzeRequest {
     #[serde(default = "default_true")]
     pub use_subject_mask: bool,
     #[serde(default)]
-    pub prefer_cloud: bool,
+    pub compute_mode: VisionComputeMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub raw_threshold: Option<f64>,
@@ -58,7 +67,7 @@ impl Default for VisionAnalyzeRequest {
             character_colors: false,
             watermarks: false,
             use_subject_mask: true,
-            prefer_cloud: false,
+            compute_mode: VisionComputeMode::Auto,
             raw_threshold: None,
             color_count: None,
             watermark_threshold: None,
@@ -240,4 +249,10 @@ pub struct NsfwScanPayload {
 pub struct NsfwCheckPayload {
     #[serde(default)]
     pub shas: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetNsfwOverridePayload {
+    pub is_nsfw: bool,
 }

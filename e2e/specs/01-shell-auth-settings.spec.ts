@@ -41,16 +41,16 @@ test.describe("01 Shell, Cookie Auth, Preferences, Shortcuts & Error Surface", (
     await expect(authedPage.getByRole("button", { name: "素材与视觉" })).toBeVisible();
     await expect(authedPage.getByRole("button", { name: "运行历史" })).toBeVisible();
     await expect(authedPage.getByRole("button", { name: "LoRA 工坊" })).toBeVisible();
-    await expect(authedPage.getByRole("button", { name: "云端算力" })).toBeVisible();
+    await expect(authedPage.getByRole("button", { name: "算力与实例" })).toBeVisible();
 
     await authedPage.getByRole("button", { name: "运行历史" }).click();
     await expect(authedPage.getByPlaceholder("搜索标题、工作流、实例或提示词")).toBeVisible();
 
     // Hub sidebar toggle
     await authedPage.getByRole("button", { name: "切换侧栏" }).click();
-    await expect(authedPage.getByRole("button", { name: "云端算力" })).toBeHidden();
+    await expect(authedPage.getByRole("button", { name: "算力与实例" })).toBeHidden();
     await authedPage.getByRole("button", { name: "切换侧栏" }).click();
-    await expect(authedPage.getByRole("button", { name: "云端算力" })).toBeVisible();
+    await expect(authedPage.getByRole("button", { name: "算力与实例" })).toBeVisible();
 
     // Ctrl+1 back to Studio, then browser popstate back/forward
     await authedPage.keyboard.press("Control+1");

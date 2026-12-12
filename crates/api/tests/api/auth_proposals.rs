@@ -4,10 +4,15 @@ use tempfile::tempdir;
 use uuid::Uuid;
 use workbench_contracts::{
     AccessLevel, AgentCapability, AgentProposalPatch, AgentProposalStatus, ApplyProposalResponse,
-    CreateProposalPayload, MediaPolicy, ResourceKind, StoredCollection,
+    AuthWhoamiResponse, BatchCreateProposalsPayload, BatchCreateProposalsResponse,
+    BatchResolveProposalsPayload, BatchResolveProposalsResponse, CreateProposalPayload,
+    MediaPolicy, ResourceKind, StoredCollection,
 };
 
-use crate::common::{OWNER_TOKEN, sample_collection, spawn_server, spawn_server_with_spa};
+use crate::common::{
+    OWNER_TOKEN, make_jpeg_bytes, make_png_64, sample_collection, spawn_server,
+    spawn_server_with_spa,
+};
 
 #[tokio::test]
 async fn health_cookie_session_and_query_token_rejection() {
@@ -303,4 +308,234 @@ async fn spa_deep_links_return_200_and_unknown_api_returns_404() {
         .req(Method::GET, "/api/nonexistent", OWNER_TOKEN, None)
         .await;
     assert_eq!(missing_api.status(), 404);
+}
+
+#[tokio::test]
+async fn agent_whoami_and_batch_caption_proposals_roundtrip() {
+    let srv = spawn_server().await;
+    let _: Value = srv
+        .post_json(
+            "/api/lora/projects",
+            OWNER_TOKEN,
+            &json!({
+                "name": "batch-proj",
+                "preset": "locon",
+                "baseModel": "waiIllustriousSDXL_v170.safetensors",
+                "predictionType": "eps",
+                "triggerWord": "mychar"
+            }),
+        )
+        .await;
+
+    let agent = srv
+        .mint_agent(
+            "lora-reviewer",
+            vec![
+                AgentCapability::MetaRead,
+                AgentCapability::LoraRead,
+                AgentCapability::LoraWrite,
+            ],
+        )
+        .await;
+    srv.grant(
+        &agent.summary.id,
+        ResourceKind::LoraProject,
+        "batch-proj",
+        AccessLevel::Propose,
+        MediaPolicy::SafeImagesOnly,
+    )
+    .await;
+
+    let me: AuthWhoamiResponse = srv.get_json("/api/auth/whoami", &agent.token).await;
+    assert_eq!(me.token_name.as_deref(), Some("lora-reviewer"));
+    assert_eq!(me.grants.len(), 1);
+    assert_eq!(me.grants[0].resource_id, "batch-proj");
+    assert!(!me.endpoints.is_empty());
+
+    let owner_me: AuthWhoamiResponse = srv.get_json("/api/auth/whoami", OWNER_TOKEN).await;
+    assert!(owner_me.principal.is_owner());
+    assert!(owner_me.token_name.is_none());
+
+    let sha1 = srv
+        .services
+        .assets
+        .import_bytes(&make_png_64())
+        .unwrap()
+        .sha256;
+    let sha2 = srv
+        .services
+        .assets
+        .import_bytes(&make_jpeg_bytes())
+        .unwrap()
+        .sha256;
+    let _: Value = srv
+        .post_json(
+            "/api/lora/projects/batch-proj/items/batch",
+            OWNER_TOKEN,
+            &json!({
+                "items": [
+                    { "sha256": sha1, "groupFolder": "default" },
+                    { "sha256": sha2, "groupFolder": "default" }
+                ]
+            }),
+        )
+        .await;
+
+    let batch_created: BatchCreateProposalsResponse = srv
+        .post_json(
+            "/api/auth/proposals/batch",
+            &agent.token,
+            &BatchCreateProposalsPayload {
+                proposals: vec![
+                    CreateProposalPayload {
+                        resource_kind: ResourceKind::LoraProject,
+                        resource_id: "batch-proj".to_owned(),
+                        summary: "Item 1".to_owned(),
+                        patch: AgentProposalPatch::SetCaptionOverride {
+                            project_name: "batch-proj".to_owned(),
+                            sha256: sha1.clone(),
+                            caption_override: "mychar, 1girl".to_owned(),
+                        },
+                    },
+                    CreateProposalPayload {
+                        resource_kind: ResourceKind::LoraProject,
+                        resource_id: "batch-proj".to_owned(),
+                        summary: "Item 2".to_owned(),
+                        patch: AgentProposalPatch::SetCaptionOverride {
+                            project_name: "batch-proj".to_owned(),
+                            sha256: sha2.clone(),
+                            caption_override: "mychar, 1girl, smile".to_owned(),
+                        },
+                    },
+                ],
+            },
+        )
+        .await;
+    assert_eq!(batch_created.proposals.len(), 2);
+    let ids: Vec<String> = batch_created
+        .proposals
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+
+    let agent_apply_batch = srv
+        .req(
+            Method::POST,
+            "/api/auth/proposals/batch-apply",
+            &agent.token,
+            Some(json!({ "proposalIds": ids })),
+        )
+        .await;
+    assert_eq!(agent_apply_batch.status(), 403);
+
+    let applied: BatchResolveProposalsResponse = srv
+        .post_json(
+            "/api/auth/proposals/batch-apply",
+            OWNER_TOKEN,
+            &BatchResolveProposalsPayload {
+                proposal_ids: vec![ids[0].clone()],
+            },
+        )
+        .await;
+    assert_eq!(applied.resolved_count, 1);
+
+    let discarded: BatchResolveProposalsResponse = srv
+        .post_json(
+            "/api/auth/proposals/batch-discard",
+            OWNER_TOKEN,
+            &BatchResolveProposalsPayload {
+                proposal_ids: vec![ids[1].clone()],
+            },
+        )
+        .await;
+    assert_eq!(discarded.resolved_count, 1);
+
+    let detail: Value = srv
+        .get_json("/api/lora/projects/batch-proj", OWNER_TOKEN)
+        .await;
+    let items = detail["items"].as_array().unwrap();
+    let cap1 = items
+        .iter()
+        .find(|i| i["sha256"].as_str() == Some(&sha1))
+        .unwrap()["captionOverride"]
+        .as_str();
+    assert_eq!(cap1, Some("mychar, 1girl"));
+}
+
+#[tokio::test]
+async fn http_and_cli_agent_calls_record_audit_and_owner_can_purge() {
+    let srv = spawn_server().await;
+    let minted = srv
+        .mint_agent(
+            "audit-agent",
+            vec![AgentCapability::MetaRead, AgentCapability::LoraRead],
+        )
+        .await;
+
+    let whoami: Value = srv.get_json("/api/auth/whoami", &minted.token).await;
+    assert_eq!(whoami["tokenName"], "audit-agent");
+
+    let cli_resp = srv
+        .client
+        .get(format!("{}/api/lora/projects", srv.base_url))
+        .header("authorization", format!("Bearer {}", minted.token))
+        .header("x-workbench-transport", "cli")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cli_resp.status(), 200);
+
+    let denied_resp = srv
+        .req(Method::GET, "/api/auth/tokens", &minted.token, None)
+        .await;
+    assert_eq!(denied_resp.status(), 403);
+
+    let audit_rows: Value = srv.get_json("/api/auth/audit?limit=10", OWNER_TOKEN).await;
+    let entries = audit_rows.as_array().unwrap();
+    assert!(entries.len() >= 3);
+    assert!(entries.iter().any(|e| {
+        e["transport"] == "http"
+            && e["action"] == "GET /api/auth/whoami"
+            && e["decision"] == "allow"
+    }));
+    assert!(entries.iter().any(|e| {
+        e["transport"] == "cli"
+            && e["action"] == "GET /api/lora/projects"
+            && e["resourceKind"] == "loraProject"
+            && e["decision"] == "allow"
+    }));
+    assert!(entries.iter().any(|e| {
+        e["transport"] == "http" && e["action"] == "GET /api/auth/tokens" && e["decision"] == "deny"
+    }));
+
+    assert_eq!(
+        srv.req(Method::DELETE, "/api/auth/audit", &minted.token, None)
+            .await
+            .status(),
+        403
+    );
+    let cleared: Value = srv
+        .ok(Method::DELETE, "/api/auth/audit", OWNER_TOKEN, None)
+        .await;
+    assert!(cleared["deleted"].as_u64().unwrap() >= 3);
+    let after_clear: Value = srv.get_json("/api/auth/audit?limit=10", OWNER_TOKEN).await;
+    assert_eq!(after_clear.as_array().unwrap().len(), 0);
+
+    let _ = srv
+        .ok(
+            Method::DELETE,
+            &format!("/api/auth/tokens/{}", minted.summary.id),
+            OWNER_TOKEN,
+            None,
+        )
+        .await;
+    let purged: Value = srv
+        .ok(
+            Method::DELETE,
+            "/api/auth/tokens/revoked",
+            OWNER_TOKEN,
+            None,
+        )
+        .await;
+    assert_eq!(purged["deleted"], 1);
 }

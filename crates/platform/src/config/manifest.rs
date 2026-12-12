@@ -151,6 +151,8 @@ pub struct ModelSpec {
     pub source: String,
     #[serde(default = "default_model_group")]
     pub group: String,
+    #[serde(default)]
+    pub stage_tier: Option<String>,
     pub bytes: u64,
     pub sha256: String,
     #[serde(default)]

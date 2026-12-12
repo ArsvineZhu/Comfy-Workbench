@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 use workbench_auth::AuthError;
 use workbench_contracts::{
     AgentCapability, JobId, JobKind, JobPayload, JobProgressSnapshot, JobResultPayload,
@@ -54,6 +57,8 @@ pub struct ModelService {
     transfer: TransferEngine,
     secrets: Arc<dyn SecretStore>,
     hf_endpoint: Option<String>,
+    auto_download_enabled: bool,
+    download_locks: Arc<AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
 impl ModelService {
@@ -77,7 +82,20 @@ impl ModelService {
             transfer,
             secrets,
             hf_endpoint: None,
+            auto_download_enabled: true,
+            download_locks: Arc::new(AsyncMutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_auto_download(mut self, enabled: bool) -> Self {
+        self.auto_download_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn can_ensure_model(&self, model_id: &str) -> bool {
+        self.resolve_local_path(model_id).is_some()
+            || (self.auto_download_enabled && find_spec_by_id(&self.manifest, model_id).is_some())
     }
 
     pub fn with_external_roots(mut self, roots: Vec<PathBuf>) -> Self {
@@ -156,6 +174,70 @@ impl ModelService {
             &self.vision_models_root,
             &self.external_roots,
         )
+    }
+
+    /// Ensure a manifest model exists locally, downloading it on demand via a visible,
+    /// concurrency-deduplicated `ModelDownload` job if missing.
+    pub async fn ensure_local_model(
+        &self,
+        model_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<PathBuf, ModelError> {
+        if let Some(existing) = self.resolve_local_path(model_id) {
+            return Ok(existing);
+        }
+        let spec = find_spec_by_id(&self.manifest, model_id)
+            .ok_or_else(|| ModelError::NotFound(model_id.to_owned()))?;
+        let canonical_id = spec.id().to_owned();
+
+        let lock = {
+            let mut locks = self.download_locks.lock().await;
+            Arc::clone(
+                locks
+                    .entry(canonical_id.clone())
+                    .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+            )
+        };
+        let _guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ModelError::Transfer(TransferError::Cancelled)),
+            guard = lock.lock() => guard,
+        };
+
+        if let Some(existing) = self.resolve_local_path(&canonical_id) {
+            return Ok(existing);
+        }
+        if !self.auto_download_enabled {
+            return Err(ModelError::NotFound(canonical_id));
+        }
+
+        let is_loopback_target = self.hf_endpoint.as_deref().is_some_and(|ep| {
+            let lower = ep.to_ascii_lowercase();
+            lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost")
+        }) || {
+            let lower = spec.url().to_ascii_lowercase();
+            lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost")
+        };
+        let req = DownloadModelRequest {
+            model_id: canonical_id.clone(),
+            pre_approved: true,
+            override_url: None,
+            use_loopback_client: is_loopback_target,
+        };
+        let snap = self.enqueue_download(&Principal::Owner, &req)?;
+        let cancel_jobs = self.jobs.clone();
+        let cancel_job_id = snap.id.clone();
+        let cancel_listener = cancel.clone();
+        let forwarder = tokio::spawn(async move {
+            cancel_listener.cancelled().await;
+            let _ = cancel_jobs.cancel(&cancel_job_id);
+        });
+        let result = self.execute_download_job(&snap.id, &req).await;
+        forwarder.abort();
+        let _ = result?;
+
+        self.resolve_local_path(&canonical_id)
+            .ok_or_else(|| ModelError::NotFound(canonical_id))
     }
 
     pub fn save_remote_catalog(

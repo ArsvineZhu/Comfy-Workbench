@@ -141,10 +141,7 @@ test.describe("06 Models Inventory, SHA-256 Download/Verify UI, StudioEnvironmen
     // Restore original valid bytes
     fs.writeFileSync(diskPath, originalBytes);
 
-    // 4. Recent jobs list rendered inside popover
-    await expect(envPopover.getByText("最近后台任务")).toBeVisible();
-
-    // 5. Switch active instance (Local -> Colab -> Auto Select) via UI
+    // 4. Switch active instance (Local -> Colab -> Auto Select) via UI
     const localInstBtn = envPopover.getByRole("button", { name: /Local ComfyUI/ });
     const colabInstBtn = envPopover.getByRole("button", { name: /comfy-l4/ });
     await expect(localInstBtn).toBeVisible({ timeout: 10_000 });
@@ -171,7 +168,9 @@ test.describe("06 Models Inventory, SHA-256 Download/Verify UI, StudioEnvironmen
     // 7. Click "在算力页配置" link -> navigates cleanly to Hub Compute view
     await reopened.getByRole("button", { name: "在算力页配置" }).click();
     await expect(authedPage.getByRole("tab", { name: "Hub" })).toHaveAttribute("aria-selected", "true");
-    await expect(authedPage.getByRole("main").getByText("Colab 控制面")).toBeVisible({ timeout: 10_000 });
+    await expect(authedPage.getByRole("main").getByRole("heading", { name: "算力与实例" })).toBeVisible({
+      timeout: 10_000,
+    });
 
     await harness.apiJson("/api/compute/local/stop", { method: "POST" });
   });
@@ -218,15 +217,25 @@ test.describe("06 Models Inventory, SHA-256 Download/Verify UI, StudioEnvironmen
       expect(imp.status).toBe(200);
     }
 
-    const beforeCheckJobs = await harness.apiJson<Array<{ id: string; kind: string }>>("/api/jobs?limit=20");
-    const checkResp = await harness.apiJson<{ results: Record<string, { source: string }> }>(
+    const checkResp = await harness.apiJson<{ results: Record<string, { source: string } | null> }>(
       "/api/vision/nsfw/check",
       { jsonBody: { shas: [sample.sha256, sample2.sha256] } },
     );
     expect("enqueuedJobId" in checkResp).toBe(false);
-    expect(checkResp.results[sample.sha256]?.source).toBeTruthy();
-    const afterCheckJobs = await harness.apiJson<Array<{ id: string; kind: string }>>("/api/jobs?limit=20");
-    expect(afterCheckJobs.length).toBe(beforeCheckJobs.length);
+    expect(checkResp.results[sample.sha256]?.source).toBe("fast_visual");
+    // Auto-enqueued background PixAI scan upgrades fast_visual -> authoritative pixai
+    await expect
+      .poll(
+        async () => {
+          const next = await harness.apiJson<{ results: Record<string, { source: string } | null> }>(
+            "/api/vision/nsfw/check",
+            { jsonBody: { shas: [sample.sha256, sample2.sha256] } },
+          );
+          return next.results[sample.sha256]?.source ?? null;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe("pixai");
 
     for (const targetSha of [sample.sha256, sample2.sha256]) {
       const scanJob = await harness.apiJson<{ id: string }>("/api/vision/nsfw-scan", {
@@ -275,7 +284,7 @@ test.describe("06 Models Inventory, SHA-256 Download/Verify UI, StudioEnvironmen
     await tray.getByRole("combobox").click();
     const options = authedPage.getByRole("option");
     expect(await options.count()).toBeGreaterThanOrEqual(3);
-    await expect(options.filter({ hasText: /NSFW scan.*×2/ })).toBeVisible();
+    await expect(options.filter({ hasText: /NSFW scan.*×3/ })).toBeVisible();
     await options.filter({ hasText: "Download" }).first().click();
 
     // 2. Toggle Follow -> Jump to Bottom pill -> Wrap -> Expand/Restore -> Copy Log -> Minimize & Reopen

@@ -47,3 +47,44 @@ it("shows the sensitive-content notice only on featured media and lets it be rev
     vi.unstubAllGlobals();
   }
 });
+
+it("blurs unverified or pending checkable images fail-closed and unblurs once verified safe", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const check = { id: "asset:abc", sha256: "abc" };
+  try {
+    await act(async () => root.render(<>
+      <SafeImage src="unverified.png" alt="unverified" check={check} wrapperClassName="unverified" />
+      <SafeImage
+        src="pending.png"
+        alt="pending"
+        check={check}
+        knownVerdict={{ isNsfw: false, level: "pending", score: 0, source: "pending" }}
+        allowReveal
+        wrapperClassName="pending"
+      />
+      <SafeImage
+        src="verified.png"
+        alt="verified"
+        check={check}
+        knownVerdict={{ isNsfw: false, level: "safe", score: 0.05, source: "fast_visual" }}
+        wrapperClassName="verified"
+      />
+    </>));
+    const unverified = container.querySelector<HTMLElement>(".unverified")!;
+    const pending = container.querySelector<HTMLElement>(".pending")!;
+    const verified = container.querySelector<HTMLElement>(".verified")!;
+    expect(unverified.querySelector("img")?.classList.contains("safe-media__content--checking")).toBe(true);
+    expect(pending.querySelector("img")?.classList.contains("safe-media__content--checking")).toBe(true);
+    expect(pending.querySelector('button[aria-label="nsfw.reveal"]')).not.toBeNull();
+    expect(verified.querySelector("img")?.classList.contains("safe-media__content--checking")).toBe(false);
+    expect(verified.querySelector("img")?.classList.contains("safe-media__content--explicit")).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

@@ -81,7 +81,7 @@ class WatermarkDetector:
         model_path: Path,
         *,
         prefer_gpu: bool = True,
-        allow_directml: bool = False,
+        allow_directml: bool = True,
         session: OrtSession | None = None,
     ) -> None:
         if session is None:

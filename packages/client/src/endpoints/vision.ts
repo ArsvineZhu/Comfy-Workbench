@@ -1,4 +1,5 @@
 import type {
+  AssetNsfwVerdict,
   AssetPalette,
   CharacterColorsResponse,
   DetectWatermarksPayload,
@@ -116,6 +117,18 @@ export function createVisionEndpoints(client: WorkbenchClient) {
 
     checkNsfw(shas: string[], signal?: AbortSignal): Promise<NsfwCheckResponse> {
       return client.post<NsfwCheckResponse>("/api/vision/nsfw/check", { shas }, { signal });
+    },
+
+    setNsfwOverride(
+      sha256: string,
+      isNsfw: boolean,
+      signal?: AbortSignal,
+    ): Promise<AssetNsfwVerdict> {
+      return client.put<AssetNsfwVerdict>(
+        `/api/vision/nsfw/${encodeURIComponent(sha256)}`,
+        { isNsfw },
+        { signal },
+      );
     },
 
     enqueueNsfwScan(sha256s: string[], signal?: AbortSignal): Promise<JobSnapshot> {

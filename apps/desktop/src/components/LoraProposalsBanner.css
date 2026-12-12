@@ -1,0 +1,123 @@
+.lora-proposals {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--geist-blue) 35%, var(--border-hairline));
+  background: color-mix(in srgb, var(--geist-blue) 8%, var(--bg-surface));
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lora-proposals__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lora-proposals__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.lora-proposals__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--geist-blue);
+}
+
+.lora-proposals__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lora-proposals__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.lora-proposals__item {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-app);
+}
+
+.lora-proposals__thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.lora-proposals__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lora-proposals__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+
+.lora-proposals__sha {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--fg-secondary);
+}
+
+.lora-proposals__diff {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.lora-proposals__line {
+  display: flex;
+  gap: 6px;
+}
+
+.lora-proposals__tag-old {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.lora-proposals__tag-new {
+  color: var(--geist-blue);
+  flex-shrink: 0;
+}
+
+.lora-proposals__item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

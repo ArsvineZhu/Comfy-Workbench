@@ -40,21 +40,13 @@ impl ConnectionConfig {
         agent_token_arg: Option<&str>,
         data_dir: Option<&Path>,
     ) -> Result<Self, CliError> {
-        let runtime_info = data_dir.map(read_runtime_info).transpose()?.flatten();
-
-        let env_url = env_non_empty(&["WORKBENCH_URL"]);
-        let base_url = if let Some(u) = url_arg.map(str::trim).filter(|s| !s.is_empty()) {
-            u.trim_end_matches('/').to_owned()
-        } else if let Some(u) = env_url {
-            u.trim_end_matches('/').to_owned()
-        } else if let Some(ref rt) = runtime_info {
-            format!("http://127.0.0.1:{}", rt.port)
-        } else {
-            return Err(CliError::Config(
-                "cannot resolve Workbench server URL: pass --url, set WORKBENCH_URL, or start the server with --data-dir".to_owned(),
-            ));
-        };
-
+        let explicit_url = url_arg
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|u| u.trim_end_matches('/').to_owned())
+            .or_else(|| {
+                env_non_empty(&["WORKBENCH_URL"]).map(|u| u.trim_end_matches('/').to_owned())
+            });
         let explicit_agent = agent_token_arg
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -65,11 +57,37 @@ impl ConnectionConfig {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| env_non_empty(&["WORKBENCH_TOKEN", "COMFY_WORKBENCH_TOKEN"]));
+        let explicit_token = explicit_agent.or(explicit_owner);
 
-        let bearer_token = explicit_agent
-            .or(explicit_owner)
-            .or_else(|| runtime_info.map(|rt| rt.token).filter(|t| !t.is_empty()));
+        if let Some(base_url) = explicit_url {
+            let bearer_token = explicit_token.or_else(|| {
+                let rt = data_dir.and_then(|dir| read_runtime_info(dir).ok().flatten())?;
+                (format!("http://127.0.0.1:{}", rt.port) == base_url && !rt.token.is_empty())
+                    .then_some(rt.token)
+            });
+            return Ok(Self {
+                base_url,
+                bearer_token,
+            });
+        }
 
+        let Some(rt) = data_dir.map(read_runtime_info).transpose()?.flatten() else {
+            let detail = data_dir.map_or_else(
+                || "start Comfy Workbench, pass --url, or set WORKBENCH_URL".to_owned(),
+                |dir| {
+                    format!(
+                        "no active runtime file in '{}' (start Comfy Workbench, pass --url, or set WORKBENCH_URL)",
+                        dir.display()
+                    )
+                },
+            );
+            return Err(CliError::Config(format!(
+                "cannot resolve Workbench server URL: {detail}"
+            )));
+        };
+
+        let base_url = format!("http://127.0.0.1:{}", rt.port);
+        let bearer_token = explicit_token.or_else(|| (!rt.token.is_empty()).then_some(rt.token));
         Ok(Self {
             base_url,
             bearer_token,
@@ -145,6 +163,39 @@ impl DaemonClient {
             .await
     }
 
+    pub async fn get_bytes(&self, path: &str) -> Result<(Vec<u8>, String), CliError> {
+        let normalized = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("/{path}")
+        };
+        let raw_url = format!("{}{}", self.config.base_url, normalized);
+        let url = reqwest::Url::parse(&raw_url)
+            .map_err(|e| CliError::Usage(format!("invalid URL: {e}")))?;
+        let mut req = self
+            .http
+            .request(Method::GET, url)
+            .header("x-workbench-transport", "cli");
+        if let Some(ref token) = self.config.bearer_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let bytes = resp.bytes().await?;
+        if !(200..300).contains(&status) {
+            let text = String::from_utf8_lossy(&bytes);
+            let api_error = parse_api_error(status, &text);
+            return Err(CliError::Api { status, api_error });
+        }
+        Ok((bytes.to_vec(), content_type))
+    }
+
     async fn request_json<B: Serialize + Sync, T: DeserializeOwned>(
         &self,
         method: Method,
@@ -165,7 +216,10 @@ impl DaemonClient {
             reqwest::Url::parse_with_params(&raw_url, query)
                 .map_err(|e| CliError::Usage(format!("invalid URL query: {e}")))?
         };
-        let mut req = self.http.request(method, url);
+        let mut req = self
+            .http
+            .request(method, url)
+            .header("x-workbench-transport", "cli");
         if let Some(ref token) = self.config.bearer_token {
             req = req.bearer_auth(token);
         }

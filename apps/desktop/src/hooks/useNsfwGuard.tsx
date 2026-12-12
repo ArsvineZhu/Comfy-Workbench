@@ -131,9 +131,9 @@ export class NsfwVerdictStore {
             this.inflight.delete(item.id);
             const verdict = res.results[item.id] ?? {
               isNsfw: false,
-              level: "safe" as const,
+              level: "pending" as const,
               score: 0,
-              source: "missing",
+              source: "pending",
             };
             if (verdict.source !== "error" && verdict.source !== "unavailable") {
               this.seedVerdict(item.id, verdict);

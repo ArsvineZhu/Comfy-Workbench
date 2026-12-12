@@ -10,6 +10,7 @@ import { useJobPoller } from "./useJobPoller";
 type EventHandlers = {
   onStatusChange?: (connected: boolean) => void;
   onJobLog?: (entry: { jobId: string; seq: number; timestamp: string; level: string; message: string }) => void;
+  onJobProgress?: (ev: { jobId: string; progress: NonNullable<JobSnapshot["progress"]> }) => void;
   onJobState?: (ev: { jobId: string; status: JobSnapshot["status"]; error?: string; pendingPrompt?: { promptId: string; prompt: string; kind: string; url?: string } }) => void;
 };
 
@@ -30,6 +31,11 @@ const { getJob, subscribeStudioEvents, emit } = vi.hoisted(() => {
       log(jobId: string, message: string, seq = 2) {
         for (const l of listeners) {
           l.onJobLog?.({ jobId, seq, timestamp: "2026-01-01T00:00:01Z", level: "info", message });
+        }
+      },
+      progress(jobId: string, progress: NonNullable<JobSnapshot["progress"]>) {
+        for (const l of listeners) {
+          l.onJobProgress?.({ jobId, progress });
         }
       },
       state(jobId: string, status: JobSnapshot["status"], extra?: { promptId: string; prompt: string; url?: string }) {
@@ -88,6 +94,10 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
           data-prompt-id={poller.activeJob?.pendingPrompt?.promptId ?? ""}
           data-input-prompt={poller.activeJob?.pendingPrompt?.prompt ?? ""}
           data-waiting={String(poller.activeJob?.status === "waitingInput" || Boolean(poller.activeJob?.pendingPrompt))}
+          data-progress-kind={poller.activeJob?.progress?.kind ?? ""}
+          data-progress-current={
+            poller.activeJob?.progress?.kind === "loraTag" ? String(poller.activeJob.progress.current) : ""
+          }
         >
           {poller.reconnecting ? "reconnecting" : logs.lines.join(",")}
         </output>
@@ -117,6 +127,20 @@ it("streams live job logs and state transitions over SSE and resyncs on reconnec
     expect(outEl?.getAttribute("data-action-url")).toBe("");
     expect(outEl?.getAttribute("data-prompt-id")).toBe("");
     expect(outEl?.getAttribute("data-waiting")).toBe("false");
+
+    await act(async () => {
+      emit.progress("job", {
+        kind: "loraTag",
+        current: 3,
+        total: 10,
+        newlyTagged: 3,
+        cachedHits: 1,
+        failed: 0,
+        backend: "cloud",
+      });
+    });
+    expect(outEl?.getAttribute("data-progress-kind")).toBe("loraTag");
+    expect(outEl?.getAttribute("data-progress-current")).toBe("3");
 
     await act(async () => {
       emit.log("job", "ready");

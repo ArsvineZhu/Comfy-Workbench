@@ -12,10 +12,11 @@ use workbench_platform::jobs::EnqueueJobRequest;
 
 use crate::error::TrainingError;
 use crate::remote_scripts::{
-    DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, build_deploy_lora_script, build_probe_script,
-    build_setup_train_env_script, parse_marker_json,
+    build_deploy_lora_script, build_probe_script, build_setup_train_env_script, parse_marker_json,
 };
-use crate::runner::{ColabTrainRequest, ColabTrainingRunner, StageCtx};
+use crate::runner::{
+    ColabTrainRequest, ColabTrainingRunner, StageCtx, job_log_callback, resolve_roots,
+};
 use crate::runner_poll::poll_detached_training;
 use crate::store_ops::StoredProjectRow;
 
@@ -172,7 +173,7 @@ fn readiness_from_probe(
         authenticated,
         Some(session_name),
         sessions,
-        "Colab runtime reachable".to_owned(),
+        String::new(),
     );
     report.drive_mounted = probe_bool(parsed, "driveMounted", true);
     report.venv_ready = probe_bool(parsed, "venvReady", false);
@@ -292,14 +293,13 @@ impl ColabTrainingRunner {
             ));
         };
 
-        let drv = drive_root.unwrap_or(DEFAULT_DRIVE_ROOT);
-        let lr = lora_root.unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
+        let (drv, lr) = resolve_roots(drive_root, lora_root);
         let probe = self
             .colab
             .exec_script(
                 ColabExecParams {
                     session: session.clone(),
-                    script: build_probe_script(clean_proj, &row.base_model, drv, lr),
+                    script: build_probe_script(clean_proj, &row.base_model, &drv, &lr),
                     timeout_s: Some(25.0),
                     env: None,
                     max_retries: Some(1),
@@ -363,20 +363,20 @@ impl ColabTrainingRunner {
         cancel: &CancellationToken,
     ) -> Result<ColabStageOutcome, TrainingError> {
         let clean_proj = validate_safe_slug(req.project_name.trim())?;
-        let drive_root = req.drive_root.as_deref().unwrap_or(DEFAULT_DRIVE_ROOT);
-        let lora_root = req.lora_root.as_deref().unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
+        let (drive_root, lora_root) =
+            resolve_roots(req.drive_root.as_deref(), req.lora_root.as_deref());
         let opts = ColabCallOptions {
             cancel: cancel.clone(),
             on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
-            on_log: None,
+            on_log: Some(job_log_callback(self.jobs.clone(), job_id.clone())),
         };
         let session = self.ensure_session(req, cancel, &opts).await?;
         let ctx = StageCtx {
             job_id,
             session: &session,
             project: clean_proj,
-            drive_root,
-            lora_root,
+            drive_root: &drive_root,
+            lora_root: &lora_root,
             req,
             cancel,
             opts: &opts,
@@ -385,7 +385,14 @@ impl ColabTrainingRunner {
         match stage {
             ColabStageKind::Push => {
                 self.ensure_drive_mounted(&ctx).await?;
-                let prepared_count = self.prepare_and_upload_dataset(&ctx).await?;
+                let probe = self.probe_runtime(&ctx).await.unwrap_or_default();
+                let (prepared_count, _) = self
+                    .prepare_and_upload_dataset(
+                        &ctx,
+                        probe.vram_total_mib,
+                        probe.base_model_path.clone(),
+                    )
+                    .await?;
                 let mut out = stage_outcome(stage, session);
                 out.prepared_count = Some(prepared_count);
                 Ok(out)
@@ -397,7 +404,7 @@ impl ColabTrainingRunner {
                     .exec_script(
                         ColabExecParams {
                             session: session.clone(),
-                            script: build_setup_train_env_script(drive_root, lora_root),
+                            script: build_setup_train_env_script(),
                             timeout_s: Some(600.0),
                             env: None,
                             max_retries: Some(1),

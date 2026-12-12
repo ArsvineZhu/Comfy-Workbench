@@ -1,9 +1,12 @@
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { Minus, Plus, Scan } from "lucide-react";
+import { Minus, Plus, Scan, ShieldAlert, ShieldCheck } from "lucide-react";
+import { workbenchApi } from "@/api/http";
 import { SafeImage } from "@/components/SafeImage";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useNsfwGuard, useNsfwVerdict } from "@/hooks/useNsfwGuard";
 import { useI18n } from "@/i18n";
+import { assetNsfwKey, hasExplicitPromptTags } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
 
 export type ViewerImage = Pick<React.ComponentProps<typeof SafeImage>, "nsfwKey" | "check" | "promptHint" | "knownVerdict"> & {
@@ -12,9 +15,49 @@ export type ViewerImage = Pick<React.ComponentProps<typeof SafeImage>, "nsfwKey"
 };
 
 export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: () => void }) {
+  const { t } = useI18n();
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [savingNsfw, setSavingNsfw] = useState(false);
+  const { store } = useNsfwGuard();
+  const sha = image.check?.sha256?.toLowerCase() ?? "";
+  const verdictKey = image.nsfwKey ?? image.check?.id ?? (sha ? assetNsfwKey(sha) : "");
+  const cached = useNsfwVerdict(verdictKey);
+  const effectiveVerdict = cached ?? image.knownVerdict ?? undefined;
+  const isNsfw = effectiveVerdict?.source === "manual"
+    ? effectiveVerdict.isNsfw
+    : Boolean(effectiveVerdict?.isNsfw || (image.promptHint && hasExplicitPromptTags(image.promptHint)));
+
+  const handleToggleNsfw = async () => {
+    if (!sha || savingNsfw) return;
+    setSavingNsfw(true);
+    try {
+      const next = await workbenchApi.vision.setNsfwOverride(sha, !isNsfw);
+      store.seedVerdict(assetNsfwKey(sha), next);
+      store.seedVerdict(`asset-visual:${sha}`, next);
+      if (verdictKey && verdictKey !== assetNsfwKey(sha) && verdictKey !== `asset-visual:${sha}`) {
+        store.seedVerdict(verdictKey, next);
+      }
+    } catch {
+      // keep current state on failure
+    } finally {
+      setSavingNsfw(false);
+    }
+  };
+
+  const tools = sha ? (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={savingNsfw}
+      onClick={() => void handleToggleNsfw()}
+    >
+      {isNsfw ? <ShieldCheck className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />}
+      <span>{t(isNsfw ? "nsfw.markSafe" : "nsfw.markNsfw")}</span>
+    </Button>
+  ) : undefined;
+
   return (
-    <ZoomableMediaDialog title={image.alt} size={size} onClose={onClose}>
+    <ZoomableMediaDialog title={image.alt} size={size} tools={tools} onClose={onClose}>
       {(width) => (
         <SafeImage
           {...image}

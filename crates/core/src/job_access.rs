@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use workbench_contracts::{
     AccessLevel, AgentCapability, AgentProposalPatch, AgentProposalStatus, ApiError,
     ApplyProposalResponse, DomainEvent, ErrorCode, JobId, JobLogEntry, JobSnapshot, Principal,
@@ -239,5 +241,33 @@ impl AppServices {
                 ),
             )),
         }
+    }
+
+    pub fn apply_proposals_batch(
+        &self,
+        principal: &Principal,
+        proposal_ids: &[String],
+    ) -> Result<Vec<String>, ApiError> {
+        require_owner(principal)?;
+        let mut seen = HashSet::new();
+        let mut clean_ids = Vec::with_capacity(proposal_ids.len());
+        for raw in proposal_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                clean_ids.push(trimmed.to_owned());
+            }
+        }
+        if clean_ids.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "proposalIds must not be empty",
+            ));
+        }
+        let mut applied = Vec::with_capacity(clean_ids.len());
+        for id in &clean_ids {
+            let _ = self.apply_proposal(principal, id)?;
+            applied.push(id.clone());
+        }
+        Ok(applied)
     }
 }

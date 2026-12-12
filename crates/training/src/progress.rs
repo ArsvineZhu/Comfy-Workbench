@@ -47,15 +47,51 @@ fn parse_f64_prefix(s: &str) -> Option<(f64, &str)> {
     val.is_finite().then_some((val, &s[end..]))
 }
 
-fn parse_resuming_line(line: &str) -> Option<(u64, u32)> {
+struct ResumingMeta {
+    base_step: u64,
+    base_epoch: u32,
+    target_epochs: Option<u32>,
+    target_steps: Option<u64>,
+}
+
+fn parse_resuming_line(line: &str) -> Option<ResumingMeta> {
     let rest = line.split("[run_train] Resuming ").nth(1)?;
+    let before_step = rest.split("(step ").next().unwrap_or("");
+    let parsed_epoch_pair = before_step.split("epoch ").nth(1).and_then(|ep_part| {
+        let (ep, rem) = parse_u64_prefix(ep_part.trim_start())?;
+        let ep_u32 = u32::try_from(ep).ok()?;
+        let tot_u32 = rem
+            .strip_prefix('/')
+            .and_then(|r| parse_u64_prefix(r))
+            .and_then(|(tot, _)| u32::try_from(tot).ok());
+        Some((ep_u32, tot_u32))
+    });
+
     let after_step = rest.split("(step ").nth(1)?;
-    let (resume_base, rem) = parse_u64_prefix(after_step)?;
-    let after_arrow = rem.split("->").nth(1)?.trim_start();
-    let after_epoch = after_arrow.strip_prefix("epoch ")?;
-    let (ep, _) = parse_u64_prefix(after_epoch)?;
-    let ep_u32 = u32::try_from(ep).ok()?;
-    Some((resume_base, ep_u32))
+    let (base_step, rem) = parse_u64_prefix(after_step)?;
+    let target_steps = rem
+        .strip_prefix('/')
+        .and_then(parse_u64_prefix)
+        .map(|(tot, _)| tot);
+
+    let next_epoch = rem
+        .split("->")
+        .nth(1)
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("epoch "))
+        .and_then(parse_u64_prefix)
+        .and_then(|(ep, _)| u32::try_from(ep).ok());
+
+    let (base_epoch, target_epochs) = match parsed_epoch_pair {
+        Some((ep, tot)) => (ep, tot),
+        None => (next_epoch?.saturating_sub(1), None),
+    };
+    Some(ResumingMeta {
+        base_step,
+        base_epoch,
+        target_epochs,
+        target_steps,
+    })
 }
 
 fn parse_epoch_line(line: &str) -> Option<(u32, u32)> {
@@ -112,8 +148,10 @@ fn parse_kv_float(inner: &str, key: &str) -> Option<f64> {
 fn parse_tqdm_step(line: &str) -> Option<TqdmStep> {
     let idx = line.find("steps:")?;
     let after_steps = &line[idx + "steps:".len()..];
-    let bar_end = after_steps.find("| ")?;
-    let after_bar = after_steps[bar_end + 2..].trim_start();
+    let first_pipe = after_steps.find('|')?;
+    let after_first = &after_steps[first_pipe + 1..];
+    let second_pipe = after_first.find('|')?;
+    let after_bar = after_first[second_pipe + 1..].trim_start();
     let (step, rem) = parse_u64_prefix(after_bar)?;
     let rem = rem.strip_prefix('/')?;
     let (total, rem) = parse_u64_prefix(rem)?;
@@ -132,6 +170,15 @@ fn parse_tqdm_step(line: &str) -> Option<TqdmStep> {
         avr_loss,
         lr,
     })
+}
+
+fn parse_epoch_incremented_segment(seg: &str) -> Option<u32> {
+    let idx = seg.find("epoch is incremented.")?;
+    let after_marker = &seg[idx + "epoch is incremented.".len()..];
+    let ep_idx = after_marker.find("epoch:")?;
+    let after = after_marker[ep_idx + "epoch:".len()..].trim_start();
+    let (ep, _) = parse_u64_prefix(after)?;
+    u32::try_from(ep).ok()
 }
 
 fn parse_epoch_incremented(joined: &str) -> Option<u32> {
@@ -175,6 +222,78 @@ fn parse_checkpoint_name(line: &str) -> Option<String> {
     None
 }
 
+#[derive(Default)]
+struct ScanState {
+    resumed: bool,
+    resume_base_step: u64,
+    resume_base_epoch: u32,
+    total_epochs: Option<u32>,
+    first_session_epoch: Option<u32>,
+    session_epoch: Option<u32>,
+    first_session_step: Option<u64>,
+    session_step: u64,
+    total_steps: u64,
+    resume_target_steps: Option<u64>,
+    sec_per_it: Option<f64>,
+    avr_loss: Option<f64>,
+    learning_rate: Option<f64>,
+    latest_checkpoint: Option<String>,
+}
+
+impl ScanState {
+    fn record_epoch(&mut self, ep: u32) {
+        if self.first_session_epoch.is_none() {
+            self.first_session_epoch = Some(ep);
+        }
+        self.session_epoch = Some(ep);
+    }
+
+    fn scan_lines(&mut self, joined: &str) {
+        for seg in joined.split(['\r', '\n']) {
+            if let Some(meta) = parse_resuming_line(seg) {
+                self.resumed = true;
+                self.resume_base_step = meta.base_step;
+                self.resume_base_epoch = meta.base_epoch;
+                if self.total_epochs.is_none() {
+                    self.total_epochs = meta.target_epochs;
+                }
+                if meta.target_steps.is_some() {
+                    self.resume_target_steps = meta.target_steps;
+                }
+            }
+            if let Some((cur, tot)) = parse_epoch_line(seg) {
+                self.record_epoch(cur);
+                self.total_epochs = Some(tot);
+            }
+            if let Some(ep) = parse_epoch_incremented_segment(seg) {
+                self.record_epoch(ep);
+            }
+            if let Some(tot) = parse_total_opt_steps(seg) {
+                self.total_steps = tot;
+            }
+            if let Some(st) = parse_tqdm_step(seg) {
+                if self.first_session_step.is_none() {
+                    self.first_session_step = Some(st.step);
+                }
+                self.session_step = st.step;
+                self.total_steps = st.total;
+                if st.sec_per_it.is_some() {
+                    self.sec_per_it = st.sec_per_it;
+                }
+                if st.avr_loss.is_some() {
+                    self.avr_loss = st.avr_loss;
+                }
+                if st.lr.is_some() {
+                    self.learning_rate = st.lr;
+                }
+            }
+            if let Some(ckpt) = parse_checkpoint_name(seg) {
+                self.latest_checkpoint = Some(ckpt);
+            }
+        }
+    }
+}
+
 #[must_use]
 #[allow(
     clippy::cast_precision_loss,
@@ -185,71 +304,67 @@ pub fn parse_train_progress(
     lines: &[String],
     fallback_total_epochs: Option<u32>,
 ) -> Option<ParsedTrainProgress> {
-    let mut resumed = false;
-    let mut resume_base: u64 = 0;
-    let mut current_epoch: Option<u32> = None;
-    let mut total_epochs = fallback_total_epochs;
-    let mut session_step: u64 = 0;
-    let mut total_steps: u64 = 0;
-    let mut sec_per_it: Option<f64> = None;
-    let mut avr_loss: Option<f64> = None;
-    let mut learning_rate: Option<f64> = None;
-    let mut latest_checkpoint: Option<String> = None;
-
+    let mut state = ScanState {
+        total_epochs: fallback_total_epochs,
+        ..ScanState::default()
+    };
     let joined = lines.join("\n");
-    for seg in joined.split(['\r', '\n']) {
-        if let Some((base, ep)) = parse_resuming_line(seg) {
-            resumed = true;
-            resume_base = base;
-            current_epoch = Some(ep);
-        }
-        if let Some((cur, tot)) = parse_epoch_line(seg) {
-            current_epoch = Some(cur);
-            total_epochs = Some(tot);
-        }
-        if let Some(tot) = parse_total_opt_steps(seg) {
-            total_steps = tot;
-        }
-        if let Some(st) = parse_tqdm_step(seg) {
-            session_step = st.step;
-            total_steps = st.total;
-            if st.sec_per_it.is_some() {
-                sec_per_it = st.sec_per_it;
-            }
-            if st.avr_loss.is_some() {
-                avr_loss = st.avr_loss;
-            }
-            if st.lr.is_some() {
-                learning_rate = st.lr;
-            }
-        }
-        if let Some(ckpt) = parse_checkpoint_name(seg) {
-            latest_checkpoint = Some(ckpt);
-        }
-    }
-
+    state.scan_lines(&joined);
     if let Some(ep) = parse_epoch_incremented(&joined) {
-        current_epoch = Some(ep);
+        state.record_epoch(ep);
     }
-
-    if total_steps == 0 && current_epoch.is_none() && session_step == 0 {
+    if state.total_steps == 0
+        && let Some(rt) = state.resume_target_steps
+    {
+        state.total_steps = rt;
+    }
+    if state.total_steps == 0
+        && state.session_epoch.is_none()
+        && state.session_step == 0
+        && !state.resumed
+    {
         return None;
     }
 
-    let sum_steps = resume_base.saturating_add(session_step);
-    let cumulative = if total_steps > 0 {
-        sum_steps.min(total_steps)
+    let current_epoch = if state.resumed {
+        match state.session_epoch {
+            None => Some(state.resume_base_epoch.saturating_add(1)),
+            Some(se)
+                if state
+                    .first_session_epoch
+                    .is_some_and(|first| first <= state.resume_base_epoch) =>
+            {
+                let raw = state.resume_base_epoch.saturating_add(se);
+                Some(state.total_epochs.map_or(raw, |tot| raw.min(tot)))
+            }
+            Some(se) => Some(se),
+        }
+    } else {
+        state.session_epoch
+    };
+
+    let sum_steps = if state.resumed
+        && state
+            .first_session_step
+            .is_none_or(|first| first < state.resume_base_step)
+    {
+        state.resume_base_step.saturating_add(state.session_step)
+    } else {
+        state.session_step
+    };
+    let cumulative = if state.total_steps > 0 {
+        sum_steps.min(state.total_steps)
     } else {
         sum_steps
     };
-    let percent = if total_steps > 0 {
-        ((100.0 * cumulative as f64 / total_steps as f64) * 10.0).round() / 10.0
+    let percent = if state.total_steps > 0 {
+        ((100.0 * cumulative as f64 / state.total_steps as f64) * 10.0).round() / 10.0
     } else {
         0.0
     };
-    let eta_seconds = sec_per_it.and_then(|spi| {
-        if total_steps > 0 && spi >= 0.0 && spi.is_finite() {
-            let rem = total_steps.saturating_sub(cumulative) as f64;
+    let eta_seconds = state.sec_per_it.and_then(|spi| {
+        if state.total_steps > 0 && spi >= 0.0 && spi.is_finite() {
+            let rem = state.total_steps.saturating_sub(cumulative) as f64;
             Some((rem * spi).round() as u64)
         } else {
             None
@@ -257,19 +372,19 @@ pub fn parse_train_progress(
     });
 
     Some(ParsedTrainProgress {
-        resumed,
-        resume_base_step: resume_base,
-        session_step,
+        resumed: state.resumed,
+        resume_base_step: state.resume_base_step,
+        session_step: state.session_step,
         cumulative_step: cumulative,
-        total_steps,
+        total_steps: state.total_steps,
         current_epoch,
-        total_epochs,
+        total_epochs: state.total_epochs,
         percent,
-        sec_per_it: sec_per_it.map(|v| (v * 1000.0).round() / 1000.0),
-        avr_loss,
-        learning_rate,
+        sec_per_it: state.sec_per_it.map(|v| (v * 1000.0).round() / 1000.0),
+        avr_loss: state.avr_loss,
+        learning_rate: state.learning_rate,
         eta_seconds,
-        latest_checkpoint,
+        latest_checkpoint: state.latest_checkpoint,
     })
 }
 

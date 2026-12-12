@@ -6,6 +6,7 @@ import type {
   SignedAssetSummary,
   TagGroupId,
   VisionAnalysisResult,
+  VisionComputeMode,
   WatermarkCandidateDto,
   WatermarkRegionRect,
 } from "@comfy-workbench/protocol";
@@ -120,7 +121,7 @@ export async function analyzeVisionAsset(
     threshold: number;
     colorCount: number;
     useSubjectMask: boolean;
-    visionCompute?: string;
+    visionCompute?: VisionComputeMode;
     paletteOnly?: boolean;
   },
 ): Promise<AssetDetail> {
@@ -145,7 +146,7 @@ export async function analyzeVisionAsset(
     characterColors: false,
     watermarks: false,
     useSubjectMask: params.useSubjectMask,
-    preferCloud: params.visionCompute === "cloud",
+    computeMode: params.visionCompute ?? "auto",
     rawThreshold: params.threshold,
     colorCount: params.colorCount,
   });

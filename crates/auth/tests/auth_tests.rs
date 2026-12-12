@@ -148,6 +148,33 @@ fn grants_check_access_and_api_error_mapping() {
         auth.check_access(&agent, ResourceKind::Scene, "scene-1", AccessLevel::Read),
         Err(AuthError::GrantRequired(_))
     ));
+
+    // Re-granting the same (token, kind, id) upserts in place instead of appending duplicates
+    let first = auth
+        .grant_resource(CreateGrantRequest {
+            token_id: minted.summary.id.clone(),
+            resource_kind: ResourceKind::LoraProject,
+            resource_id: "proj-1".to_owned(),
+            access_level: AccessLevel::Read,
+            media_policy: MediaPolicy::MetadataOnly,
+            expires_at: None,
+        })
+        .unwrap();
+    let updated = auth
+        .grant_resource(CreateGrantRequest {
+            token_id: minted.summary.id.clone(),
+            resource_kind: ResourceKind::LoraProject,
+            resource_id: "proj-1".to_owned(),
+            access_level: AccessLevel::Run,
+            media_policy: MediaPolicy::IncludeNsfw,
+            expires_at: None,
+        })
+        .unwrap();
+    assert_eq!(first.id, updated.id);
+    let listed = auth.list_grants(Some(&minted.summary.id)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].access_level, AccessLevel::Run);
+    assert_eq!(listed[0].media_policy, MediaPolicy::IncludeNsfw);
 }
 
 #[tokio::test]
@@ -261,6 +288,31 @@ async fn proposals_audit_and_event_bus_filtering() {
     );
     let received = agent_rx.recv().await.unwrap();
     assert_eq!(received.id, expected.id);
+}
+
+#[test]
+fn audit_clear_and_revoked_token_purge() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let auth = AuthService::new(store, EventBus::new(16));
+    let minted = auth
+        .mint_token("TempAgent", vec![AgentCapability::MetaRead], None)
+        .unwrap();
+    auth.record_audit(AuditRecordInput {
+        token_id: minted.summary.id.clone(),
+        transport: "http".to_owned(),
+        action: "GET /api/auth/whoami".to_owned(),
+        resource_kind: None,
+        resource_id: None,
+        decision: AgentAuditDecision::Allow,
+    })
+    .unwrap();
+    assert_eq!(auth.list_audit_entries(10).unwrap().len(), 1);
+    assert_eq!(auth.clear_audit_entries().unwrap(), 1);
+    assert!(auth.list_audit_entries(10).unwrap().is_empty());
+
+    assert!(auth.revoke_token(&minted.summary.id).unwrap());
+    assert_eq!(auth.purge_revoked_tokens().unwrap(), 1);
+    assert!(auth.list_tokens().unwrap().is_empty());
 }
 
 #[test]

@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, Cloud, Cpu, Download, FolderOpen, Laptop, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import type { InstanceHardware, StudioInstancesResponse } from "@/api/compute";
-import type { JobSummary, ModelEntry, SystemInfo, VisionComputeMode } from "@/api/system";
-import { JobStatusBadge } from "@/components/JobStatusBadge";
+import type { ModelEntry, SystemInfo, VisionComputeMode } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -20,7 +19,6 @@ interface StudioEnvironmentPopoverProps {
   online: boolean;
   systemInfo: SystemInfo | null;
   models: ModelEntry[];
-  jobs: JobSummary[];
   downloadingModelId: string | null;
   verifyingModelId?: string | null;
   onOpenDataDir: () => void;
@@ -54,7 +52,6 @@ export function StudioEnvironmentPopover({
   online,
   systemInfo,
   models,
-  jobs,
   downloadingModelId,
   verifyingModelId = null,
   onOpenDataDir,
@@ -288,20 +285,6 @@ export function StudioEnvironmentPopover({
             )}
           </div>
         </div>
-
-        {jobs.length > 0 ? (
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.recentJobs")}</span>
-            <div className="max-h-28 space-y-1 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
-              {jobs.slice(0, 5).map((job) => (
-                <div key={job.id} className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="truncate text-[var(--fg-primary)]">{job.label}</span>
-                  <JobStatusBadge status={job.status} />
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
       </PopoverContent>
     </Popover>
   );

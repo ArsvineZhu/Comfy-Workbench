@@ -2,13 +2,26 @@ const SAMPLE_SIZE = 32;
 const HUE_FAMILIES = 24;
 const MAX_COLORS = 4;
 
+type RgbColor = readonly [number, number, number];
+export type PreviewPalette = readonly [RgbColor, RgbColor, RgbColor, RgbColor];
+
+export const DEFAULT_PREVIEW_PALETTE: PreviewPalette = [
+  [0.42, 0.48, 0.88],
+  [0.85, 0.36, 0.62],
+  [0.28, 0.72, 0.88],
+  [0.56, 0.42, 0.92],
+];
+
 type ColorBucket = { score: number; r: number; g: number; b: number };
 
-function bucketColor({ r, g, b, score }: ColorBucket): string {
-  return `rgb(${Math.round(r / score)} ${Math.round(g / score)} ${Math.round(b / score)})`;
+function bucketRgb({ r, g, b, score }: ColorBucket): RgbColor {
+  return [r / score / 255, g / score / 255, b / score / 255];
 }
 
-export function samplePreviewColors(context: CanvasRenderingContext2D, image: HTMLImageElement): string[] {
+export function samplePreviewPalette(
+  context: CanvasRenderingContext2D,
+  image: CanvasImageSource,
+): PreviewPalette | null {
   context.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
   context.drawImage(image, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
   const pixels = context.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
@@ -46,8 +59,18 @@ export function samplePreviewColors(context: CanvasRenderingContext2D, image: HT
     })) continue;
     picked.push(family);
   }
-  if (!picked.length) return neutral.score ? [bucketColor(neutral)] : [];
-  return picked.sort((a, b) => a.hue - b.hue).map(bucketColor);
+  if (!picked.length) {
+    if (!neutral.score) return null;
+    const avg = bucketRgb(neutral);
+    return [avg, avg, avg, avg];
+  }
+  const colors = picked.sort((a, b) => a.hue - b.hue).map(bucketRgb);
+  return [
+    colors[0]!,
+    colors[1 % colors.length]!,
+    colors[2 % colors.length]!,
+    colors[3 % colors.length]!,
+  ];
 }
 
 export function createPreviewColorContext(): CanvasRenderingContext2D | null {

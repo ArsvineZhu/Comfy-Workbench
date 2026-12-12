@@ -11,8 +11,7 @@ use workbench_compute::{
 };
 use workbench_contracts::{
     ApiError, ColabSyncJobPayload, ColabTrainJobPayload, ColabUpJobPayload, ErrorCode,
-    InstanceKind, JobId, JobPayload, JobProgressSnapshot, JobResultPayload, JobSnapshot, JobStatus,
-    Principal,
+    InstanceKind, JobId, JobPayload, JobResultPayload, JobSnapshot, JobStatus, Principal,
 };
 use workbench_generation::ComfyTarget;
 use workbench_models::DownloadModelRequest;
@@ -222,6 +221,12 @@ impl AppServices {
             JobPayload::ColabStage { stage, request } => {
                 self.spawn_colab_stage(job_id, stage, request);
             }
+            JobPayload::LoraTag {
+                project_name,
+                force,
+                compute_mode,
+                raw_threshold,
+            } => self.spawn_lora_tag(job_id, project_name, force, compute_mode, raw_threshold),
             JobPayload::LoraWatermarkScan {
                 project_name,
                 shas,
@@ -349,57 +354,6 @@ impl AppServices {
                         .fail(&job_id, format!("sync task failed: {err}"));
                 }
             }
-        });
-    }
-
-    pub fn spawn_watermark_scan(
-        self: &Arc<Self>,
-        job_id: JobId,
-        shas: Vec<String>,
-        threshold: Option<f64>,
-    ) {
-        let services = Arc::clone(self);
-        self.dispatcher.spawn(async move {
-            let Ok((_, cancel)) = services.jobs.mark_running(&job_id) else {
-                return;
-            };
-            let total = shas.len();
-            let mut scanned = 0_usize;
-            let mut failed = 0_usize;
-            for sha in &shas {
-                if cancel.is_cancelled() {
-                    let _ = services.jobs.mark_cancelled(&job_id, None);
-                    return;
-                }
-                match services
-                    .vision
-                    .detect_watermarks(&Principal::Owner, sha, threshold, cancel.clone())
-                    .await
-                {
-                    Ok(_) => scanned += 1,
-                    Err(err) if err.is_cancelled() => {
-                        let _ = services.jobs.mark_cancelled(&job_id, None);
-                        return;
-                    }
-                    Err(_) => failed += 1,
-                }
-                let _ = services.jobs.update_progress(
-                    &job_id,
-                    &JobProgressSnapshot::WatermarkScan {
-                        scanned,
-                        failed,
-                        total,
-                    },
-                );
-            }
-            let _ = services.jobs.complete(
-                &job_id,
-                Some(&JobResultPayload::WatermarkScan {
-                    scanned,
-                    failed,
-                    total,
-                }),
-            );
         });
     }
 

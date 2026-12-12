@@ -10,6 +10,7 @@ import os
 import tarfile
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -32,7 +33,13 @@ if TOOLCHAIN_TAR.is_file():
         tf.extractall(SRC_DIR, filter='data')
     TOOLCHAIN_TAR.unlink(missing_ok=True)
 
-if importlib.util.find_spec('onnxruntime') is None:
+_ort_probe = (
+    "import onnxruntime as o; "
+    "raise SystemExit(0 if 'CUDAExecutionProvider' in o.get_available_providers() else 1)"
+)
+_ort_ok = subprocess.run([sys.executable, '-c', _ort_probe], check=False).returncode == 0
+if not _ort_ok:
+    subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y', '-q', 'onnxruntime'], check=False)
     subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime-gpu', 'pillow', 'numpy'], check=False)
     if importlib.util.find_spec('onnxruntime') is None:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime', 'pillow', 'numpy'], check=True)
@@ -73,9 +80,11 @@ from workbench_worker.vision.u2net import U2NetExtractor
 from workbench_worker.vision.oklab import analyze_image
 
 tagger = PixaiOnnxTagger(ensure_model('pixai_onnx'), ensure_model('pixai_config'), prefer_gpu=True)
+print(f'[vision] pixai providers={tagger.providers_used}', flush=True)
 extractor = U2NetExtractor(ensure_model('u2net')) if req.get('useSubjectMask', True) else None
 results = {}
-for item in req['items']:
+total_items = len(req['items'])
+for idx, item in enumerate(req['items'], 1):
     with Image.open(item['path']) as img:
         cats = tagger.tag_raw(img, raw_threshold=float(req.get('rawThreshold', 0.10)))
         palette_payload = None
@@ -100,6 +109,7 @@ for item in req['items']:
                 ],
             }
         results[item['id']] = {'categories': cats, 'palette': palette_payload, 'maskPngBase64': mask_b64}
+    print(f'[vision] {idx}/{total_items}', flush=True)
 print('STUDIO_VISION_BEGIN')
 print(json.dumps(results))
 print('STUDIO_VISION_END')
@@ -149,6 +159,7 @@ def run_colab_vision_batch(
     use_subject_mask: bool = True,
     output_mask_dir: Path | None = None,
     cancel_event: threading.Event | None = None,
+    on_log: Callable[[str], None] | None = None,
 ) -> tuple[str, dict[str, dict[str, object]]]:
     if not items:
         return "", {}
@@ -161,6 +172,9 @@ def run_colab_vision_batch(
     if selected is None:
         raise ColabCliError("No active tracked Colab session found.")
 
+    if on_log is not None:
+        on_log(f"Colab vision ('{selected.name}'): uploading {len(items)} image(s)...")
+
     with tempfile.TemporaryDirectory(prefix="studio_vision_") as tmp_dir:
         tmp_root = Path(tmp_dir)
         tc_path = tmp_root / "tc.tar.gz"
@@ -168,12 +182,14 @@ def run_colab_vision_batch(
         runner.upload_file(selected.name, tc_path, "content/_studio_vision_tc.tar.gz", cancel_event=cancel_event)
 
         remote_items: list[dict[str, str]] = []
-        for item_id, local_path in items:
+        for idx, (item_id, local_path) in enumerate(items, 1):
             suffix = local_path.suffix.lower() or ".png"
             digest = hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:12]
             remote_rel = f"content/_studio_vision_{digest}{suffix}"
             runner.upload_file(selected.name, local_path, remote_rel, cancel_event=cancel_event)
             remote_items.append({"id": item_id, "path": f"/{remote_rel}"})
+            if on_log is not None and (idx == len(items) or idx % 10 == 0):
+                on_log(f"Colab vision ('{selected.name}'): uploaded {idx}/{len(items)}")
 
         req_path = tmp_root / "req.json"
         req_path.write_text(
@@ -196,7 +212,28 @@ def run_colab_vision_batch(
         f"import pathlib\n{_REMOTE_RUNNER}\n"
         "for p in pathlib.Path('/content').glob('_studio_vision_*'): p.unlink(missing_ok=True)\n"
     )
-    rc, output = runner.exec_script(selected.name, cleanup, timeout=300.0, stream=False, cancel_event=cancel_event)
+    in_json = False
+
+    def _handle_output(line: str) -> None:
+        nonlocal in_json
+        stripped = line.strip()
+        if stripped == "STUDIO_VISION_BEGIN":
+            in_json = True
+            return
+        if stripped == "STUDIO_VISION_END":
+            in_json = False
+            return
+        if not in_json and stripped and on_log is not None:
+            on_log(line)
+
+    rc, output = runner.exec_script(
+        selected.name,
+        cleanup,
+        timeout=300.0,
+        stream=on_log is not None,
+        on_output=_handle_output if on_log is not None else None,
+        cancel_event=cancel_event,
+    )
     if rc != 0 or has_remote_traceback(output):
         raise ColabCliError(f"Colab vision failed on '{selected.name}' (exit {rc}):\n{output}")
 

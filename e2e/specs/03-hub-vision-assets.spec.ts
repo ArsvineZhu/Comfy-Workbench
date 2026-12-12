@@ -167,10 +167,19 @@ test.describe("03 Hub Vision Full Controls, Watermarks, Multi-Color CV, NSFW Inv
 
     await main.getByRole("button", { name: "隐藏元信息" }).click();
     await main.getByRole("button", { name: "隐藏元信息" }).click();
-    await main.getByRole("button", { name: "NSFW" }).click();
+    await main.getByRole("button", { name: "NSFW", exact: true }).click();
     await main.getByRole("button", { name: "角色", exact: true }).click();
     await expect(main.getByText("test_char")).toBeVisible();
     await main.getByRole("button", { name: "全部", exact: true }).click();
+
+    // Manual NSFW override toggle in VisionInspector
+    const markNsfwBtn = main.getByRole("button", { name: "标记为 NSFW" });
+    await expect(markNsfwBtn).toBeVisible();
+    await markNsfwBtn.click();
+    const markSafeBtn = main.getByRole("button", { name: "标记为安全" });
+    await expect(markSafeBtn).toBeVisible({ timeout: 10_000 });
+    await markSafeBtn.click();
+    await expect(markNsfwBtn).toBeVisible({ timeout: 10_000 });
 
     // Click tag to copy, omit tag X, restore omitted, Copy All
     await main.getByRole("button", { name: /1girl/ }).first().click();

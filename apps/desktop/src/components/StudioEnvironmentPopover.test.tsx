@@ -64,7 +64,6 @@ describe("StudioEnvironmentPopover", () => {
                     optional: false,
                   },
                 ]}
-                jobs={[]}
                 downloadingModelId={null}
                 onOpenDataDir={() => undefined}
                 onChangeVisionCompute={() => undefined}

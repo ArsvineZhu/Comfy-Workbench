@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{ColorCalibrationWorkspace, DatasetAuditReport, TrainingPlanConfig};
-use crate::vision::WatermarkRegionRect;
+use crate::vision::{VisionComputeMode, WatermarkRegionRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -410,7 +410,7 @@ pub struct TagProjectPayload {
     #[serde(default)]
     pub force: bool,
     #[serde(default)]
-    pub prefer_cloud: bool,
+    pub compute_mode: VisionComputeMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub raw_threshold: Option<f64>,

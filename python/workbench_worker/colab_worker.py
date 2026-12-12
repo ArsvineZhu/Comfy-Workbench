@@ -373,6 +373,7 @@ def build_colab_server(
             use_subject_mask=optional_bool(params, "useSubjectMask", True),
             output_mask_dir=Path(out_dir_raw) if out_dir_raw is not None else None,
             cancel_event=ctx.cancelled,
+            on_log=lambda msg: ctx.log("info", msg),
         )
         return {"session": session_used, "results": results}
 

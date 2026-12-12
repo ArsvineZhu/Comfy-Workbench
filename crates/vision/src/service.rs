@@ -104,12 +104,28 @@ impl VisionService {
             .map_err(|_| VisionError::Internal("dictionary lock poisoned".to_owned()))
     }
 
-    fn require_local_model(&self, model_id: &str) -> Result<String, VisionError> {
-        let path = self
-            .models
-            .resolve_local_path(model_id)
-            .ok_or_else(|| VisionError::ModelMissing(model_id.to_owned()))?;
+    async fn ensure_local_model(
+        &self,
+        model_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<String, VisionError> {
+        let path = self.ensure_model_path(model_id, cancel).await?;
         Ok(path.to_string_lossy().into_owned())
+    }
+
+    pub async fn ensure_model_path(
+        &self,
+        model_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<PathBuf, VisionError> {
+        match self.models.ensure_local_model(model_id, cancel).await {
+            Ok(path) => Ok(path),
+            Err(workbench_models::ModelError::NotFound(id)) => Err(VisionError::ModelMissing(id)),
+            Err(workbench_models::ModelError::Transfer(
+                workbench_platform::transfer::TransferError::Cancelled,
+            )) => Err(VisionError::Cancelled),
+            Err(err) => Err(VisionError::Model(err)),
+        }
     }
 
     pub(crate) fn authorize_asset<'a>(
@@ -199,8 +215,12 @@ impl VisionService {
         raw_threshold: Option<f64>,
         cancel: CancellationToken,
     ) -> Result<(), VisionError> {
-        let model_path = self.require_local_model(MODEL_PIXAI_ONNX)?;
-        let config_path = self.require_local_model(MODEL_PIXAI_CONFIG)?;
+        let model_path = self
+            .ensure_local_model(MODEL_PIXAI_ONNX, cancel.clone())
+            .await?;
+        let config_path = self
+            .ensure_local_model(MODEL_PIXAI_CONFIG, cancel.clone())
+            .await?;
         let tag_res = self
             .workers
             .tag(
@@ -209,8 +229,8 @@ impl VisionService {
                     model_path,
                     config_path,
                     raw_threshold: Some(raw_threshold.unwrap_or(DEFAULT_RAW_THRESHOLD)),
-                    prefer_gpu: Some(false),
-                    allow_directml: Some(false),
+                    prefer_gpu: Some(true),
+                    allow_directml: Some(true),
                 },
                 cancel,
             )
@@ -246,7 +266,9 @@ impl VisionService {
         threshold: Option<f64>,
         cancel: CancellationToken,
     ) -> Result<Vec<WatermarkCandidateDto>, VisionError> {
-        let wm_model = self.require_local_model(MODEL_WATERMARK_DETECTOR)?;
+        let wm_model = self
+            .ensure_local_model(MODEL_WATERMARK_DETECTOR, cancel.clone())
+            .await?;
         let res = self
             .workers
             .detect_watermarks(
@@ -254,8 +276,8 @@ impl VisionService {
                     image_path: image_path.to_owned(),
                     model_path: wm_model,
                     threshold,
-                    prefer_gpu: Some(false),
-                    allow_directml: Some(false),
+                    prefer_gpu: Some(true),
+                    allow_directml: Some(true),
                 },
                 cancel,
             )
@@ -336,7 +358,7 @@ impl VisionService {
         let mask_opt = if use_subject_mask {
             let mpath = mask_path(&self.data_dir, sha256)?;
             if !mpath.is_file() {
-                let u2net_path = self.require_local_model(MODEL_U2NET)?;
+                let u2net_path = self.ensure_local_model(MODEL_U2NET, cancel.clone()).await?;
                 let _ = self
                     .workers
                     .subject_mask(
@@ -422,7 +444,7 @@ impl VisionService {
             .await
     }
 
-    /// Return a cached `media_nsfw_cache` verdict or derive and persist one from stored `asset_tags`.
+    /// Return a cached `media_nsfw_cache` verdict (including Layer-1 `fast_visual`) or derive from stored `asset_tags`.
     pub fn resolve_cached_or_tag_nsfw(
         &self,
         sha256: &str,
@@ -430,7 +452,7 @@ impl VisionService {
         resolve_stored_or_tag_nsfw(&self.store, &self.assets, sha256, true)
     }
 
-    /// Return an authoritative persisted verdict (`pixai`, `prompt_meta`, etc.) ignoring heuristic `fast_visual`.
+    /// Return an authoritative persisted verdict (`manual`, `pixai`, `prompt_meta`, etc.), ignoring `fast_visual` so background scans can upgrade it.
     pub fn resolve_authoritative_nsfw(
         &self,
         sha256: &str,
@@ -438,12 +460,33 @@ impl VisionService {
         resolve_stored_or_tag_nsfw(&self.store, &self.assets, sha256, false)
     }
 
-    /// Evaluate cached/tags -> PNG prompt metadata -> 96x96 fast visual natively in Rust.
+    /// Evaluate cached/tags -> PNG prompt metadata -> 96x96 `fast_visual` natively in Rust.
     pub fn evaluate_fast_nsfw_batch(
         &self,
         shas: &[String],
     ) -> Result<BTreeMap<String, Option<AssetNsfwVerdict>>, VisionError> {
         eval_fast_batch(&self.store, &self.assets, shas)
+    }
+
+    /// Owner-only manual NSFW override (`source = "manual"`), preserved against future automatic scans.
+    pub fn set_manual_nsfw_override(
+        &self,
+        principal: &Principal,
+        sha256: &str,
+        is_nsfw: bool,
+    ) -> Result<AssetNsfwVerdict, VisionError> {
+        if !principal.is_owner() {
+            return Err(VisionError::Auth(workbench_auth::AuthError::Forbidden(
+                "owner access required".to_owned(),
+            )));
+        }
+        let valid_sha = validate_sha256(sha256)?;
+        ensure_asset_exists(&self.store, valid_sha)?;
+        let level = if is_nsfw { "explicit" } else { "safe" };
+        let verdict = self
+            .assets
+            .set_nsfw_verdict(valid_sha, is_nsfw, level, 1.0, "manual")?;
+        Ok(verdict)
     }
 
     pub fn save_watermark_regions(

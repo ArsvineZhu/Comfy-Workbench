@@ -1,14 +1,11 @@
-use std::collections::BTreeSet;
-
 use axum::Json;
 use axum::extract::{Path, State};
-use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
     AccessLevel, BatchTagsPayload, BatchTagsResponse, CalibrateLoraProjectPayload,
     CalibrationOverridePayload, ColorCalibrationWorkspace, DeleteLoraItemsPayload,
     DeleteLoraItemsResponse, ErrorCode, JobKind, JobPayload, JobSnapshot, PlanLoraProjectPayload,
-    Principal, ResourceKind, ResourceRef, TagProjectPayload, TagProjectResponse,
-    TrainingPlanConfig, VisionAnalyzeRequest, WatermarkScanPayload,
+    Principal, ResourceKind, ResourceRef, TagProjectPayload, TrainingPlanConfig,
+    WatermarkScanPayload,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -60,84 +57,39 @@ pub(super) async fn tag_project(
     AuthPrincipal(principal): AuthPrincipal,
     Path(name): Path<String>,
     payload: Option<Json<TagProjectPayload>>,
-) -> ApiResult<Json<TagProjectResponse>> {
+) -> ApiResult<Json<JobSnapshot>> {
     require_owner(&principal)?;
-    let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let detail = state
+    let clean_proj = validate_safe_slug(name.trim())?;
+    let _detail = state
         .services
         .training
-        .get_project_detail(&principal, &name, false)?;
+        .get_project_detail(&principal, clean_proj, false)?;
+    let body = payload.map(|Json(p)| p).unwrap_or_default();
 
-    let mut cached_hits = 0_usize;
-    let mut pending_shas = Vec::new();
-    for item in &detail.items {
-        if item.excluded {
-            continue;
-        }
-        let has_existing = state
-            .services
-            .vision
-            .effective_tags(&principal, &item.sha256)
-            .is_ok_and(|eff| !eff.tags.is_empty());
-        if has_existing && !body.force {
-            cached_hits += 1;
-            continue;
-        }
-        pending_shas.push(item.sha256.clone());
-    }
-
-    let mut newly_tagged = 0_usize;
-    let mut failed = 0_usize;
-    let mut cloud_tagged = BTreeSet::new();
-    if body.prefer_cloud
-        && !pending_shas.is_empty()
-        && let Ok(tagged) = state
-            .services
-            .vision
-            .tag_assets_cloud_batch(
-                &principal,
-                &pending_shas,
-                body.raw_threshold,
-                CancellationToken::new(),
-            )
-            .await
-    {
-        newly_tagged += tagged.len();
-        cloud_tagged = tagged;
-    }
-
-    let analyze_req = VisionAnalyzeRequest {
-        tag: true,
-        palette: false,
-        use_subject_mask: false,
-        character_colors: false,
-        watermarks: false,
-        prefer_cloud: false,
-        raw_threshold: body.raw_threshold,
-        color_count: None,
-        watermark_threshold: None,
-    };
-
-    for sha in pending_shas {
-        if cloud_tagged.contains(&sha) {
-            continue;
-        }
-        match state
-            .services
-            .vision
-            .analyze_asset(&principal, &sha, &analyze_req, CancellationToken::new())
-            .await
-        {
-            Ok(_) => newly_tagged += 1,
-            Err(_) => failed += 1,
-        }
-    }
-
-    Ok(Json(TagProjectResponse {
-        newly_tagged,
-        cached_hits,
-        failed,
-    }))
+    let snap = state.services.jobs.enqueue(EnqueueJobRequest {
+        kind: JobKind::LoraTag,
+        label: format!("LoRA auto-tag: {clean_proj}"),
+        origin_principal_id: principal.id().to_owned(),
+        resource_ref: Some(ResourceRef {
+            kind: ResourceKind::LoraProject,
+            id: clean_proj.to_owned(),
+        }),
+        payload: JobPayload::LoraTag {
+            project_name: clean_proj.to_owned(),
+            force: body.force,
+            compute_mode: body.compute_mode,
+            raw_threshold: body.raw_threshold,
+        },
+        requires_approval: false,
+    })?;
+    state.services.spawn_lora_tag(
+        snap.id.clone(),
+        clean_proj.to_owned(),
+        body.force,
+        body.compute_mode,
+        body.raw_threshold,
+    );
+    Ok(Json(snap))
 }
 
 pub(super) async fn plan_project(

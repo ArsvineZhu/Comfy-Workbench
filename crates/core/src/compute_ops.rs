@@ -157,6 +157,22 @@ impl AppServices {
         spec
     }
 
+    pub fn resolve_colab_drive_root(&self, explicit: Option<String>) -> String {
+        explicit
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.local_overrides
+                    .colab
+                    .drive_root
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| self.manifest.colab_defaults.drive_root.clone())
+    }
+
     pub fn build_colab_train_request(
         &self,
         name: String,
@@ -166,6 +182,12 @@ impl AppServices {
             .gpu
             .or_else(|| self.local_overrides.colab.gpu.clone())
             .unwrap_or_else(|| self.manifest.colab_defaults.gpu.clone());
+        let drive_root = self.resolve_colab_drive_root(body.drive_root);
+        let lora_root = body
+            .lora_root
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| workbench_training::remote_scripts::default_lora_root(&drive_root));
         ColabTrainRequest {
             project_name: name,
             session: body.session,
@@ -174,8 +196,8 @@ impl AppServices {
             resume: body.resume,
             target_steps: body.target_steps,
             auto_deploy: body.auto_deploy,
-            drive_root: body.drive_root,
-            lora_root: body.lora_root,
+            drive_root: Some(drive_root),
+            lora_root: Some(lora_root),
             allow_untagged: body.allow_untagged,
             checkpoint_name: body.checkpoint_name,
         }

@@ -56,6 +56,9 @@ impl WorkbenchMcpServer {
         let mut router = Self::meta_router();
         router.merge(Self::studio_router());
         router.merge(Self::media_router());
+        router.merge(Self::media_vision_router());
+        router.merge(Self::lora_router());
+        router.merge(Self::lora_train_router());
         router.merge(Self::ops_router());
         router
     }
@@ -76,6 +79,9 @@ impl WorkbenchMcpServer {
     }
 }
 
+// The `tool_handler` macro generates async trait methods whose bodies complete
+// without awaiting; the generated code is not ours to rewrite.
+#[allow(clippy::unused_async_trait_impl)]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for WorkbenchMcpServer {
     fn get_info(&self) -> ServerConfig {

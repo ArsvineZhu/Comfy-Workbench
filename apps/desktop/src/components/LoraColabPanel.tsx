@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CloudUpload, Loader2, PackageCheck, Play, RefreshCw, Rocket, Wrench } from "lucide-react";
 import type { InstanceDescriptor } from "@/api/compute";
 import type { ColabReadinessReport, LoraPreset, TrainingPlanConfig } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
-import { MetricTile } from "@/components/MetricTile";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -51,11 +51,22 @@ interface LoraColabPanelProps {
   ) => void;
 }
 
-function matchesInstanceGpu(inst: InstanceDescriptor, gpu: GpuPreset): boolean {
+interface SessionOption {
+  value: string;
+  label: string;
+  hardwareNames: string[];
+}
+
+function resolveInstanceSession(inst: InstanceDescriptor): string {
+  return (inst.sessionName ?? "").trim();
+}
+
+function matchesOptionGpu(opt: SessionOption, gpu: GpuPreset): boolean {
   const needle = gpu.toLowerCase();
   return (
-    inst.name.toLowerCase().includes(needle)
-    || inst.hardware.some((hw) => hw.name.toLowerCase().includes(needle))
+    opt.value.toLowerCase().includes(needle)
+    || opt.label.toLowerCase().includes(needle)
+    || opt.hardwareNames.some((hw) => hw.toLowerCase().includes(needle))
   );
 }
 
@@ -76,7 +87,9 @@ export function LoraColabPanel({
 }: LoraColabPanelProps) {
   const { t } = useI18n();
   const [selectedGpu, setSelectedGpu] = useState<GpuPreset>(gpu);
-  const [session, setSession] = useState(`comfy-${gpu.toLowerCase()}`);
+  const [session, setSession] = useState(
+    () => readiness?.sessionName?.trim() || `comfy-${gpu.toLowerCase()}`,
+  );
   const [customSession, setCustomSession] = useState(false);
   const [resume, setResume] = useState(false);
   const [selectedCheckpoint, setSelectedCheckpoint] = useState<string>(LATEST_CHECKPOINT_VALUE);
@@ -97,24 +110,51 @@ export function LoraColabPanel({
     }
   }, [rawRemoteCheckpoints, selectedCheckpoint]);
 
-  const matchedInstanceName = colabInstances.find((c) => matchesInstanceGpu(c, selectedGpu))?.name;
+  const sessionOptions = useMemo(() => {
+    const out: SessionOption[] = [];
+    const seen = new Set<string>();
+    for (const inst of colabInstances) {
+      const sess = resolveInstanceSession(inst);
+      if (!sess || seen.has(sess)) continue;
+      seen.add(sess);
+      out.push({
+        value: sess,
+        label: inst.name || sess,
+        hardwareNames: inst.hardware.map((hw) => hw.name),
+      });
+    }
+    for (const rawName of readiness?.sessions ?? []) {
+      const sess = rawName.trim();
+      if (!sess || seen.has(sess)) continue;
+      seen.add(sess);
+      out.push({
+        value: sess,
+        label: sess,
+        hardwareNames: [],
+      });
+    }
+    return out;
+  }, [colabInstances, readiness?.sessions]);
+
+  const matchedOptionSession = sessionOptions.find((opt) => matchesOptionGpu(opt, selectedGpu))?.value;
+  const readinessSession = readiness?.sessionName?.trim() || undefined;
   const matchedReadinessName =
-    readiness?.sessionName && readiness.sessionName.toLowerCase().includes(selectedGpu.toLowerCase())
-      ? readiness.sessionName
+    readinessSession && readinessSession.toLowerCase().includes(selectedGpu.toLowerCase())
+      ? readinessSession
       : undefined;
 
   useEffect(() => {
-    const first = matchedReadinessName ?? matchedInstanceName;
-    if (first && !customSession && !colabInstances.some((i) => i.name === session)) {
+    const first = matchedReadinessName ?? matchedOptionSession ?? readinessSession ?? sessionOptions[0]?.value;
+    if (first && !customSession && !sessionOptions.some((opt) => opt.value === session)) {
       setSession(first);
     }
-  }, [colabInstances, customSession, matchedInstanceName, matchedReadinessName, session]);
+  }, [customSession, matchedOptionSession, matchedReadinessName, readinessSession, session, sessionOptions]);
 
   const handleGpuChange = (nextGpu: GpuPreset) => {
     setSelectedGpu(nextGpu);
     if (!customSession) {
-      const match = colabInstances.find((c) => matchesInstanceGpu(c, nextGpu));
-      setSession(match ? match.name : `comfy-${nextGpu.toLowerCase()}`);
+      const match = sessionOptions.find((opt) => matchesOptionGpu(opt, nextGpu));
+      setSession(match ? match.value : `comfy-${nextGpu.toLowerCase()}`);
     }
   };
 
@@ -138,36 +178,29 @@ export function LoraColabPanel({
           <InfoTip text={t("loraColab.tip")} />
         </div>
         {planSummary ? (
-          <div className="lora-colab-metrics">
-            <MetricTile size="xs" label={t("loraColab.planImagesLabel")} value={planSummary.imageCount} />
-            <MetricTile size="xs" label={t("loraColab.planBatchLabel")} value={planSummary.batchSize} />
-            <MetricTile size="xs" label={t("loraColab.planEpochsLabel")} value={planSummary.epochs} />
-            <MetricTile
-              size="xs"
-              label={t("loraColab.planDimLabel")}
-              value={`${planSummary.networkDim} / ${planSummary.networkAlpha}`}
-            />
+          <div className="lora-colab-summary tabular-mono">
+            <span>
+              {t("loraColab.summaryBase", {
+                images: planSummary.imageCount,
+                batch: planSummary.batchSize,
+                preset: planSummary.preset.toUpperCase(),
+                dim: planSummary.networkDim,
+                alpha: planSummary.networkAlpha,
+                steps: planSummary.maxTrainSteps,
+              })}
+            </span>
             {planSummary.preset === "locon" && planSummary.convDim !== undefined && planSummary.convAlpha !== undefined ? (
-              <MetricTile
-                size="xs"
-                label={t("loraColab.planConvLabel")}
-                value={`${planSummary.convDim} / ${planSummary.convAlpha}`}
-              />
+              <span>
+                {" · "}
+                {t("loraColab.summaryConv", {
+                  convDim: planSummary.convDim,
+                  convAlpha: planSummary.convAlpha,
+                })}
+              </span>
             ) : null}
             {planSummary.maskedLoss ? (
-              <MetricTile
-                size="xs"
-                label={t("loraColab.planMaskLabel")}
-                value={t("loraColab.planMaskActive")}
-                tone="amber"
-              />
+              <Badge variant="amber">{t("loraColab.planMaskLabel")}</Badge>
             ) : null}
-            <MetricTile
-              size="xs"
-              label={t("loraColab.planStepsLabel")}
-              value={planSummary.maxTrainSteps}
-              tone="blue"
-            />
           </div>
         ) : null}
       </CardHeader>
@@ -184,7 +217,12 @@ export function LoraColabPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <ActionTip text={remoteTrainRunning ? t("loraColab.autoTrainRunningTip") : t("loraColab.autoTrainTip")}>
-              <Button size="sm" variant="primary" disabled={jobRunning} onClick={() => setConfirmMode("auto")}>
+              <Button
+                size="sm"
+                variant={remoteTrainRunning ? "secondary" : "primary"}
+                disabled={jobRunning}
+                onClick={() => setConfirmMode("auto")}
+              >
                 {jobRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 {t("loraColab.autoTrain")}
               </Button>
@@ -211,9 +249,9 @@ export function LoraColabPanel({
                 ))}
               </SelectContent>
             </Select>
-            {colabInstances.length > 0 ? (
+            {sessionOptions.length > 0 ? (
               <Select
-                value={!customSession && colabInstances.some((c) => c.name === session) ? session : "__custom__"}
+                value={!customSession && sessionOptions.some((opt) => opt.value === session) ? session : "__custom__"}
                 onValueChange={(val) => {
                   if (val === "__custom__") {
                     setCustomSession(true);
@@ -223,20 +261,20 @@ export function LoraColabPanel({
                   }
                 }}
               >
-                <SelectTrigger className="w-36">
+                <SelectTrigger className="min-w-[11rem] sm:w-52">
                   <SelectValue placeholder={t("loraColab.selectSession")} />
                 </SelectTrigger>
                 <SelectContent>
-                  {colabInstances.map((inst) => (
-                    <SelectItem key={inst.name} value={inst.name}>
-                      {inst.name}
+                  {sessionOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
                     </SelectItem>
                   ))}
                   <SelectItem value="__custom__">{t("loraColab.customSession")}</SelectItem>
                 </SelectContent>
               </Select>
             ) : null}
-            {colabInstances.length === 0 || customSession ? (
+            {sessionOptions.length === 0 || customSession ? (
               <Input
                 value={session}
                 onChange={(e) => setSession(e.target.value)}

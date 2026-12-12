@@ -33,6 +33,12 @@ pub struct RevokeAllTokensResponse {
     pub revoked: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeCountResponse {
+    pub deleted: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchJobResponse {

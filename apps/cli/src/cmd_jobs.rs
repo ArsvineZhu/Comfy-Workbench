@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use clap::Subcommand;
 use serde_json::Value;
 use workbench_contracts::{JobApprovePayload, JobInputPayload, JobLogEntry, JobSnapshot};
@@ -15,8 +17,14 @@ pub enum JobsCmd {
     },
     /// Show job details
     Get { job_id: String },
-    /// Show log lines for a job
-    Logs { job_id: String },
+    /// Show log lines for a job (optionally follow incremental updates until completion)
+    Logs {
+        job_id: String,
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+        #[arg(long, default_value_t = false)]
+        follow: bool,
+    },
     /// Approve a job currently in AwaitingApproval state
     Approve {
         job_id: String,
@@ -35,6 +43,10 @@ pub enum JobsCmd {
         #[arg(long, default_value_t = false)]
         cancelled: bool,
     },
+}
+
+fn format_log_entry(e: &JobLogEntry) -> String {
+    format!("#{} [{}] {} {}", e.seq, e.level, e.timestamp, e.message)
 }
 
 pub async fn run_jobs(client: &DaemonClient, cmd: JobsCmd, as_json: bool) -> Result<(), CliError> {
@@ -62,17 +74,11 @@ pub async fn run_jobs(client: &DaemonClient, cmd: JobsCmd, as_json: bool) -> Res
                 )
             })
         }
-        JobsCmd::Logs { job_id } => {
-            let logs: Vec<JobLogEntry> = client
-                .get_json(&format!("/api/jobs/{job_id}/logs"), &[])
-                .await?;
-            print_value(&logs, as_json, |list| {
-                list.iter()
-                    .map(|e| format!("#{} [{}] {} {}", e.seq, e.level, e.timestamp, e.message))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-        }
+        JobsCmd::Logs {
+            job_id,
+            since,
+            follow,
+        } => show_logs(client, &job_id, since, follow, as_json).await,
         JobsCmd::Approve { job_id, reason } => {
             let body = JobApprovePayload {
                 approved: true,
@@ -112,4 +118,50 @@ pub async fn run_jobs(client: &DaemonClient, cmd: JobsCmd, as_json: bool) -> Res
             })
         }
     }
+}
+
+async fn show_logs(
+    client: &DaemonClient,
+    job_id: &str,
+    mut since: i64,
+    follow: bool,
+    as_json: bool,
+) -> Result<(), CliError> {
+    if !follow {
+        let logs: Vec<JobLogEntry> = client
+            .get_json(
+                &format!("/api/jobs/{job_id}/logs"),
+                &[("since", since.to_string())],
+            )
+            .await?;
+        return print_value(&logs, as_json, |list| {
+            list.iter()
+                .map(format_log_entry)
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+    }
+
+    loop {
+        let logs: Vec<JobLogEntry> = client
+            .get_json(
+                &format!("/api/jobs/{job_id}/logs"),
+                &[("since", since.to_string())],
+            )
+            .await?;
+        for entry in &logs {
+            since = since.max(entry.seq);
+            if as_json {
+                println!("{}", serde_json::to_string(entry)?);
+            } else {
+                println!("{}", format_log_entry(entry));
+            }
+        }
+        let snap: JobSnapshot = client.get_json(&format!("/api/jobs/{job_id}"), &[]).await?;
+        if snap.status.is_terminal() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
 }

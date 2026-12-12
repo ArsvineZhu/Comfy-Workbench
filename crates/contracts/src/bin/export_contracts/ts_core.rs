@@ -5,21 +5,22 @@ use workbench_contracts::{
     AccessLevel, ActiveInstanceRequest, AddMediaToVisionResponse, AgentAuditDecision,
     AgentAuditEntry, AgentCapability, AgentGrant, AgentProposal, AgentProposalPatch,
     AgentProposalStatus, AgentTokenSummary, ApiError, ApiErrorDetails, ApplyProposalResponse,
-    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, BatchJobResponse,
-    CancelBatchResponse, ComfyNodeErrorDetail, CreateGrantPayload, CreateProposalPayload,
-    DeleteMediaFileResponse, DeleteResourceResponse, DictionaryLintRequest,
-    DictionaryLookupRequest, DomainEvent, ErrorCode, GrantRequiredDetails, HealthResponse,
-    JobApprovePayload, JobId, JobInputPayload, JobInputPrompt, JobKind, JobLogEntry,
-    JobProgressSnapshot, JobResultPayload, JobSnapshot, JobStatus, LlmConnectionTestResponse,
-    LlmSettingsView, MediaPolicy, MediaSignedUrls, MintTokenRequest, MintTokenResponse, OkResponse,
-    Principal, ProposalTagSection, ResourceKind, ResourceRef, RevokeAllTokensResponse,
-    RevokeResourceResponse, RuntimeFileInfo, RuntimeMode, SceneToTagsGroup, SceneToTagsMatch,
-    SceneToTagsPayload, SceneToTagsResponse, Sensitivity, SettingsChoiceSpec, SettingsMap,
-    SettingsSchema, StageOutputPayload, StageOutputResponse, StudioMediaItem,
-    StudioMediaListResponse, StudioMediaMetadataResponse, StudioMediaModelsResponse,
-    StudioModelOption, SyncMediaPayload, SyncMediaResponse, SystemFontsResponse,
-    SystemInfoResponse, TaggedEvent, UpdateLlmSettingsPayload, UploadMediaResponse,
-    VisionImportPayload, WorkflowCompileRequest,
+    AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, AuthWhoamiResponse,
+    BatchCreateProposalsPayload, BatchCreateProposalsResponse, BatchJobResponse,
+    BatchResolveProposalsPayload, BatchResolveProposalsResponse, CancelBatchResponse,
+    ComfyNodeErrorDetail, CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse,
+    DeleteResourceResponse, DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode,
+    GrantRequiredDetails, HealthResponse, JobApprovePayload, JobId, JobInputPayload,
+    JobInputPrompt, JobKind, JobLogEntry, JobProgressSnapshot, JobResultPayload, JobSnapshot,
+    JobStatus, LlmConnectionTestResponse, LlmSettingsView, MediaPolicy, MediaSignedUrls,
+    MintTokenRequest, MintTokenResponse, OkResponse, Principal, ProposalTagSection,
+    PurgeCountResponse, ResourceKind, ResourceRef, RevokeAllTokensResponse, RevokeResourceResponse,
+    RuntimeFileInfo, RuntimeMode, SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload,
+    SceneToTagsResponse, Sensitivity, SettingsChoiceSpec, SettingsMap, SettingsSchema,
+    StageOutputPayload, StageOutputResponse, StudioMediaItem, StudioMediaListResponse,
+    StudioMediaMetadataResponse, StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload,
+    SyncMediaResponse, SystemFontsResponse, SystemInfoResponse, TaggedEvent,
+    UpdateLlmSettingsPayload, UploadMediaResponse, VisionImportPayload, WorkflowCompileRequest,
 };
 
 use super::export_ts_type;
@@ -66,6 +67,11 @@ pub(crate) fn export_core_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<CreateGrantPayload>(cfg)?;
     export_ts_type::<CreateProposalPayload>(cfg)?;
     export_ts_type::<ApplyProposalResponse>(cfg)?;
+    export_ts_type::<AuthWhoamiResponse>(cfg)?;
+    export_ts_type::<BatchCreateProposalsPayload>(cfg)?;
+    export_ts_type::<BatchCreateProposalsResponse>(cfg)?;
+    export_ts_type::<BatchResolveProposalsPayload>(cfg)?;
+    export_ts_type::<BatchResolveProposalsResponse>(cfg)?;
     export_ts_type::<SystemInfoResponse>(cfg)?;
     export_ts_type::<SystemFontsResponse>(cfg)?;
     export_ts_type::<AuthSessionRequest>(cfg)?;
@@ -82,6 +88,7 @@ pub(crate) fn export_core_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<DeleteResourceResponse>(cfg)?;
     export_ts_type::<RevokeResourceResponse>(cfg)?;
     export_ts_type::<RevokeAllTokensResponse>(cfg)?;
+    export_ts_type::<PurgeCountResponse>(cfg)?;
     export_ts_type::<BatchJobResponse>(cfg)?;
     export_ts_type::<CancelBatchResponse>(cfg)?;
     export_ts_type::<LlmSettingsView>(cfg)?;

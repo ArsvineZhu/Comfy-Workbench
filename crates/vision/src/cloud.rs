@@ -3,10 +3,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
-use workbench_compute::{ColabCallOptions, ColabRemoteOps};
+use workbench_compute::{ColabCallOptions, ColabRemoteOps, ComputeError, LogCallback};
 use workbench_contracts::{
     AccessLevel, ColabVisionBatchItem, ColabVisionBatchParams, ColabVisionBatchResult,
-    ComputeReceipt, Principal, VisionAnalyzeRequest,
+    ComputeReceipt, Principal, VisionAnalyzeRequest, VisionComputeMode,
 };
 use workbench_models::ModelService;
 use workbench_platform::files::{atomic_replace_file, mask_path};
@@ -33,6 +33,7 @@ pub(crate) async fn run_cloud_vision_batch_items(
     data_dir: &Path,
     items: Vec<ColabVisionBatchItem>,
     req: &VisionAnalyzeRequest,
+    on_log: Option<LogCallback>,
     cancel: CancellationToken,
 ) -> Result<ColabVisionBatchResult, VisionError> {
     let mask_dir = data_dir.join("assets").join("masks");
@@ -50,7 +51,7 @@ pub(crate) async fn run_cloud_vision_batch_items(
     let opts = ColabCallOptions {
         cancel,
         on_prompt: None,
-        on_log: None,
+        on_log,
     };
     Ok(colab.vision_batch(params, opts).await?)
 }
@@ -73,6 +74,7 @@ pub(crate) async fn run_cloud_vision_batch(
             image_path: image_path.to_owned(),
         }],
         req,
+        None,
         cancel,
     )
     .await
@@ -91,10 +93,16 @@ impl VisionService {
             session: None,
             fallback_reason: reason,
         };
-        if !(req.prefer_cloud && (req.tag || req.palette)) {
+        if req.compute_mode == VisionComputeMode::Local || !(req.tag || req.palette) {
             return Ok((false, false, false, local(None)));
         }
         let Some(colab) = self.colab() else {
+            if req.compute_mode == VisionComputeMode::Cloud {
+                return Err(VisionError::Compute(ComputeError::InvalidInput(
+                    "Cloud vision compute selected, but Colab remote ops are unavailable"
+                        .to_owned(),
+                )));
+            }
             return Ok((
                 false,
                 false,
@@ -116,6 +124,9 @@ impl VisionService {
             Ok(res) => res,
             Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
                 return Err(VisionError::Cancelled);
+            }
+            Err(err) if req.compute_mode == VisionComputeMode::Cloud => {
+                return Err(err);
             }
             Err(err) => return Ok((false, false, false, local(Some(err.to_string())))),
         };
@@ -151,16 +162,32 @@ impl VisionService {
     }
 
     /// Batch-tag multiple assets in one Colab `vision_batch` RPC call when Colab is configured.
-    /// Returns the set of SHA-256 hashes successfully tagged in the cloud (empty if cloud is unavailable).
+    /// Returns `(session_used, tagged_shas, fallback_reason)`. Fails in `Cloud` mode if Colab is
+    /// unavailable or errors; returns `fallback_reason` in `Auto` mode.
     pub async fn tag_assets_cloud_batch(
         &self,
         principal: &Principal,
         shas: &[String],
         raw_threshold: Option<f64>,
+        compute_mode: VisionComputeMode,
+        on_log: Option<LogCallback>,
         cancel: CancellationToken,
-    ) -> Result<BTreeSet<String>, VisionError> {
+    ) -> Result<(Option<String>, BTreeSet<String>, Option<String>), VisionError> {
+        if compute_mode == VisionComputeMode::Local || shas.is_empty() {
+            return Ok((None, BTreeSet::new(), None));
+        }
         let Some(colab) = self.colab() else {
-            return Ok(BTreeSet::new());
+            if compute_mode == VisionComputeMode::Cloud {
+                return Err(VisionError::Compute(ComputeError::InvalidInput(
+                    "Cloud vision compute selected, but Colab remote ops are unavailable"
+                        .to_owned(),
+                )));
+            }
+            return Ok((
+                None,
+                BTreeSet::new(),
+                Some("Colab remote ops unavailable".to_owned()),
+            ));
         };
         let mut items = Vec::with_capacity(shas.len());
         for sha in shas {
@@ -172,7 +199,7 @@ impl VisionService {
             });
         }
         if items.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok((None, BTreeSet::new(), None));
         }
 
         let req = VisionAnalyzeRequest {
@@ -181,7 +208,7 @@ impl VisionService {
             character_colors: false,
             watermarks: false,
             use_subject_mask: false,
-            prefer_cloud: true,
+            compute_mode,
             raw_threshold,
             color_count: None,
             watermark_threshold: None,
@@ -192,6 +219,7 @@ impl VisionService {
             self.data_dir(),
             items,
             &req,
+            on_log,
             cancel.clone(),
         )
         .await
@@ -200,7 +228,10 @@ impl VisionService {
             Err(err) if err.is_cancelled() || cancel.is_cancelled() => {
                 return Err(VisionError::Cancelled);
             }
-            Err(_) => return Ok(BTreeSet::new()),
+            Err(err) if compute_mode == VisionComputeMode::Cloud => {
+                return Err(err);
+            }
+            Err(err) => return Ok((None, BTreeSet::new(), Some(err.to_string()))),
         };
 
         let mut tagged = BTreeSet::new();
@@ -212,6 +243,7 @@ impl VisionService {
                 tagged.insert(sha.clone());
             }
         }
-        Ok(tagged)
+        let session = (!batch_res.session.is_empty()).then_some(batch_res.session);
+        Ok((session, tagged, None))
     }
 }

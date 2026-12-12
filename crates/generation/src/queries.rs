@@ -341,7 +341,7 @@ impl GenerationService {
         let latest_job: Option<(String, String, String)> = self.store().with_read(|conn| {
             conn.query_row(
                 "SELECT id, origin_principal_id, status FROM jobs \
-                 WHERE kind = 'studioBatch' AND batch_id = ?1 \
+                 WHERE kind = 'studioBatch' AND json_extract(payload_json, '$.batchId') = ?1 \
                  ORDER BY created_at DESC, id DESC LIMIT 1",
                 params![batch_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

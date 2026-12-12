@@ -86,7 +86,7 @@ pub fn lch_to_srgb_hex(luma: f64, chroma: f64, hue_deg: f64) -> String {
         let mut lo = 0.0_f64;
         let mut hi = 1.0_f64;
         for _ in 0..20 {
-            let mid = 0.5 * (lo + hi);
+            let mid = f64::midpoint(lo, hi);
             if in_gamut(probe(mid)) {
                 lo = mid;
             } else {

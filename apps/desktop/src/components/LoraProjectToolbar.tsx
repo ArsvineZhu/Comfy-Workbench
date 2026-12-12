@@ -1,7 +1,6 @@
-import { type ReactNode, useState } from "react";
-import { FileSliders, Share2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { FileSliders } from "lucide-react";
 import type { LoraBaseModelEntry, LoraPreset, LoraProjectSummary, PredictionType } from "@/api/lora";
-import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,7 +17,6 @@ interface LoraProjectToolbarProps {
   onTargetStepsChange: (steps: number) => void;
   onPlan: () => void;
   onPatchConfig: (patch: { baseModel?: string; predictionType?: PredictionType }) => void;
-  onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
   footer?: ReactNode;
 }
 
@@ -32,11 +30,9 @@ export function LoraProjectToolbar({
   onTargetStepsChange,
   onPlan,
   onPatchConfig,
-  onNotify,
   footer,
 }: LoraProjectToolbarProps) {
   const { t } = useI18n();
-  const [shareOpen, setShareOpen] = useState(false);
   const busy = busyAction !== null;
   const modelOptions = baseModels.some((m) => m.filename === project.baseModel)
     ? baseModels
@@ -55,15 +51,9 @@ export function LoraProjectToolbar({
   return (
     <Card>
       <CardHeader className="py-2.5 border-b border-[var(--border-hairline)]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileSliders className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-            <CardTitle>{t("lora.config.title")}</CardTitle>
-          </div>
-          <Button size="sm" variant="ghost" onClick={() => setShareOpen(true)}>
-            <Share2 className="h-3.5 w-3.5" />
-            {t("agent.shareButton")}
-          </Button>
+        <div className="flex items-center gap-2">
+          <FileSliders className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
+          <CardTitle>{t("lora.config.title")}</CardTitle>
         </div>
       </CardHeader>
 
@@ -140,15 +130,6 @@ export function LoraProjectToolbar({
       </CardContent>
 
       {footer}
-
-      <ShareWithAgentDialog
-        open={shareOpen}
-        onOpenChange={setShareOpen}
-        resourceKind="loraProject"
-        resourceId={project.name}
-        resourceLabel={project.name}
-        onNotify={(msg, tone, detail) => onNotify?.(msg, tone, detail)}
-      />
     </Card>
   );
 }

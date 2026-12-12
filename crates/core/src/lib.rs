@@ -5,6 +5,7 @@ mod compute_ops;
 mod intelligence;
 pub mod job_access;
 pub mod jobs_dispatch;
+mod jobs_vision;
 mod lifecycle;
 pub mod settings;
 pub mod studio_media;

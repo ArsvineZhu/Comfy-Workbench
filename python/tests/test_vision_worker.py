@@ -84,15 +84,30 @@ class _FakeWatermarkSession:
 
 
 class VisionWorkerTests(unittest.TestCase):
-    def test_select_providers_excludes_directml_by_default(self) -> None:
+    def test_select_providers_includes_directml_by_default(self) -> None:
         fake_ort = mock.Mock()
         fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
         with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
-            self.assertEqual(ort_mod.select_providers(prefer_gpu=True), ["CPUExecutionProvider"])
             self.assertEqual(
-                ort_mod.select_providers(prefer_gpu=True, allow_directml=True),
-                ["DmlExecutionProvider", "CPUExecutionProvider"],
+                ort_mod.select_providers(prefer_gpu=True), ["DmlExecutionProvider", "CPUExecutionProvider"]
             )
+            self.assertEqual(ort_mod.select_providers(prefer_gpu=True, allow_directml=False), ["CPUExecutionProvider"])
+            self.assertEqual(ort_mod.select_providers(prefer_gpu=False), ["CPUExecutionProvider"])
+
+    def test_create_session_falls_back_to_cpu_when_gpu_init_fails(self) -> None:
+        fake_session = _FakePixaiSession()
+        fake_ort = mock.Mock()
+        fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
+        fake_ort.InferenceSession.side_effect = [RuntimeError("D3D12 init failed"), fake_session]
+        with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
+            session, providers = ort_mod.create_session(Path("dummy.onnx"), prefer_gpu=True, allow_directml=True)
+        self.assertEqual(providers, ["CPUExecutionProvider"])
+        self.assertEqual(fake_ort.InferenceSession.call_count, 2)
+        self.assertEqual(
+            fake_ort.InferenceSession.call_args_list[0].args[2], ["DmlExecutionProvider", "CPUExecutionProvider"]
+        )
+        self.assertEqual(fake_ort.InferenceSession.call_args_list[1].args[2], ["CPUExecutionProvider"])
+        _ = session
 
     def test_vision_worker_rpc_dispatch_and_warm_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

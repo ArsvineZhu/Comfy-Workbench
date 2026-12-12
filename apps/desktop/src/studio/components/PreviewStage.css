@@ -1,27 +1,3 @@
-@property --preview-flow-a {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
-
-@property --preview-flow-b {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
-
-@property --preview-flow-c {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
-
-@property --preview-flow-d {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
-
 @layer components {
   .preview-stage__record-row {
     justify-content: space-between;
@@ -50,79 +26,61 @@
     container-type: size;
   }
 
-  .preview-stage__viewport[data-running="true"] .preview-stage__image-slot { inset-block-end: 4.25rem; }
-
-  .preview-stage__image { position: relative; }
-
-  .preview-stage__flow {
-    --flow-width: 5px;
-    --flow-outset: calc(var(--flow-width) + 1px);
-    --flow-highlight-a: color-mix(in oklab, var(--preview-flow-a) 66%, white);
-    --flow-highlight-b: color-mix(in oklab, var(--preview-flow-b) 66%, white);
-    --flow-highlight-c: color-mix(in oklab, var(--preview-flow-c) 66%, white);
-    --flow-highlight-d: color-mix(in oklab, var(--preview-flow-d) 66%, white);
-    position: absolute;
-    inset: calc(-1 * var(--flow-outset));
-    border-radius: calc(0.5rem + var(--flow-outset));
-    box-shadow: 0 0 0 1px rgb(0 0 0 / 38%);
-    pointer-events: none;
+  .preview-stage__viewport[data-running="true"] .preview-stage__image-slot {
+    inset-block-end: 4.25rem;
   }
 
-  .preview-stage__flow-halo,
-  .preview-stage__flow-edge {
+  .preview-stage__image {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .preview-stage__optical-wait {
+    position: relative;
+    aspect-ratio: var(--optical-aspect-ratio, 1);
+    width: min(100cqw, calc(100cqh * var(--optical-aspect-ratio, 1)));
+    max-width: 100cqw;
+    max-height: 100cqh;
+    border-radius: 0.75rem;
+    overflow: hidden;
+    background: #0b0b0f;
+    box-shadow: var(--shadow-overlay), inset 0 0 0 1px rgb(255 255 255 / 7%);
+  }
+
+  .preview-stage__optical-wait-canvas {
     position: absolute;
     inset: 0;
-    border-radius: inherit;
+    width: 100%;
+    height: 100%;
   }
 
-  .preview-stage__flow-halo {
-    opacity: 0.72;
-    filter: blur(5px);
-  }
-
-  .preview-stage__flow-edge {
-    container-type: size;
-    overflow: hidden;
-    padding: var(--flow-width);
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-  }
-
-  .preview-stage__flow-edge::before {
-    content: "";
+  .preview-stage__optical-overlay {
     position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 150cqmax;
-    aspect-ratio: 1;
-    translate: -50% -50%;
-    background: conic-gradient(in oklab,
-      var(--flow-highlight-a) 0%,
-      color-mix(in oklab, var(--preview-flow-a) 67%, transparent) 14%,
-      var(--flow-highlight-b) 26%,
-      color-mix(in oklab, var(--preview-flow-b) 70%, transparent) 40%,
-      var(--flow-highlight-c) 52%,
-      color-mix(in oklab, var(--preview-flow-c) 68%, transparent) 65%,
-      var(--flow-highlight-d) 77%,
-      color-mix(in oklab, var(--preview-flow-d) 66%, transparent) 90%,
-      var(--flow-highlight-a) 100%
-    );
+    inset: 0;
+    z-index: 5;
+    border-radius: 0.5rem;
+    overflow: hidden;
+    pointer-events: none;
+    mix-blend-mode: screen;
+  }
+
+  .preview-stage__optical-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .preview-stage__optical-canvas[data-fallback="true"] {
+    background:
+      radial-gradient(circle at 30% 30%, color-mix(in srgb, var(--accent-indigo) 26%, transparent), transparent 55%),
+      radial-gradient(circle at 72% 68%, color-mix(in srgb, var(--accent-rose) 22%, transparent), transparent 58%),
+      #0d0d12;
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .preview-stage__image[data-live="true"] {
       animation: motion-fade-in var(--motion-quick) ease-out;
     }
-
-    .preview-stage__flow {
-      transition:
-        --preview-flow-a 520ms ease-out,
-        --preview-flow-b 520ms ease-out,
-        --preview-flow-c 520ms ease-out,
-        --preview-flow-d 520ms ease-out;
-    }
-
-    .preview-stage__flow-edge::before { animation: preview-stage-flow 5.2s linear infinite; }
   }
 
   .preview-stage__progress-fill {
@@ -130,8 +88,4 @@
     background: var(--accent);
     transition: width var(--motion-quick) var(--motion-ease);
   }
-}
-
-@keyframes preview-stage-flow {
-  to { transform: rotate(1turn); }
 }

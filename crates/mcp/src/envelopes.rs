@@ -1,7 +1,7 @@
 use serde::Serialize;
 use workbench_contracts::{
-    AgentProposal, CollectionSummary, InstanceDescriptor, JobSnapshot, LintDiagnostic,
-    LoraProjectSummary, RunSummary, WorkflowSummary,
+    AgentProposal, CollectionSummary, InstanceDescriptor, JobLogEntry, JobSnapshot, LintDiagnostic,
+    LoraProjectSummary, RunSummary, SignedAssetSummary, WorkflowSummary,
 };
 
 #[derive(Debug, Serialize)]
@@ -61,4 +61,16 @@ pub(crate) struct ComputeInstancesEnvelope {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JobsEnvelope {
     pub jobs: Vec<JobSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobLogsEnvelope {
+    pub logs: Vec<JobLogEntry>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AssetsEnvelope {
+    pub assets: Vec<SignedAssetSummary>,
 }

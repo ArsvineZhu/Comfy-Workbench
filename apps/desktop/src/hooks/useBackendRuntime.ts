@@ -317,6 +317,12 @@ export function useBackendRuntime({
         if (ev.status === "succeeded" || ev.status === "failed" || ev.status === "cancelled") {
           void queryClient.invalidateQueries({ queryKey: INSTANCE_QUERY });
           void queryClient.invalidateQueries({ queryKey: hubQueries.computeStatus().queryKey });
+          if (ev.kind === "loraTag" || ev.kind === "loraWatermarkScan") {
+            void queryClient.invalidateQueries({ queryKey: hubKeys.loraProjectPrefix });
+            if (ev.kind === "loraWatermarkScan") {
+              void queryClient.invalidateQueries({ queryKey: hubKeys.watermarksPrefix });
+            }
+          }
         }
       },
       onBatchStatus: ({ outputChanged }) => {

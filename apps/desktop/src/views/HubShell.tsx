@@ -36,6 +36,7 @@ interface HubShellProps {
   systemInfo: SystemInfo | null;
   computeStatus: ComputeStatusSummary | null;
   activeInstanceUrl?: string;
+  onSelectInstance?: (url: string | null) => void;
   inboundVisionSha: string | null;
   onConsumeVisionSelection: () => void;
   onSendToVision: (source: VisionSource) => Promise<boolean>;
@@ -66,6 +67,7 @@ function HubWorkspace({
   systemInfo,
   computeStatus,
   activeInstanceUrl,
+  onSelectInstance,
   inboundVisionSha,
   onConsumeVisionSelection,
   onSendToVision,
@@ -171,7 +173,9 @@ function HubWorkspace({
           <ComputeView
             status={computeStatus}
             settings={systemInfo?.settings ?? null}
+            activeInstanceUrl={activeInstanceUrl}
             activeJob={activeJob}
+            onSelectInstance={onSelectInstance}
             onRefreshStatus={onRefreshAll}
             onUpdateSettings={onUpdateSettings}
             onStartJob={onStartJob}

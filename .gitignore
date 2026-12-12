@@ -1,4 +1,5 @@
 # Local machine overrides & runtime directory
+.*tmp
 local.toml
 /runtime/
 /studio_data/

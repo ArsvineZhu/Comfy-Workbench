@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::training::{ColabStageKind, LoraPreset};
+use crate::vision::VisionComputeMode;
 
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +106,16 @@ pub enum JobPayload {
     ColabStage {
         stage: ColabStageKind,
         request: ColabTrainJobPayload,
+    },
+    #[serde(rename_all = "camelCase")]
+    LoraTag {
+        project_name: String,
+        #[serde(default)]
+        force: bool,
+        #[serde(default)]
+        compute_mode: VisionComputeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        raw_threshold: Option<f64>,
     },
     #[serde(rename_all = "camelCase")]
     LoraWatermarkScan {

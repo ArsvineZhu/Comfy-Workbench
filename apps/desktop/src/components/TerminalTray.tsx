@@ -17,7 +17,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  getTrainingProgress,
   isJobActiveStatus,
   isJobCancellableStatus,
   isTrainJobKind,
@@ -25,6 +24,7 @@ import {
   type JobStatus,
   type JobSummary,
 } from "@/api/system";
+import { JobProgressBar } from "@/components/JobProgressBar";
 import { JobStatusBadge } from "@/components/JobStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,6 @@ import { ActionTip } from "@/components/ui/tooltip";
 import { type JobLogStore, useJobLogSnapshot } from "@/hooks/jobLogStore";
 import { useI18n, type MessageKey } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
-import { formatEta } from "@/lib/trainProgress";
 import { cn } from "@/lib/utils";
 import "./TerminalTray.css";
 
@@ -62,6 +61,14 @@ function activeStatusLabelKey(status: JobStatus): MessageKey | null {
   if (status === "cancelling") return "job.status.cancelled";
   if (isJobActiveStatus(status)) return "job.status.running";
   return null;
+}
+
+function foldTerminalLine(raw: string): string {
+  if (!raw.includes("\r")) {
+    return raw;
+  }
+  const segments = raw.split("\r").filter((seg) => seg.trim().length > 0);
+  return (segments.at(-1) ?? raw).trimEnd();
 }
 
 export type TerminalTrayMode = "closed" | "floating" | "expanded";
@@ -244,10 +251,6 @@ export function TerminalTray({
   };
 
   const isTrainJob = job ? isTrainJobKind(job.kind) : false;
-  const trainProgress = isTrainJob ? getTrainingProgress(job) : null;
-  const trainStep = trainProgress?.step ?? 0;
-  const trainTotalSteps = trainProgress?.totalSteps ?? 0;
-  const trainPercent = trainTotalSteps > 0 ? Math.min(100, Math.max(0, (trainStep / trainTotalSteps) * 100)) : 0;
 
   const stopTitle =
     job?.kind === "colabAttachTrain"
@@ -481,45 +484,7 @@ export function TerminalTray({
         </div>
       ) : null}
 
-      {trainProgress ? (
-        <div className="space-y-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5 tabular-mono">
-              {trainProgress.epoch !== undefined ? (
-                <Badge variant="blue">
-                  Epoch {trainProgress.epoch}
-                  {trainProgress.totalEpochs ? `/${trainProgress.totalEpochs}` : ""}
-                </Badge>
-              ) : null}
-              <span className="font-medium text-[var(--fg-primary)]">
-                {t("terminal.stepsProgress", {
-                  current: trainStep,
-                  total: trainTotalSteps > 0 ? ` / ${trainTotalSteps}` : "",
-                  pct: trainTotalSteps > 0 ? ` (${trainPercent.toFixed(1)}%)` : "",
-                })}
-              </span>
-              {trainProgress.resumed ? (
-                <Badge variant="outline">{t("terminal.resumeBadge", { step: trainProgress.resumeBaseStep })}</Badge>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 tabular-mono text-[var(--fg-secondary)]">
-              {trainProgress.secPerIt !== undefined ? <span>{trainProgress.secPerIt.toFixed(2)}s/it</span> : null}
-              {trainProgress.loss !== undefined ? <span>loss {trainProgress.loss.toFixed(4)}</span> : null}
-              {trainProgress.etaSeconds !== undefined ? (
-                <span>{t("terminal.etaRemaining", { eta: formatEta(trainProgress.etaSeconds) })}</span>
-              ) : null}
-            </div>
-          </div>
-          {trainTotalSteps > 0 ? (
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
-              <div
-                className="h-full rounded-full bg-[var(--geist-blue)] transition-[width] duration-300"
-                style={{ width: `${trainPercent.toFixed(1)}%` }}
-              />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {job ? <JobProgressBar job={job} /> : null}
 
       <div className="relative flex-1 min-h-0 bg-[var(--bg-app)]">
         <div
@@ -558,9 +523,12 @@ export function TerminalTray({
             lines.map((line, index) => (
               <div
                 key={`${job.id}-${totalLines - lines.length + index}`}
-                className={cn("terminal-log-line", wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre")}
+                className={cn(
+                  "terminal-log-line",
+                  wrapLines ? "terminal-log-line--wrap whitespace-pre-wrap" : "whitespace-pre",
+                )}
               >
-                {line}
+                {foldTerminalLine(line)}
               </div>
             ))
           )}

@@ -15,12 +15,38 @@ import { cn } from "@/lib/utils";
 import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { type BatchItemSummary, isBatchItemCancellable } from "@/studio/contracts/batch";
 import type { RunTraceState } from "@/studio/hooks/useWorkflowRunner";
-import { createPreviewColorContext, samplePreviewColors } from "@/studio/lib/previewColors";
-import { BATCH_SIZES } from "@/studio/lib/workflowControls";
+import { createPreviewColorContext, samplePreviewPalette, type PreviewPalette } from "@/studio/lib/previewColors";
+import { BATCH_SIZES, findWorkflowControl } from "@/studio/lib/workflowControls";
+import { OpticalRevealCanvas } from "./OpticalRevealCanvas";
 import { WorkflowImageInputDock } from "./WorkflowImageInputCard";
 import "./PreviewStage.css";
 
 const PALETTE_INTERVAL_MS = 160;
+
+function resolveNumericControlValue(
+  controls: readonly WorkflowControlField[],
+  values: Record<string, ControlValue>,
+  key: string,
+): number | null {
+  const control = findWorkflowControl(controls, key);
+  const raw = control ? (values[control.key] ?? control.value) : values[key];
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === "string") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function resolveTargetAspectRatio(
+  controls: readonly WorkflowControlField[],
+  values: Record<string, ControlValue>,
+): number {
+  const width = resolveNumericControlValue(controls, values, "width");
+  const height = resolveNumericControlValue(controls, values, "height");
+  if (!width || !height) return 1;
+  return Math.min(2.2, Math.max(0.45, width / height));
+}
 
 interface PreviewStageProps {
   onSendToVision: (source: VisionSource) => Promise<boolean>;
@@ -87,7 +113,8 @@ export function PreviewStage({
   const [selectedOutput, setSelectedOutput] = useState<RunOutputDto | null>(null);
   const [viewer, setViewer] = useState<ViewerImage | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
-  const [previewColors, setPreviewColors] = useState<string[]>([]);
+  const [previewPalette, setPreviewPalette] = useState<PreviewPalette | null>(null);
+  const [textureVersion, setTextureVersion] = useState(0);
   const previewContext = useRef<CanvasRenderingContext2D | null>(null);
   const lastSample = useRef(-Infinity);
   const pendingSample = useRef<number | null>(null);
@@ -96,7 +123,8 @@ export function PreviewStage({
   useEffect(() => {
     if (!liveFlow) {
       lastSample.current = -Infinity;
-      setPreviewColors((previous) => previous.length ? [] : previous);
+      setPreviewPalette(null);
+      setTextureVersion(0);
     }
     return () => {
       if (pendingSample.current !== null) window.clearTimeout(pendingSample.current);
@@ -114,10 +142,10 @@ export function PreviewStage({
       if (!context) return;
       lastSample.current = performance.now();
       try {
-        const colors = samplePreviewColors(context, image);
-        if (colors.length) {
-          setPreviewColors((previous) => previous.length === colors.length && previous.every((color, i) => color === colors[i])
-            ? previous : colors);
+        const nextPalette = samplePreviewPalette(context, image);
+        if (nextPalette) {
+          setPreviewPalette(nextPalette);
+          setTextureVersion((version) => version + 1);
         }
       } catch (error) {
         if (!(error instanceof DOMException)) throw error;
@@ -130,7 +158,6 @@ export function PreviewStage({
       sample();
     }
   };
-  const [flowA, flowB = flowA, flowC = flowA, flowD = flowB] = previewColors;
 
   const activeCompleted = selectedOutput && completedImages.includes(selectedOutput) ? selectedOutput : completedImages[0];
   const completedItem = running ? undefined : activeCompleted;
@@ -143,7 +170,9 @@ export function PreviewStage({
       : { nsfwKey: `live:${selectedWorkflow}`, promptHint: compiledPositive }),
   } : null;
   const dimensions = completedItem ? outputDimensions(completedItem) : "";
-  const pct = progress && progress.max > 0 ? Math.min(100, Math.round((progress.value / progress.max) * 100)) : 0;
+  const progressRatio = progress && progress.max > 0 ? Math.min(1, Math.max(0, progress.value / progress.max)) : 0;
+  const pct = Math.round(progressRatio * 100);
+  const targetAspectRatio = resolveTargetAspectRatio(controls, values);
   const runStatus = task?.status === "needs_review" ? t("studio.batchNeedsReview")
     : task?.status === "reconnecting" ? t("studio.batchReconnecting")
       : receiving ? t("studio.receivingOutput")
@@ -209,16 +238,15 @@ export function PreviewStage({
                   onLoad={liveFlow ? (event) => updatePreviewColors(event.currentTarget) : undefined}
                   className="block h-auto w-auto max-w-[100cqw] max-h-[100cqh] cursor-zoom-in"
                 />
-                {liveFlow && flowA ? (
-                  <div className="preview-stage__flow" aria-hidden="true" style={{
-                    "--preview-flow-a": flowA,
-                    "--preview-flow-b": flowB,
-                    "--preview-flow-c": flowC,
-                    "--preview-flow-d": flowD,
-                  } as CSSProperties}>
-                    <span className="preview-stage__flow-halo"><span className="preview-stage__flow-edge" /></span>
-                    <span className="preview-stage__flow-edge" />
-                  </div>
+                {liveFlow ? (
+                  <OpticalRevealCanvas
+                    mode="reveal"
+                    progress={progressRatio}
+                    sampleCanvas={previewContext.current?.canvas ?? null}
+                    palette={previewPalette}
+                    textureVersion={textureVersion}
+                    className="preview-stage__optical-overlay"
+                  />
                 ) : null}
               </div>
             </div>
@@ -231,12 +259,28 @@ export function PreviewStage({
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
           </>
-        ) : !running ? (
+        ) : running ? (
+          <div className="preview-stage__image-slot">
+            <div
+              className="preview-stage__optical-wait"
+              style={{ "--optical-aspect-ratio": String(targetAspectRatio) } as CSSProperties}
+            >
+              <OpticalRevealCanvas
+                mode="wait"
+                progress={0}
+                sampleCanvas={null}
+                palette={null}
+                textureVersion={0}
+                className="preview-stage__optical-wait-canvas"
+              />
+            </div>
+          </div>
+        ) : (
           <div className="flex flex-col items-center gap-2 text-xs text-[var(--fg-muted)]">
             <ImageIcon className="h-8 w-8 opacity-40" strokeWidth={1.3} />
             <span>{t("studio.readyGenerate")}</span>
           </div>
-        ) : null}
+        )}
 
         {running ? (
           <div className="absolute left-3 right-3 bottom-3 rounded-xl bg-black/75 px-3 py-2 backdrop-blur-md border border-white/10">

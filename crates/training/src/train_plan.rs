@@ -45,6 +45,7 @@ pub struct TrainPlanRequest {
     pub gpu_vram_mib: Option<u32>,
     pub has_alpha_masks: bool,
     pub base_model_path: Option<String>,
+    pub runtime_dataset_config_path: Option<String>,
     pub runtime_subset_dir: String,
     pub runtime_output_dir: String,
     pub runtime_logging_dir: String,

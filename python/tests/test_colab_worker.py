@@ -332,6 +332,101 @@ class ColabWorkerTests(unittest.TestCase):
             s_in.close()
             s_out.close()
 
+    def test_check_drive_mounted_ensures_mydrive_and_creates_drive_root(self) -> None:
+        captured: list[str] = []
+
+        def fake_exec(_name: str, script: str, **_kwargs: object) -> tuple[int, str]:
+            captured.append(script)
+            return 0, "DRIVE_MOUNTED_OK\n"
+
+        with mock.patch.object(runner, "exec_script", side_effect=fake_exec):
+            self.assertTrue(runner.check_drive_mounted("comfy-a100", "/content/drive/MyDrive/ComfyUI_Cloud/"))
+            self.assertTrue(runner.check_drive_mounted("comfy-a100", "/custom/drive"))
+
+        self.assertIn("mount_base = '/content/drive/MyDrive'", captured[0])
+        self.assertIn("drive_root = '/content/drive/MyDrive/ComfyUI_Cloud'", captured[0])
+        self.assertIn("os.makedirs(drive_root, exist_ok=True)", captured[0])
+        self.assertIn("mount_base = '/custom/drive'", captured[1])
+
+    def test_run_train_uses_1_subject_and_explicit_pretrained_model(self) -> None:
+        from workbench_worker.colab.remote import run_train
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj_dir = root / "proj"
+            subset = proj_dir / "02_dataset" / "1_subject"
+            subset.mkdir(parents=True)
+            (subset / "0001_img.png").write_bytes(b"png")
+            drive_root = root / "drive"
+            ckpt_dir = drive_root / "models" / "checkpoints"
+            ckpt_dir.mkdir(parents=True)
+            model_file = ckpt_dir / "base.safetensors"
+            model_file.write_bytes(b"ckpt")
+            cfg_path = proj_dir / "04_output" / "train_config.toml"
+            cfg_path.parent.mkdir(parents=True)
+            cfg_path.write_text("[training_arguments]\nmixed_precision = 'bf16'\n", encoding="utf-8")
+
+            work_root = root / "work" / "proj"
+            captured_cmds: list[list[str]] = []
+
+            class FakeProc:
+                def poll(self) -> int | None:
+                    return 0
+
+                def terminate(self) -> None:
+                    pass
+
+                def wait(self) -> int:
+                    return 0
+
+            def fake_popen(cmd: list[str], **_kwargs: object) -> FakeProc:
+                captured_cmds.append(cmd)
+                return FakeProc()
+
+            orig_path = run_train.pathlib.Path
+
+            def _pathed(*args: str | os.PathLike[str]) -> Path:
+                if args == ("/content/lora_work",):
+                    return root / "work"
+                return orig_path(*args)
+
+            with (
+                mock.patch.object(run_train, "ensure_vram_handoff", return_value=None),
+                mock.patch.object(run_train, "query_gpu_info", return_value=("A100", 81920)),
+                mock.patch.object(run_train, "probe_venv_torch", return_value="torch=2.6"),
+                mock.patch.object(
+                    run_train,
+                    "resolve_model",
+                    return_value=model_file,
+                ),
+                mock.patch.object(run_train.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(run_train.pathlib, "Path", side_effect=_pathed),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "run_train.py",
+                        "--project-dir",
+                        str(proj_dir),
+                        "--drive-root",
+                        str(drive_root),
+                        "--train-config",
+                        str(cfg_path),
+                        "--base-model",
+                        "base.safetensors",
+                    ],
+                ),
+            ):
+                run_train.main()
+
+            self.assertEqual(len(captured_cmds), 1)
+            cmd = captured_cmds[0]
+            self.assertIn("--pretrained_model_name_or_path", cmd)
+            idx = cmd.index("--pretrained_model_name_or_path")
+            self.assertEqual(cmd[idx + 1], str(model_file))
+            self.assertTrue((work_root / "dataset" / "1_subject" / "0001_img.png").is_file())
+            self.assertTrue((work_root / "output" / "train_config.toml").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

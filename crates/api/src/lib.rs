@@ -28,6 +28,8 @@ use workbench_core::AppServices;
 pub use error::{ApiResponseError, ApiResult};
 pub use middleware::{API_VERSION, ApiState, AuthPrincipal, SESSION_COOKIE_NAME};
 
+pub(crate) const MAX_IMAGE_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
     pub owner_token: String,

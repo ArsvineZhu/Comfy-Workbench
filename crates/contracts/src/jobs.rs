@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::training::{ColabStageOutcome, ColabTrainOutcome, TrainingProgressSnapshot};
+use crate::training::{
+    ColabStageOutcome, ColabTrainOutcome, TagProjectResponse, TrainingProgressSnapshot,
+};
 use crate::vision::NsfwScanSummary;
 
 pub use payloads::{ColabSyncJobPayload, ColabTrainJobPayload, ColabUpJobPayload, JobPayload};
@@ -63,6 +65,7 @@ pub enum JobKind {
     ColabAttachTrain,
     LocalSync,
     ModelDownload,
+    LoraTag,
     LoraWatermarkScan,
     StudioBatch,
     VisionAnalyze,
@@ -78,6 +81,7 @@ impl JobKind {
             Self::ColabAttachTrain => "colabAttachTrain",
             Self::LocalSync => "localSync",
             Self::ModelDownload => "modelDownload",
+            Self::LoraTag => "loraTag",
             Self::LoraWatermarkScan => "loraWatermarkScan",
             Self::StudioBatch => "studioBatch",
             Self::VisionAnalyze => "visionAnalyze",
@@ -147,6 +151,15 @@ pub enum JobProgressSnapshot {
         total_bytes: Option<u64>,
         #[serde(default)]
         resumed_from_bytes: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    LoraTag {
+        current: usize,
+        total: usize,
+        newly_tagged: usize,
+        cached_hits: usize,
+        failed: usize,
+        backend: String,
     },
     #[serde(rename_all = "camelCase")]
     NsfwScan {
@@ -221,6 +234,7 @@ pub enum JobResultPayload {
         resumed_from_bytes: u64,
     },
     NsfwScan(NsfwScanSummary),
+    LoraTag(TagProjectResponse),
     ColabTrain(ColabTrainOutcome),
     ColabStage(ColabStageOutcome),
 }

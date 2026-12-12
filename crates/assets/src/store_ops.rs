@@ -360,8 +360,8 @@ pub struct NsfwVerdictWrite<'a> {
 }
 
 /// Upserts a row in `media_nsfw_cache` inside an existing write transaction.
-/// Returns `(effective_verdict, updated)` where `updated == false` when a `fast_visual`
-/// write preserved a stronger existing verdict.
+/// Returns `(effective_verdict, updated)` where `updated == false` when a weaker
+/// verdict preserves a stronger existing one (`manual` > authoritative > `fast_visual`).
 pub fn upsert_nsfw_verdict_tx(
     tx: &Transaction<'_>,
     input: &NsfwVerdictWrite<'_>,
@@ -376,6 +376,32 @@ pub fn upsert_nsfw_verdict_tx(
                      is_nsfw = excluded.is_nsfw, level = excluded.level, score = excluded.score, \
                      source = excluded.source, updated_at = excluded.updated_at \
                  WHERE media_nsfw_cache.source = 'fast_visual'",
+                params![
+                    input.sha256,
+                    input.mtime_ns,
+                    input.size_bytes,
+                    i64::from(input.is_nsfw),
+                    input.level,
+                    input.score,
+                    input.source,
+                    &now_str
+                ],
+            )
+            .map_err(StoreError::from)?;
+        if changed == 0
+            && let Some(existing) = fetch_nsfw_verdict(tx, input.sha256)?
+        {
+            return Ok((existing, false));
+        }
+    } else if input.source != "manual" {
+        let changed = tx
+            .execute(
+                "INSERT INTO media_nsfw_cache (cache_key, mtime_ns, size_bytes, is_nsfw, level, score, source, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (cache_key) DO UPDATE SET mtime_ns = excluded.mtime_ns, size_bytes = excluded.size_bytes, \
+                     is_nsfw = excluded.is_nsfw, level = excluded.level, score = excluded.score, \
+                     source = excluded.source, updated_at = excluded.updated_at \
+                 WHERE media_nsfw_cache.source != 'manual'",
                 params![
                     input.sha256,
                     input.mtime_ns,

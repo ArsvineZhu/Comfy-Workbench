@@ -312,6 +312,25 @@ fn repo_root_discovers_env_home_and_exe_ancestors() {
         find_repo_root_with(None, None, Some(unrelated.path()), Some(&exe_bin)),
         Some(exe_home.path().to_path_buf())
     );
+
+    // 4. Self-contained portable exe alongside manifest.toml (no Cargo.toml) wins over cwd,
+    // while COMFY_WORKBENCH_HOME still overrides it.
+    let portable_dir = tempdir().unwrap();
+    std::fs::write(portable_dir.path().join("manifest.toml"), "[versions]\n").unwrap();
+    let portable_exe = portable_dir.path().join("workbench.exe");
+    assert_eq!(
+        find_repo_root_with(None, None, Some(cwd_home.path()), Some(&portable_exe)),
+        Some(portable_dir.path().to_path_buf())
+    );
+    assert_eq!(
+        find_repo_root_with(
+            None,
+            Some(env_home.path().to_str().unwrap()),
+            Some(cwd_home.path()),
+            Some(&portable_exe),
+        ),
+        Some(env_home.path().to_path_buf())
+    );
 }
 
 #[test]
@@ -377,4 +396,42 @@ async fn wal_read_pool_supports_concurrent_reads_and_async_runtime_state() {
         .await
         .unwrap();
     assert!(remaining.is_none());
+}
+
+#[test]
+fn idx_jobs_batch_id_expression_index_works_on_current_schema() {
+    use workbench_contracts::{JobKind, JobPayload, Principal};
+    use workbench_platform::events::EventBus;
+    use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("current_v2.sqlite3");
+    let store = StudioStore::open(&db_path).unwrap();
+    let scheduler = JobScheduler::new(store.clone(), EventBus::new(16));
+    let snap = scheduler
+        .enqueue(EnqueueJobRequest {
+            kind: JobKind::StudioBatch,
+            label: "Batch".to_owned(),
+            origin_principal_id: Principal::Owner.id().to_owned(),
+            resource_ref: None,
+            payload: JobPayload::StudioBatch {
+                batch_id: "batch-expr-idx".to_owned(),
+            },
+            requires_approval: false,
+        })
+        .unwrap();
+    assert_eq!(snap.kind, JobKind::StudioBatch);
+
+    let matched_id: String = store
+        .with_read(|conn| {
+            conn.query_row(
+                "SELECT id FROM jobs WHERE kind = 'studioBatch' \
+                 AND json_extract(payload_json, '$.batchId') = ?1",
+                workbench_platform::store::params!["batch-expr-idx"],
+                |r| r.get(0),
+            )
+            .map_err(StoreError::from)
+        })
+        .unwrap();
+    assert_eq!(matched_id, snap.id.0);
 }

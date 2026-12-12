@@ -8,11 +8,12 @@ use axum::http::header::CONTENT_TYPE;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    AccessLevel, AssetPalette, CharacterColorsExtractPayload, CharacterColorsResponse,
-    DetectWatermarksPayload, DetectWatermarksResponse, ExtractedCharacterColorsResponse,
-    JobSnapshot, NsfwCheckPayload, NsfwCheckResponse, NsfwScanPayload, OkResponse,
-    RecomputePalettePayload, ResourceKind, SignedAssetSummary, VisionAnalysisResult,
-    VisionAnalyzePayload, WatermarkRegionRect, WatermarksPayload, WatermarksResponse,
+    AccessLevel, AssetNsfwVerdict, AssetPalette, CharacterColorsExtractPayload,
+    CharacterColorsResponse, DetectWatermarksPayload, DetectWatermarksResponse,
+    ExtractedCharacterColorsResponse, JobSnapshot, NsfwCheckPayload, NsfwCheckResponse,
+    NsfwScanPayload, OkResponse, RecomputePalettePayload, ResourceKind, SetNsfwOverridePayload,
+    SignedAssetSummary, VisionAnalysisResult, VisionAnalyzePayload, WatermarkRegionRect,
+    WatermarksPayload, WatermarksResponse,
 };
 use workbench_platform::files::validate_sha256;
 
@@ -254,7 +255,38 @@ pub(super) async fn nsfw_check(
                 )
             })??;
 
+    let needs_deep_scan: Vec<String> = results
+        .iter()
+        .filter_map(|(sha, verdict)| {
+            let authoritative = verdict.as_ref().is_some_and(|v| v.source != "fast_visual");
+            (!authoritative).then_some(sha.clone())
+        })
+        .collect();
+    if !needs_deep_scan.is_empty()
+        && let Ok(Some(snapshot)) = state
+            .services
+            .nsfw_queue
+            .enqueue_missing_auto(&principal, &needs_deep_scan)
+    {
+        state.services.spawn_queued_job(&snapshot);
+    }
+
     Ok(Json(NsfwCheckResponse { results }))
+}
+
+pub(super) async fn set_nsfw_override(
+    State(state): State<ApiState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(sha): Path<String>,
+    Json(payload): Json<SetNsfwOverridePayload>,
+) -> ApiResult<Json<AssetNsfwVerdict>> {
+    require_owner(&principal)?;
+    let verdict =
+        state
+            .services
+            .vision
+            .set_manual_nsfw_override(&principal, &sha, payload.is_nsfw)?;
+    Ok(Json(verdict))
 }
 
 pub(super) async fn enqueue_nsfw_scan(

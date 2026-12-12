@@ -1,13 +1,17 @@
 pub mod client;
 pub mod cmd_agent;
+pub mod cmd_assets;
+pub mod cmd_collections;
 pub mod cmd_compute;
 pub mod cmd_dict;
 pub mod cmd_jobs;
+pub mod cmd_lora;
 pub mod cmd_models;
 pub mod cmd_runs;
 pub mod cmd_settings;
 pub mod cmd_workflows;
 pub mod error;
+pub mod mcp_proxy;
 pub mod output;
 
 use std::path::PathBuf;
@@ -17,11 +21,16 @@ use workbench_contracts::Principal;
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_mcp::WorkbenchMcpServer;
 
-use crate::client::{ConnectionConfig, DaemonClient, default_data_dir, env_non_empty};
+use crate::client::{
+    ConnectionConfig, DaemonClient, default_data_dir, env_non_empty, read_runtime_info,
+};
 use crate::cmd_agent::{AgentCmd, run_agent};
+use crate::cmd_assets::{AssetsCmd, VisionCmd, run_assets, run_vision};
+use crate::cmd_collections::{CollectionsCmd, run_collections};
 use crate::cmd_compute::{ComputeCmd, run_compute};
 use crate::cmd_dict::{DictCmd, run_dict};
 use crate::cmd_jobs::{JobsCmd, run_jobs};
+use crate::cmd_lora::{LoraCmd, run_lora};
 use crate::cmd_models::{ModelsCmd, run_models};
 use crate::cmd_runs::{RunsCmd, run_runs};
 use crate::cmd_settings::{SettingsCmd, run_health, run_settings};
@@ -74,6 +83,21 @@ pub enum Command {
         #[command(subcommand)]
         cmd: WorkflowsCmd,
     },
+    /// Inspect and compile Prompt Studio collections and scenes
+    Collections {
+        #[command(subcommand)]
+        cmd: CollectionsCmd,
+    },
+    /// List, inspect, and download managed visual assets
+    Assets {
+        #[command(subcommand)]
+        cmd: AssetsCmd,
+    },
+    /// Run local/cloud vision analysis and NSFW checks on assets
+    Vision {
+        #[command(subcommand)]
+        cmd: VisionCmd,
+    },
     /// List, inspect, and submit generation runs
     Runs {
         #[command(subcommand)]
@@ -94,6 +118,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: JobsCmd,
     },
+    /// Inspect, audit, download, and propose captions for LoRA projects
+    Lora {
+        #[command(subcommand)]
+        cmd: LoraCmd,
+    },
     /// Manage scoped agent tokens, resource grants, staged proposals, and audit logs
     Agent {
         #[command(subcommand)]
@@ -110,18 +139,26 @@ pub enum Command {
 pub async fn execute(cli: Cli) -> Result<(), CliError> {
     let as_json = cli.json;
     match cli.command {
+        Command::Agent {
+            cmd: AgentCmd::Guide,
+        } => cmd_agent::print_guide(as_json),
         Command::Mcp { owner } => {
-            run_mcp(cli.data_dir.as_deref(), cli.agent_token.as_deref(), owner).await
+            run_mcp(
+                cli.url.as_deref(),
+                cli.token.as_deref(),
+                cli.data_dir.as_deref(),
+                cli.agent_token.as_deref(),
+                owner,
+            )
+            .await
         }
         remote_cmd => {
-            let resolved_dir = cli.data_dir.clone().or_else(|| {
-                env_non_empty(&["WORKBENCH_DATA_DIR", "COMFY_STUDIO_DATA_DIR"]).map(PathBuf::from)
-            });
+            let resolved_dir = default_data_dir(cli.data_dir.as_deref());
             let conn_cfg = ConnectionConfig::resolve(
                 cli.url.as_deref(),
                 cli.token.as_deref(),
                 cli.agent_token.as_deref(),
-                resolved_dir.as_deref(),
+                Some(resolved_dir.as_path()),
             )?;
             let client = DaemonClient::new(conn_cfg)?;
             dispatch_remote(client, remote_cmd, as_json).await
@@ -139,21 +176,72 @@ async fn dispatch_remote(
         Command::Settings { cmd } => run_settings(&client, cmd, as_json).await,
         Command::Dict { cmd } => run_dict(&client, cmd, as_json).await,
         Command::Workflows { cmd } => run_workflows(&client, cmd, as_json).await,
+        Command::Collections { cmd } => run_collections(&client, cmd, as_json).await,
+        Command::Assets { cmd } => run_assets(&client, cmd, as_json).await,
+        Command::Vision { cmd } => run_vision(&client, cmd, as_json).await,
         Command::Runs { cmd } => run_runs(&client, cmd, as_json).await,
         Command::Models { cmd } => run_models(&client, cmd, as_json).await,
         Command::Compute { cmd } => run_compute(&client, cmd, as_json).await,
         Command::Jobs { cmd } => run_jobs(&client, cmd, as_json).await,
+        Command::Lora { cmd } => run_lora(&client, cmd, as_json).await,
         Command::Agent { cmd } => run_agent(&client, cmd, as_json).await,
         Command::Mcp { .. } => Ok(()),
     }
 }
 
 async fn run_mcp(
+    url_arg: Option<&str>,
+    token_arg: Option<&str>,
     data_dir: Option<&std::path::Path>,
     agent_token_arg: Option<&str>,
     owner: bool,
 ) -> Result<(), CliError> {
     let resolved_data_dir = default_data_dir(data_dir);
+    let trim_opt = |arg: Option<&str>| {
+        arg.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let explicit_url = trim_opt(url_arg)
+        .or_else(|| env_non_empty(&["WORKBENCH_URL"]))
+        .map(|u| u.trim_end_matches('/').to_owned());
+    let agent_token =
+        trim_opt(agent_token_arg).or_else(|| env_non_empty(&["WORKBENCH_AGENT_TOKEN"]));
+    let owner_token = trim_opt(token_arg)
+        .or_else(|| env_non_empty(&["WORKBENCH_TOKEN", "COMFY_WORKBENCH_TOKEN"]));
+
+    if agent_token.is_some() || owner {
+        if let Some(base_url) = explicit_url.as_deref() {
+            if !mcp_proxy::probe_daemon(base_url).await {
+                return Err(CliError::Config(format!(
+                    "Workbench daemon at {base_url} is unreachable"
+                )));
+            }
+            let bearer = if let Some(tok) = agent_token {
+                Some(tok)
+            } else {
+                owner_token.or_else(|| {
+                    let rt = read_runtime_info(&resolved_data_dir).ok().flatten()?;
+                    (format!("http://127.0.0.1:{}", rt.port) == base_url && !rt.token.is_empty())
+                        .then_some(rt.token)
+                })
+            };
+            return mcp_proxy::serve_stdio_proxy(base_url, bearer.as_deref()).await;
+        }
+        if let Some(rt) = read_runtime_info(&resolved_data_dir).ok().flatten() {
+            let base_url = format!("http://127.0.0.1:{}", rt.port);
+            if mcp_proxy::probe_daemon(&base_url).await {
+                let bearer = agent_token
+                    .or_else(|| owner_token.or_else(|| (!rt.token.is_empty()).then_some(rt.token)));
+                return mcp_proxy::serve_stdio_proxy(&base_url, bearer.as_deref()).await;
+            }
+        }
+    } else if let Some(base_url) = explicit_url.as_deref() {
+        return Err(CliError::Config(format!(
+            "cannot proxy unauthenticated stdio MCP to {base_url}: pass --agent-token or --owner"
+        )));
+    }
+
     let env_path = |key: &str| {
         std::env::var(key)
             .ok()
@@ -173,19 +261,9 @@ async fn run_mcp(
     })?;
     services.startup();
 
-    let env_agent = std::env::var("WORKBENCH_AGENT_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let token = agent_token_arg
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or(env_agent);
-
     let principal = if owner {
         Principal::Owner
-    } else if let Some(raw_token) = token {
+    } else if let Some(raw_token) = agent_token {
         services.auth.verify_token(&raw_token)?
     } else {
         WorkbenchMcpServer::ungranted_stdio_principal()

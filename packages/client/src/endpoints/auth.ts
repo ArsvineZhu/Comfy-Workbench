@@ -8,10 +8,16 @@ import type {
   AuthSessionLogoutResponse,
   AuthSessionRequest,
   AuthSessionResponse,
+  AuthWhoamiResponse,
+  BatchCreateProposalsPayload,
+  BatchCreateProposalsResponse,
+  BatchResolveProposalsPayload,
+  BatchResolveProposalsResponse,
   CreateGrantPayload,
   CreateProposalPayload,
   MintTokenRequest,
   MintTokenResponse,
+  PurgeCountResponse,
   RevokeAllTokensResponse,
   RevokeResourceResponse,
 } from "@comfy-workbench/protocol";
@@ -28,6 +34,10 @@ export function createAuthEndpoints(client: WorkbenchClient) {
 
     logoutSession(signal?: AbortSignal): Promise<AuthSessionLogoutResponse> {
       return client.delete<AuthSessionLogoutResponse>("/api/auth/session", { signal });
+    },
+
+    whoami(signal?: AbortSignal): Promise<AuthWhoamiResponse> {
+      return client.get<AuthWhoamiResponse>("/api/auth/whoami", { signal });
     },
 
     listTokens(signal?: AbortSignal): Promise<AgentTokenSummary[]> {
@@ -49,6 +59,10 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<RevokeAllTokensResponse>("/api/auth/tokens/revoke-all", undefined, {
         signal,
       });
+    },
+
+    purgeRevokedTokens(signal?: AbortSignal): Promise<PurgeCountResponse> {
+      return client.delete<PurgeCountResponse>("/api/auth/tokens/revoked", { signal });
     },
 
     listGrants(tokenId?: string, signal?: AbortSignal): Promise<AgentGrant[]> {
@@ -83,10 +97,30 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       return client.post<AgentProposal>("/api/auth/proposals", payload, { signal });
     },
 
+    createProposalsBatch(
+      payload: BatchCreateProposalsPayload,
+      signal?: AbortSignal,
+    ): Promise<BatchCreateProposalsResponse> {
+      return client.post<BatchCreateProposalsResponse>("/api/auth/proposals/batch", payload, {
+        signal,
+      });
+    },
+
     applyProposal(proposalId: string, signal?: AbortSignal): Promise<ApplyProposalResponse> {
       return client.post<ApplyProposalResponse>(
         `/api/auth/proposals/${encodeURIComponent(proposalId)}/apply`,
         undefined,
+        { signal },
+      );
+    },
+
+    applyProposalsBatch(
+      payload: BatchResolveProposalsPayload,
+      signal?: AbortSignal,
+    ): Promise<BatchResolveProposalsResponse> {
+      return client.post<BatchResolveProposalsResponse>(
+        "/api/auth/proposals/batch-apply",
+        payload,
         { signal },
       );
     },
@@ -99,11 +133,26 @@ export function createAuthEndpoints(client: WorkbenchClient) {
       );
     },
 
+    discardProposalsBatch(
+      payload: BatchResolveProposalsPayload,
+      signal?: AbortSignal,
+    ): Promise<BatchResolveProposalsResponse> {
+      return client.post<BatchResolveProposalsResponse>(
+        "/api/auth/proposals/batch-discard",
+        payload,
+        { signal },
+      );
+    },
+
     listAudit(limit?: number, signal?: AbortSignal): Promise<AgentAuditEntry[]> {
       return client.get<AgentAuditEntry[]>("/api/auth/audit", {
         query: { limit },
         signal,
       });
+    },
+
+    clearAudit(signal?: AbortSignal): Promise<PurgeCountResponse> {
+      return client.delete<PurgeCountResponse>("/api/auth/audit", { signal });
     },
   };
 }

@@ -3,6 +3,7 @@ use std::fs;
 use std::net::SocketAddr;
 
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -150,6 +151,158 @@ async fn daemon_client_resolves_runtime_file_and_formats_grant_required() -> Tes
     let as_json = cli_err.to_json_value();
     assert_eq!(as_json["status"], json!(403));
     assert_eq!(as_json["error"]["code"], json!("GRANT_REQUIRED"));
+
+    // 5. Explicit unrelated --url does not attach local runtime file's owner token.
+    let unrelated_cfg =
+        ConnectionConfig::resolve(Some("http://127.0.0.1:9"), None, None, Some(tmp.path()))?;
+    assert_eq!(unrelated_cfg.bearer_token, None);
+
+    // 6. Explicit matching --url still adopts the local runtime file's owner token when omitted.
+    let matching_url = format!("http://127.0.0.1:{}", addr.port());
+    let matching_cfg =
+        ConnectionConfig::resolve(Some(&matching_url), None, None, Some(tmp.path()))?;
+    assert_eq!(
+        matching_cfg.bearer_token.as_deref(),
+        Some("runtime-owner-token")
+    );
+
+    server_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_proxy_forwards_json_and_sse_with_session_header() -> TestResult {
+    let app = Router::new()
+        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route(
+            "/mcp",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer cw_ag_proxy_tok" {
+                    return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                }
+                let method = body["method"].as_str().unwrap_or("");
+                match method {
+                    "initialize" => (
+                        StatusCode::OK,
+                        [
+                            ("content-type", "application/json"),
+                            ("mcp-session-id", "mock-sess-1"),
+                        ],
+                        serde_json::to_string(&json!({
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": { "serverInfo": { "name": "mock-mcp" } }
+                        }))
+                        .unwrap_or_default(),
+                    )
+                        .into_response(),
+                    "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                    "tools/call" => {
+                        let sid = headers
+                            .get("mcp-session-id")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        let sse = format!(
+                            "event: message\ndata: {}\n\n",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": body["id"],
+                                "result": { "sessionEcho": sid }
+                            })
+                        );
+                        (StatusCode::OK, [("content-type", "text/event-stream")], sse)
+                            .into_response()
+                    }
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            })
+            .delete(|| async { StatusCode::OK }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_url = format!("http://{addr}");
+    assert!(workbench_cli::mcp_proxy::probe_daemon(&base_url).await);
+
+    let input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string(),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "agent_whoami" } }).to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    workbench_cli::mcp_proxy::serve_reader_writer_proxy(
+        &base_url,
+        Some("cw_ag_proxy_tok"),
+        tokio::io::BufReader::new(input.as_bytes()),
+        &mut output,
+    )
+    .await?;
+
+    let text = String::from_utf8(output)?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 responses, got: {text}");
+    let r1: Value = serde_json::from_str(lines[0])?;
+    assert_eq!(r1["result"]["serverInfo"]["name"], "mock-mcp");
+    let r2: Value = serde_json::from_str(lines[1])?;
+    assert_eq!(r2["result"]["sessionEcho"], "mock-sess-1");
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn workbench_binary_auto_discovers_runtime_without_url_or_data_dir_flags() -> TestResult {
+    let (addr, server_handle) = spawn_mock_server().await?;
+    let home = TempDir::new()?;
+    fs::write(home.path().join("manifest.toml"), "[versions]\n")?;
+    let data_dir = home.path().join("studio_data");
+    fs::create_dir_all(&data_dir)?;
+
+    let rt = RuntimeFileInfo {
+        pid: 4242,
+        port: addr.port(),
+        token: "runtime-owner-token".to_owned(),
+        started_at: Utc::now(),
+        mode: RuntimeMode::Sidecar,
+        api_version: 2,
+    };
+    fs::write(
+        data_dir.join(RUNTIME_FILENAME),
+        serde_json::to_string_pretty(&rt)?,
+    )?;
+
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_workbench"))
+        .args(["--json", "health"])
+        .current_dir(home.path())
+        .env("COMFY_WORKBENCH_HOME", home.path())
+        .env_remove("WORKBENCH_URL")
+        .env_remove("WORKBENCH_TOKEN")
+        .env_remove("COMFY_WORKBENCH_TOKEN")
+        .env_remove("WORKBENCH_AGENT_TOKEN")
+        .env_remove("WORKBENCH_DATA_DIR")
+        .env_remove("COMFY_STUDIO_DATA_DIR")
+        .output()
+        .await?;
+
+    assert!(
+        output.status.success(),
+        "workbench health failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let health: HealthResponse = serde_json::from_slice(&output.stdout)?;
+    assert!(health.ok);
+    assert_eq!(health.pid, 4242);
 
     server_handle.abort();
     Ok(())

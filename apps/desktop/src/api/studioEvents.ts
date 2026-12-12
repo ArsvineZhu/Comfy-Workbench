@@ -13,6 +13,7 @@ interface EventSubscriber {
   onBatchStatus?: (event: DomainEventByType<"batch_status_changed">) => void;
   onRunUpdated?: (event: DomainEventByType<"run_updated">) => void;
   onJobState?: (event: DomainEventByType<"job_state_changed">) => void;
+  onJobProgress?: (event: DomainEventByType<"job_progress">) => void;
   onJobLog?: (entry: JobLogEntry) => void;
   onSettingsChanged?: (event: DomainEventByType<"settings_changed">) => void;
   onCollectionUpdated?: (event: DomainEventByType<"collection_updated">) => void;
@@ -61,6 +62,9 @@ function dispatchDomainEvent(tagged: TaggedEvent): void {
       break;
     case "job_state_changed":
       for (const sub of subscribers) sub.onJobState?.(ev);
+      break;
+    case "job_progress":
+      for (const sub of subscribers) sub.onJobProgress?.(ev);
       break;
     case "job_log_appended":
       for (const sub of subscribers) sub.onJobLog?.(ev.entry);

@@ -162,6 +162,30 @@ impl TrainingService {
         gpu_vram_mib: Option<u32>,
         out_config_dir: &std::path::Path,
     ) -> Result<(TrainingPlanConfig, BuiltTrainPlan), TrainingError> {
+        self.build_training_plan_for_remote(
+            principal,
+            project_name,
+            preset_override,
+            target_steps_override,
+            gpu_vram_mib,
+            None,
+            None,
+            out_config_dir,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_training_plan_for_remote(
+        &self,
+        principal: &Principal,
+        project_name: &str,
+        preset_override: Option<LoraPreset>,
+        target_steps_override: Option<u32>,
+        gpu_vram_mib: Option<u32>,
+        base_model_path: Option<String>,
+        runtime_dataset_config_path: Option<String>,
+        out_config_dir: &std::path::Path,
+    ) -> Result<(TrainingPlanConfig, BuiltTrainPlan), TrainingError> {
         let clean_proj = validate_safe_slug(project_name.trim())?;
         let _scope = self.auth().check_access(
             principal,
@@ -192,7 +216,8 @@ impl TrainingService {
             unet_lr: row.config.unet_lr,
             gpu_vram_mib,
             has_alpha_masks,
-            base_model_path: None,
+            base_model_path,
+            runtime_dataset_config_path,
             runtime_subset_dir: format!("/content/lora_work/{}/dataset/1_subject", row.name),
             runtime_output_dir: format!("/content/lora_work/{}/output/checkpoints", row.name),
             runtime_logging_dir: format!("/content/lora_work/{}/output/logs", row.name),

@@ -54,7 +54,17 @@ export function isLoraJobKind(kind: JobKind): boolean {
   return (
     kind === "colabTrain"
     || kind === "colabAttachTrain"
+    || kind === "loraTag"
     || kind === "loraWatermarkScan"
+  );
+}
+
+export function isComputeJobKind(kind: JobKind | undefined): boolean {
+  return (
+    kind === "colabUp"
+    || kind === "colabSync"
+    || kind === "colabFetchModels"
+    || kind === "localSync"
   );
 }
 

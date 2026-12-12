@@ -121,6 +121,12 @@ pub fn find_repo_root_with(
     if let Some(anchor) = start {
         return find_manifest_ancestor(anchor);
     }
+    if let Some(exe_dir) = exe.and_then(Path::parent)
+        && exe_dir.join("manifest.toml").is_file()
+        && !exe_dir.join("Cargo.toml").is_file()
+    {
+        return Some(exe_dir.to_path_buf());
+    }
     if let Some(dir) = cwd
         && let Some(found) = find_manifest_ancestor(dir)
     {

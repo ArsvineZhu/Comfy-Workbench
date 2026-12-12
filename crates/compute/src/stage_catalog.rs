@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use workbench_contracts::{StageCatalog, StageModelCategory, StageModelOption, StageProfileOption};
+use workbench_contracts::{
+    StageCatalog, StageModelCategory, StageModelOption, StageModelTier, StageProfileOption,
+};
 use workbench_platform::config::{LocalOverrides, Manifest, ModelProfileSpec, ModelSpec};
 
 use crate::provider::ComputeError;
@@ -30,6 +32,31 @@ pub fn classify_model_category(dest: &str) -> StageModelCategory {
         StageModelCategory::Controlnet
     } else {
         StageModelCategory::Utility
+    }
+}
+
+#[must_use]
+pub fn classify_model_tier(model: &ModelSpec) -> StageModelTier {
+    match model
+        .stage_tier
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("required") => StageModelTier::Required,
+        Some("style_lora") => StageModelTier::StyleLora,
+        Some("character_lora") => StageModelTier::CharacterLora,
+        Some("optional_extra") => StageModelTier::OptionalExtra,
+        _ => {
+            if model.group.eq_ignore_ascii_case("core") {
+                StageModelTier::Required
+            } else if classify_model_category(&model.dest) == StageModelCategory::Lora {
+                StageModelTier::StyleLora
+            } else {
+                StageModelTier::OptionalExtra
+            }
+        }
     }
 }
 
@@ -148,6 +175,7 @@ pub fn build_stage_catalog(manifest: &Manifest, overrides: &LocalOverrides) -> S
             dest: model.dest.clone(),
             group: model.group.clone(),
             category: classify_model_category(&model.dest),
+            tier: classify_model_tier(model),
             bytes: model.bytes,
         })
         .collect();

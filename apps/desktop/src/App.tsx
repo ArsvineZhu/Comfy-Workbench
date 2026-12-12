@@ -18,6 +18,7 @@ import {
   type AppSpace,
   type HubTab,
   isJobActiveStatus,
+  type JobSnapshot,
   type JobSummary,
   type VisionComputeMode,
 } from "@/api/system";
@@ -41,6 +42,7 @@ import { I18nProvider, useI18n } from "@/i18n";
 import { applyAppearance } from "@/lib/appearance";
 import { canOpenLocalPath, copyText, openLocalPath, readBrowserBootstrapToken } from "@/lib/platform";
 import type { AppearanceSettings } from "@/lib/settings";
+import { formatEta } from "@/lib/trainProgress";
 import { cn } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
 import "./App.css";
@@ -94,9 +96,43 @@ export function App({ initialAppearance }: { initialAppearance: AppearanceSettin
   );
 }
 
-function FooterTerminalLine({ store, enabled }: { store: JobLogStore; enabled: boolean }) {
+function foldTerminalCr(raw: string): string {
+  const parts = raw.split("\r").filter((part) => part.trim().length > 0);
+  return (parts.at(-1) ?? raw).trim();
+}
+
+function FooterTerminalLine({
+  store,
+  activeJob,
+  enabled,
+}: {
+  store: JobLogStore;
+  activeJob: JobSnapshot | null;
+  enabled: boolean;
+}) {
+  const { t } = useI18n();
   const line = useJobLastLine(store, enabled);
-  return line ? <span className="app-status__terminal-line">{line}</span> : null;
+  if (!enabled) {
+    return null;
+  }
+  if (activeJob && isJobActiveStatus(activeJob.status) && activeJob.progress?.kind === "trainingMetrics") {
+    const m = activeJob.progress;
+    const pct =
+      m.totalSteps && m.totalSteps > 0 && m.step !== undefined
+        ? `${Math.round((m.step / m.totalSteps) * 100)}%`
+        : null;
+    const parts = [
+      m.epoch !== undefined ? `E${m.epoch}${m.totalEpochs ? `/${m.totalEpochs}` : ""}` : null,
+      m.step !== undefined && m.totalSteps ? `${m.step}/${m.totalSteps}${pct ? ` (${pct})` : ""}` : null,
+      m.loss !== undefined ? `loss ${m.loss.toFixed(4)}` : null,
+      m.etaSeconds !== undefined ? t("status.eta", { eta: formatEta(m.etaSeconds) }) : null,
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      return <span className="app-status__terminal-line">{parts.join(" · ")}</span>;
+    }
+  }
+  const clean = line ? foldTerminalCr(line) : "";
+  return clean ? <span className="app-status__terminal-line">{clean}</span> : null;
 }
 
 function AppShell({
@@ -336,7 +372,6 @@ function AppShell({
               online={runtime.backendOnline}
               systemInfo={runtime.systemInfo}
               models={runtime.models}
-              jobs={runtime.jobs}
               downloadingModelId={runtime.downloadingModelId}
               verifyingModelId={runtime.verifyingModelId}
               onOpenDataDir={() => {
@@ -470,6 +505,7 @@ function AppShell({
                   systemInfo={runtime.systemInfo}
                   computeStatus={runtime.computeStatus}
                   activeInstanceUrl={runtime.instancesState?.active?.online ? runtime.instancesState.active.url : ""}
+                  onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
                   inboundVisionSha={inboundVisionSha}
                   onConsumeVisionSelection={consumeVisionSelection}
                   onSendToVision={sendToVision}
@@ -506,7 +542,11 @@ function AppShell({
             ) : null}
           </div>
 
-          <FooterTerminalLine store={jobPoller.logStore} enabled={terminalMode === "closed" && !jobPoller.missing} />
+          <FooterTerminalLine
+            store={jobPoller.logStore}
+            activeJob={jobPoller.missing ? null : jobPoller.activeJob}
+            enabled={terminalMode === "closed" && !jobPoller.missing}
+          />
           <button
             type="button"
             className="app-status__terminal-button"

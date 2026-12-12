@@ -5,7 +5,7 @@
   }
 
   .safe-media__content--checking {
-    filter: blur(calc(var(--nsfw-blur, 24px) / 3));
+    filter: blur(var(--nsfw-blur, 24px));
   }
 
   .safe-media__content--image.safe-media__content--checking {

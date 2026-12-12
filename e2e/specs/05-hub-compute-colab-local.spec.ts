@@ -9,10 +9,12 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
   }) => {
     errorAllowlist.allowConsolePatterns.push(/status of 400/i);
     await authedPage.getByRole("tab", { name: "Hub" }).click();
-    await authedPage.getByRole("button", { name: "云端算力" }).click();
+    await authedPage.getByRole("button", { name: "算力与实例" }).click();
     const main = authedPage.getByRole("main");
 
-    // 1. Compute target segmented control & Refresh button
+    // 1. Compute target segmented control (inside Preferences & Utilities disclosure) & Refresh button
+    const utilDisclosure = main.getByRole("button", { name: /偏好设置与辅助工具/ });
+    await utilDisclosure.click();
     await main.getByRole("button", { name: "优先本机" }).click();
     await expect(main.getByRole("button", { name: "优先本机" })).toHaveAttribute("aria-pressed", "true");
     await main.getByRole("button", { name: "优先云端" }).click();
@@ -20,7 +22,6 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     await main.getByRole("button", { name: "刷新状态" }).click();
 
     // 2. Local ComfyUI full lifecycle via REAL UI: start -> real Checkpoint/LoRA badges -> sync -> generate -> UI stop
-    await main.getByRole("button", { name: /本机 ComfyUI 备用节点/ }).click();
     await main.getByRole("button", { name: "启动本机" }).click();
     await expect(main.getByText("Local ComfyUI")).toBeVisible({ timeout: 15_000 });
     await expect(main.getByText("在线").first()).toBeVisible();
@@ -63,32 +64,30 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
 
     // Return to Compute and click NEW "停止本机" button (ZERO API bypass)
     await authedPage.getByRole("tab", { name: "Hub" }).click();
-    await authedPage.getByRole("button", { name: "云端算力" }).click();
-    const localDisclosure = main.getByRole("button", { name: /本机 ComfyUI 备用节点/ });
-    if ((await localDisclosure.getAttribute("aria-expanded")) !== "true") {
-      await localDisclosure.click();
-    }
+    await authedPage.getByRole("button", { name: "算力与实例" }).click();
     const stopLocalBtn = main.getByRole("button", { name: "停止本机" });
     await expect(stopLocalBtn).toBeVisible({ timeout: 10_000 });
     await stopLocalBtn.click();
     await expect(authedPage.getByText("已停止本机实例")).toBeVisible({ timeout: 10_000 });
     await expect(stopLocalBtn).toBeHidden({ timeout: 10_000 });
 
-    // 3. SSH Key missing -> generate via REAL UI "生成密钥" button
+    // 3. SSH Key missing -> generate via REAL UI "生成密钥" button in setup banner
     if (fs.existsSync(harness.sshKeyPath)) {
       fs.unlinkSync(harness.sshKeyPath);
     }
     await main.getByRole("button", { name: "刷新状态" }).click();
-    await expect(main.getByText("未生成")).toBeVisible({ timeout: 10_000 });
-    await main.getByRole("button", { name: "生成密钥" }).click();
-    await expect(main.getByText("Ed25519 已就绪")).toBeVisible({ timeout: 10_000 });
+    const genKeyBtn = main.getByRole("button", { name: "生成密钥" });
+    await expect(genKeyBtn).toBeVisible({ timeout: 10_000 });
+    await genKeyBtn.click();
+    await expect(authedPage.getByText("已生成 Ed25519 SSH 密钥")).toBeVisible({ timeout: 10_000 });
+    await expect(genKeyBtn).toBeHidden({ timeout: 10_000 });
     expect(fs.existsSync(harness.sshKeyPath)).toBe(true);
 
     // 4. Google OAuth: invalid code rejection -> Copy Link -> Cancel -> valid login -> Switch Account -> re-login
     await harness.updateSimState({ authenticated: false, account: null, invalidOauthCode: "bad-oauth-code" });
     await main.getByRole("button", { name: "刷新状态" }).click();
-    await expect(main.getByText("未登录")).toBeVisible({ timeout: 10_000 });
-    await main.getByRole("button", { name: "登录" }).click();
+    await expect(main.getByText("未授权 Colab")).toBeVisible({ timeout: 10_000 });
+    await main.getByRole("button", { name: "登录" }).first().click();
 
     const authDialog = authedPage.getByRole("dialog");
     await expect(authDialog.getByText("连接 Google Colab 账号")).toBeVisible();
@@ -104,16 +103,16 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     await authDialog.getByRole("button", { name: "取消" }).click();
     await expect(authDialog).toBeHidden({ timeout: 5_000 });
 
-    await main.getByRole("button", { name: "登录" }).click();
+    await main.getByRole("button", { name: "登录" }).first().click();
     await expect(authDialog).toBeVisible();
     await expect(authDialog.getByRole("button", { name: "复制链接" })).toBeEnabled({ timeout: 10_000 });
     await authDialog.locator("input").last().fill("e2e-mock-oauth-code");
     await authDialog.getByRole("button", { name: "提交授权码" }).click();
     await expect(authDialog).toBeHidden({ timeout: 10_000 });
-    await expect(main.getByText("已授权")).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText(/Colab 已授权/)).toBeVisible({ timeout: 10_000 });
 
-    // Switch Account (logout confirm) -> re-login
-    await main.getByRole("button", { name: "切换", exact: true }).click();
+    // Switch Account (logout confirm via quota pill) -> re-login
+    await main.getByRole("button", { name: /Colab 已授权/ }).click();
     const logoutConfirm = authedPage.getByRole("dialog");
     await expect(logoutConfirm.getByText("确认切换 Google 账号？")).toBeVisible();
     await logoutConfirm.getByRole("button", { name: "确认切换" }).click();
@@ -121,7 +120,7 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     await authDialog.locator("input").last().fill("e2e-mock-oauth-code-2");
     await authDialog.getByRole("button", { name: "提交授权码" }).click();
     await expect(authDialog).toBeHidden({ timeout: 10_000 });
-    await expect(main.getByText("已授权")).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText(/Colab 已授权/)).toBeVisible({ timeout: 10_000 });
 
     // 5. Usage error banner check, then clear usageError
     await harness.updateSimState({ invalidOauthCode: null, usageError: "Simulated Colab quota API timeout" });
@@ -131,7 +130,7 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     await main.getByRole("button", { name: "刷新状态" }).click();
     await expect(main.getByText("Simulated Colab quota API timeout")).toBeHidden({ timeout: 10_000 });
 
-    // 6. Colab controls: GPU Select, Stage Profile, Session Name, Up with 503 + Drive prompt + SSH 429 recovery
+    // 6. Colab Create Dialog: GPU Select, Stage Profile tiers, Session Name, Up with 503 + Drive prompt + SSH 429 recovery
     await harness.updateSimState({
       authenticated: true,
       sessions: [],
@@ -144,11 +143,15 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
       tunnelInvocations: [],
     });
 
-    const gpuSelect = main.getByRole("combobox").first();
+    await main.getByRole("button", { name: "新建 Colab 实例" }).first().click();
+    const createDialog = authedPage.getByRole("dialog");
+    await expect(createDialog.getByText("新建 Colab GPU 实例")).toBeVisible();
+
+    const gpuSelect = createDialog.getByRole("combobox").first();
     await gpuSelect.click();
     await authedPage.getByRole("option", { name: /NVIDIA L4/ }).click();
 
-    const stageSelect = main.getByRole("combobox", { name: "启动模型预热" });
+    const stageSelect = createDialog.getByRole("combobox", { name: "启动模型预热" });
     await stageSelect.click();
     const sizeEls = authedPage.locator(".stage-profile__opt-size");
     await expect(sizeEls).toHaveCount(4);
@@ -161,22 +164,29 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     await stageSelect.click();
     await authedPage.getByRole("option", { name: /WAI 主力/ }).click();
 
-    await main.getByRole("button", { name: /补充预热/ }).click();
-    const extraCkpt = main.getByRole("checkbox", { name: /NoobAI-XL V-Pred 1\.0/ });
+    // Verify Required Core inspection disclosure + Optional tiered model groups
+    await createDialog.getByRole("button", { name: "查看明细" }).click();
+    await expect(createDialog.getByText("WAI Illustrious v1.70")).toBeVisible();
+    await createDialog.getByRole("button", { name: "收起明细" }).click();
+
+    await createDialog.getByRole("button", { name: /选择可选模型/ }).click();
+    await expect(createDialog.getByText(/画风与增强 LoRA/)).toBeVisible();
+    await expect(createDialog.getByText(/角色 LoRA/)).toBeVisible();
+    const extraCkpt = createDialog.getByRole("checkbox", { name: /NoobAI-XL V-Pred 1\.0/ });
     await extraCkpt.click();
     await expect(extraCkpt).toHaveAttribute("aria-checked", "true");
-    await expect(main.getByText("已补充 1 项")).toBeVisible();
-    const driveLorasSwitch = main.getByRole("switch", { name: "自动预热 Drive 已部署 LoRA / LoCon" });
+    await expect(createDialog.getByText("已选 1 项")).toBeVisible();
+    const driveLorasSwitch = createDialog.getByRole("switch", { name: "自动预热 Drive 已部署 LoRA / LoCon" });
     await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "true");
     await driveLorasSwitch.click();
     await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "false");
     await driveLorasSwitch.click();
     await expect(driveLorasSwitch).toHaveAttribute("aria-checked", "true");
 
-    const sessionInput = main.getByPlaceholder("comfy-l4");
+    const sessionInput = createDialog.getByPlaceholder("comfy-l4");
     await sessionInput.fill("comfy-l4");
 
-    await main.getByRole("button", { name: "启动或部署云端" }).click();
+    await createDialog.getByRole("button", { name: "启动并连接" }).click();
     await expect(authedPage.getByRole("region", { name: "任务终端" })).toBeVisible({ timeout: 15_000 });
     const continueAuthBtn = authedPage.getByRole("button", { name: "我已完成授权，继续" });
     await expect(continueAuthBtn).toBeVisible({ timeout: 20_000 });
@@ -218,6 +228,10 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
       .toBe("succeeded");
     await dismissTray();
 
+    const utilBtn = main.getByRole("button", { name: /偏好设置与辅助工具/ });
+    if ((await utilBtn.getAttribute("aria-expanded")) !== "true") {
+      await utilBtn.click();
+    }
     await main.getByRole("button", { name: "拉取底模" }).click();
     await expect
       .poll(
@@ -255,10 +269,11 @@ test.describe("05 Hub Compute, Local Full Lifecycle, OAuth/Faults, Tunnel/Sync/S
     });
 
     await authedPage.getByRole("tab", { name: "Hub" }).click();
-    await authedPage.getByRole("button", { name: "云端算力" }).click();
+    await authedPage.getByRole("button", { name: "算力与实例" }).click();
     const main = authedPage.getByRole("main");
 
-    await main.getByRole("button", { name: "启动或部署云端" }).click();
+    await main.getByRole("button", { name: "新建 Colab 实例" }).first().click();
+    await authedPage.getByRole("dialog").getByRole("button", { name: "启动并连接" }).click();
 
     const tray = authedPage.getByRole("region", { name: "任务终端" });
     await expect(tray).toBeVisible({ timeout: 10_000 });

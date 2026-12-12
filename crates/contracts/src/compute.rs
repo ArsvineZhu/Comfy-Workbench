@@ -123,6 +123,15 @@ pub enum StageModelCategory {
     Utility,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum StageModelTier {
+    Required,
+    StyleLora,
+    CharacterLora,
+    OptionalExtra,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StageModelOption {
@@ -131,6 +140,7 @@ pub struct StageModelOption {
     pub dest: String,
     pub group: String,
     pub category: StageModelCategory,
+    pub tier: StageModelTier,
     pub bytes: u64,
 }
 

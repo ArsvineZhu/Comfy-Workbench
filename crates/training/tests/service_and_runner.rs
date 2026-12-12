@@ -171,6 +171,9 @@ fn project_crud_slug_rejection_agent_redaction_and_staged_proposals()
 #[derive(Default)]
 struct MockColab {
     calls: Mutex<Vec<String>>,
+    drive_roots: Mutex<Vec<String>>,
+    extract_scripts: Mutex<Vec<String>>,
+    kernel_codes: Mutex<Vec<String>>,
     poll_count: Mutex<u32>,
     listed_sessions: Vec<ColabSessionInfo>,
 }
@@ -227,19 +230,25 @@ impl ColabRemoteOps for MockColab {
 
     fn check_drive(
         &self,
-        _params: ColabDriveParams,
+        params: ColabDriveParams,
         _cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ColabDriveResult, ComputeError>> {
         self.record("check_drive");
+        if let Ok(mut guard) = self.drive_roots.lock() {
+            guard.push(params.drive_root);
+        }
         Box::pin(async move { Ok(ColabDriveResult { mounted: false }) })
     }
 
     fn mount_drive(
         &self,
-        _params: ColabDriveParams,
+        params: ColabDriveParams,
         _opts: ColabCallOptions,
     ) -> BoxFuture<'_, Result<ColabDriveResult, ComputeError>> {
         self.record("mount_drive");
+        if let Ok(mut guard) = self.drive_roots.lock() {
+            guard.push(params.drive_root);
+        }
         Box::pin(async move { Ok(ColabDriveResult { mounted: true }) })
     }
 
@@ -250,13 +259,16 @@ impl ColabRemoteOps for MockColab {
     ) -> BoxFuture<'_, Result<ColabExecResult, ComputeError>> {
         let output = if params.script.contains("LORA_EXTRACT_OK") {
             self.record("extract_dataset");
+            if let Ok(mut guard) = self.extract_scripts.lock() {
+                guard.push(params.script);
+            }
             "LORA_EXTRACT_OK\n".to_owned()
         } else if params.script.contains("LORA_PROBE_BEGIN") {
             self.record("runtime_probe");
             "LORA_PROBE_BEGIN\n{\"driveMounted\":true,\"venvReady\":false,\"sdScriptsReady\":false,\"baseModelReady\":true,\"baseModelPath\":\"/content/models_nvme/checkpoints/base.safetensors\",\"gpuName\":\"L4\",\"vramUsedMiB\":1024,\"vramFreeMiB\":23552,\"vramTotalMiB\":24576,\"comfyRunning\":false,\"comfyQueueRunning\":0,\"trainRunning\":false,\"remoteCheckpoints\":[\"alice_locon-000010.safetensors\",\"alice_locon.safetensors\"]}\nLORA_PROBE_END\n".to_owned()
-        } else if params.script.contains("setup_train_env.py") {
+        } else if params.script.contains("LORA_SETUP_OK") {
             self.record("setup_train_env");
-            "setup ok\n".to_owned()
+            "LORA_SETUP_OK\n".to_owned()
         } else if params.script.contains("LORA_POLL_BEGIN") {
             self.record("poll");
             let count = {
@@ -296,7 +308,7 @@ impl ColabRemoteOps for MockColab {
         self.record("upload_chunked");
         Box::pin(async move {
             Ok(ColabUploadChunkedResult {
-                part_paths: vec![params.remote_tmp_path],
+                part_paths: vec![format!("/content/{}.part0000", params.part_prefix)],
                 used_ssh_fallback: false,
             })
         })
@@ -324,10 +336,13 @@ impl ColabRemoteOps for MockColab {
 
     fn start_bg_kernel(
         &self,
-        _params: ColabKernelStartBgParams,
+        params: ColabKernelStartBgParams,
         _cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ColabKernelStartBgResult, ComputeError>> {
         self.record("start_bg_kernel");
+        if let Ok(mut guard) = self.kernel_codes.lock() {
+            guard.push(params.code);
+        }
         Box::pin(async {
             Ok(ColabKernelStartBgResult {
                 kernel_id: "kern-1".to_owned(),
@@ -387,6 +402,63 @@ fn seed_alice_project(
         },
     )?;
     Ok(sha)
+}
+
+fn assert_colab_launch_artifacts(
+    mock_colab: &MockColab,
+    tmp_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let drive_roots = mock_colab
+        .drive_roots
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        drive_roots,
+        vec![
+            "/content/drive/MyDrive/ComfyUI_Cloud".to_owned(),
+            "/content/drive/MyDrive/ComfyUI_Cloud".to_owned()
+        ]
+    );
+    let extract_scripts = mock_colab
+        .extract_scripts
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    assert_eq!(extract_scripts.len(), 1);
+    assert!(extract_scripts[0].contains("lora_alice_part_.part0000"));
+    assert!(
+        extract_scripts[0].contains("/content/drive/MyDrive/ComfyUI_Cloud/lora/projects/alice")
+    );
+
+    let kernel_codes = mock_colab
+        .kernel_codes
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    assert_eq!(kernel_codes.len(), 1);
+    for needle in [
+        "workbench_worker.colab.remote.run_train",
+        "--train-config",
+        "--base-model",
+        "--steps-per-epoch",
+        "--max-train-epochs",
+        "--total-steps",
+        "/content/drive/MyDrive/ComfyUI_Cloud/lora/projects/alice/04_output/train_config.toml",
+    ] {
+        assert!(kernel_codes[0].contains(needle), "missing {needle}");
+    }
+    assert!(!kernel_codes[0].contains("--preset"));
+    assert!(!kernel_codes[0].contains("ComfyUI_Workbench"));
+
+    let staged_cfg =
+        std::fs::read_to_string(tmp_root.join("staging/alice/04_output/train_config.toml"))?;
+    assert!(staged_cfg.contains(
+        "dataset_config = \"/content/drive/MyDrive/ComfyUI_Cloud/lora/projects/alice/04_output/dataset.toml\""
+    ));
+    let staged_ds = std::fs::read_to_string(tmp_root.join("staging/alice/04_output/dataset.toml"))?;
+    assert!(staged_ds.contains("/content/lora_work/alice/dataset/1_subject"));
+    Ok(())
 }
 
 #[tokio::test]
@@ -471,9 +543,9 @@ async fn colab_training_state_machine_and_agent_approval_gate()
             "create_session",
             "check_drive",
             "mount_drive",
+            "runtime_probe",
             "upload_chunked",
             "extract_dataset",
-            "runtime_probe",
             "setup_train_env",
             "start_bg_kernel",
             "poll",
@@ -481,6 +553,7 @@ async fn colab_training_state_machine_and_agent_approval_gate()
             "deploy_lora",
         ]
     );
+    assert_colab_launch_artifacts(&mock_colab, tmp.path())?;
     drop(training_probe);
     Ok(())
 }

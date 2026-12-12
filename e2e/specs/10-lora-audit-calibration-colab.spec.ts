@@ -95,6 +95,12 @@ test.describe("10 LoRA Dataset Audit, Multi-Regime Calibration, Plan/Capacity & 
     await prepareBtn.click();
     await expect(prepareBtn).toBeEnabled({ timeout: 10_000 });
 
+    const dismissAutoTagTray = authedPage.getByRole("button", { name: "收起终端" });
+    if (await dismissAutoTagTray.isVisible()) {
+      await dismissAutoTagTray.click();
+      await expect(dismissAutoTagTray).toBeHidden({ timeout: 5_000 });
+    }
+
     // 2. Audit & QA tab: buckets, folders, duplicate cluster exclude/restore, low-res warning & exclude, TagStatsCard
     await main.getByRole("tab", { name: "审计与质检" }).click();
     await main.getByRole("button", { name: "生成审计" }).click();
@@ -261,13 +267,15 @@ test.describe("10 LoRA Dataset Audit, Multi-Regime Calibration, Plan/Capacity & 
     // Generate Plan
     await main.locator("#lora-target-steps").fill("1200");
     await main.getByRole("button", { name: "生成训练配置" }).click();
-    await expect(main.locator(".metric-tile", { hasText: "总步数" })).toBeVisible({ timeout: 10_000 });
+    await expect(main.locator(".lora-colab-summary")).toContainText("1200", { timeout: 10_000 });
 
-    // Verify real Readiness MetricTiles (Auth, Drive, Base Model, GPU)
-    await expect(main.locator(".metric-tile", { hasText: "Google 授权" })).toContainText("已授权", { timeout: 10_000 });
-    await expect(main.locator(".metric-tile", { hasText: "Google Drive" })).toContainText("已挂载");
-    await expect(main.locator(".metric-tile", { hasText: "底模缓存" })).toContainText("已缓存");
-    await expect(main.locator(".metric-tile", { hasText: "云端 GPU" })).toContainText("NVIDIA L4");
+    // Verify real LoraReadinessBar checks (Auth, Drive, Base Model, GPU)
+    await expect(main.locator(".lora-readiness__item", { hasText: "Google 授权" })).toContainText("已授权", {
+      timeout: 10_000,
+    });
+    await expect(main.locator(".lora-readiness__item", { hasText: "Google Drive" })).toContainText("已挂载");
+    await expect(main.locator(".lora-readiness__item", { hasText: "底模缓存" })).toContainText("已缓存");
+    await expect(main.locator(".lora-readiness__item", { hasText: "云端 GPU" })).toContainText("NVIDIA L4");
 
     // Step-by-step disclosure: Push Dataset -> verify uploadCount increments
     await main.getByRole("button", { name: "分步训练控制" }).click();

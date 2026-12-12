@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use workbench_compute::{ColabCallOptions, ColabRemoteOps, job_prompt_callback};
+use workbench_compute::remote_scripts::resolve_model_url;
+use workbench_compute::{ColabCallOptions, ColabRemoteOps, LogCallback, job_prompt_callback};
 pub use workbench_contracts::ColabTrainJobPayload as ColabTrainRequest;
 pub use workbench_contracts::ColabTrainOutcome;
 use workbench_contracts::{
@@ -12,19 +14,51 @@ use workbench_contracts::{
     ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobKind, JobPayload,
     JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, ResourceKind, ResourceRef,
 };
+use workbench_platform::config::Manifest;
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
+use workbench_platform::secrets::SecretStore;
 
 use crate::error::TrainingError;
 use crate::prepare::build_dataset_tar_gz;
 use crate::project::TrainingService;
 use crate::remote_scripts::{
-    DEFAULT_DRIVE_ROOT, DEFAULT_LORA_CLOUD_ROOT, build_deploy_lora_script,
+    DEFAULT_DRIVE_ROOT, KernelTrainLaunchSpec, build_deploy_lora_script,
     build_extract_dataset_script, build_kernel_train_code, build_probe_script,
-    build_setup_train_env_script, parse_marker_json,
+    build_setup_train_env_script, default_lora_root, parse_marker_json,
 };
 use crate::runner_poll::poll_detached_training;
-use crate::store_ops::preset_to_str;
+use crate::train_plan::BuiltTrainPlan;
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct RuntimeProbeInfo {
+    pub venv_ready: bool,
+    pub sd_scripts_ready: bool,
+    pub vram_total_mib: Option<u32>,
+    pub base_model_path: Option<String>,
+}
+
+pub(crate) fn job_log_callback(jobs: JobScheduler, job_id: JobId) -> LogCallback {
+    Arc::new(move |msg: String| {
+        let trimmed = msg.trim();
+        if !trimmed.is_empty() {
+            let _ = jobs.append_log(&job_id, "info", trimmed);
+        }
+    })
+}
+
+pub(crate) fn resolve_roots(drive_root: Option<&str>, lora_root: Option<&str>) -> (String, String) {
+    let drv = drive_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_DRIVE_ROOT)
+        .to_owned();
+    let lr = lora_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| default_lora_root(&drv), ToOwned::to_owned);
+    (drv, lr)
+}
 
 pub(crate) struct StageCtx<'a> {
     pub job_id: &'a JobId,
@@ -44,6 +78,9 @@ pub struct ColabTrainingRunner {
     pub(crate) colab: Arc<dyn ColabRemoteOps>,
     pub(crate) staging_base_dir: PathBuf,
     pub(crate) poll_interval: Duration,
+    pub(crate) manifest: Option<Manifest>,
+    pub(crate) secrets: Option<Arc<dyn SecretStore>>,
+    pub(crate) hf_endpoint: Option<String>,
 }
 
 impl ColabTrainingRunner {
@@ -60,12 +97,33 @@ impl ColabTrainingRunner {
             colab,
             staging_base_dir: staging_base_dir.into(),
             poll_interval: Duration::from_secs(3),
+            manifest: None,
+            secrets: None,
+            hf_endpoint: None,
         }
     }
 
     #[must_use]
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval;
+        self
+    }
+
+    #[must_use]
+    pub fn with_manifest(mut self, manifest: Manifest) -> Self {
+        self.manifest = Some(manifest);
+        self
+    }
+
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+
+    #[must_use]
+    pub fn with_hf_endpoint(mut self, hf_endpoint: Option<String>) -> Self {
+        self.hf_endpoint = hf_endpoint;
         self
     }
 
@@ -169,84 +227,10 @@ impl ColabTrainingRunner {
         Ok(())
     }
 
-    pub(crate) async fn prepare_and_upload_dataset(
+    pub(crate) async fn probe_runtime(
         &self,
         ctx: &StageCtx<'_>,
-    ) -> Result<usize, TrainingError> {
-        self.report_stage(ctx.job_id, "prepare", Some(ctx.session), None);
-        let staging_dir = self.staging_base_dir.join(ctx.project);
-        let tar_path = staging_dir.join("dataset_bundle.tar.gz");
-        let training = self.training.clone();
-        let project = ctx.project.to_owned();
-        let allow_untagged = ctx.req.allow_untagged;
-        let staging_dir_bg = staging_dir.clone();
-        let tar_path_bg = tar_path.clone();
-        let prepared_count =
-            tokio::task::spawn_blocking(move || -> Result<usize, TrainingError> {
-                let prep = training.prepare_project(
-                    &Principal::Owner,
-                    &project,
-                    &staging_dir_bg,
-                    allow_untagged,
-                )?;
-                let proj_toml = staging_dir_bg.join("project.toml");
-                let _ = build_dataset_tar_gz(
-                    &prep.dataset_dir,
-                    &[("project.toml", proj_toml.as_path())],
-                    &tar_path_bg,
-                )?;
-                Ok(prep.prepared_count)
-            })
-            .await
-            .map_err(|err| TrainingError::Internal(format!("prepare task failed: {err}")))??;
-
-        self.report_stage(
-            ctx.job_id,
-            "upload_chunked",
-            Some(ctx.session),
-            Some(prepared_count),
-        );
-        let remote_tar = format!("/content/lora_work/{}/dataset_bundle.tar.gz", ctx.project);
-        let _ = self
-            .colab
-            .upload_chunked(
-                ColabUploadChunkedParams {
-                    session: ctx.session.to_owned(),
-                    local_path: tar_path.to_string_lossy().into_owned(),
-                    remote_tmp_path: remote_tar.clone(),
-                    part_prefix: format!("lora_{}_part_", ctx.project),
-                    part_bytes: Some(4 * 1024 * 1024),
-                    existing_parts: None,
-                    ssh_key_path: None,
-                },
-                ctx.opts.clone(),
-            )
-            .await?;
-        let remote_proj_dir = format!("{}/projects/{}", ctx.lora_root, ctx.project);
-        let extract_res = self
-            .colab
-            .exec_script(
-                ColabExecParams {
-                    session: ctx.session.to_owned(),
-                    script: build_extract_dataset_script(&remote_tar, &remote_proj_dir),
-                    timeout_s: Some(60.0),
-                    env: None,
-                    max_retries: Some(2),
-                    stream: Some(false),
-                },
-                ctx.opts.clone(),
-            )
-            .await?;
-        if extract_res.exit_code != 0 {
-            return Err(TrainingError::Internal(format!(
-                "Dataset extraction failed (exit {}): {}",
-                extract_res.exit_code, extract_res.output
-            )));
-        }
-        Ok(prepared_count)
-    }
-
-    async fn probe_setup_and_launch(&self, ctx: &StageCtx<'_>) -> Result<(), TrainingError> {
+    ) -> Result<RuntimeProbeInfo, TrainingError> {
         self.report_stage(ctx.job_id, "runtime_probe", Some(ctx.session), None);
         let row = self.training.load_project_row(ctx.project)?;
         let probe_res = self
@@ -274,22 +258,203 @@ impl ColabTrainingRunner {
             "LORA_PROBE_END",
             "probe",
         )?;
-        let venv_ready = probe
-            .get("venvReady")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let sd_ready = probe
-            .get("sdScriptsReady")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !(venv_ready && sd_ready) {
+        Ok(RuntimeProbeInfo {
+            venv_ready: probe
+                .get("venvReady")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            sd_scripts_ready: probe
+                .get("sdScriptsReady")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            vram_total_mib: probe
+                .get("vramTotalMiB")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v > 0),
+            base_model_path: probe
+                .get("baseModelPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+        })
+    }
+
+    async fn stage_dataset_bundle(
+        &self,
+        ctx: &StageCtx<'_>,
+        gpu_vram_mib: Option<u32>,
+        base_model_path: Option<String>,
+        remote_proj_dir: &str,
+        staging_dir: &std::path::Path,
+        tar_path: &std::path::Path,
+    ) -> Result<(usize, BuiltTrainPlan), TrainingError> {
+        let training = self.training.clone();
+        let project = ctx.project.to_owned();
+        let allow_untagged = ctx.req.allow_untagged;
+        let preset_override = ctx.req.preset;
+        let target_steps_override = ctx.req.target_steps;
+        let remote_ds_cfg = format!("{remote_proj_dir}/04_output/dataset.toml");
+        let cfg_dir = staging_dir.join("04_output");
+        let staging_dir_bg = staging_dir.to_path_buf();
+        let tar_path_bg = tar_path.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Result<(usize, BuiltTrainPlan), TrainingError> {
+            let prep = training.prepare_project(
+                &Principal::Owner,
+                &project,
+                &staging_dir_bg,
+                allow_untagged,
+            )?;
+            let (_plan_cfg, built) = training.build_training_plan_for_remote(
+                &Principal::Owner,
+                &project,
+                preset_override,
+                target_steps_override,
+                gpu_vram_mib,
+                base_model_path,
+                Some(remote_ds_cfg),
+                &cfg_dir,
+            )?;
+            let proj_toml = staging_dir_bg.join("project.toml");
+            let _ = build_dataset_tar_gz(
+                &prep.dataset_dir,
+                &[
+                    ("project.toml", proj_toml.as_path()),
+                    (
+                        "04_output/train_config.toml",
+                        built.train_config_path.as_path(),
+                    ),
+                    (
+                        "04_output/dataset.toml",
+                        built.dataset_config_path.as_path(),
+                    ),
+                ],
+                &tar_path_bg,
+            )?;
+            Ok((prep.prepared_count, built))
+        })
+        .await
+        .map_err(|err| TrainingError::Internal(format!("prepare task failed: {err}")))?
+    }
+
+    pub(crate) async fn prepare_and_upload_dataset(
+        &self,
+        ctx: &StageCtx<'_>,
+        gpu_vram_mib: Option<u32>,
+        base_model_path: Option<String>,
+    ) -> Result<(usize, BuiltTrainPlan), TrainingError> {
+        self.report_stage(ctx.job_id, "prepare", Some(ctx.session), None);
+        let staging_dir = self.staging_base_dir.join(ctx.project);
+        let tar_path = staging_dir.join("dataset_bundle.tar.gz");
+        let remote_proj_dir = format!("{}/projects/{}", ctx.lora_root, ctx.project);
+        let (prepared_count, built_plan) = self
+            .stage_dataset_bundle(
+                ctx,
+                gpu_vram_mib,
+                base_model_path,
+                &remote_proj_dir,
+                &staging_dir,
+                &tar_path,
+            )
+            .await?;
+
+        self.report_stage(
+            ctx.job_id,
+            "upload_chunked",
+            Some(ctx.session),
+            Some(prepared_count),
+        );
+        let remote_tar = format!("/content/lora_work/{}/dataset_bundle.tar.gz", ctx.project);
+        let upload_res = self
+            .colab
+            .upload_chunked(
+                ColabUploadChunkedParams {
+                    session: ctx.session.to_owned(),
+                    local_path: tar_path.to_string_lossy().into_owned(),
+                    remote_tmp_path: remote_tar.clone(),
+                    part_prefix: format!("lora_{}_part_", ctx.project),
+                    part_bytes: Some(4 * 1024 * 1024),
+                    existing_parts: None,
+                    ssh_key_path: None,
+                },
+                ctx.opts.clone(),
+            )
+            .await?;
+        let extract_res = self
+            .colab
+            .exec_script(
+                ColabExecParams {
+                    session: ctx.session.to_owned(),
+                    script: build_extract_dataset_script(
+                        &remote_tar,
+                        &upload_res.part_paths,
+                        &remote_proj_dir,
+                    ),
+                    timeout_s: Some(60.0),
+                    env: None,
+                    max_retries: Some(2),
+                    stream: Some(false),
+                },
+                ctx.opts.clone(),
+            )
+            .await?;
+        if extract_res.exit_code != 0 {
+            return Err(TrainingError::Internal(format!(
+                "Dataset extraction failed (exit {}): {}",
+                extract_res.exit_code, extract_res.output
+            )));
+        }
+        Ok((prepared_count, built_plan))
+    }
+
+    fn resolve_model_download_spec(&self, base_model: &str) -> (Option<String>, Option<String>) {
+        let Some(manifest) = &self.manifest else {
+            return (None, None);
+        };
+        let Some(spec) = manifest.models.iter().find(|m| m.save_as == base_model) else {
+            return (None, None);
+        };
+        let url = resolve_model_url(spec, self.hf_endpoint.as_deref());
+        if url.is_empty() {
+            return (None, None);
+        }
+        let sha = (!spec.sha256.trim().is_empty()).then(|| spec.sha256.clone());
+        (Some(url), sha)
+    }
+
+    fn resolve_hf_env(&self) -> Option<BTreeMap<String, String>> {
+        let secret_tok = self
+            .secrets
+            .as_ref()
+            .and_then(|s| s.get("hf_token").ok().flatten())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let env_tok = std::env::var("HF_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        secret_tok.or(env_tok).map(|token| {
+            let mut env = BTreeMap::new();
+            env.insert("HF_TOKEN".to_owned(), token);
+            env
+        })
+    }
+
+    async fn setup_and_launch(
+        &self,
+        ctx: &StageCtx<'_>,
+        probe: &RuntimeProbeInfo,
+        built: &BuiltTrainPlan,
+    ) -> Result<(), TrainingError> {
+        if !(probe.venv_ready && probe.sd_scripts_ready) {
             self.report_stage(ctx.job_id, "setup_train_env", Some(ctx.session), None);
             let setup_res = self
                 .colab
                 .exec_script(
                     ColabExecParams {
                         session: ctx.session.to_owned(),
-                        script: build_setup_train_env_script(ctx.drive_root, ctx.lora_root),
+                        script: build_setup_train_env_script(),
                         timeout_s: Some(600.0),
                         env: None,
                         max_retries: Some(1),
@@ -307,15 +472,20 @@ impl ColabTrainingRunner {
         }
 
         self.report_stage(ctx.job_id, "start_bg_kernel", Some(ctx.session), None);
-        let eff_preset = preset_to_str(ctx.req.preset.unwrap_or(row.preset));
-        let kernel_code = build_kernel_train_code(
-            ctx.project,
-            eff_preset,
-            ctx.drive_root,
-            ctx.lora_root,
-            ctx.req.resume,
-            ctx.req.target_steps,
-        );
+        let row = self.training.load_project_row(ctx.project)?;
+        let (model_url, model_sha256) = self.resolve_model_download_spec(&row.base_model);
+        let kernel_code = build_kernel_train_code(&KernelTrainLaunchSpec {
+            project: ctx.project,
+            drive_root: ctx.drive_root,
+            lora_root: ctx.lora_root,
+            base_model: &row.base_model,
+            steps_per_epoch: built.steps_per_epoch,
+            max_train_epochs: built.max_train_epochs,
+            total_steps: built.total_steps,
+            model_url: model_url.as_deref(),
+            model_sha256: model_sha256.as_deref(),
+            resume: ctx.req.resume,
+        });
         let _ = self
             .colab
             .start_bg_kernel(
@@ -324,7 +494,7 @@ impl ColabTrainingRunner {
                     code: kernel_code,
                     ready_marker: "LORA_DETACHED_PID".to_owned(),
                     ready_timeout_s: Some(45.0),
-                    env: None,
+                    env: self.resolve_hf_env(),
                 },
                 ctx.cancel.clone(),
             )
@@ -398,12 +568,12 @@ impl ColabTrainingRunner {
         cancel: &CancellationToken,
     ) -> Result<ColabTrainOutcome, TrainingError> {
         let clean_proj = validate_safe_slug(req.project_name.trim())?;
-        let drive_root = req.drive_root.as_deref().unwrap_or(DEFAULT_DRIVE_ROOT);
-        let lora_root = req.lora_root.as_deref().unwrap_or(DEFAULT_LORA_CLOUD_ROOT);
+        let (drive_root, lora_root) =
+            resolve_roots(req.drive_root.as_deref(), req.lora_root.as_deref());
         let opts = ColabCallOptions {
             cancel: cancel.clone(),
             on_prompt: Some(job_prompt_callback(self.jobs.clone(), job_id.clone())),
-            on_log: None,
+            on_log: Some(job_log_callback(self.jobs.clone(), job_id.clone())),
         };
 
         self.report_stage(job_id, "ensure_session", None, None);
@@ -412,16 +582,19 @@ impl ColabTrainingRunner {
             job_id,
             session: &session,
             project: clean_proj,
-            drive_root,
-            lora_root,
+            drive_root: &drive_root,
+            lora_root: &lora_root,
             req,
             cancel,
             opts: &opts,
         };
 
         self.ensure_drive_mounted(&ctx).await?;
-        let prepared_count = self.prepare_and_upload_dataset(&ctx).await?;
-        self.probe_setup_and_launch(&ctx).await?;
+        let probe = self.probe_runtime(&ctx).await?;
+        let (prepared_count, built_plan) = self
+            .prepare_and_upload_dataset(&ctx, probe.vram_total_mib, probe.base_model_path.clone())
+            .await?;
+        self.setup_and_launch(&ctx, &probe, &built_plan).await?;
         poll_detached_training(
             &self.jobs,
             &self.colab,

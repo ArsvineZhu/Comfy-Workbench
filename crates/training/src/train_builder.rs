@@ -232,20 +232,15 @@ fn configure_optimizer_and_training(
     if req.has_alpha_masks {
         train_sec.insert("masked_loss".to_owned(), TomlValue::Boolean(true));
     }
-    if let Some(override_steps) = req.max_train_steps_override
-        && override_steps > 0
-    {
-        sched.total_steps = override_steps;
-        train_sec.insert(
-            "max_train_steps".to_owned(),
-            TomlValue::Integer(i64::from(override_steps)),
-        );
-    } else {
-        train_sec.insert(
-            "max_train_epochs".to_owned(),
-            TomlValue::Integer(i64::from(sched.max_train_epochs)),
-        );
-    }
+    let effective_max_steps = req
+        .max_train_steps_override
+        .filter(|&s| s > 0)
+        .unwrap_or_else(|| sched.total_steps.max(1));
+    sched.total_steps = effective_max_steps;
+    train_sec.insert(
+        "max_train_steps".to_owned(),
+        TomlValue::Integer(i64::from(effective_max_steps)),
+    );
     (
         opt_sec,
         train_sec,
@@ -284,9 +279,13 @@ fn assemble_train_sections(
     model_sec.insert("zero_terminal_snr".to_owned(), TomlValue::Boolean(is_vpred));
 
     let mut dataset_sec = Table::new();
+    let dataset_cfg_str = req
+        .runtime_dataset_config_path
+        .clone()
+        .unwrap_or_else(|| dataset_config_path.to_string_lossy().replace('\\', "/"));
     dataset_sec.insert(
         "dataset_config".to_owned(),
-        TomlValue::String(dataset_config_path.to_string_lossy().replace('\\', "/")),
+        TomlValue::String(dataset_cfg_str),
     );
     for (k, def) in [
         ("cache_latents", true),

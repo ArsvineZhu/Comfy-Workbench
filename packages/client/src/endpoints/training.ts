@@ -21,7 +21,6 @@ import type {
   PrepareLoraProjectPayload,
   PrepareLoraProjectSummary,
   TagProjectPayload,
-  TagProjectResponse,
   TrainingPlanConfig,
   UpdateLoraProjectItemPayload,
   UpsertLoraProjectItemResponse,
@@ -121,8 +120,8 @@ export function createTrainingEndpoints(client: WorkbenchClient) {
       name: string,
       payload?: Partial<TagProjectPayload>,
       signal?: AbortSignal,
-    ): Promise<TagProjectResponse> {
-      return client.post<TagProjectResponse>(
+    ): Promise<JobSnapshot> {
+      return client.post<JobSnapshot>(
         `/api/lora/projects/${encodeURIComponent(name)}/tag`,
         payload ?? {},
         { signal },
