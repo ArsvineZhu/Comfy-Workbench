@@ -1,5 +1,5 @@
-import type { ControlValue } from "@/api/history";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
+import type { DetailedControlField as WorkflowControlField } from "@comfy-workbench/protocol";
+import type { ControlValue } from "@/lib/runOutputs";
 
 export const BATCH_SIZES = [1, 2, 4] as const;
 

@@ -8,22 +8,22 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { AssetNsfwVerdict } from "@comfy-workbench/protocol";
 import { subscribeStudioEvents } from "@/api/studioEvents";
 import { checkMediaNsfw } from "@/api/vision";
 import {
   assetNsfwKey,
   type NsfwCheckItem,
-  type NsfwVerdict,
   shouldSupersedeNsfwVerdict,
 } from "@/lib/nsfw";
 
 const BATCH_DEBOUNCE_MS = 16;
 const BATCH_SIZE = 12;
 
-type CheckBatchFn = (items: NsfwCheckItem[]) => Promise<{ results: Record<string, NsfwVerdict> }>;
+type CheckBatchFn = (items: NsfwCheckItem[]) => Promise<{ results: Record<string, AssetNsfwVerdict> }>;
 
 export class NsfwVerdictStore {
-  private readonly cache = new Map<string, NsfwVerdict>();
+  private readonly cache = new Map<string, AssetNsfwVerdict>();
   private readonly pending = new Map<string, NsfwCheckItem>();
   private readonly inflight = new Set<string>();
   private readonly listeners = new Map<string, Set<() => void>>();
@@ -36,7 +36,7 @@ export class NsfwVerdictStore {
     this.checkBatch = checkBatch;
   }
 
-  getVerdict = (key: string): NsfwVerdict | undefined => {
+  getVerdict = (key: string): AssetNsfwVerdict | undefined => {
     return key ? this.cache.get(key) : undefined;
   };
 
@@ -72,7 +72,7 @@ export class NsfwVerdictStore {
     }
   }
 
-  seedVerdict = (key: string, verdict: NsfwVerdict): void => {
+  seedVerdict = (key: string, verdict: AssetNsfwVerdict): void => {
     if (!key) {
       return;
     }
@@ -134,6 +134,7 @@ export class NsfwVerdictStore {
               level: "pending" as const,
               score: 0,
               source: "pending",
+              updatedAt: "",
             };
             if (verdict.source !== "error" && verdict.source !== "unavailable") {
               this.seedVerdict(item.id, verdict);
@@ -205,11 +206,12 @@ export function NsfwGuardProvider({
     store.activate();
     const unsubscribe = subscribeStudioEvents({
       onNsfwVerdict: (ev) => {
-        const verdict: NsfwVerdict = {
+        const verdict: AssetNsfwVerdict = {
           isNsfw: ev.isNsfw,
           level: ev.level,
           score: ev.score,
           source: ev.source,
+          updatedAt: "",
         };
         if (/^[0-9a-f]{64}$/i.test(ev.cacheKey)) {
           const lower = ev.cacheKey.toLowerCase();
@@ -242,7 +244,7 @@ export function useNsfwGuard(): NsfwGuardContextValue {
   return useContext(NsfwGuardContext);
 }
 
-export function useNsfwVerdict(key: string): NsfwVerdict | undefined {
+export function useNsfwVerdict(key: string): AssetNsfwVerdict | undefined {
   const { store } = useContext(NsfwGuardContext);
   const subscribe = useCallback((listener: () => void) => store.subscribeKey(key, listener), [key, store]);
   const getSnapshot = useCallback(() => store.getVerdict(key), [key, store]);

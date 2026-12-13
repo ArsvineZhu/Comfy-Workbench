@@ -1,21 +1,16 @@
 //! Single-SSOT LoRA/LoCon project domain, dataset audit/prepare, calibration, and Colab training.
 
 pub mod audit;
-pub mod audit_image;
 pub mod calibration;
-pub mod calibration_kmeans;
 pub mod calibration_math;
 pub mod error;
 pub mod prepare;
 pub mod progress;
 pub mod project;
-mod project_calibration;
-mod project_items;
 pub mod project_ops;
 pub mod quick_tags;
 pub mod remote_scripts;
 pub mod runner;
-pub mod runner_poll;
 pub mod runner_stages;
 pub mod store_ops;
 pub mod train_builder;
@@ -48,7 +43,10 @@ pub use quick_tags::{
     QuickTagGroup, build_effective_blacklist, default_lighting_vocab, default_tag_blacklist,
     normalize_lora_tag, validate_quick_tag_groups,
 };
-pub use runner::{ColabTrainOutcome, ColabTrainRequest, ColabTrainingRunner};
+pub use runner::{
+    ColabTrainOutcome, ColabTrainRequest, ColabTrainingRunner, build_colab_train_request,
+    resolve_colab_drive_root,
+};
 pub use runner_stages::ColabStageKind;
 pub use store_ops::{AssetTagCategories, LoraProjectConfig};
 pub use train_builder::{

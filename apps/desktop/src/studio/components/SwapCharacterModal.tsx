@@ -6,10 +6,10 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import type { DetailedControlField as WorkflowControlField } from "@comfy-workbench/protocol";
 import { cn, errorMessage, shortModelName } from "@/lib/utils";
 import type { PromptCollection } from "@/studio/contracts/document";
 import { studioQueries } from "@/studio/queries";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { normalizeTokenKey, splitRawPrompt } from "@/studio/document/raw";
 import { findCharacterLoraControl } from "@/studio/lib/workflowControls";
 import type { SwapCharacterOptions } from "@/studio/lib/workflowState";

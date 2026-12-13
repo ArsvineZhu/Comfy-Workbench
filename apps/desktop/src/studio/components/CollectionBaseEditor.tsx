@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
+import type { DetailedControlField as WorkflowControlField, WorkflowSummary } from "@comfy-workbench/protocol";
 import { Trash2 } from "lucide-react";
-import type { ControlValue } from "@/api/history";
 import { Button } from "@/components/ui/button";
 import { DialogClose } from "@/components/ui/dialog";
 import { ExpandableField } from "@/components/ui/expandable-field";
@@ -8,13 +8,13 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InfoTip } from "@/components/ui/tooltip";
 import { useI18n, type MessageKey } from "@/i18n";
+import type { ControlValue } from "@/lib/runOutputs";
 import { cn, errorMessage, shortModelName } from "@/lib/utils";
 import type {
   CollectionShared,
   PresetSummary,
   PromptCollection,
 } from "@/studio/contracts/document";
-import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
 import { createToken, tokensFromRaw } from "@/studio/document/model";
 import { stripWeightFromRaw } from "@/studio/document/raw";
 import type { TagCandidate } from "@/lib/dictionary";

@@ -7,7 +7,7 @@ export interface BackendConfig {
   spawnError?: string | null;
 }
 
-const TOKEN_STORAGE_KEY = "comfy_studio_token";
+const TOKEN_STORAGE_KEY = "workbench.sessionToken";
 let cachedTauriConfig: BackendConfig | null = null;
 let pendingTauriConfig: Promise<BackendConfig> | null = null;
 let cachedBrowserToken = "";

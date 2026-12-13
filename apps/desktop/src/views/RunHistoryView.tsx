@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { RunDetail } from "@comfy-workbench/protocol";
 import { ArrowUpRight, Copy, History, RefreshCw, Share2, Sparkles, Trash2 } from "lucide-react";
-import { type ControlValue, extractControlOverrides, type RunDetail } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { hubQueries } from "@/api/hubQueries";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
@@ -13,9 +13,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SearchInput } from "@/components/ui/search-input";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { type MessageKey, useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import { isProductOutput, orderedRunOutputs, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
+import {
+  type ControlValue,
+  extractControlOverrides,
+  isProductOutput,
+  orderedRunOutputs,
+  outputImageUrl,
+  outputProtection,
+  outputThumbUrl,
+} from "@/lib/runOutputs";
 import { diffTagLists } from "@/lib/tagNormalize";
 import { cn, formatTime } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
@@ -46,7 +55,7 @@ interface RunHistoryViewProps {
     collectionId?: string | null;
     sceneId?: string | null;
   }) => void;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision, sendingToVision, onNotify }: RunHistoryViewProps) {
@@ -64,10 +73,9 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
   const queryError = history.error;
   useEffect(() => {
     if (isActive && queryError) {
-      const notice = formatErrorNotice(queryError);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, queryError);
     }
-  }, [isActive, onNotify, queryError]);
+  }, [isActive, onNotify, queryError, t]);
 
   const rowMetaById = useMemo(() => {
     const map = new Map<
@@ -128,8 +136,7 @@ export function RunHistoryView({ isActive = true, onOpenInStudio, onSendToVision
       );
       onNotify(t("prompts.toast.runDeleted"));
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     }
   };
 

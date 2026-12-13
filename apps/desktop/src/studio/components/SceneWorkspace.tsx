@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Plus, Redo2, Share2, Undo2 } from "lucide-react";
-import type { StoredCollection } from "@comfy-workbench/protocol";
+import type { LintRulesDocument, StoredCollection } from "@comfy-workbench/protocol";
 import { ShareWithAgentDialog } from "@/components/ShareWithAgentDialog";
 import { Button } from "@/components/ui/button";
 import { ExpandableField } from "@/components/ui/expandable-field";
@@ -11,7 +11,6 @@ import type {
   PromptScene,
   TagSection,
 } from "@/studio/contracts/document";
-import type { LintRulesDocument } from "@/studio/contracts/intelligence";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import type { ResolvedTokenEntry } from "@/studio/document/inheritance";
@@ -28,7 +27,7 @@ import { SceneTokenDrag, SceneTokenDropZone, type MoveSceneToken, type SceneToke
 import { TagSectionCard } from "./TagSectionCard";
 import { TokenPopover } from "./TokenPopover";
 import { WardrobeOverrideBar } from "./WardrobeOverrideBar";
-import "./SceneWorkspace.css";
+import "@/styles/studio/SceneWorkspace.css";
 
 interface SceneWorkspaceProps {
   collection: PromptCollection;

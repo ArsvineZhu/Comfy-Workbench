@@ -1,19 +1,18 @@
 import { useState } from "react";
+import type { ComputeStatusSummary, InstanceHardware, ModelEntry, VisionComputeMode } from "@comfy-workbench/protocol";
 import { ChevronDown, Cloud, Cpu, Download, FolderOpen, Laptop, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
-import type { InstanceHardware, StudioInstancesResponse } from "@/api/compute";
-import type { ModelEntry, SystemInfo, VisionComputeMode } from "@/api/system";
+import type { SystemInfo } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { InfoTip } from "@/components/ui/tooltip";
-import { useI18n } from "@/i18n";
-import type { MessageKey } from "@/i18n";
+import { type MessageKey, useI18n } from "@/i18n";
+import { DEFAULT_COMPUTE, getSettingChoices, getSettingDescriptor } from "@/lib/appearance";
 import { canOpenLocalPath } from "@/lib/platform";
-import { DEFAULT_COMPUTE } from "@/lib/settings";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface StudioEnvironmentPopoverProps {
-  instancesState: StudioInstancesResponse | null;
+  instancesState: ComputeStatusSummary | null;
   onSelectInstance: (url: string | null) => void;
   onOpenCompute: () => void;
   online: boolean;
@@ -29,11 +28,12 @@ interface StudioEnvironmentPopoverProps {
   onRefresh: () => void;
 }
 
-const VISION_MODES: Array<{ value: VisionComputeMode; labelKey: MessageKey }> = [
-  { value: "auto", labelKey: "env.visionMode.auto" },
-  { value: "cloud", labelKey: "env.visionMode.cloud" },
-  { value: "local", labelKey: "env.visionMode.local" },
-];
+const FALLBACK_VISION_MODES: readonly VisionComputeMode[] = ["auto", "cloud", "local"];
+const VISION_MODE_LABEL_KEY: Record<VisionComputeMode, MessageKey> = {
+  auto: "env.visionMode.auto",
+  cloud: "env.visionMode.cloud",
+  local: "env.visionMode.local",
+};
 
 function formatHardwareHint(hardware: InstanceHardware[]): string {
   const first = hardware[0];
@@ -66,6 +66,13 @@ export function StudioEnvironmentPopover({
   const activeInstance = instancesState?.active;
   const instances = instancesState?.instances ?? [];
   const instanceLabel = activeInstance?.online ? activeInstance.name : t("instance.offline");
+  const visionDescriptor = getSettingDescriptor(systemInfo?.schema, "compute", "visionCompute");
+  const visionModes = getSettingChoices(
+    systemInfo?.schema,
+    "compute",
+    "visionCompute",
+    FALLBACK_VISION_MODES,
+  );
   const currentMode = systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute;
 
   return (
@@ -198,19 +205,26 @@ export function StudioEnvironmentPopover({
         </div>
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.visionCompute")}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t("env.visionCompute")}</span>
+              {visionDescriptor?.mutability === "restartRequired" ? (
+                <Badge variant="amber" title={t("prefs.mutability.restartHint")}>
+                  {t("prefs.mutability.restartRequired")}
+                </Badge>
+              ) : null}
+            </div>
             <InfoTip text={t("env.visionComputeTip")} />
           </div>
           <div className="grid grid-cols-3 gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-1">
-            {VISION_MODES.map((item) => {
-              const active = currentMode === item.value;
+            {visionModes.map((mode) => {
+              const active = currentMode === mode;
               return (
                 <button
-                  key={item.value}
+                  key={mode}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => onChangeVisionCompute(item.value)}
+                  onClick={() => onChangeVisionCompute(mode)}
                   className={cn(
                     "rounded-sm px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
                     active
@@ -218,7 +232,7 @@ export function StudioEnvironmentPopover({
                       : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]",
                   )}
                 >
-                  {t(item.labelKey)}
+                  {t(VISION_MODE_LABEL_KEY[mode])}
                 </button>
               );
             })}

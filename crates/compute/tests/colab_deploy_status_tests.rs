@@ -512,3 +512,244 @@ async fn execute_colab_up_job_treats_remote_cancelled_rpc_as_cancelled_without_e
     assert_eq!(final_snap.error, None);
     colab.shutdown_worker().await.unwrap();
 }
+
+struct MockGpuRetryOps {
+    fail_attempts: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl workbench_compute::ColabRemoteOps for MockGpuRetryOps {
+    fn list_sessions(
+        &self,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabSessionsListResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabSessionsListResult { sessions: vec![] }) })
+    }
+
+    fn create_session(
+        &self,
+        params: workbench_contracts::ColabSessionCreateParams,
+        _opts: workbench_compute::ColabCallOptions,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabSessionCreateResult, workbench_compute::ComputeError>,
+    > {
+        let attempt = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Box::pin(async move {
+            if attempt <= self.fail_attempts {
+                return Err(workbench_compute::ComputeError::Rpc(
+                    workbench_platform::process::RpcClientError::Remote {
+                        code: -32000,
+                        message: "Colab returned HTTP 503; L4 is temporarily unavailable."
+                            .to_owned(),
+                        error: workbench_contracts::RpcError {
+                            code: -32000,
+                            message: "Colab returned HTTP 503; L4 is temporarily unavailable."
+                                .to_owned(),
+                            data: Some(workbench_contracts::RpcErrorData {
+                                error_code: workbench_contracts::WorkerErrorCode::GpuUnavailable,
+                                details: None,
+                            }),
+                        },
+                    },
+                ));
+            }
+            Ok(workbench_contracts::ColabSessionCreateResult {
+                session: workbench_contracts::ColabSessionInfo {
+                    name: params.session,
+                    endpoint: "m-l4-retry".to_owned(),
+                    hardware: "NVIDIA L4".to_owned(),
+                    shape: "STANDARD".to_owned(),
+                    variant: "GPU".to_owned(),
+                    is_tracked: true,
+                },
+            })
+        })
+    }
+
+    fn stop_session(
+        &self,
+        _params: workbench_contracts::ColabSessionStopParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabSessionStopResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabSessionStopResult { stopped: true }) })
+    }
+
+    fn check_drive(
+        &self,
+        _params: workbench_contracts::ColabDriveParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabDriveResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabDriveResult { mounted: true }) })
+    }
+
+    fn mount_drive(
+        &self,
+        _params: workbench_contracts::ColabDriveParams,
+        _opts: workbench_compute::ColabCallOptions,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabDriveResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabDriveResult { mounted: true }) })
+    }
+
+    fn exec_script(
+        &self,
+        _params: workbench_contracts::ColabExecParams,
+        _opts: workbench_compute::ColabCallOptions,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabExecResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async {
+            Ok(workbench_contracts::ColabExecResult {
+                exit_code: 0,
+                output: String::new(),
+            })
+        })
+    }
+
+    fn upload_chunked(
+        &self,
+        _params: workbench_contracts::ColabUploadChunkedParams,
+        _opts: workbench_compute::ColabCallOptions,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabUploadChunkedResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async {
+            Ok(workbench_contracts::ColabUploadChunkedResult {
+                part_paths: vec![],
+                used_ssh_fallback: false,
+            })
+        })
+    }
+
+    fn list_kernels(
+        &self,
+        _params: workbench_contracts::ColabKernelListParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabKernelListResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabKernelListResult { kernels: vec![] }) })
+    }
+
+    fn delete_kernel(
+        &self,
+        _params: workbench_contracts::ColabKernelDeleteParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabKernelDeleteResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabKernelDeleteResult { deleted: true }) })
+    }
+
+    fn start_bg_kernel(
+        &self,
+        _params: workbench_contracts::ColabKernelStartBgParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabKernelStartBgResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async {
+            Ok(workbench_contracts::ColabKernelStartBgResult {
+                kernel_id: "k1".to_owned(),
+                output: String::new(),
+            })
+        })
+    }
+
+    fn vision_batch(
+        &self,
+        _params: workbench_contracts::ColabVisionBatchParams,
+        _opts: workbench_compute::ColabCallOptions,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabVisionBatchResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async {
+            Ok(workbench_contracts::ColabVisionBatchResult {
+                session: "comfy-l4".to_owned(),
+                results: std::collections::BTreeMap::new(),
+            })
+        })
+    }
+
+    fn clear_ssh_sessions(
+        &self,
+        _params: workbench_contracts::ColabClearSshParams,
+        _cancel: CancellationToken,
+    ) -> workbench_compute::BoxFuture<
+        '_,
+        Result<workbench_contracts::ColabClearSshResult, workbench_compute::ComputeError>,
+    > {
+        Box::pin(async { Ok(workbench_contracts::ColabClearSshResult { cleared: 0 }) })
+    }
+}
+
+#[tokio::test]
+async fn create_session_retries_http_503_and_exhausts_cleanly() {
+    let store = StudioStore::open_in_memory().unwrap();
+    let jobs = JobScheduler::new(store, EventBus::new(16));
+    let job = jobs
+        .enqueue(workbench_platform::jobs::EnqueueJobRequest {
+            kind: workbench_contracts::JobKind::ColabUp,
+            label: "Test Colab".to_owned(),
+            origin_principal_id: Principal::Owner.id().to_owned(),
+            resource_ref: None,
+            payload: workbench_contracts::JobPayload::LocalSync,
+            requires_approval: false,
+        })
+        .unwrap();
+    let _ = jobs.mark_running(&job.id).unwrap();
+
+    let mut req = workbench_compute::ColabUpRequest::new("comfy-l4", "key");
+    req.gpu = Some("L4".to_owned());
+
+    let retry_ok = MockGpuRetryOps {
+        fail_attempts: 2,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    workbench_compute::colab_ops::create_session_with_gpu_retry(
+        &retry_ok,
+        &jobs,
+        &job.id,
+        &req,
+        Duration::from_millis(5),
+        workbench_compute::ColabCallOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry_ok.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    let exhausted = MockGpuRetryOps {
+        fail_attempts: 5,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let err = workbench_compute::colab_ops::create_session_with_gpu_retry(
+        &exhausted,
+        &jobs,
+        &job.id,
+        &req,
+        Duration::from_millis(5),
+        workbench_compute::ColabCallOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(exhausted.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert!(err.to_string().contains("503"));
+}

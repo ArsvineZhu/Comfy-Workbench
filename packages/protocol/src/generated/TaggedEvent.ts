@@ -3,4 +3,4 @@ import type { DomainEvent } from "./DomainEvent";
 import type { ResourceRef } from "./ResourceRef";
 import type { Sensitivity } from "./Sensitivity";
 
-export type TaggedEvent = { id: number, timestampMs: number, resourceRef?: ResourceRef, sensitivity: Sensitivity, event: DomainEvent, };
+export type TaggedEvent = { id: number, timestampMs: number, traceId?: string, resourceRef?: ResourceRef, sensitivity: Sensitivity, event: DomainEvent, };

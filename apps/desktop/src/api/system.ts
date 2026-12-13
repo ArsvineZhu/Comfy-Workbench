@@ -3,34 +3,40 @@ import type {
   JobLogEntry,
   JobSnapshot as ProtocolJobSnapshot,
   JobStatus as ProtocolJobStatus,
-  ModelEntry,
+  SettingsSchema,
   SystemInfoResponse,
   TrainingProgressSnapshot,
 } from "@comfy-workbench/protocol";
-import { selectAppearance, selectCompute, type StudioSettings } from "@/lib/settings";
+import {
+  type AppearanceMode,
+  type ComputeTarget,
+  type GpuPreset,
+  selectAppearance,
+  selectCompute,
+  type StudioSettings,
+  type UiFontSize,
+  type VisionComputeMode,
+} from "@/lib/appearance";
+import type { Locale } from "@/i18n";
 import { workbenchApi } from "./http";
 
-export type { ModelEntry, TrainingProgressSnapshot };
-export type { StudioSettings } from "@/lib/settings";
+export type {
+  AppearanceMode,
+  ComputeTarget,
+  GpuPreset,
+  Locale,
+  StudioSettings,
+  TrainingProgressSnapshot,
+  UiFontSize,
+  VisionComputeMode,
+};
 
 export type AppSpace = "studio" | "hub";
 export type HubTab = "vision" | "history" | "lora" | "compute";
 
-export type ComputeTarget = StudioSettings["computeTarget"];
-export type VisionComputeMode = StudioSettings["visionCompute"];
-export type GpuPreset = StudioSettings["defaultGpu"];
-export type Locale = StudioSettings["locale"];
-export type AppearanceMode = StudioSettings["appearance"];
-export type PalettePreset = StudioSettings["palette"];
-export type UiFontPreset = StudioSettings["uiFont"];
-export type MonoFontPreset = StudioSettings["monoFont"];
-export type TagFontPreset = StudioSettings["tagFont"];
-export type UiFontSize = StudioSettings["uiFontSize"];
-
 export interface SystemInfo extends SystemInfoResponse {
-  loraProjectsDir: string;
-  blobsDir: string;
   settings: StudioSettings;
+  schema: SettingsSchema;
 }
 
 export type JobKind = ProtocolJobKind;
@@ -92,33 +98,35 @@ export function withJobLogs(
   };
 }
 
-function normalizeSettings(raw: Record<string, string>): StudioSettings {
+function normalizeSettings(raw: Record<string, string>, schema?: SettingsSchema | null): StudioSettings {
   return {
-    ...selectCompute(raw),
-    ...selectAppearance(raw),
+    ...selectCompute(raw, schema),
+    ...selectAppearance(raw, schema),
   };
 }
 
 export async function fetchSystemInfo(): Promise<SystemInfo> {
-  const [info, rawSettings] = await Promise.all([
+  const [info, rawSettings, schema] = await Promise.all([
     workbenchApi.system.info(),
     workbenchApi.system.getSettings(),
+    workbenchApi.system.getSettingsSchema(),
   ]);
-  const normalizedDir = (info.dataDir ?? "").replace(/[\\/]+$/, "");
   return {
     ...info,
-    loraProjectsDir: normalizedDir ? `${normalizedDir}/lora_projects` : "",
-    blobsDir: normalizedDir ? `${normalizedDir}/assets/blobs` : "",
-    settings: normalizeSettings(rawSettings),
+    settings: normalizeSettings(rawSettings, schema),
+    schema,
   };
 }
 
-export async function updateStudioSettings(patch: Partial<StudioSettings>): Promise<StudioSettings> {
+export async function updateStudioSettings(
+  patch: Partial<StudioSettings>,
+  schema?: SettingsSchema | null,
+): Promise<StudioSettings> {
   const cleanPatch: Record<string, string> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (typeof v === "string") cleanPatch[k] = v;
   }
-  return normalizeSettings(await workbenchApi.system.updateSettings(cleanPatch));
+  return normalizeSettings(await workbenchApi.system.updateSettings(cleanPatch), schema);
 }
 
 export async function fetchJobSnapshot(

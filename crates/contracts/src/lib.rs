@@ -26,8 +26,8 @@ pub use api::{
     LlmConnectionTestResponse, LlmSettingsView, MediaSignedUrls, MintTokenRequest,
     MintTokenResponse, OkResponse, PurgeCountResponse, RevokeAllTokensResponse,
     RevokeResourceResponse, SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload,
-    SceneToTagsResponse, SettingsChoiceSpec, SettingsMap, SettingsSchema, StageOutputPayload,
-    StageOutputResponse, StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
+    SceneToTagsResponse, SettingsMap, SettingsSchema, StageOutputPayload, StageOutputResponse,
+    StudioMediaItem, StudioMediaListResponse, StudioMediaMetadataResponse,
     StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload, SyncMediaResponse,
     SystemFontsResponse, SystemInfoResponse, UpdateLlmSettingsPayload, UploadMediaResponse,
     VisionImportPayload, WorkflowCompileRequest,
@@ -67,7 +67,12 @@ pub use jobs::{
     JobLogEntry, JobPayload, JobProgressSnapshot, JobResultPayload, JobSnapshot, JobStatus,
 };
 pub use models::{ModelEntry, ModelInventorySummary, ModelVerifyStatus};
-pub use system::{HealthResponse, RuntimeFileInfo, RuntimeMode};
+pub use system::{
+    API_VERSION, ConfigAudience, ConfigDescriptor, ConfigMutability, ConfigSource, ConfigValueKind,
+    ENV_AGENT_TOKEN, ENV_DATA_DIR, ENV_EPHEMERAL_SECRETS, ENV_HOME, ENV_PYTHON, ENV_SSH_EXE,
+    ENV_TOKEN, ENV_URL, HealthResponse, LOCK_FILENAME, RUNTIME_FILENAME, RuntimeFileInfo,
+    RuntimeMode, SettingEntry,
+};
 pub use training::{
     AuditBucketEntry, AuditCharacterEntry, AuditCorruptFile, AuditDuplicateCluster,
     AuditDuplicateMember, AuditFolderEntry, AuditLowResFile, AuditTagFreqEntry, AuditTagOutlier,

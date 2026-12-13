@@ -11,6 +11,8 @@ export interface WorkbenchHttpErrorOptions {
   code: ErrorCode;
   status: number;
   retryable: boolean;
+  messageKey?: string;
+  traceId?: string;
   details?: ApiError["details"];
 }
 
@@ -18,6 +20,8 @@ export class WorkbenchHttpError extends Error {
   readonly code: ErrorCode;
   readonly status: number;
   readonly retryable: boolean;
+  readonly messageKey?: string;
+  readonly traceId?: string;
   readonly details: ApiError["details"];
 
   constructor(message: string, options: WorkbenchHttpErrorOptions) {
@@ -26,6 +30,12 @@ export class WorkbenchHttpError extends Error {
     this.code = options.code;
     this.status = options.status;
     this.retryable = options.retryable;
+    if (options.messageKey) {
+      this.messageKey = options.messageKey;
+    }
+    if (options.traceId) {
+      this.traceId = options.traceId;
+    }
     this.details = options.details;
   }
 }
@@ -45,8 +55,11 @@ export class GrantRequiredError extends WorkbenchHttpError {
 
 export interface ErrorNotice {
   message: string;
+  messageKey?: string;
   detail?: string;
   code?: ErrorCode;
+  traceId?: string;
+  retryable?: boolean;
   grantRequired?: GrantRequiredDetails;
 }
 
@@ -75,13 +88,20 @@ export function statusToErrorCode(status: number): ErrorCode {
   }
 }
 
-export function parseHttpError(status: number, bodyText: string): WorkbenchHttpError {
+export function parseHttpError(
+  status: number,
+  bodyText: string,
+  fallbackTraceId?: string,
+): WorkbenchHttpError {
   const trimmed = bodyText.trim();
+  const normalizedFallbackTraceId = fallbackTraceId?.trim() || undefined;
   if (trimmed) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (isApiErrorEnvelope(parsed)) {
         const message = parsed.message.trim() || `Request failed (${status})`;
+        const traceId = parsed.traceId?.trim() || normalizedFallbackTraceId;
+        const messageKey = parsed.messageKey?.trim() || undefined;
         if (parsed.code === "GRANT_REQUIRED" && isGrantRequiredDetails(parsed.details)) {
           const grant: GrantRequiredDetails = {
             resourceKind: parsed.details.resourceKind,
@@ -91,6 +111,8 @@ export function parseHttpError(status: number, bodyText: string): WorkbenchHttpE
           return new GrantRequiredError(message, {
             status,
             retryable: parsed.retryable,
+            ...(messageKey ? { messageKey } : {}),
+            ...(traceId ? { traceId } : {}),
             details: parsed.details,
             grant,
           });
@@ -99,6 +121,8 @@ export function parseHttpError(status: number, bodyText: string): WorkbenchHttpE
           code: parsed.code,
           status,
           retryable: parsed.retryable,
+          ...(messageKey ? { messageKey } : {}),
+          ...(traceId ? { traceId } : {}),
           details: parsed.details,
         });
       }
@@ -113,22 +137,14 @@ export function parseHttpError(status: number, bodyText: string): WorkbenchHttpE
     code,
     status,
     retryable,
+    ...(normalizedFallbackTraceId ? { traceId: normalizedFallbackTraceId } : {}),
   });
 }
 
 function prettyDetails(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "";
-  }
-  if (typeof value === "string") {
-    return value.trim();
-  }
-  if (isRecord(value) && Object.keys(value).length === 0) {
-    return "";
-  }
-  if (Array.isArray(value) && value.length === 0) {
-    return "";
-  }
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value) ? value.length === 0 : isRecord(value) && Object.keys(value).length === 0) return "";
   try {
     return JSON.stringify(value, null, 2);
   } catch {
@@ -137,26 +153,18 @@ function prettyDetails(value: unknown): string {
 }
 
 export function formatErrorNotice(err: unknown): ErrorNotice {
-  if (err instanceof GrantRequiredError) {
-    const detail = prettyDetails(err.details) || undefined;
-    return {
-      message: err.message,
-      code: err.code,
-      grantRequired: err.grant,
-      ...(detail ? { detail } : {}),
-    };
-  }
-
   if (err instanceof WorkbenchHttpError) {
     const formatted = prettyDetails(err.details);
     const detail = formatted || (err.message.length > 80 ? err.message : undefined);
     return {
       message: err.message,
+      ...(err.messageKey ? { messageKey: err.messageKey } : {}),
       code: err.code,
+      ...(err.traceId ? { traceId: err.traceId } : {}),
+      ...(err instanceof GrantRequiredError ? { grantRequired: err.grant } : err.retryable ? { retryable: true } : {}),
       ...(detail ? { detail } : {}),
     };
   }
-
   const message = err instanceof Error ? err.message : String(err);
   return message.length > 80 ? { message, detail: message } : { message };
 }

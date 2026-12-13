@@ -95,7 +95,7 @@ async fn cors_preflight_allows_patch_and_cache_control() {
         .header("access-control-request-method", "PATCH")
         .header(
             "access-control-request-headers",
-            "authorization, cache-control",
+            "authorization, cache-control, x-trace-id",
         )
         .send()
         .await
@@ -115,6 +115,23 @@ async fn cors_preflight_allows_patch_and_cache_control() {
         .unwrap_or_default()
         .to_ascii_lowercase();
     assert!(allow_headers.contains("cache-control"));
+    assert!(allow_headers.contains("x-trace-id"));
+
+    let actual = srv
+        .client
+        .get(format!("{}/health", srv.base_url))
+        .header("origin", "http://tauri.localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(actual.status(), 200);
+    let expose_headers = actual
+        .headers()
+        .get("access-control-expose-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    assert!(expose_headers.contains("x-trace-id"));
 }
 
 #[tokio::test]
@@ -538,4 +555,84 @@ async fn http_and_cli_agent_calls_record_audit_and_owner_can_purge() {
         )
         .await;
     assert_eq!(purged["deleted"], 1);
+}
+
+#[tokio::test]
+async fn trace_id_propagation_and_settings_audience_filtering() {
+    let srv = spawn_server().await;
+
+    // 1. x-trace-id is echoed in response headers and injected into ApiError.traceId
+    let resp = srv
+        .client
+        .get(format!("{}/api/unknown-route-check", srv.base_url))
+        .header("authorization", format!("Bearer {OWNER_TOKEN}"))
+        .header("x-trace-id", "trace-m3-check-42")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    assert_eq!(resp.headers()["x-trace-id"], "trace-m3-check-42");
+    let err_json: Value = resp.json().await.unwrap();
+    assert_eq!(err_json["traceId"], "trace-m3-check-42");
+
+    // 2. Settings schema and values enforce Principal audience, and Owner rejects internal writes
+    let agent = srv
+        .mint_agent("settings-reader", vec![AgentCapability::MetaRead])
+        .await;
+    let owner_schema = srv.get_ok("/api/settings/schema", OWNER_TOKEN).await;
+    assert!(
+        owner_schema["categories"]["runtime"]
+            .get("localComfyPort")
+            .is_some()
+    );
+    assert!(
+        owner_schema["categories"]["runtime"]
+            .get("comfyConnectTimeoutSecs")
+            .is_none()
+    );
+    assert!(
+        owner_schema["categories"]["appearance"]
+            .get("palette")
+            .is_some()
+    );
+
+    let agent_schema = srv.get_ok("/api/settings/schema", &agent.token).await;
+    assert!(
+        agent_schema["categories"]["appearance"]
+            .get("locale")
+            .is_some()
+    );
+    assert!(
+        agent_schema["categories"]["appearance"]
+            .get("palette")
+            .is_none()
+    );
+
+    let agent_vals = srv.get_ok("/api/settings", &agent.token).await;
+    assert!(agent_vals.get("locale").is_some());
+    assert!(agent_vals.get("palette").is_none());
+
+    let no_caps = srv.mint_agent("settings-none", vec![]).await;
+    assert_eq!(
+        srv.req(Method::GET, "/api/settings/schema", &no_caps.token, None)
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        srv.req(Method::GET, "/api/settings", &no_caps.token, None)
+            .await
+            .status(),
+        403
+    );
+
+    let internal_write = srv
+        .req(
+            Method::PUT,
+            "/api/settings",
+            OWNER_TOKEN,
+            Some(json!({ "localComfyPort": "9999" })),
+        )
+        .await;
+    assert!(internal_write.status().is_client_error());
 }

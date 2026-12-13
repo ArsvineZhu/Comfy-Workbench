@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
+import { runtimeKeys } from "@/api/hubQueries";
 import type { JobSummary } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,13 +16,14 @@ import {
   resourceKindLabel,
   transportLabel,
 } from "@/lib/agentLabels";
-import "./AgentAccessPopover.css";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
+import "@/styles/components/AgentAccessPopover.css";
 
 interface AgentAccessPopoverProps {
   online: boolean;
   jobs?: JobSummary[];
   onOpenSettings: () => void;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 function formatTtlCountdown(expiresAt: string | undefined, neverLabel: string, expiredLabel: string): string {
@@ -52,16 +54,13 @@ export function AgentAccessPopover({ online, jobs = [], onOpenSettings, onNotify
   const tokenNameById = new Map((tokensQuery.data ?? []).map((tok) => [tok.id, tok.name]));
   const attentionCount = pendingApprovals.length + pendingProposals.length;
 
-  const showError = (err: unknown) => {
-    const notice = formatErrorNotice(err);
-    onNotify(notice.message, "error", notice.detail);
-  };
+  const showError = (err: unknown) => notifyApiError(onNotify, t, err);
 
   const approveMutation = useMutation({
     mutationFn: ({ jobId, approved }: { jobId: string; approved: boolean }) =>
       workbenchApi.jobs.approveJob(jobId, approved),
     onSuccess: (_res, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ["runtime", "jobs"] });
+      void queryClient.invalidateQueries({ queryKey: runtimeKeys.jobs });
       onNotify(t(vars.approved ? "agent.approvedToast" : "agent.rejectedToast"));
     },
     onError: showError,

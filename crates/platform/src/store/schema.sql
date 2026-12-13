@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     label TEXT NOT NULL,
     status TEXT NOT NULL,
     origin_principal_id TEXT NOT NULL,
+    trace_id TEXT,
     resource_kind TEXT,
     resource_id TEXT,
     payload_json TEXT NOT NULL DEFAULT '{}',
@@ -204,6 +205,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status
     ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_created
     ON jobs(created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_trace_id
+    ON jobs(trace_id) WHERE trace_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_jobs_batch_id
     ON jobs(json_extract(payload_json, '$.batchId')) WHERE kind = 'studioBatch';
 CREATE INDEX IF NOT EXISTS idx_jobs_resource

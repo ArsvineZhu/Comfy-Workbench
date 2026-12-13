@@ -254,7 +254,7 @@ pub fn prepare_dataset_artifacts(
     let mut seq = 0_usize;
 
     for item in active_items {
-        let Ok(opened) = crate::audit_image::open_image_from_path(&item.audit.disk_path) else {
+        let Ok(opened) = crate::audit::open_image_from_path(&item.audit.disk_path) else {
             skipped_corrupt += 1;
             continue;
         };

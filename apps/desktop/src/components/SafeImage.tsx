@@ -1,22 +1,22 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { AssetNsfwVerdict } from "@comfy-workbench/protocol";
 import { Eye, EyeOff, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useNsfwGuard, useNsfwVerdict } from "@/hooks/useNsfwGuard";
 import { useI18n } from "@/i18n";
 import {
   type NsfwCheckItem,
-  type NsfwVerdict,
   hasExplicitPromptTags,
   shouldSupersedeNsfwVerdict,
 } from "@/lib/nsfw";
 import { cn } from "@/lib/utils";
 import { observeNsfwBlur } from "@/lib/nsfwBlur";
-import "./NsfwShieldToggle.css";
-import "./SafeImage.css";
+import "@/styles/components/NsfwShieldToggle.css";
+import "@/styles/components/SafeImage.css";
 
 interface SafeMediaBaseProps {
   nsfwKey?: string;
   check?: NsfwCheckItem;
-  knownVerdict?: NsfwVerdict | null;
+  knownVerdict?: AssetNsfwVerdict | null;
   explicitHint?: boolean;
   promptHint?: string;
   showBadge?: boolean;

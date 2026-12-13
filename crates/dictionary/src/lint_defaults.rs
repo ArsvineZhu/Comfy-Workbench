@@ -165,7 +165,7 @@ fn slist(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-/// Built-in semantic conflict rules matching `src/comfy_studio/studio/intelligence/lint_rules.py`.
+/// Built-in semantic conflict rules for dictionary tag linting.
 pub fn default_lint_rules() -> LintRulesDocument {
     let mut rules = Vec::with_capacity(BUILTIN_EXCLUSIVES.len() + BUILTIN_CONTRADICTIONS.len());
     for &(id, label, severity, tags, message) in BUILTIN_EXCLUSIVES {

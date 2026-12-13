@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -9,15 +9,26 @@ use workbench_contracts::{
     AccessLevel, AgentCapability, CollectionSceneSummary, CollectionSummary, Principal,
     ResourceKind,
 };
+pub use workbench_contracts::{ImportBundleResult, ImportedItem, SkippedItem};
 use workbench_platform::store::{
     OptionalExtension, StoreError, StudioStore, Transaction, params, parse_rfc3339_utc,
 };
 
-use crate::documents::{PromptCollection, StoredCollection, validate_collection, validate_uuid};
+use crate::documents::{
+    CollectionBundle, PresetSummary, PromptBasePreset, PromptCollection, StoredCollection,
+    StoredPreset, validate_collection, validate_preset, validate_uuid,
+};
 use crate::error::WorkflowError;
 use crate::prompt_compile::{
     CompiledScenePrompt, compile_collection_scene, redact_collection_for_agent,
+    redact_preset_for_agent,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportCollisionStrategy {
+    Copy,
+    Skip,
+}
 
 #[derive(Clone)]
 pub struct WorkflowDocumentStore {
@@ -108,23 +119,11 @@ impl WorkflowDocumentStore {
         &self.store
     }
 
-    pub(crate) fn auth(&self) -> &AuthService {
-        &self.auth
-    }
-
     pub fn list_collections(
         &self,
         principal: &Principal,
     ) -> Result<Vec<CollectionSummary>, WorkflowError> {
-        if !principal.is_owner()
-            && !principal.has_capability(AgentCapability::SceneRead)
-            && !principal.has_capability(AgentCapability::ScenePropose)
-            && !principal.has_capability(AgentCapability::SceneWrite)
-        {
-            return Err(WorkflowError::Forbidden(
-                "agent lacks SceneRead capability".to_owned(),
-            ));
-        }
+        ensure_scene_read(principal, false)?;
         let allowed_ids: Option<HashSet<String>> = self
             .auth
             .granted_resource_ids(principal, ResourceKind::Collection)?
@@ -279,23 +278,14 @@ impl WorkflowDocumentStore {
             .optional()
             .map_err(StoreError::from)?;
 
-        if create && existing.is_some() {
-            return Err(WorkflowError::Conflict(format!(
-                "collection '{cid}' already exists"
-            )));
-        }
-        if !create
-            && let Some(expected) = expected_revision
-            && existing
-                .as_ref()
-                .is_none_or(|(rev, _)| rev.as_str() != expected)
-        {
-            return Err(WorkflowError::Conflict(format!(
-                "revision mismatch for collection '{cid}'"
-            )));
-        }
-
-        let created_at = existing.map_or_else(|| now_iso.clone(), |(_, c)| c);
+        let created_at = check_revision_conflict(
+            "collection",
+            &cid,
+            existing,
+            expected_revision,
+            create,
+            &now_iso,
+        )?;
         tx.execute(
             "INSERT INTO studio_collections \
              (id, title, active_scene_id, workflow_name, scene_count, character_lora, \
@@ -382,4 +372,355 @@ impl WorkflowDocumentStore {
             principal,
         ))
     }
+
+    pub fn list_presets(&self, principal: &Principal) -> Result<Vec<PresetSummary>, WorkflowError> {
+        self.auth.ensure_principal_active(principal)?;
+        ensure_scene_read(principal, true)?;
+
+        self.store.with_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, revision, payload_json, updated_at \
+                     FROM studio_presets ORDER BY updated_at DESC, id",
+                )
+                .map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(StoreError::from)?;
+
+            let mut out = Vec::new();
+            for row in rows {
+                let (id, revision, payload_json, updated_raw) = row.map_err(StoreError::from)?;
+                let preset: PromptBasePreset = serde_json::from_str(&payload_json)?;
+                out.push(PresetSummary {
+                    id,
+                    title: preset.title,
+                    description: preset.description,
+                    revision,
+                    updated_at: parse_rfc3339_utc(&updated_raw)?,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn get_preset(
+        &self,
+        principal: &Principal,
+        preset_id: &str,
+    ) -> Result<StoredPreset, WorkflowError> {
+        self.auth.ensure_principal_active(principal)?;
+        ensure_scene_read(principal, true)?;
+        let pid = validate_uuid(preset_id, "presetId")?;
+
+        self.store.with_read(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT revision, payload_json, updated_at FROM studio_presets WHERE id = ?1",
+                    params![pid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let Some((revision, payload_json, updated_raw)) = row else {
+                return Err(WorkflowError::NotFound(format!("preset '{pid}'")));
+            };
+            let parsed: PromptBasePreset = serde_json::from_str(&payload_json)?;
+            let preset = if principal.is_owner() {
+                parsed
+            } else {
+                redact_preset_for_agent(&parsed)
+            };
+            Ok(StoredPreset {
+                preset,
+                revision,
+                updated_at: parse_rfc3339_utc(&updated_raw)?,
+            })
+        })
+    }
+
+    pub fn put_preset(
+        &self,
+        principal: &Principal,
+        preset: &PromptBasePreset,
+        expected_revision: Option<&str>,
+        create: bool,
+    ) -> Result<StoredPreset, WorkflowError> {
+        AuthService::require_owner(principal)?;
+        validate_preset(preset)?;
+        let pid = validate_uuid(&preset.id, "preset.id")?;
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339();
+        let new_rev = Uuid::new_v4().to_string();
+        let encoded = serde_json::to_string(preset)?;
+
+        self.store.with_write(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT revision, created_at FROM studio_presets WHERE id = ?1",
+                    params![pid],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let created_at = check_revision_conflict(
+                "preset",
+                &pid,
+                existing,
+                expected_revision,
+                create,
+                &now_iso,
+            )?;
+            tx.execute(
+                "INSERT INTO studio_presets \
+                 (id, name, kind, revision, payload_json, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   name = excluded.name, \
+                   kind = excluded.kind, \
+                   revision = excluded.revision, \
+                   payload_json = excluded.payload_json, \
+                   updated_at = excluded.updated_at",
+                params![
+                    pid,
+                    preset.title,
+                    preset.kind,
+                    new_rev,
+                    encoded,
+                    created_at,
+                    now_iso,
+                ],
+            )
+            .map_err(StoreError::from)?;
+            Ok::<(), WorkflowError>(())
+        })?;
+
+        Ok(StoredPreset {
+            preset: preset.clone(),
+            revision: new_rev,
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_preset(
+        &self,
+        principal: &Principal,
+        preset_id: &str,
+    ) -> Result<(), WorkflowError> {
+        AuthService::require_owner(principal)?;
+        let pid = validate_uuid(preset_id, "presetId")?;
+        self.store.with_write(|tx| {
+            tx.execute("DELETE FROM studio_presets WHERE id = ?1", params![pid])
+                .map_err(StoreError::from)?;
+            Ok(())
+        })
+    }
+
+    pub fn export_bundle(
+        &self,
+        principal: &Principal,
+        preset_ids: &[String],
+        collection_ids: &[String],
+    ) -> Result<CollectionBundle, WorkflowError> {
+        let mut presets = Vec::with_capacity(preset_ids.len());
+        for pid in preset_ids {
+            presets.push(self.get_preset(principal, pid)?);
+        }
+        let mut collections = Vec::with_capacity(collection_ids.len());
+        for cid in collection_ids {
+            collections.push(self.get_collection(principal, cid)?.collection);
+        }
+        Ok(CollectionBundle {
+            kind: "prompt-ide.bundle".to_owned(),
+            schema_version: 2,
+            presets,
+            collections,
+        })
+    }
+
+    pub fn import_bundle(
+        &self,
+        principal: &Principal,
+        bundle: &CollectionBundle,
+        collisions: ImportCollisionStrategy,
+    ) -> Result<ImportBundleResult, WorkflowError> {
+        AuthService::require_owner(principal)?;
+        validate_bundle_header_and_ids(bundle)?;
+
+        let mut imported = Vec::new();
+        let mut skipped = Vec::new();
+        let mut preset_map: BTreeMap<String, String> = BTreeMap::new();
+
+        for stored in &bundle.presets {
+            let src_id = stored.preset.id.clone();
+            if let Some(new_id) = import_with_collision(
+                "preset",
+                &src_id,
+                collisions,
+                &mut imported,
+                &mut skipped,
+                |id_override| {
+                    let mut copy = stored.preset.clone();
+                    if let Some(next) = id_override {
+                        copy.id = next;
+                    }
+                    self.put_preset(principal, &copy, None, true)
+                        .map(|s| s.preset.id)
+                },
+            )? {
+                preset_map.insert(src_id, new_id);
+            }
+        }
+
+        for col in &bundle.collections {
+            let src_id = col.id.clone();
+            let mut base = col.clone();
+            if let Some(base_id) = &base.base_preset_id
+                && let Some(mapped) = preset_map.get(base_id)
+            {
+                base.base_preset_id = Some(mapped.clone());
+            }
+            let _ = import_with_collision(
+                "collection",
+                &src_id,
+                collisions,
+                &mut imported,
+                &mut skipped,
+                |id_override| {
+                    let mut copy = base.clone();
+                    if let Some(next) = id_override {
+                        copy.id = next;
+                    }
+                    self.put_collection(principal, &copy, None, true)
+                        .map(|s| s.collection.id)
+                },
+            )?;
+        }
+
+        Ok(ImportBundleResult { imported, skipped })
+    }
+}
+
+fn ensure_scene_read(principal: &Principal, allow_meta_read: bool) -> Result<(), WorkflowError> {
+    if principal.is_owner()
+        || (allow_meta_read && principal.has_capability(AgentCapability::MetaRead))
+        || principal.has_capability(AgentCapability::SceneRead)
+        || principal.has_capability(AgentCapability::ScenePropose)
+        || principal.has_capability(AgentCapability::SceneWrite)
+    {
+        return Ok(());
+    }
+    Err(WorkflowError::Forbidden(if allow_meta_read {
+        "agent lacks MetaRead or SceneRead capability".to_owned()
+    } else {
+        "agent lacks SceneRead capability".to_owned()
+    }))
+}
+
+fn check_revision_conflict(
+    kind: &str,
+    id: &str,
+    existing: Option<(String, String)>,
+    expected_revision: Option<&str>,
+    create: bool,
+    now_iso: &str,
+) -> Result<String, WorkflowError> {
+    if create && existing.is_some() {
+        return Err(WorkflowError::Conflict(format!(
+            "{kind} '{id}' already exists"
+        )));
+    }
+    if !create
+        && let Some(expected) = expected_revision
+        && existing
+            .as_ref()
+            .is_none_or(|(rev, _)| rev.as_str() != expected)
+    {
+        return Err(WorkflowError::Conflict(format!(
+            "revision mismatch for {kind} '{id}'"
+        )));
+    }
+    Ok(existing.map_or_else(|| now_iso.to_owned(), |(_, c)| c))
+}
+
+fn import_with_collision(
+    kind: &str,
+    src_id: &str,
+    collisions: ImportCollisionStrategy,
+    imported: &mut Vec<ImportedItem>,
+    skipped: &mut Vec<SkippedItem>,
+    mut put_fn: impl FnMut(Option<String>) -> Result<String, WorkflowError>,
+) -> Result<Option<String>, WorkflowError> {
+    match put_fn(None) {
+        Ok(id) => {
+            imported.push(ImportedItem {
+                kind: kind.to_owned(),
+                source_id: src_id.to_owned(),
+                id: id.clone(),
+            });
+            Ok(Some(id))
+        }
+        Err(WorkflowError::Conflict(_)) => match collisions {
+            ImportCollisionStrategy::Skip => {
+                skipped.push(SkippedItem {
+                    kind: kind.to_owned(),
+                    id: src_id.to_owned(),
+                });
+                Ok(None)
+            }
+            ImportCollisionStrategy::Copy => {
+                let next_id = Uuid::new_v4().to_string();
+                let id = put_fn(Some(next_id))?;
+                imported.push(ImportedItem {
+                    kind: kind.to_owned(),
+                    source_id: src_id.to_owned(),
+                    id: id.clone(),
+                });
+                Ok(Some(id))
+            }
+        },
+        Err(err) => Err(err),
+    }
+}
+
+fn validate_bundle_header_and_ids(bundle: &CollectionBundle) -> Result<(), WorkflowError> {
+    if bundle.kind != "prompt-ide.bundle" || bundle.schema_version != 2 {
+        return Err(WorkflowError::Validation(
+            "bundle must have kind='prompt-ide.bundle' and schemaVersion=2".to_owned(),
+        ));
+    }
+    let mut seen_presets = HashSet::new();
+    for stored in &bundle.presets {
+        let pid = validate_uuid(&stored.preset.id, "preset.id")?;
+        if !seen_presets.insert(pid) {
+            return Err(WorkflowError::Validation(
+                "duplicate preset id in bundle".to_owned(),
+            ));
+        }
+    }
+    let mut seen_cols = HashSet::new();
+    for col in &bundle.collections {
+        let cid = validate_uuid(&col.id, "collection.id")?;
+        if !seen_cols.insert(cid) {
+            return Err(WorkflowError::Validation(
+                "duplicate collection id in bundle".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }

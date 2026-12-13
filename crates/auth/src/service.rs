@@ -242,6 +242,39 @@ impl AuthService {
         self.store
             .with_read(|conn| ensure_token_active_in(conn, token_id, now))
     }
+
+    pub fn require_owner(principal: &Principal) -> Result<(), AuthError> {
+        if principal.is_owner() {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden(
+                "Owner privileges are required for this operation".to_owned(),
+            ))
+        }
+    }
+
+    pub fn require_meta_read(principal: &Principal) -> Result<(), AuthError> {
+        if principal.is_owner() || principal.has_capability(AgentCapability::MetaRead) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden(format!(
+                "Agent '{}' lacks MetaRead capability",
+                principal.id()
+            )))
+        }
+    }
+
+    pub fn require_capability(
+        principal: &Principal,
+        capability: AgentCapability,
+        message: &str,
+    ) -> Result<(), AuthError> {
+        if principal.is_owner() || principal.has_capability(capability) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden(message.to_owned()))
+        }
+    }
 }
 
 pub(crate) fn ensure_token_active_in(

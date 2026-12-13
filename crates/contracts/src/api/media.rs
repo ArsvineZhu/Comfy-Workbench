@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::assets::{AssetSummary, SignedAssetSummary};
+use crate::assets::{AssetNsfwVerdict, AssetSummary, SignedAssetSummary};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioMediaItem {
     pub source: String,
@@ -23,6 +23,9 @@ pub struct StudioMediaItem {
     pub height: u32,
     pub mime_type: String,
     pub is_nsfw: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub nsfw_verdict: Option<AssetNsfwVerdict>,
     pub redacted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -33,7 +36,7 @@ pub struct StudioMediaItem {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioMediaListResponse {
     pub items: Vec<StudioMediaItem>,

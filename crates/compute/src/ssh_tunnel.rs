@@ -13,6 +13,7 @@ use workbench_platform::process::{
     ProcessOwnership, ProcessSupervisor, SpawnConfig, SupervisedChild,
 };
 
+use crate::colab_requests::default_local_comfy_port;
 use crate::provider::{ColabRemoteOps, ComputeError};
 
 const STDERR_TAIL_LIMIT: usize = 60;
@@ -37,7 +38,7 @@ impl SshTunnelSpec {
             colab_exe: "colab".to_owned(),
             key_path: key_path.into(),
             local_port,
-            remote_port: 8188,
+            remote_port: default_local_comfy_port(),
             connect_timeout_secs: 20,
             startup_timeout: Duration::from_secs(30),
             clear_stale_slots: true,

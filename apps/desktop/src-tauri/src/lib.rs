@@ -80,7 +80,9 @@ fn capture_primary_monitor() -> Result<Option<RgbaImage>, String> {
 #[tauri::command]
 async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, String> {
     static CAPTURE: async_runtime::Mutex<()> = async_runtime::Mutex::const_new(());
-    let _capture = CAPTURE.try_lock().map_err(|_| "正在截取屏幕".to_owned())?;
+    let _capture = CAPTURE
+        .try_lock()
+        .map_err(|_| "E_CAPTURE_IN_PROGRESS: screen capture already in progress".to_owned())?;
     let was_visible = window.is_visible().map_err(|error| error.to_string())?;
     let had_focus = was_visible && window.is_focused().unwrap_or(false);
     #[cfg(windows)]
@@ -96,7 +98,9 @@ async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, Str
         move || {
             if was_visible {
                 if window.is_visible().map_err(|error| error.to_string())? {
-                    return Err("截图前未能隐藏工作台窗口".to_owned());
+                    return Err(
+                        "E_CAPTURE_HIDE_FAILED: window remained visible before capture".to_owned(),
+                    );
                 }
                 #[cfg(windows)]
                 window_transitions::wait_for_frame()?;
@@ -128,7 +132,7 @@ async fn capture_screen_png(window: WebviewWindow) -> Result<Option<String>, Str
 #[tauri::command]
 fn open_external_url(url: &str) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("仅支持 HTTP 或 HTTPS 地址".into());
+        return Err("E_URL_SCHEME: only http:// or https:// URLs are supported".into());
     }
     open::that(url).map_err(|error| error.to_string())
 }
@@ -151,22 +155,24 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 fn open_local_path(path: &str) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("路径不能为空".into());
+        return Err("E_PATH_EMPTY: path must not be empty".into());
     }
     let target = PathBuf::from(trimmed);
     if !target.exists() {
-        return Err(format!("路径不存在：{trimmed}"));
+        return Err(format!("E_PATH_NOT_FOUND: path does not exist: {trimmed}"));
     }
     let dir = if target.is_file() {
         target
             .parent()
-            .ok_or_else(|| format!("无法确定父目录：{trimmed}"))?
+            .ok_or_else(|| format!("E_PATH_PARENT: cannot determine parent directory: {trimmed}"))?
             .to_path_buf()
     } else {
         target
     };
     if !dir.is_dir() {
-        return Err(format!("目标不是文件夹：{trimmed}"));
+        return Err(format!(
+            "E_PATH_NOT_DIR: target is not a directory: {trimmed}"
+        ));
     }
     let canonical = dir.canonicalize().map_err(|error| error.to_string())?;
     open::that(strip_verbatim_prefix(&canonical)).map_err(|error| error.to_string())

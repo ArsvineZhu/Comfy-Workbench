@@ -7,7 +7,7 @@ import type {
   ColorCalibrationRegime,
   ColorCalibrationWorkspace,
   LoraProjectItemDto,
-} from "@/api/lora";
+} from "@comfy-workbench/protocol";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

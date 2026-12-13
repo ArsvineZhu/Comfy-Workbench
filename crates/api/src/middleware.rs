@@ -15,6 +15,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use workbench_auth::AuditRecordInput;
 use workbench_contracts::{AgentAuditDecision, ErrorCode, Principal, ResourceKind};
 use workbench_core::AppServices;
+use workbench_platform::error::DiagnosticError;
+use workbench_platform::telemetry::{TraceContext, is_valid_trace_id, with_trace_context};
 
 use crate::error::{ApiResponseError, ApiResult};
 
@@ -223,6 +225,23 @@ fn resolve_principal_from_headers(
 
 /// Attaches `Server-Timing: workbench;dur=...`, normalizes non-JSON `/api/*` extractor errors
 /// while preserving HTTP 4xx/5xx status codes, and applies strict desktop/web security headers.
+pub async fn trace_context(req: Request, next: Next) -> Response {
+    let ctx = req
+        .headers()
+        .get("x-trace-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|raw| is_valid_trace_id(raw))
+        .map_or_else(TraceContext::new, TraceContext::from_trace_id);
+    let trace_id = ctx.trace_id.clone();
+    let mut resp = with_trace_context(ctx, next.run(req)).await;
+    if let Ok(val) = HeaderValue::from_str(&trace_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-trace-id"), val);
+    }
+    resp
+}
+
 pub async fn timing_and_security_headers(req: Request, next: Next) -> Response {
     let is_api_path = req.uri().path().starts_with("/api/");
     let started = Instant::now();
@@ -237,31 +256,42 @@ pub async fn timing_and_security_headers(req: Request, next: Next) -> Response {
     {
         let status = response.status();
         let body = std::mem::take(response.body_mut());
-        let text = to_bytes(body, 64 * 1024)
+        let raw_detail = to_bytes(body, 64 * 1024)
             .await
             .ok()
             .and_then(|b| String::from_utf8(b.to_vec()).ok())
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                status
-                    .canonical_reason()
-                    .unwrap_or("Request error")
-                    .to_owned()
-            });
-        let code = match status {
-            StatusCode::UNAUTHORIZED => ErrorCode::Unauthorized,
-            StatusCode::FORBIDDEN => ErrorCode::Forbidden,
-            StatusCode::NOT_FOUND => ErrorCode::NotFound,
-            StatusCode::CONFLICT => ErrorCode::Conflict,
-            StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::ValidationError,
-            StatusCode::TOO_MANY_REQUESTS => ErrorCode::RateLimited,
-            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE => ErrorCode::UpstreamError,
-            StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => ErrorCode::Timeout,
-            s if s.is_client_error() => ErrorCode::BadRequest,
-            _ => ErrorCode::InternalError,
+            .unwrap_or_default();
+        let code = ErrorCode::from_http_status(status.as_u16());
+        let (safe_msg, msg_key) = match status {
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                ("Invalid request payload", "errors.invalidPayload")
+            }
+            StatusCode::NOT_FOUND => ("Resource not found", "errors.notFound"),
+            StatusCode::METHOD_NOT_ALLOWED => ("Method not allowed", "errors.methodNotAllowed"),
+            StatusCode::PAYLOAD_TOO_LARGE => (
+                "Request payload exceeds maximum size",
+                "errors.payloadTooLarge",
+            ),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+                ("Unsupported media type", "errors.unsupportedMediaType")
+            }
+            _ if status.is_server_error() => {
+                ("An internal workbench error occurred.", "errors.internal")
+            }
+            _ => (
+                status.canonical_reason().unwrap_or("Invalid request"),
+                "errors.badRequest",
+            ),
         };
-        response = ApiResponseError::with_status(status, code, text).into_response();
+        if !raw_detail.is_empty() {
+            DiagnosticError::new(code, safe_msg, raw_detail)
+                .with_context("api::http")
+                .log_diagnostic();
+        }
+        let mut resp = ApiResponseError::with_status(status, code, safe_msg);
+        resp.error.message_key = Some(msg_key.to_owned());
+        response = resp.into_response();
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let headers = response.headers_mut();
@@ -315,10 +345,12 @@ pub fn build_cors_layer() -> CorsLayer {
             HeaderName::from_static("last-event-id"),
             HeaderName::from_static("mcp-session-id"),
             HeaderName::from_static("if-match"),
+            HeaderName::from_static("x-trace-id"),
         ])
         .expose_headers([
             HeaderName::from_static("server-timing"),
             HeaderName::from_static("mcp-session-id"),
+            HeaderName::from_static("x-trace-id"),
         ])
 }
 

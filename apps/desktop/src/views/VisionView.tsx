@@ -1,15 +1,17 @@
+import type { SignedAssetSummary, WatermarkRegionRect } from "@comfy-workbench/protocol";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Clipboard, Eye, ImagePlus } from "lucide-react";
-import { fetchBlob, resolveBackendUrl, workbenchApi } from "@/api/http";
+import { fetchBlob, notifyApiError, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
 import type { VisionComputeMode } from "@/api/system";
-import { analyzeVisionAsset, type AssetSummary, type ImageRegion, type VisionSource } from "@/api/vision";
+import { analyzeVisionAsset, type VisionSource } from "@/api/vision";
 import { SafeImage } from "@/components/SafeImage";
 import { ScreenCropModal } from "@/components/ScreenCropModal";
 import { VisionAddToLoraDialog, VisionPreviewCard, VisionZoomDialog } from "@/components/VisionDialogs";
 import { VisionInspector } from "@/components/VisionInspector";
 import { VisionResultsPanel } from "@/components/VisionResultsPanel";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { useWatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { useCharacterColors } from "@/hooks/useCharacterColors";
 import type { SubjectPreviewMode } from "@/components/VisionSubjectCanvas";
@@ -17,10 +19,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useI18n } from "@/i18n";
-import { ensurePngDataUrl, isSupportedImageFile } from "@/lib/files";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { canCaptureScreen, captureScreenPng, copyText, readClipboardImagePng } from "@/lib/platform";
-import { cn, errorMessage } from "@/lib/utils";
+import { cn, ensurePngDataUrl, errorMessage, isSupportedImageFile } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
 import { VisionGalleryPicker } from "./VisionGalleryPicker";
 
@@ -33,7 +34,7 @@ interface VisionViewProps {
   sendingToVision: boolean;
   defaultVisionCompute: VisionComputeMode;
   onSendToStudio?: (tags: string) => void;
-  onNotify: (msg: string, tone?: "default" | "error") => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onConsumeInboundSha, onSendToVision, sendingToVision, defaultVisionCompute, onSendToStudio, onNotify }: VisionViewProps) {
@@ -62,7 +63,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
   const [useMask, setUseMask] = useState(true);
   const [watermarkEnabled, setWatermarkEnabled] = useState(true);
   const [watermarkConfidence, setWatermarkConfidence] = useState(0.25);
-  const [regionDrafts, setRegionDrafts] = useState<Record<string, ImageRegion[]>>({});
+  const [regionDrafts, setRegionDrafts] = useState<Record<string, WatermarkRegionRect[]>>({});
   const [editingRegionsSha, setEditingRegionsSha] = useState<string | null>(null);
   const editingRegionsRef = useRef(editingRegionsSha);
   editingRegionsRef.current = editingRegionsSha;
@@ -105,7 +106,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     }
   }, [isActive, onNotify, queryError]);
 
-  const addImportedAssets = async (imported: AssetSummary[]) => {
+  const addImportedAssets = async (imported: SignedAssetSummary[]) => {
     if (imported.length === 0) return;
     const queryKey = hubQueries.assets().queryKey;
     await queryClient.cancelQueries({ queryKey });
@@ -195,7 +196,7 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
       return;
     }
     setImporting(true);
-    const imported: AssetSummary[] = [];
+    const imported: SignedAssetSummary[] = [];
     try {
       for (const file of list) {
         imported.push(await workbenchApi.vision.importToWorkspace(file));
@@ -282,13 +283,13 @@ export function VisionView({ isActive = true, activeInstanceUrl, inboundSha, onC
     } catch (error) {
       const message = errorMessage(error);
       setAnalysisErrors((current) => ({ ...current, [sha]: message }));
-      if (selectedShaRef.current === sha) onNotify(message, "error");
+      if (selectedShaRef.current === sha) notifyApiError(onNotify, t, error);
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const persistRegions = async (sha: string, rects: ImageRegion[]) => {
+  const persistRegions = async (sha: string, rects: WatermarkRegionRect[]) => {
     const maskRects = await workbenchApi.vision.saveWatermarkRegions(sha, rects);
     const queryKey = hubKeys.watermarks(sha);
     queryClient.setQueryData(queryKey, (current: typeof watermark.cached.data) =>

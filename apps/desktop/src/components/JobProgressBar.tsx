@@ -1,8 +1,7 @@
 import { getTrainingProgress, isTrainJobKind, type JobSnapshot } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { useI18n } from "@/i18n";
-import { formatEta } from "@/lib/trainProgress";
-import { formatBytes } from "@/lib/utils";
+import { formatBytes, formatEta } from "@/lib/utils";
 
 function percentOf(done: number, total: number): number {
   if (total <= 0) {

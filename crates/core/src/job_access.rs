@@ -1,34 +1,21 @@
 use std::collections::HashSet;
 
+use workbench_auth::AuthService;
 use workbench_contracts::{
-    AccessLevel, AgentCapability, AgentProposalPatch, AgentProposalStatus, ApiError,
-    ApplyProposalResponse, DomainEvent, ErrorCode, JobId, JobLogEntry, JobSnapshot, Principal,
-    ResourceKind, ResourceRef, Sensitivity,
+    AccessLevel, AgentProposalPatch, AgentProposalStatus, ApiError, ApplyProposalResponse,
+    DomainEvent, ErrorCode, JobId, JobLogEntry, JobSnapshot, Principal, ResourceKind, ResourceRef,
+    Sensitivity,
 };
 use workbench_workflows::StoredCollection;
 
 use crate::AppServices;
 
 pub fn require_meta_read(principal: &Principal) -> Result<(), ApiError> {
-    if principal.is_owner() || principal.has_capability(AgentCapability::MetaRead) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            ErrorCode::Forbidden,
-            format!("Agent '{}' lacks MetaRead capability", principal.id()),
-        ))
-    }
+    AuthService::require_meta_read(principal).map_err(|e| e.to_api_error())
 }
 
 pub fn require_owner(principal: &Principal) -> Result<(), ApiError> {
-    if principal.is_owner() {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            ErrorCode::Forbidden,
-            "Owner privileges are required for this operation",
-        ))
-    }
+    AuthService::require_owner(principal).map_err(|e| e.to_api_error())
 }
 
 impl AppServices {
@@ -199,13 +186,10 @@ impl AppServices {
                 ApiError::new(ErrorCode::NotFound, format!("proposal '{proposal_id}'"))
             })?;
         if prop.status != AgentProposalStatus::Pending {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!(
-                    "proposal '{proposal_id}' is already resolved ({:?})",
-                    prop.status
-                ),
-            ));
+            return Err(
+                ApiError::new(ErrorCode::Conflict, "Proposal has already been resolved")
+                    .with_message_key("errors.proposalAlreadyResolved"),
+            );
         }
 
         match (&prop.resource_kind, &prop.patch) {
@@ -235,11 +219,9 @@ impl AppServices {
             }
             _ => Err(ApiError::new(
                 ErrorCode::BadRequest,
-                format!(
-                    "unsupported proposal patch for resource kind {:?}",
-                    prop.resource_kind
-                ),
-            )),
+                "Unsupported proposal patch for this resource kind",
+            )
+            .with_message_key("errors.unsupportedProposalPatch")),
         }
     }
 

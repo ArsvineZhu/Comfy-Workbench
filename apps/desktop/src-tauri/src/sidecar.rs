@@ -130,29 +130,34 @@ impl Sidecar {
             }
 
             let stdout = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| "工作台内部状态锁异常".to_owned())?;
+                let mut state = self.state.lock().map_err(|_| "E_SIDECAR_LOCK".to_owned())?;
                 if state.stopping || state.generation != generation {
-                    return Err("工作台正在退出".to_owned());
+                    return Err("E_SIDECAR_STOPPING".to_owned());
                 }
-                let mut child = command
-                    .spawn()
-                    .map_err(|err| format!("启动后端服务失败：{err}"))?;
-                let stdout = child
-                    .stdout
-                    .take()
-                    .ok_or_else(|| "后端 stdout 管道不可用".to_owned())?;
+                let mut child = command.spawn().map_err(|err| {
+                    eprintln!("[sidecar] failed to spawn backend server: {err}");
+                    "E_SIDECAR_START".to_owned()
+                })?;
+                let stdout = child.stdout.take().ok_or_else(|| {
+                    eprintln!("[sidecar] backend stdout pipe unavailable");
+                    "E_SIDECAR_START".to_owned()
+                })?;
                 state.child = Some(child);
                 stdout
             };
-            read_ready(stdout).map_err(|error| {
+            read_ready(stdout).map_err(|code| {
                 if let Some(summary) = read_startup_error_summary(&startup_log) {
-                    format!("{error}：{summary}\n启动日志：{}", startup_log.display())
+                    eprintln!(
+                        "[sidecar] startup failed ({code}): {summary}; log={}",
+                        startup_log.display()
+                    );
                 } else {
-                    format!("{error}\n启动日志：{}", startup_log.display())
+                    eprintln!(
+                        "[sidecar] startup failed ({code}); log={}",
+                        startup_log.display()
+                    );
                 }
+                code
             })
         })();
 
@@ -229,10 +234,9 @@ impl Sidecar {
             };
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    eprintln!("[sidecar] backend process exited unexpectedly ({status})");
                     state.child = None;
-                    state.config = Some(BackendConfig::failed(format!(
-                        "后端服务意外退出（{status}），请重试重启后端"
-                    )));
+                    state.config = Some(BackendConfig::failed("E_SIDECAR_EXITED".to_owned()));
                     self.endpoint.notify_all();
                     return;
                 }
@@ -244,35 +248,34 @@ impl Sidecar {
 
     pub fn config(&self) -> BackendConfig {
         let Ok(state) = self.state.lock() else {
-            return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+            return BackendConfig::failed("E_SIDECAR_LOCK".to_owned());
         };
         let Ok(mut state) = self
             .endpoint
             .wait_while(state, |state| state.config.is_none() && !state.stopping)
         else {
-            return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+            return BackendConfig::failed("E_SIDECAR_LOCK".to_owned());
         };
         if let Some(child) = state.child.as_mut()
             && let Ok(Some(status)) = child.try_wait()
         {
+            eprintln!("[sidecar] backend process exited unexpectedly ({status})");
             state.child = None;
-            state.config = Some(BackendConfig::failed(format!(
-                "后端服务意外退出（{status}），请重试重启后端"
-            )));
+            state.config = Some(BackendConfig::failed("E_SIDECAR_EXITED".to_owned()));
         }
         state
             .config
             .clone()
-            .unwrap_or_else(|| BackendConfig::failed("工作台正在退出".to_owned()))
+            .unwrap_or_else(|| BackendConfig::failed("E_SIDECAR_STOPPING".to_owned()))
     }
 
     pub fn restart(self: &Arc<Self>) -> BackendConfig {
         let (previous_child, next_generation) = {
             let Ok(mut state) = self.state.lock() else {
-                return BackendConfig::failed("工作台内部状态锁异常".to_owned());
+                return BackendConfig::failed("E_SIDECAR_LOCK".to_owned());
             };
             if state.stopping {
-                return BackendConfig::failed("工作台正在退出".to_owned());
+                return BackendConfig::failed("E_SIDECAR_STOPPING".to_owned());
             }
             state.generation = state.generation.saturating_add(1);
             state.config = None;
@@ -316,9 +319,10 @@ impl Sidecar {
 
 fn generate_owner_token() -> Result<String, String> {
     let mut bytes = [0_u8; 32];
-    SysRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|err| format!("生成会话令牌失败：{err}"))?;
+    SysRng.try_fill_bytes(&mut bytes).map_err(|err| {
+        eprintln!("[sidecar] failed to generate session token: {err}");
+        "E_SIDECAR_TOKEN".to_owned()
+    })?;
     let mut out = String::with_capacity(64);
     for byte in bytes {
         use std::fmt::Write as _;
@@ -334,7 +338,10 @@ fn data_dir_argument(mut args: impl Iterator<Item = OsString>) -> Result<Option<
     let data_dir = args.next().map(PathBuf::from);
     match data_dir {
         Some(path) if path.is_absolute() => Ok(Some(path)),
-        _ => Err("--data-dir 需要一个绝对路径".to_owned()),
+        _ => {
+            eprintln!("[sidecar] --data-dir requires an absolute path");
+            Err("E_SIDECAR_DATA_DIR".to_owned())
+        }
     }
 }
 
@@ -365,8 +372,8 @@ fn read_ready(stdout: ChildStdout) -> Result<ReadyMessage, String> {
     ready
         .recv_timeout(STARTUP_TIMEOUT)
         .map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => "等待后端服务就绪超时".to_owned(),
-            mpsc::RecvTimeoutError::Disconnected => "后端服务在就绪前退出".to_owned(),
+            mpsc::RecvTimeoutError::Timeout => "E_SIDECAR_TIMEOUT".to_owned(),
+            mpsc::RecvTimeoutError::Disconnected => "E_SIDECAR_EXITED".to_owned(),
         })
 }
 
@@ -408,7 +415,10 @@ fn backend_command() -> Result<Command, String> {
     let home = checkout_root
         .or(exe_parent)
         .or_else(|| env::current_dir().ok())
-        .ok_or_else(|| "无法确定 Comfy Workbench 运行目录".to_owned())?;
+        .ok_or_else(|| {
+            eprintln!("[sidecar] failed to resolve working directory");
+            "E_SIDECAR_HOME".to_owned()
+        })?;
 
     let mut command = Command::new(server_bin);
     command
@@ -426,10 +436,11 @@ fn resolve_server_binary(
         if path.is_file() {
             return Ok(path);
         }
-        return Err(format!(
-            "环境变量 COMFY_WORKBENCH_SERVER 指向的文件不存在：{}",
+        eprintln!(
+            "[sidecar] COMFY_WORKBENCH_SERVER path does not exist: {}",
             path.display()
-        ));
+        );
+        return Err("E_SIDECAR_BINARY".to_owned());
     }
 
     if let Some(dir) = exe_parent {
@@ -453,9 +464,10 @@ fn resolve_server_binary(
         }
     }
 
-    Err(format!(
-        "未找到后端可执行文件 {SERVER_BINARY_NAME}，请先构建 comfy-workbench-server 或从完整便携包启动"
-    ))
+    eprintln!(
+        "[sidecar] backend executable {SERVER_BINARY_NAME} not found; build comfy-workbench-server first"
+    );
+    Err("E_SIDECAR_BINARY".to_owned())
 }
 
 fn read_startup_error_summary(log_path: &Path) -> Option<String> {

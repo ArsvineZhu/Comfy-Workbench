@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AgentProposal, StoredCollection } from "@comfy-workbench/protocol";
 import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
-import "./ProposalDiffBanner.css";
+import "@/styles/studio/ProposalDiffBanner.css";
 
 interface ProposalDiffBannerProps {
   collection: PromptCollection;
@@ -47,10 +47,7 @@ export function ProposalDiffBanner({
       void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
       onNotify(t("agent.proposalApplied"));
     },
-    onError: (err) => {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error");
-    },
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   const discardMutation = useMutation({
@@ -59,10 +56,7 @@ export function ProposalDiffBanner({
       void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
       onNotify(t("agent.proposalDiscarded"));
     },
-    onError: (err) => {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error");
-    },
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   if (matching.length === 0) {

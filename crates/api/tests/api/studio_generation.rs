@@ -290,6 +290,43 @@ async fn intelligence_routes_are_owner_only_mask_secrets_and_fallback_offline() 
     assert_eq!(fetched_llm["apiKeyPreview"], "sk-***9876");
     assert!(!fetched_llm.to_string().contains(secret_key));
 
+    // Verify unified single source of truth with /api/settings
+    let settings_map = srv.get_ok("/api/settings", OWNER_TOKEN).await;
+    assert_eq!(settings_map["llmEnabled"], "true");
+    assert_eq!(settings_map["llmBaseUrl"], "https://api.example.com/v1");
+    assert_eq!(settings_map["llmModel"], "gpt-4o-mini");
+
+    let updated_via_settings = srv
+        .ok(
+            Method::PUT,
+            "/api/settings",
+            OWNER_TOKEN,
+            Some(json!({ "llmModel": "gpt-4.1-mini", "llmEnabled": "false" })),
+        )
+        .await;
+    assert_eq!(updated_via_settings["llmModel"], "gpt-4.1-mini");
+
+    let synced_llm = srv
+        .get_ok("/api/studio/intelligence/llm-settings", OWNER_TOKEN)
+        .await;
+    assert_eq!(synced_llm["enabled"], false);
+    assert_eq!(synced_llm["model"], "gpt-4.1-mini");
+
+    // Verify non-JSON extractor rejections are sanitized without leaking serde internals
+    let malformed = srv
+        .req(
+            Method::POST,
+            "/api/studio/intelligence/scene-to-tags",
+            OWNER_TOKEN,
+            Some(json!({ "unexpectedField": 123 })),
+        )
+        .await;
+    assert!(malformed.status().is_client_error());
+    let err_body: serde_json::Value = malformed.json().await.unwrap();
+    let msg = err_body["message"].as_str().unwrap_or("");
+    assert!(!msg.contains("SceneToTagsPayload"));
+    assert!(!msg.contains("missing field"));
+
     let tags = srv
         .post_ok(
             "/api/studio/intelligence/scene-to-tags",

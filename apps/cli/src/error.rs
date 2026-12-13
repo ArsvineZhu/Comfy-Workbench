@@ -18,7 +18,10 @@ pub enum CliError {
     #[error("auth error: {0}")]
     Auth(#[from] workbench_auth::AuthError),
     #[error("api error ({status}): {api_error:?}")]
-    Api { status: u16, api_error: ApiError },
+    Api {
+        status: u16,
+        api_error: Box<ApiError>,
+    },
     #[error("{0}")]
     Usage(String),
 }
@@ -31,8 +34,12 @@ impl CliError {
             return format_grant_required(*status, api_error);
         }
         if let Self::Api { status, api_error } = self {
+            let trace = api_error
+                .trace_id
+                .as_deref()
+                .map_or_else(String::new, |tid| format!(" [traceId: {tid}]"));
             return format!(
-                "Error [{:?}] (HTTP {}): {}",
+                "Error [{:?}] (HTTP {}){trace}: {}",
                 api_error.code, status, api_error.message
             );
         }

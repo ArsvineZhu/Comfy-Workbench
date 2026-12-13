@@ -1,6 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import "./input.css";
+import "@/styles/components/ui/input.css";
 
 export function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (

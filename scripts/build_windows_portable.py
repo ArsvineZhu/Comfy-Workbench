@@ -128,11 +128,11 @@ def build_binaries(rust_target: Path, tauri_target: Path) -> tuple[Path, Path, P
         "--target-dir",
         str(tauri_target),
         "--bin",
-        "comfy-studio",
+        "comfy-workbench",
         cwd=TAURI,
     )
     return (
-        tauri_target / "release" / "comfy-studio.exe",
+        tauri_target / "release" / "comfy-workbench.exe",
         rust_target / "release" / "comfy-workbench-server.exe",
         rust_target / "release" / "workbench.exe",
     )

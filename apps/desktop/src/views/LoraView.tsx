@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { LoraProjectItemDto } from "@comfy-workbench/protocol";
 import { ClipboardCheck, FolderOpen, Layers, Loader2, Plus, Rocket, ScanSearch, Share2, Sparkles } from "lucide-react";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
-import type { LoraProjectItemDto } from "@/api/lora";
 import { type GpuPreset, isJobActiveStatus, type JobSnapshot, type JobSummary, type VisionComputeMode } from "@/api/system";
 import { CreateLoraProjectDialog } from "@/components/CreateLoraProjectDialog";
 import { LoraAuditDashboard } from "@/components/LoraAuditDashboard";

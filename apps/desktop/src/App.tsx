@@ -1,27 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import {
-  AlertCircle,
-  Cpu,
-  Layers,
-  Loader2,
-  PanelLeft,
-  Settings,
-  Sparkles,
-  Terminal,
-} from "lucide-react";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { AlertCircle, Cpu, Layers, Loader2, PanelLeft, Settings, Sparkles, Terminal } from "lucide-react";
+import { createWorkbenchQueryClient, notifyApiError, workbenchApi } from "@/api/http";
 import { hubQueries } from "@/api/hubQueries";
-import { createWorkbenchQueryClient } from "@/api/queryClient";
 import { addToVisionWorkspace, type VisionSource } from "@/api/vision";
-import {
-  type AppSpace,
-  type HubTab,
-  isJobActiveStatus,
-  type JobSnapshot,
-  type JobSummary,
-  type VisionComputeMode,
-} from "@/api/system";
+import { type AppSpace, type HubTab, isJobActiveStatus, type JobSnapshot, type JobSummary, type VisionComputeMode } from "@/api/system";
 import { AgentAccessPopover } from "@/components/AgentAccessPopover";
 import type { PreferencesPageId } from "@/components/AppPreferencesDialog";
 import { ErrorDetailDialog } from "@/components/ErrorDetailDialog";
@@ -33,39 +16,39 @@ import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { type JobLogStore, useJobLastLine } from "@/hooks/jobLogStore";
-import { useBackendRuntime } from "@/hooks/useBackendRuntime";
+import { type NotifyErrorMeta, useBackendRuntime } from "@/hooks/useBackendRuntime";
 import { useJobPoller } from "@/hooks/useJobPoller";
-import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
 import { NsfwGuardProvider } from "@/hooks/useNsfwGuard";
 import { TagTranslationDisplayProvider } from "@/hooks/useTagTranslations";
 import { I18nProvider, useI18n } from "@/i18n";
-import { applyAppearance } from "@/lib/appearance";
+import { applyAppearance, type AppearanceSettings } from "@/lib/appearance";
 import { canOpenLocalPath, copyText, openLocalPath, readBrowserBootstrapToken } from "@/lib/platform";
-import type { AppearanceSettings } from "@/lib/settings";
-import { formatEta } from "@/lib/trainProgress";
-import { cn } from "@/lib/utils";
+import { cn, formatEta } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
-import "./App.css";
+import "@/styles/App.css";
 
-const loadStudioWorkspace = () => import("@/studio/components/StudioWorkspace");
-const loadHubShell = () => import("@/views/HubShell");
-const loadPreferences = () => import("@/components/AppPreferencesDialog");
-const loadTerminal = () => import("@/components/TerminalTray");
+const StudioWorkspace = lazy(() => import("@/studio/components/StudioWorkspace").then((m) => ({ default: m.StudioWorkspace })));
+const HubShell = lazy(() => import("@/views/HubShell").then((m) => ({ default: m.HubShell })));
+const AppPreferencesDialog = lazy(() => import("@/components/AppPreferencesDialog").then((m) => ({ default: m.AppPreferencesDialog })));
+const TerminalTray = lazy(() => import("@/components/TerminalTray").then((m) => ({ default: m.TerminalTray })));
+
+interface ErrorDetailState extends NotifyErrorMeta {
+  message: string;
+  detail?: string;
+}
+
+interface BannerState extends ErrorDetailState {
+  id: number;
+  tone: "default" | "error";
+}
+
+const HUB_TABS: readonly HubTab[] = ["vision", "history", "lora", "compute"];
 
 function parseRoute(pathname: string): { space: AppSpace; hubTab: HubTab } {
   const clean = pathname.replace(/\/+$/, "") || "/studio";
-  if (clean.startsWith("/hub")) {
-    const seg = clean.slice(4).replace(/^\/+/, "");
-    if (seg === "history" || seg === "lora" || seg === "compute" || seg === "vision") {
-      return { space: "hub", hubTab: seg };
-    }
-    return { space: "hub", hubTab: "vision" };
-  }
-  return { space: "studio", hubTab: "vision" };
-}
-
-function buildRoutePath(space: AppSpace, hubTab: HubTab): string {
-  return space === "studio" ? "/studio" : `/hub/${hubTab}`;
+  if (!clean.startsWith("/hub")) return { space: "studio", hubTab: "vision" };
+  const seg = clean.slice(4).replace(/^\/+/, "") as HubTab;
+  return { space: "hub", hubTab: HUB_TABS.includes(seg) ? seg : "vision" };
 }
 
 export function App({ initialAppearance }: { initialAppearance: AppearanceSettings }) {
@@ -75,12 +58,11 @@ export function App({ initialAppearance }: { initialAppearance: AppearanceSettin
   useEffect(() => {
     readBrowserBootstrapToken();
     applyAppearance(prefs);
-    if (prefs.appearance === "system") {
-      const media = window.matchMedia("(prefers-color-scheme: dark)");
-      const update = () => applyAppearance(prefs);
-      media.addEventListener("change", update);
-      return () => media.removeEventListener("change", update);
-    }
+    if (prefs.appearance !== "system") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => applyAppearance(prefs);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, [prefs]);
 
   return (
@@ -101,112 +83,78 @@ function foldTerminalCr(raw: string): string {
   return (parts.at(-1) ?? raw).trim();
 }
 
-function FooterTerminalLine({
-  store,
-  activeJob,
-  enabled,
-}: {
-  store: JobLogStore;
-  activeJob: JobSnapshot | null;
-  enabled: boolean;
-}) {
+function FooterTerminalLine({ store, activeJob, enabled }: { store: JobLogStore; activeJob: JobSnapshot | null; enabled: boolean }) {
   const { t } = useI18n();
   const line = useJobLastLine(store, enabled);
-  if (!enabled) {
-    return null;
-  }
+  if (!enabled) return null;
   if (activeJob && isJobActiveStatus(activeJob.status) && activeJob.progress?.kind === "trainingMetrics") {
     const m = activeJob.progress;
-    const pct =
-      m.totalSteps && m.totalSteps > 0 && m.step !== undefined
-        ? `${Math.round((m.step / m.totalSteps) * 100)}%`
-        : null;
+    const pct = m.totalSteps && m.totalSteps > 0 && m.step !== undefined ? `${Math.round((m.step / m.totalSteps) * 100)}%` : null;
     const parts = [
       m.epoch !== undefined ? `E${m.epoch}${m.totalEpochs ? `/${m.totalEpochs}` : ""}` : null,
       m.step !== undefined && m.totalSteps ? `${m.step}/${m.totalSteps}${pct ? ` (${pct})` : ""}` : null,
       m.loss !== undefined ? `loss ${m.loss.toFixed(4)}` : null,
       m.etaSeconds !== undefined ? t("status.eta", { eta: formatEta(m.etaSeconds) }) : null,
     ].filter(Boolean);
-    if (parts.length > 0) {
-      return <span className="app-status__terminal-line">{parts.join(" · ")}</span>;
-    }
+    if (parts.length > 0) return <span className="app-status__terminal-line">{parts.join(" · ")}</span>;
   }
   const clean = line ? foldTerminalCr(line) : "";
   return clean ? <span className="app-status__terminal-line">{clean}</span> : null;
 }
 
-function AppShell({
-  prefs,
-  onPrefsChange,
-}: {
-  prefs: AppearanceSettings;
-  onPrefsChange: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
-}) {
+function AppShell({ prefs, onPrefsChange }: { prefs: AppearanceSettings; onPrefsChange: React.Dispatch<React.SetStateAction<AppearanceSettings>> }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const initialRoute = useMemo(
-    () => parseRoute(typeof window !== "undefined" ? window.location.pathname : "/studio"),
-    [],
-  );
+  const initialRoute = useMemo(() => parseRoute(typeof window !== "undefined" ? window.location.pathname : "/studio"), []);
 
   const [space, setSpace] = useState<AppSpace>(initialRoute.space);
   const [hubTab, setHubTab] = useState<HubTab>(initialRoute.hubTab);
   const [studioVisited, setStudioVisited] = useState(() => initialRoute.space === "studio");
   const [hubVisited, setHubVisited] = useState(() => initialRoute.space === "hub");
-  const StudioWorkspace = useWorkspaceModule(loadStudioWorkspace, studioVisited)?.StudioWorkspace;
-  const HubShell = useWorkspaceModule(loadHubShell, hubVisited)?.HubShell;
-  const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 960,
-  );
+  const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 960);
   const [studioRailToggleTick, setStudioRailToggleTick] = useState(0);
   const [terminalMode, setTerminalMode] = useState<TerminalTrayMode>("closed");
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [prefsInitialPage, setPrefsInitialPage] = useState<PreferencesPageId>("appearance");
-  const AppPreferencesDialog = useWorkspaceModule(loadPreferences, prefsOpen)?.AppPreferencesDialog;
-  const TerminalTray = useWorkspaceModule(loadTerminal, terminalMode !== "closed")?.TerminalTray;
   const [inboundDraft, setInboundDraft] = useState<StudioInboundDraft | null>(null);
   const [inboundVisionSha, setInboundVisionSha] = useState<string | null>(null);
   const [sendingToVision, setSendingToVision] = useState(false);
   const sendingVisionRef = useRef(false);
-  const [banner, setBanner] = useState<{
-    id: number;
-    msg: string;
-    tone: "default" | "error";
-    detail?: string;
-  } | null>(null);
+  const [banner, setBanner] = useState<BannerState | null>(null);
   const [bannerHovered, setBannerHovered] = useState(false);
-  const [errorDetail, setErrorDetail] = useState<{ message: string; detail?: string } | null>(null);
+  const [errorDetail, setErrorDetail] = useState<ErrorDetailState | null>(null);
   const [backendReady, setBackendReady] = useState(false);
 
   const bannerSeqRef = useRef(0);
   const refreshAfterJobRef = useRef<() => void>(() => undefined);
+  const handleStartJobRef = useRef<(job: JobSummary) => void>(() => undefined);
 
   useEffect(() => {
-    if (!banner || bannerHovered || errorDetail !== null) {
-      return;
-    }
-    const timeoutMs = banner.tone === "error" ? 12000 : 4200;
-    const timer = window.setTimeout(() => setBanner(null), timeoutMs);
+    if (!banner || bannerHovered || errorDetail !== null) return;
+    const timer = window.setTimeout(() => setBanner(null), banner.tone === "error" ? 12000 : 4200);
     return () => window.clearTimeout(timer);
   }, [banner, bannerHovered, errorDetail]);
 
-  const notify = useCallback((msg: string, tone: "default" | "error" = "default", detail?: string) => {
-    bannerSeqRef.current += 1;
-    setBannerHovered(false);
-    setBanner({ id: bannerSeqRef.current, msg, tone, ...(detail ? { detail } : {}) });
-  }, []);
+  const notify = useCallback(
+    (message: string, tone: "default" | "error" = "default", detail?: string, meta?: NotifyErrorMeta) => {
+      bannerSeqRef.current += 1;
+      setBannerHovered(false);
+      setBanner({
+        id: bannerSeqRef.current,
+        message,
+        tone,
+        ...(detail ? { detail } : {}),
+        ...(meta?.code ? { code: meta.code } : {}),
+        ...(meta?.traceId ? { traceId: meta.traceId } : {}),
+        ...(meta?.retryable ? { retryable: true } : {}),
+      });
+    },
+    [],
+  );
 
-  const jobPoller = useJobPoller(() => {
-    refreshAfterJobRef.current();
-  });
-
-  const handleStartJobRef = useRef<(job: JobSummary) => void>(() => undefined);
-
+  const jobPoller = useJobPoller(() => refreshAfterJobRef.current());
   const runtime = useBackendRuntime({
-    space,
-    hubTab,
-    prefs,
-    onPrefsChange,
+    space, hubTab, prefs, onPrefsChange,
     activeJobIdRef: jobPoller.activeJobIdRef,
     onDiscoverRunningJob: jobPoller.selectJobId,
     onStartJob: (job) => handleStartJobRef.current(job),
@@ -219,39 +167,27 @@ function AppShell({
       instanceOffline: t("instance.offline"),
     },
   });
-  refreshAfterJobRef.current = () => {
-    void runtime.refreshEnvironment();
-    if (space === "hub" && hubTab === "compute") {
-      void runtime.refreshCompute();
-    } else {
-      void queryClient.invalidateQueries({ queryKey: hubQueries.computeStatus().queryKey });
-    }
-  };
+  refreshAfterJobRef.current = () => { void runtime.refreshEnvironment(); };
 
   useEffect(() => {
-    if (runtime.backendOnline) {
-      setBackendReady(true);
-    }
+    if (runtime.backendOnline) setBackendReady(true);
   }, [runtime.backendOnline]);
 
-  const navigateTo = useCallback(
-    (nextSpace: AppSpace, nextHubTab: HubTab = hubTab) => {
-      setSpace(nextSpace);
-      setHubTab(nextHubTab);
-      if (nextSpace === "studio") {
-        setStudioVisited(true);
-      } else {
-        setHubVisited(true);
-      }
-      if (typeof window !== "undefined") {
-        const targetPath = buildRoutePath(nextSpace, nextHubTab);
-        if (window.location.pathname !== targetPath) {
-          window.history.pushState({ space: nextSpace, hubTab: nextHubTab }, "", targetPath);
-        }
-      }
-    },
-    [hubTab],
-  );
+  const applyRouteState = useCallback((nextSpace: AppSpace, nextHubTab: HubTab) => {
+    setSpace(nextSpace);
+    setHubTab(nextHubTab);
+    if (nextSpace === "studio") setStudioVisited(true);
+    else setHubVisited(true);
+  }, []);
+
+  const navigateTo = useCallback((nextSpace: AppSpace, nextHubTab: HubTab = hubTab) => {
+    applyRouteState(nextSpace, nextHubTab);
+    if (typeof window === "undefined") return;
+    const targetPath = nextSpace === "studio" ? "/studio" : `/hub/${nextHubTab}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ space: nextSpace, hubTab: nextHubTab }, "", targetPath);
+    }
+  }, [applyRouteState, hubTab]);
 
   const sendToVision = useCallback(async (source: VisionSource): Promise<boolean> => {
     if (sendingVisionRef.current) return false;
@@ -261,46 +197,34 @@ function AppShell({
       const asset = await addToVisionWorkspace(source);
       const queryKey = hubQueries.assets().queryKey;
       await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, (previous) => [
-        asset,
-        ...(previous ?? []).filter((item) => item.sha256 !== asset.sha256),
-      ]);
+      queryClient.setQueryData(queryKey, (previous) => [asset, ...(previous ?? []).filter((item) => item.sha256 !== asset.sha256)]);
       setInboundVisionSha(asset.sha256);
       navigateTo("hub", "vision");
       void queryClient.invalidateQueries({ queryKey });
       return true;
     } catch (error) {
-      const notice = formatErrorNotice(error);
-      notify(notice.message, "error", notice.detail);
+      notifyApiError(notify, t, error);
       return false;
     } finally {
       sendingVisionRef.current = false;
       setSendingToVision(false);
     }
-  }, [navigateTo, notify, queryClient]);
+  }, [navigateTo, notify, queryClient, t]);
 
   const consumeVisionSelection = useCallback(() => setInboundVisionSha(null), []);
 
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseRoute(window.location.pathname);
-      setSpace(parsed.space);
-      setHubTab(parsed.hubTab);
-      if (parsed.space === "studio") {
-        setStudioVisited(true);
-      } else {
-        setHubVisited(true);
-      }
+      applyRouteState(parsed.space, parsed.hubTab);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [applyRouteState]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
-        return;
-      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (event.key === "1") {
         event.preventDefault();
         navigateTo("studio");
@@ -333,34 +257,27 @@ function AppShell({
     { value: "hub", label: t("space.hub"), icon: <Layers className="h-3.5 w-3.5" /> },
   ];
 
+  const openPrefs = (page: PreferencesPageId) => {
+    setPrefsInitialPage(page);
+    setPrefsOpen(true);
+  };
   const runningJobs = runtime.jobs.filter((j) => isJobActiveStatus(j.status)).length;
+  const activeInstanceUrl = runtime.instancesState?.active?.online ? runtime.instancesState.active.url : "";
+  const activeJob = jobPoller.missing ? null : jobPoller.activeJob;
+  const openBannerDetail = () => banner && setErrorDetail({
+    message: banner.message, detail: banner.detail, code: banner.code, traceId: banner.traceId, retryable: banner.retryable,
+  });
 
   return (
     <NsfwGuardProvider enabled={backendReady}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--fg-primary)]">
         <header className="surface-glass app-toolbar">
           <div className="app-toolbar__navigation">
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("shell.toggleSidebar")}
-              onClick={() => {
-                if (space === "hub") {
-                  setSidebarOpen((v) => !v);
-                } else {
-                  setStudioRailToggleTick((v) => v + 1);
-                }
-              }}
-            >
+            <Button size="icon-sm" variant="ghost" aria-label={t("shell.toggleSidebar")}
+              onClick={() => (space === "hub" ? setSidebarOpen((v) => !v) : setStudioRailToggleTick((v) => v + 1))}>
               <PanelLeft className="h-4 w-4" />
             </Button>
-            <SegmentedControl
-              value={space}
-              variant="glass"
-              onValueChange={(next) => navigateTo(next, hubTab)}
-              options={spaceOptions}
-              aria-label={t("space.switchLabel")}
-            />
+            <SegmentedControl value={space} variant="glass" onValueChange={(next) => navigateTo(next, hubTab)} options={spaceOptions} aria-label={t("space.switchLabel")} />
             <NsfwShieldToggle />
           </div>
 
@@ -374,37 +291,15 @@ function AppShell({
               models={runtime.models}
               downloadingModelId={runtime.downloadingModelId}
               verifyingModelId={runtime.verifyingModelId}
-              onOpenDataDir={() => {
-                if (canOpenLocalPath() && runtime.systemInfo?.dataDir) {
-                  void openLocalPath(runtime.systemInfo.dataDir);
-                }
-              }}
-              onChangeVisionCompute={(mode: VisionComputeMode) =>
-                void runtime.handleUpdateSettings({ visionCompute: mode })
-              }
+              onOpenDataDir={() => canOpenLocalPath() && runtime.systemInfo?.dataDir && void openLocalPath(runtime.systemInfo.dataDir)}
+              onChangeVisionCompute={(mode: VisionComputeMode) => void runtime.handleUpdateSettings({ visionCompute: mode })}
               onDownloadModel={(id) => void runtime.handleDownloadModel(id)}
               onVerifyModel={(id) => void runtime.handleVerifyModel(id)}
               onOpen={() => void runtime.refreshEnvironment()}
               onRefresh={() => void runtime.refreshEnvironment(true)}
             />
-            <AgentAccessPopover
-              online={runtime.backendOnline}
-              jobs={runtime.jobs}
-              onOpenSettings={() => {
-                setPrefsInitialPage("agent");
-                setPrefsOpen(true);
-              }}
-              onNotify={notify}
-            />
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("prefs.title")}
-              onClick={() => {
-                setPrefsInitialPage("appearance");
-                setPrefsOpen(true);
-              }}
-            >
+            <AgentAccessPopover online={runtime.backendOnline} jobs={runtime.jobs} onOpenSettings={() => openPrefs("agent")} onNotify={notify} />
+            <Button size="icon-sm" variant="ghost" aria-label={t("prefs.title")} onClick={() => openPrefs("appearance")}>
               <Settings className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -416,47 +311,28 @@ function AppShell({
             onMouseEnter={() => setBannerHovered(true)}
             onMouseLeave={() => setBannerHovered(false)}
             className={cn(
-              "motion-view fixed top-14 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md",
-              banner.tone === "error"
-                ? "border-[var(--geist-red)]/40 bg-[var(--bg-surface)]/95 text-[var(--geist-red)]"
-                : "border-[var(--geist-blue)]/35 bg-[var(--bg-surface)]/95 text-[var(--fg-primary)]",
+              "motion-view fixed top-14 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-lg border px-3.5 py-2 text-xs shadow-lg backdrop-blur-md bg-[var(--bg-surface)]/95",
+              banner.tone === "error" ? "border-[var(--geist-red)]/40 text-[var(--geist-red)]" : "border-[var(--geist-blue)]/35 text-[var(--fg-primary)]",
             )}
           >
             {banner.tone === "error" ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
-                  className="min-w-0 flex-1 text-left line-clamp-3 break-words hover:underline cursor-pointer"
-                  title={t("studio.errorDetailsHint")}
-                >
-                  {banner.msg}
+                <button type="button" onClick={openBannerDetail} className="min-w-0 flex-1 text-left line-clamp-3 break-words hover:underline cursor-pointer" title={t("studio.errorDetailsHint")}>
+                  {banner.message}
                 </button>
                 <div className="flex shrink-0 items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    className="text-[11px] font-medium text-[var(--geist-blue)] hover:underline cursor-pointer"
-                    onClick={() => setErrorDetail({ message: banner.msg, detail: banner.detail })}
-                  >
+                  <button type="button" className="text-[11px] font-medium text-[var(--geist-blue)] hover:underline cursor-pointer" onClick={openBannerDetail}>
                     {t("studio.viewDetails")}
                   </button>
-                  <button
-                    type="button"
-                    className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                    onClick={() => setBanner(null)}
-                  >
+                  <button type="button" className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer" onClick={() => setBanner(null)}>
                     {t("common.close")}
                   </button>
                 </div>
               </>
             ) : (
               <>
-                <span className="truncate">{banner.msg}</span>
-                <button
-                  type="button"
-                  className="shrink-0 text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                  onClick={() => setBanner(null)}
-                >
+                <span className="truncate">{banner.message}</span>
+                <button type="button" className="shrink-0 text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer" onClick={() => setBanner(null)}>
                   {t("common.close")}
                 </button>
               </>
@@ -470,9 +346,7 @@ function AppShell({
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="break-words">{runtime.spawnError}</span>
             </div>
-            <Button size="sm" variant="secondary" onClick={runtime.retryBoot} className="shrink-0">
-              {t("studio.retry")}
-            </Button>
+            <Button size="sm" variant="secondary" onClick={runtime.retryBoot} className="shrink-0">{t("studio.retry")}</Button>
           </div>
         ) : !backendReady ? (
           <div className="flex flex-1 min-h-0 items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
@@ -483,42 +357,29 @@ function AppShell({
           <div className="workspace-panels">
             {studioVisited ? (
               <div className="workspace-panel" hidden={space !== "studio"} inert={space !== "studio"}>
-                {StudioWorkspace ? (
+                <Suspense fallback={<WorkspaceLoading />}>
                   <StudioWorkspace
-                    railToggleTick={studioRailToggleTick}
-                    activeInstanceUrl={runtime.instancesState?.active?.online ? runtime.instancesState.active.url : ""}
-                    inboundDraft={inboundDraft}
-                    onConsumeInboundDraft={() => setInboundDraft(null)}
-                    onSendToVision={sendToVision}
-                    sendingToVision={sendingToVision}
-                    onNotify={notify}
+                    railToggleTick={studioRailToggleTick} activeInstanceUrl={activeInstanceUrl}
+                    inboundDraft={inboundDraft} onConsumeInboundDraft={() => setInboundDraft(null)}
+                    onSendToVision={sendToVision} sendingToVision={sendingToVision} onNotify={notify}
                   />
-                ) : <WorkspaceLoading />}
+                </Suspense>
               </div>
             ) : null}
             {hubVisited ? (
               <div className="workspace-panel" hidden={space !== "hub"} inert={space !== "hub"}>
-                {HubShell ? <HubShell
-                  hubTab={hubTab}
-                  isVisible={space === "hub"}
-                  sidebarOpen={sidebarOpen}
-                  systemInfo={runtime.systemInfo}
-                  computeStatus={runtime.computeStatus}
-                  activeInstanceUrl={runtime.instancesState?.active?.online ? runtime.instancesState.active.url : ""}
-                  onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
-                  inboundVisionSha={inboundVisionSha}
-                  onConsumeVisionSelection={consumeVisionSelection}
-                  onSendToVision={sendToVision}
-                  sendingToVision={sendingToVision}
-                  activeJob={jobPoller.missing ? null : jobPoller.activeJob}
-                  onSelectTab={(tab) => navigateTo("hub", tab)}
-                  onSendDraftToStudio={sendDraftToStudio}
-                  onUpdateSettings={runtime.handleUpdateSettings}
-                  onStartJob={handleStartJob}
-                  onOpenConsole={() => setTerminalMode("floating")}
-                  onRefreshAll={runtime.refreshCompute}
-                  onNotify={notify}
-                /> : <WorkspaceLoading />}
+                <Suspense fallback={<WorkspaceLoading />}>
+                  <HubShell
+                    hubTab={hubTab} isVisible={space === "hub"} sidebarOpen={sidebarOpen}
+                    systemInfo={runtime.systemInfo} computeStatus={runtime.computeStatus}
+                    activeInstanceUrl={activeInstanceUrl} onSelectInstance={(url) => void runtime.handleSelectInstance(url)}
+                    inboundVisionSha={inboundVisionSha} onConsumeVisionSelection={consumeVisionSelection}
+                    onSendToVision={sendToVision} sendingToVision={sendingToVision} activeJob={activeJob}
+                    onSelectTab={(tab) => navigateTo("hub", tab)} onSendDraftToStudio={sendDraftToStudio}
+                    onUpdateSettings={runtime.handleUpdateSettings} onStartJob={handleStartJob}
+                    onOpenConsole={() => setTerminalMode("floating")} onRefreshAll={runtime.refreshCompute} onNotify={notify}
+                  />
+                </Suspense>
               </div>
             ) : null}
           </div>
@@ -528,29 +389,16 @@ function AppShell({
           <div className="app-status__runtime">
             <span className="app-status__indicator" data-online={runtime.backendOnline} aria-hidden="true" />
             <span className="app-status__connection">
-              {runtime.backendOnline
-                ? t("status.online")
-                : runtime.connecting
-                  ? t("status.connecting")
-                  : t("status.offline")}
+              {t(runtime.backendOnline ? "status.online" : runtime.connecting ? "status.connecting" : "status.offline")}
             </span>
             {runtime.instancesState?.active?.online ? (
-              <span className="app-status__instance">
-                <Cpu aria-hidden="true" />
-                <span>{runtime.instancesState.active.name}</span>
-              </span>
+              <span className="app-status__instance"><Cpu aria-hidden="true" /><span>{runtime.instancesState.active.name}</span></span>
             ) : null}
           </div>
 
-          <FooterTerminalLine
-            store={jobPoller.logStore}
-            activeJob={jobPoller.missing ? null : jobPoller.activeJob}
-            enabled={terminalMode === "closed" && !jobPoller.missing}
-          />
+          <FooterTerminalLine store={jobPoller.logStore} activeJob={activeJob} enabled={terminalMode === "closed" && !jobPoller.missing} />
           <button
-            type="button"
-            className="app-status__terminal-button"
-            aria-expanded={terminalMode !== "closed"}
+            type="button" className="app-status__terminal-button" aria-expanded={terminalMode !== "closed"}
             onClick={() => setTerminalMode((mode) => (mode === "closed" ? "floating" : "closed"))}
           >
             <Terminal aria-hidden="true" />
@@ -558,73 +406,47 @@ function AppShell({
           </button>
         </footer>
 
-        {TerminalTray && <TerminalTray
-          mode={terminalMode}
-          job={jobPoller.activeJob}
-          logStore={jobPoller.logStore}
-          reconnecting={jobPoller.reconnecting}
-          missing={jobPoller.missing}
-          jobs={runtime.jobs}
-          onModeChange={setTerminalMode}
-          onSelectJob={(id) => {
-            jobPoller.selectJobId(id);
-            setTerminalMode((m) => (m === "closed" ? "floating" : m));
-          }}
-          onCancel={(id) =>
-            void workbenchApi.jobs
-              .cancelJob(id)
-              .then(() => runtime.refreshJobsList())
-              .catch((e) => {
-                const notice = formatErrorNotice(e);
-                notify(notice.message, "error", notice.detail);
-              })
-          }
-          onApprove={(id, approved, reason) =>
-            workbenchApi.jobs
-              .approveJob(id, reason ? { approved, reason } : { approved })
-              .then((updated) => {
-                jobPoller.attachJob(updated);
-                notify(t(approved ? "terminal.jobApproved" : "terminal.jobRejected"));
-                void runtime.refreshJobsList();
-              })
-              .catch((e) => {
-                const notice = formatErrorNotice(e);
-                notify(notice.message, "error", notice.detail);
-              })
-          }
-          onCopy={(text) => {
-            void copyText(text);
-            notify(t("common.copied"));
-          }}
-          onSubmitInput={(id, text, promptId) =>
-            workbenchApi.jobs
-              .submitJobInput(id, { promptId: promptId ?? "", reply: text ?? "\n", cancelled: false })
-              .then(() => undefined)
-              .catch((e) => {
-                const notice = formatErrorNotice(e);
-                notify(notice.message, "error", notice.detail);
-              })
-          }
-        />}
+        {terminalMode !== "closed" ? (
+          <Suspense fallback={null}>
+            <TerminalTray
+              mode={terminalMode} job={jobPoller.activeJob} logStore={jobPoller.logStore}
+              reconnecting={jobPoller.reconnecting} missing={jobPoller.missing} jobs={runtime.jobs}
+              onModeChange={setTerminalMode}
+              onSelectJob={(id) => {
+                jobPoller.selectJobId(id);
+                setTerminalMode((m) => (m === "closed" ? "floating" : m));
+              }}
+              onCancel={(id) => void workbenchApi.jobs.cancelJob(id).then(() => runtime.refreshJobsList()).catch((e) => notifyApiError(notify, t, e))}
+              onApprove={(id, approved, reason) =>
+                workbenchApi.jobs.approveJob(id, reason ? { approved, reason } : { approved }).then((updated) => {
+                  jobPoller.attachJob(updated);
+                  notify(t(approved ? "terminal.jobApproved" : "terminal.jobRejected"));
+                  void runtime.refreshJobsList();
+                }).catch((e) => notifyApiError(notify, t, e))
+              }
+              onCopy={(text) => { void copyText(text); notify(t("common.copied")); }}
+              onSubmitInput={(id, text, promptId) =>
+                workbenchApi.jobs.submitJobInput(id, { promptId: promptId ?? "", reply: text ?? "\n", cancelled: false })
+                  .then(() => undefined).catch((e) => notifyApiError(notify, t, e))
+              }
+            />
+          </Suspense>
+        ) : null}
 
-        {AppPreferencesDialog && <AppPreferencesDialog
-          open={prefsOpen}
-          onOpenChange={setPrefsOpen}
-          prefs={prefs}
-          initialPage={prefsInitialPage}
-          onChangePrefs={runtime.handlePrefsPatch}
-          onNotify={notify}
-        />}
+        {prefsOpen ? (
+          <Suspense fallback={null}>
+            <AppPreferencesDialog
+              open={prefsOpen} onOpenChange={setPrefsOpen} prefs={prefs}
+              settingsSchema={runtime.systemInfo?.schema} initialPage={prefsInitialPage}
+              onChangePrefs={runtime.handlePrefsPatch} onNotify={notify}
+            />
+          </Suspense>
+        ) : null}
 
         <ErrorDetailDialog
-          open={errorDetail !== null}
-          onOpenChange={(open) => {
-            if (!open) {
-              setErrorDetail(null);
-            }
-          }}
-          message={errorDetail?.message ?? ""}
-          detail={errorDetail?.detail}
+          open={errorDetail !== null} onOpenChange={(open) => !open && setErrorDetail(null)}
+          message={errorDetail?.message ?? ""} code={errorDetail?.code}
+          traceId={errorDetail?.traceId} retryable={errorDetail?.retryable} detail={errorDetail?.detail}
         />
       </div>
     </NsfwGuardProvider>

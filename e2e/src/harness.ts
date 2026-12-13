@@ -48,7 +48,6 @@ function buildIsolatedBaseEnv(): NodeJS.ProcessEnv {
     if (
       k.startsWith("COMFY_WORKBENCH_") ||
       k.startsWith("WORKBENCH_") ||
-      k === "COMFY_STUDIO_DATA_DIR" ||
       k === "PYTHONPATH"
     ) {
       continue;
@@ -132,6 +131,7 @@ export class WorkbenchE2EHarness {
 
   private serverProc: ChildProcess | null = null;
   private serverLogs: string[] = [];
+  private serverExitCode: number | null = null;
 
   private constructor(tmpRoot: string) {
     this.tmpRoot = tmpRoot;
@@ -318,16 +318,16 @@ export class WorkbenchE2EHarness {
   public cliEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
     return {
       ...this.workerEnv(),
-      WORKBENCH_DATA_DIR: this.dataDir,
-      WORKBENCH_URL: this.baseUrl,
-      WORKBENCH_TOKEN: this.ownerToken,
+      COMFY_WORKBENCH_DATA_DIR: this.dataDir,
+      COMFY_WORKBENCH_URL: this.baseUrl,
+      COMFY_WORKBENCH_TOKEN: this.ownerToken,
       ...extra,
     };
   }
 
   private async spawnServer(): Promise<void> {
     const args = [
-      "--web",
+      "--desktop-sidecar",
       "--spa-dir",
       this.spaDir,
       "--data-dir",
@@ -349,10 +349,14 @@ export class WorkbenchE2EHarness {
     const child = spawn(this.serverBin, args, {
       cwd: this.repoRoot,
       env: this.workerEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     this.serverProc = child;
+    this.serverExitCode = null;
+    child.once("exit", (code) => {
+      this.serverExitCode = code;
+    });
 
     const boundUrl = await new Promise<string>((resolve, reject) => {
       let stdoutBuf = "";
@@ -364,6 +368,21 @@ export class WorkbenchE2EHarness {
         const text = chunk.toString("utf-8");
         this.serverLogs.push(text);
         stdoutBuf += text;
+        for (const line of stdoutBuf.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("{")) {
+            try {
+              const parsed = JSON.parse(trimmed) as { event?: string; port?: number };
+              if (parsed.event === "ready" && typeof parsed.port === "number") {
+                clearTimeout(timer);
+                resolve(`http://127.0.0.1:${parsed.port}`);
+                return;
+              }
+            } catch {
+              // Wait for complete JSON line.
+            }
+          }
+        }
         const match = stdoutBuf.match(/https?:\/\/127\.0\.0\.1:(\d+)/);
         if (match) {
           clearTimeout(timer);
@@ -396,7 +415,7 @@ export class WorkbenchE2EHarness {
       } catch {
         // Retry until ready.
       }
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 15));
     }
     throw new Error(`Timed out waiting for /health at ${this.baseUrl}`);
   }
@@ -550,18 +569,27 @@ export class WorkbenchE2EHarness {
     return this.serverLogs.join("");
   }
 
-  public async stop(): Promise<void> {
-    if (this.serverProc) {
-      const child = this.serverProc;
-      this.serverProc = null;
-      if (child.exitCode === null && child.pid !== undefined) {
+  public async stopServerGracefully(): Promise<number | null> {
+    const child = this.serverProc;
+    if (!child) return this.serverExitCode;
+    this.serverProc = null;
+    if (child.exitCode === null) {
+      child.stdin?.end();
+      const exited = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 4_000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!exited && child.pid !== undefined) {
         if (process.platform === "win32") {
           await execFileAsync("taskkill", ["/PID", String(child.pid), "/T", "/F"]).catch(() => undefined);
         } else {
           child.kill("SIGTERM");
         }
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 3_000);
+          const timer = setTimeout(resolve, 2_000);
           child.once("exit", () => {
             clearTimeout(timer);
             resolve();
@@ -569,6 +597,11 @@ export class WorkbenchE2EHarness {
         });
       }
     }
+    return this.serverExitCode ?? child.exitCode;
+  }
+
+  public async stop(): Promise<void> {
+    await this.stopServerGracefully();
     await this.mockComfy.stop().catch(() => undefined);
     await this.mockExternal.stop().catch(() => undefined);
     await fsp.rm(this.tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }).catch(() => undefined);

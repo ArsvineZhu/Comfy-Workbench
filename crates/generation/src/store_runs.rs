@@ -244,47 +244,132 @@ fn patch_run_params_fields_tx(
     Ok(())
 }
 
-type RawRun = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-);
+fn map_stored_run(r: &Row<'_>) -> Result<Result<StoredRunRow, GenerationError>, SqliteError> {
+    let (created_raw, updated_raw): (String, String) = (r.get(9)?, r.get(10)?);
+    let inner = (|| {
+        Ok(StoredRunRow {
+            submission_id: r.get(0).map_err(StoreError::from)?,
+            instance_kind: r.get(1).map_err(StoreError::from)?,
+            instance_name: r.get(2).map_err(StoreError::from)?,
+            workflow_id: r.get(3).map_err(StoreError::from)?,
+            state: r.get(4).map_err(StoreError::from)?,
+            title: r.get(5).map_err(StoreError::from)?,
+            positive: r.get(6).map_err(StoreError::from)?,
+            negative: r.get(7).map_err(StoreError::from)?,
+            params_json: r.get(8).map_err(StoreError::from)?,
+            created_at: parse_rfc3339_utc(&created_raw)?,
+            updated_at: parse_rfc3339_utc(&updated_raw)?,
+        })
+    })();
+    Ok(inner)
+}
 
-fn decode_stored_run(raw: RawRun) -> Result<StoredRunRow, GenerationError> {
-    let (
-        submission_id,
-        instance_kind,
-        instance_name,
-        workflow_id,
-        state,
-        title,
-        positive,
-        negative,
-        params_json,
-        created_raw,
-        updated_raw,
-    ) = raw;
-    Ok(StoredRunRow {
-        submission_id,
-        instance_kind,
-        instance_name,
-        workflow_id,
-        state,
-        title,
-        positive,
-        negative,
-        params_json,
-        created_at: parse_rfc3339_utc(&created_raw)?,
-        updated_at: parse_rfc3339_utc(&updated_raw)?,
-    })
+fn map_output_row(
+    r: &Row<'_>,
+) -> Result<Result<(String, StoredRunOutputRow), GenerationError>, SqliteError> {
+    let run_id: String = r.get(0)?;
+    let position: i64 = r.get(1)?;
+    let (node_execution_id, image_type, filename, subfolder, stage) =
+        (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
+    let asset_sha256: Option<String> = r.get(7)?;
+    let (width, height, size_bytes): (Option<i64>, Option<i64>, Option<i64>) =
+        (r.get(8)?, r.get(9)?, r.get(10)?);
+    let nsfw_vals = (
+        r.get::<_, Option<i64>>(11)?,
+        r.get::<_, Option<String>>(12)?,
+        r.get::<_, Option<f64>>(13)?,
+        r.get::<_, Option<String>>(14)?,
+        r.get::<_, Option<String>>(15)?,
+    );
+    let inner = (|| {
+        let nsfw = match nsfw_vals {
+            (Some(flag), Some(level), Some(score), Some(source), Some(updated)) => {
+                Some(AssetNsfwVerdict {
+                    is_nsfw: flag != 0,
+                    level,
+                    score,
+                    source,
+                    updated_at: parse_rfc3339_utc(&updated)?,
+                })
+            }
+            _ => None,
+        };
+        Ok((
+            run_id,
+            StoredRunOutputRow {
+                position: u32::try_from(position.max(0)).unwrap_or(0),
+                node_execution_id,
+                image_type,
+                filename,
+                subfolder,
+                stage,
+                asset_sha256,
+                width: width.and_then(|v| u32::try_from(v.max(0)).ok()),
+                height: height.and_then(|v| u32::try_from(v.max(0)).ok()),
+                size_bytes: size_bytes.and_then(|v| u64::try_from(v.max(0)).ok()),
+                nsfw,
+            },
+        ))
+    })();
+    Ok(inner)
+}
+
+fn map_summary_row(r: &Row<'_>) -> Result<Result<RunSummary, GenerationError>, SqliteError> {
+    let (created_raw, updated_raw): (String, String) = (r.get(6)?, r.get(7)?);
+    let output_count: i64 = r.get(8)?;
+    let inner = (|| {
+        Ok(RunSummary {
+            submission_id: r.get(0).map_err(StoreError::from)?,
+            instance_kind: r.get(1).map_err(StoreError::from)?,
+            instance_name: r.get(2).map_err(StoreError::from)?,
+            workflow_id: r.get(3).map_err(StoreError::from)?,
+            state: r.get(4).map_err(StoreError::from)?,
+            title: r.get(5).map_err(StoreError::from)?,
+            output_count: u32::try_from(output_count.max(0)).unwrap_or(0),
+            created_at: parse_rfc3339_utc(&created_raw)?,
+            updated_at: parse_rfc3339_utc(&updated_raw)?,
+        })
+    })();
+    Ok(inner)
+}
+
+fn query_scoped<T, F>(
+    conn: &Connection,
+    select_from: &str,
+    id_col: &str,
+    order_by: &str,
+    allowed_ids: Option<&[String]>,
+    limit: usize,
+    mut mapper: F,
+) -> Result<Vec<T>, GenerationError>
+where
+    F: FnMut(&Row<'_>) -> Result<Result<T, GenerationError>, SqliteError>,
+{
+    let cap_usize = limit.clamp(1, 500);
+    let cap = i64::try_from(cap_usize).unwrap_or(100);
+    let mut collect_stmt =
+        |sql: &str, p: &mut dyn Iterator<Item = &str>| -> Result<Vec<T>, GenerationError> {
+            let mut stmt = conn.prepare(sql).map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map(params_from_iter(p), &mut mapper)
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
+            rows.into_iter().collect()
+        };
+    if let Some(ids) = allowed_ids {
+        let mut gathered = Vec::new();
+        for chunk in unique_ids(ids).chunks(SQL_IN_CHUNK_SIZE) {
+            let ph = vec!["?"; chunk.len()].join(",");
+            let sql =
+                format!("{select_from} WHERE {id_col} IN ({ph}) ORDER BY {order_by} LIMIT {cap}");
+            gathered.extend(collect_stmt(&sql, &mut chunk.iter().copied())?);
+        }
+        Ok(gathered)
+    } else {
+        let sql = format!("{select_from} ORDER BY {order_by} LIMIT {cap}");
+        collect_stmt(&sql, &mut std::iter::empty())
+    }
 }
 
 pub(crate) fn fetch_run_row(
@@ -292,35 +377,23 @@ pub(crate) fn fetch_run_row(
     submission_id: &str,
 ) -> Result<Option<(StoredRunRow, Vec<StoredRunOutputRow>)>, GenerationError> {
     store.with_read(|conn| {
-        let row: Option<RawRun> = conn
+        let row = conn
             .query_row(
                 "SELECT submission_id, instance_kind, instance_name, workflow_id, state, \
                  title, positive, negative, params_json, created_at, updated_at \
                  FROM runs WHERE submission_id = ?1",
                 params![submission_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get(9)?,
-                        r.get(10)?,
-                    ))
-                },
+                map_stored_run,
             )
             .optional()
-            .map_err(StoreError::from)?;
-        let Some(raw) = row else {
+            .map_err(StoreError::from)?
+            .transpose()?;
+        let Some(run) = row else {
             return Ok(None);
         };
-        let run = decode_stored_run(raw)?;
-        let outputs = fetch_run_outputs_in(conn, &run.submission_id)?;
+        let outputs = fetch_run_outputs_batch_in(conn, std::slice::from_ref(&run.submission_id))?
+            .remove(&run.submission_id)
+            .unwrap_or_default();
         Ok(Some((run, outputs)))
     })
 }
@@ -332,167 +405,44 @@ pub(crate) fn list_run_rows_with_outputs(
     allowed_ids: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<(StoredRunRow, Vec<StoredRunOutputRow>)>, GenerationError> {
-    if let Some(ids) = allowed_ids
-        && ids.is_empty()
-    {
+    if allowed_ids.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
     let cap_usize = limit.clamp(1, 500);
-    let cap = i64::try_from(cap_usize).unwrap_or(100);
     store.with_read(|conn| {
-        let mut runs: Vec<StoredRunRow> = if let Some(ids) = allowed_ids {
-            let unique = unique_ids(ids);
-            let mut gathered = Vec::new();
-            for chunk in unique.chunks(SQL_IN_CHUNK_SIZE) {
-                let ph = vec!["?"; chunk.len()].join(",");
-                let sql = format!(
-                    "SELECT submission_id, instance_kind, instance_name, workflow_id, state, \
-                     title, positive, negative, params_json, created_at, updated_at \
-                     FROM runs WHERE submission_id IN ({ph}) \
-                     ORDER BY created_at DESC, submission_id DESC LIMIT {cap}"
-                );
-                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-                let chunk_rows = stmt
-                    .query_map(params_from_iter(chunk.iter()), map_raw_run)
-                    .map_err(StoreError::from)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(StoreError::from)?;
-                for raw in chunk_rows {
-                    gathered.push(decode_stored_run(raw)?);
-                }
-            }
-            gathered.sort_by(|a, b| {
+        let mut runs = query_scoped(
+            conn,
+            "SELECT submission_id, instance_kind, instance_name, workflow_id, state, \
+             title, positive, negative, params_json, created_at, updated_at FROM runs",
+            "submission_id",
+            "created_at DESC, submission_id DESC",
+            allowed_ids,
+            cap_usize,
+            map_stored_run,
+        )?;
+        if allowed_ids.is_some() {
+            runs.sort_by(|a, b| {
                 b.created_at
                     .cmp(&a.created_at)
                     .then_with(|| b.submission_id.cmp(&a.submission_id))
             });
-            gathered.truncate(cap_usize);
-            gathered
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT submission_id, instance_kind, instance_name, workflow_id, state, \
-                     title, positive, negative, params_json, created_at, updated_at \
-                     FROM runs ORDER BY created_at DESC, submission_id DESC LIMIT ?1",
-                )
-                .map_err(StoreError::from)?;
-            let raw_runs = stmt
-                .query_map(params![cap], map_raw_run)
-                .map_err(StoreError::from)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::from)?;
-            raw_runs
-                .into_iter()
-                .map(decode_stored_run)
-                .collect::<Result<Vec<_>, _>>()?
-        };
+            runs.truncate(cap_usize);
+        }
         if runs.is_empty() {
             return Ok(Vec::new());
         }
-
         let run_ids: Vec<String> = runs.iter().map(|r| r.submission_id.clone()).collect();
         let mut outputs_by_run = fetch_run_outputs_batch_in(conn, &run_ids)?;
-        let mut out = Vec::with_capacity(runs.len());
-        for run in runs.drain(..) {
-            let outputs = outputs_by_run
-                .remove(&run.submission_id)
-                .unwrap_or_default();
-            out.push((run, outputs));
-        }
-        Ok(out)
-    })
-}
-
-fn map_raw_run(r: &Row<'_>) -> Result<RawRun, SqliteError> {
-    Ok((
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-        r.get(6)?,
-        r.get(7)?,
-        r.get(8)?,
-        r.get(9)?,
-        r.get(10)?,
-    ))
-}
-
-type RawOutputRow = (
-    String,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<String>,
-    Option<f64>,
-    Option<String>,
-    Option<String>,
-);
-
-fn decode_output_row(raw: RawOutputRow) -> Result<(String, StoredRunOutputRow), GenerationError> {
-    let (
-        run_id,
-        position,
-        node_execution_id,
-        image_type,
-        filename,
-        subfolder,
-        stage,
-        asset_sha256,
-        width,
-        height,
-        size_bytes,
-        nsfw_flag,
-        nsfw_level,
-        nsfw_score,
-        nsfw_source,
-        nsfw_updated,
-    ) = raw;
-    let nsfw = match (nsfw_flag, nsfw_level, nsfw_score, nsfw_source, nsfw_updated) {
-        (Some(flag), Some(level), Some(score), Some(source), Some(updated)) => {
-            Some(AssetNsfwVerdict {
-                is_nsfw: flag != 0,
-                level,
-                score,
-                source,
-                updated_at: parse_rfc3339_utc(&updated)?,
+        Ok(runs
+            .into_iter()
+            .map(|run| {
+                let outputs = outputs_by_run
+                    .remove(&run.submission_id)
+                    .unwrap_or_default();
+                (run, outputs)
             })
-        }
-        _ => None,
-    };
-    Ok((
-        run_id,
-        StoredRunOutputRow {
-            position: u32::try_from(position.max(0)).unwrap_or(0),
-            node_execution_id,
-            image_type,
-            filename,
-            subfolder,
-            stage,
-            asset_sha256,
-            width: width.and_then(|v| u32::try_from(v.max(0)).ok()),
-            height: height.and_then(|v| u32::try_from(v.max(0)).ok()),
-            size_bytes: size_bytes.and_then(|v| u64::try_from(v.max(0)).ok()),
-            nsfw,
-        },
-    ))
-}
-
-fn fetch_run_outputs_in(
-    conn: &Connection,
-    run_id: &str,
-) -> Result<Vec<StoredRunOutputRow>, GenerationError> {
-    let mut map = fetch_run_outputs_batch_in(conn, &[run_id.to_owned()])?;
-    Ok(map.remove(run_id).unwrap_or_default())
+            .collect())
+    })
 }
 
 fn fetch_run_outputs_batch_in(
@@ -500,7 +450,7 @@ fn fetch_run_outputs_batch_in(
     run_ids: &[String],
 ) -> Result<HashMap<String, Vec<StoredRunOutputRow>>, GenerationError> {
     let mut out: HashMap<String, Vec<StoredRunOutputRow>> = HashMap::with_capacity(run_ids.len());
-    for chunk in run_ids.chunks(400) {
+    for chunk in run_ids.chunks(SQL_IN_CHUNK_SIZE) {
         if chunk.is_empty() {
             continue;
         }
@@ -515,32 +465,13 @@ fn fetch_run_outputs_batch_in(
              WHERE o.run_id IN ({ph}) ORDER BY o.run_id ASC, o.position ASC"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-        let rows: Vec<RawOutputRow> = stmt
-            .query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                    r.get(12)?,
-                    r.get(13)?,
-                    r.get(14)?,
-                    r.get(15)?,
-                ))
-            })
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), map_output_row)
             .map_err(StoreError::from)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)?;
-        for raw in rows {
-            let (run_id, output) = decode_output_row(raw)?;
+        for item in rows {
+            let (run_id, output) = item?;
             out.entry(run_id).or_default().push(output);
         }
     }
@@ -552,75 +483,22 @@ pub(crate) fn list_run_summaries(
     allowed_ids: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<RunSummary>, GenerationError> {
-    if let Some(ids) = allowed_ids
-        && ids.is_empty()
-    {
+    if allowed_ids.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
     let cap_usize = limit.clamp(1, 500);
-    let cap = i64::try_from(cap_usize).unwrap_or(100);
     store.with_read(|conn| {
-        let rows = if let Some(ids) = allowed_ids {
-            let unique = unique_ids(ids);
-            let mut gathered = Vec::new();
-            for chunk in unique.chunks(SQL_IN_CHUNK_SIZE) {
-                let ph = vec!["?"; chunk.len()].join(",");
-                let sql = format!(
-                    "SELECT r.submission_id, r.instance_kind, r.instance_name, r.workflow_id, r.state, \
-                     r.title, r.created_at, r.updated_at, \
-                     (SELECT COUNT(*) FROM run_outputs o WHERE o.run_id = r.submission_id) \
-                     FROM runs r WHERE r.submission_id IN ({ph}) \
-                     ORDER BY r.created_at DESC, r.submission_id DESC LIMIT {cap}"
-                );
-                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
-                let chunk_rows = stmt
-                    .query_map(params_from_iter(chunk.iter()), map_summary_tuple)
-                    .map_err(StoreError::from)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(StoreError::from)?;
-                gathered.extend(chunk_rows);
-            }
-            gathered
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT r.submission_id, r.instance_kind, r.instance_name, r.workflow_id, r.state, \
-                     r.title, r.created_at, r.updated_at, \
-                     (SELECT COUNT(*) FROM run_outputs o WHERE o.run_id = r.submission_id) \
-                     FROM runs r ORDER BY r.created_at DESC, r.submission_id DESC LIMIT ?1",
-                )
-                .map_err(StoreError::from)?;
-            stmt.query_map(params![cap], map_summary_tuple)
-                .map_err(StoreError::from)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::from)?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for (
-            submission_id,
-            instance_kind,
-            instance_name,
-            workflow_id,
-            state,
-            title,
-            created_raw,
-            updated_raw,
-            output_count,
-        ) in rows
-        {
-            out.push(RunSummary {
-                submission_id,
-                instance_kind,
-                instance_name,
-                workflow_id,
-                state,
-                title,
-                output_count: u32::try_from(output_count.max(0)).unwrap_or(0),
-                created_at: parse_rfc3339_utc(&created_raw)?,
-                updated_at: parse_rfc3339_utc(&updated_raw)?,
-            });
-        }
+        let mut out = query_scoped(
+            conn,
+            "SELECT r.submission_id, r.instance_kind, r.instance_name, r.workflow_id, r.state, \
+             r.title, r.created_at, r.updated_at, \
+             (SELECT COUNT(*) FROM run_outputs o WHERE o.run_id = r.submission_id) FROM runs r",
+            "r.submission_id",
+            "r.created_at DESC, r.submission_id DESC",
+            allowed_ids,
+            cap_usize,
+            map_summary_row,
+        )?;
         if allowed_ids.is_some() {
             out.sort_by(|a, b| {
                 b.created_at
@@ -631,32 +509,6 @@ pub(crate) fn list_run_summaries(
         }
         Ok(out)
     })
-}
-
-type RawSummaryTuple = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    i64,
-);
-
-fn map_summary_tuple(r: &Row<'_>) -> Result<RawSummaryTuple, SqliteError> {
-    Ok((
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-        r.get(6)?,
-        r.get(7)?,
-        r.get(8)?,
-    ))
 }
 
 pub(crate) fn list_unreconciled_runs(

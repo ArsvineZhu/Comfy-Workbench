@@ -17,19 +17,9 @@ use crate::middleware::{ApiState, AuthPrincipal, require_owner};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GrantsQuery {
+struct AuthListQuery {
     token_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProposalsQuery {
     status: Option<AgentProposalStatus>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AuditQuery {
     limit: Option<usize>,
 }
 
@@ -174,7 +164,7 @@ async fn purge_revoked_tokens(
 async fn list_grants(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<GrantsQuery>,
+    Query(query): Query<AuthListQuery>,
 ) -> ApiResult<Json<Vec<AgentGrant>>> {
     require_owner(&principal)?;
     Ok(Json(
@@ -216,7 +206,7 @@ async fn revoke_grant(
 async fn list_proposals(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<ProposalsQuery>,
+    Query(query): Query<AuthListQuery>,
 ) -> ApiResult<Json<Vec<AgentProposal>>> {
     Ok(Json(
         state
@@ -319,7 +309,7 @@ async fn discard_proposal(
 async fn list_audit(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<AuditQuery>,
+    Query(query): Query<AuthListQuery>,
 ) -> ApiResult<Json<Vec<AgentAuditEntry>>> {
     require_owner(&principal)?;
     Ok(Json(

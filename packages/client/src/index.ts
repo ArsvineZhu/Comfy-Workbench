@@ -10,6 +10,7 @@ export {
 export {
   WorkbenchClient,
   buildRequestUrl,
+  createTraceId,
   type QueryParamValue,
   type QueryParams,
   type ResolvedAuthContext,

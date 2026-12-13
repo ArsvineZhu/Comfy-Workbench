@@ -17,7 +17,9 @@ pub mod output;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use workbench_contracts::Principal;
+use workbench_contracts::{
+    ENV_AGENT_TOKEN, ENV_EPHEMERAL_SECRETS, ENV_PYTHON, ENV_TOKEN, ENV_URL, Principal,
+};
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_mcp::WorkbenchMcpServer;
 
@@ -44,15 +46,15 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = false)]
     pub json: bool,
 
-    /// Explicit Workbench server URL (overrides WORKBENCH_URL and runtime file)
+    /// Explicit Workbench server URL (overrides COMFY_WORKBENCH_URL and runtime file)
     #[arg(long, global = true)]
     pub url: Option<String>,
 
-    /// Explicit owner bearer token (overrides WORKBENCH_TOKEN and runtime file)
+    /// Explicit owner bearer token (overrides COMFY_WORKBENCH_TOKEN and runtime file)
     #[arg(long, global = true)]
     pub token: Option<String>,
 
-    /// Scoped agent bearer token (`cw_ag_...`, overrides WORKBENCH_AGENT_TOKEN)
+    /// Scoped agent bearer token (`cw_ag_...`, overrides COMFY_WORKBENCH_AGENT_TOKEN)
     #[arg(long, global = true)]
     pub agent_token: Option<String>,
 
@@ -203,12 +205,10 @@ async fn run_mcp(
             .map(ToOwned::to_owned)
     };
     let explicit_url = trim_opt(url_arg)
-        .or_else(|| env_non_empty(&["WORKBENCH_URL"]))
+        .or_else(|| env_non_empty(&[ENV_URL]))
         .map(|u| u.trim_end_matches('/').to_owned());
-    let agent_token =
-        trim_opt(agent_token_arg).or_else(|| env_non_empty(&["WORKBENCH_AGENT_TOKEN"]));
-    let owner_token = trim_opt(token_arg)
-        .or_else(|| env_non_empty(&["WORKBENCH_TOKEN", "COMFY_WORKBENCH_TOKEN"]));
+    let agent_token = trim_opt(agent_token_arg).or_else(|| env_non_empty(&[ENV_AGENT_TOKEN]));
+    let owner_token = trim_opt(token_arg).or_else(|| env_non_empty(&[ENV_TOKEN]));
 
     if agent_token.is_some() || owner {
         if let Some(base_url) = explicit_url.as_deref() {
@@ -249,13 +249,13 @@ async fn run_mcp(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     };
-    let ephemeral_secrets = std::env::var("COMFY_WORKBENCH_EPHEMERAL_SECRETS")
+    let ephemeral_secrets = std::env::var(ENV_EPHEMERAL_SECRETS)
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
     let services = AppServices::boot(&CoreBootstrapConfig {
         data_dir: resolved_data_dir,
         manifest_path: env_path("COMFY_WORKBENCH_MANIFEST"),
         local_config_path: env_path("COMFY_WORKBENCH_LOCAL_CONFIG"),
-        python_executable: env_path("COMFY_WORKBENCH_PYTHON"),
+        python_executable: env_path(ENV_PYTHON),
         ephemeral_secrets,
         ..CoreBootstrapConfig::default()
     })?;

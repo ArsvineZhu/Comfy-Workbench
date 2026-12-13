@@ -11,13 +11,13 @@ import {
   Share2,
   Square,
 } from "lucide-react";
-import type { InstanceDescriptor, InstanceHardware, LocalConfigSummary } from "@/api/compute";
+import type { InstanceDescriptor, InstanceHardware, LocalConfigSummary } from "@comfy-workbench/protocol";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import "./ComputeInstanceCard.css";
+import "@/styles/components/ComputeInstanceCard.css";
 
 interface ComputeInstanceCardProps {
   instance: InstanceDescriptor;

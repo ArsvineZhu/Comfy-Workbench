@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ControlValue, RunOutputDto, RunParamsSnapshot } from "@/api/history";
+import type {
+  BatchItemSummary,
+  DetailedControlField as WorkflowControlField,
+  RunOutputDto,
+  RunParamsSnapshot,
+  WorkflowSummary,
+} from "@comfy-workbench/protocol";
 import { formatErrorNotice, workbenchApi, WorkbenchHttpError } from "@/api/http";
 import { hubKeys } from "@/api/hubQueries";
 import { invalidateStudioMedia } from "@/api/media";
 import { subscribeStudioEvents } from "@/api/studioEvents";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { useI18n } from "@/i18n";
-import { isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOutputs";
-import { updateBatchStatus } from "@/studio/api";
+import { type ControlValue, isProductOutput, orderedRunOutputs, outputImageUrl } from "@/lib/runOutputs";
 import type { PromptCollection, PromptScene } from "@/studio/contracts/document";
-import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
-import type { BatchItemSummary } from "@/studio/contracts/batch";
 import { studioQueries } from "@/studio/queries";
 import { useSamplingPreview } from "@/studio/hooks/useSamplingPreview";
 import { findWorkflowControl } from "@/studio/lib/workflowControls";
-import { buildWorkflowRunRequest, resolveWorkflowName, type WorkflowRunPrompt } from "@/studio/lib/workflowRun";
+import {
+  buildWorkflowRunRequest,
+  resolveWorkflowName,
+  updateBatchStatus,
+  type WorkflowRunPrompt,
+} from "@/studio/lib/workflowRun";
 import {
   type ApplyWorkflowPatchOptions,
   applyWorkflowPatchToCollection,
@@ -44,7 +53,7 @@ export function useWorkflowRunner(options: {
   activeInstanceUrl?: string;
   onUpdateCollection: (updater: (current: PromptCollection) => PromptCollection) => void;
   onUpdateSceneById: (sceneId: string, updater: (scene: PromptScene) => PromptScene) => void;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }) {
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
@@ -97,8 +106,8 @@ export function useWorkflowRunner(options: {
   const queryError = schemaQuery.error ?? workflowsQuery.error;
   useEffect(() => {
     if (queryError) {
-      const notice = formatErrorNotice(queryError);
-      onNotifyRef.current(notice.message, "error", notice.detail);
+      const notice = formatErrorNotice(queryError, tRef.current);
+      onNotifyRef.current(notice.message, "error", notice.detail, notice);
     }
   }, [queryError]);
 
@@ -417,8 +426,8 @@ export function useWorkflowRunner(options: {
         setActiveRun(nextRun);
         return res;
       } catch (err) {
-        const notice = formatErrorNotice(err);
-        onNotifyRef.current(notice.message, "error", notice.detail);
+        const notice = formatErrorNotice(err, tRef.current);
+        onNotifyRef.current(notice.message, "error", notice.detail, notice);
         return null;
       } finally {
         submittingRef.current = false;
@@ -437,8 +446,8 @@ export function useWorkflowRunner(options: {
       const batch = await updateBatchStatus(run.submissionId, action);
       if (activeRunRef.current?.submissionId === batch.id) setTask(batch.items[0] ?? null);
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotifyRef.current(notice.message, "error", notice.detail);
+      const notice = formatErrorNotice(err, tRef.current);
+      onNotifyRef.current(notice.message, "error", notice.detail, notice);
     }
   }, []);
 

@@ -24,6 +24,16 @@ FORBIDDEN_TS_MARKERS = ("@" + "ts-ignore", "@" + "ts-expect-error")
 FORBIDDEN_AS_ANY = re.compile(r"\bas\s+any\b")
 RUSQLITE_USE_RE = re.compile(r"\brusqlite\b")
 FORBIDDEN_MIGRATION_RE = re.compile(r"\bALTER\s+TABLE\b|\bPRAGMA\s+table_info\b", re.IGNORECASE)
+FORBIDDEN_WIN_OS_RE = re.compile(r"0x0800_0000|\bCREATE_NO_WINDOW\b|\bMoveFileExW\b|\\\\\?\\")
+FORBIDDEN_LEGACY_BRAND_RE = re.compile(r"\bcomfy_studio\b|comfystudio", re.IGNORECASE)
+FORBIDDEN_RAW_INTERNAL_API_ERROR_RE = re.compile(
+    r"ApiError::new\(\s*ErrorCode::InternalError\s*,\s*[^)]*\bto_string\s*\(\)",
+    re.DOTALL,
+)
+EXPECTED_VISION_MODELS = ("watermark_detector", "pixai_onnx", "pixai_config", "u2net")
+VALID_CONFIG_KINDS = {"enum", "bool", "int", "float", "string", "path"}
+VALID_CONFIG_AUDIENCES = {"owner", "agent", "internal"}
+VALID_CONFIG_MUTABILITY = {"hotReload", "restartRequired", "bootOnly"}
 
 
 def _tracked_files(*prefixes: str) -> list[Path]:
@@ -42,6 +52,14 @@ def _tracked_files(*prefixes: str) -> list[Path]:
         if path.is_file() and not path.is_symlink():
             files.append(path)
     return files
+
+
+def _is_prod_source(rel: str) -> bool:
+    return (
+        "/tests/" not in rel
+        and not rel.endswith(("_tests.rs", ".test.ts", ".test.tsx"))
+        and not rel.startswith(("packages/protocol/src/generated/", "python/workbench_worker/schemas/"))
+    )
 
 
 def _imported_roots(source: str) -> set[str]:
@@ -99,12 +117,127 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             if path.suffix != ".rs":
                 continue
             rel = path.relative_to(ROOT).as_posix()
-            if "/tests/" in rel or rel.endswith("_tests.rs"):
+            if not _is_prod_source(rel):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(
                 FORBIDDEN_MIGRATION_RE.search(text),
                 f"Runtime SQLite migration (ALTER TABLE / PRAGMA table_info) forbidden in {rel}",
+            )
+
+    def test_no_inline_rust_tests_inside_src_directories(self) -> None:
+        for path in _tracked_files("crates", "apps"):
+            if path.suffix != ".rs":
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if "/src/" not in rel:
+                continue
+            self.assertFalse(
+                rel.endswith("_tests.rs"),
+                f"Rust test file must live under tests/ rather than src/: {rel}",
+            )
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", text),
+                f"Inline #[cfg(test)] forbidden inside src/; move tests to crate/app tests/: {rel}",
+            )
+
+    def test_frontend_styles_and_tests_separated_from_src(self) -> None:
+        for path in _tracked_files("apps/desktop/src", "packages/client/src"):
+            rel = path.relative_to(ROOT).as_posix()
+            self.assertFalse(
+                rel.endswith((".test.ts", ".test.tsx")),
+                f"Frontend test file must live under tests/ rather than src/: {rel}",
+            )
+            if rel.startswith("apps/desktop/src/") and path.suffix == ".css":
+                self.assertTrue(
+                    rel.startswith("apps/desktop/src/styles/"),
+                    f"Stylesheet must live under apps/desktop/src/styles/: {rel}",
+                )
+
+    def test_root_launchers_are_thin_shims_with_no_ps1(self) -> None:
+        ps1_at_root = [
+            path.relative_to(ROOT).as_posix()
+            for path in _tracked_files(".")
+            if path.parent == ROOT and path.suffix == ".ps1"
+        ]
+        self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
+
+        for stem in ("bootstrap", "start", "studio"):
+            for ext in (".cmd", ".sh"):
+                shim = ROOT / f"{stem}{ext}"
+                self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
+                text = shim.read_text(encoding="utf-8")
+                lines = text.splitlines()
+                self.assertLessEqual(
+                    len(lines),
+                    25,
+                    f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})",
+                )
+                self.assertIsNotNone(
+                    re.search(rf"launch\.py[\"']?\s+{stem}\b", text),
+                    f"Root launcher shim {shim.name} must delegate to scripts/launch.py {stem}",
+                )
+
+    def test_windows_os_primitives_contained_in_platform_or_tauri_allowlist(self) -> None:
+        tauri_allowlist = {
+            "apps/desktop/src-tauri/src/lib.rs",
+            "apps/desktop/src-tauri/src/sidecar.rs",
+            "apps/desktop/src-tauri/src/window_transitions.rs",
+        }
+        for path in _tracked_files("crates", "apps"):
+            if path.suffix != ".rs":
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if not _is_prod_source(rel):
+                continue
+            if rel.startswith("crates/platform/") or rel in tauri_allowlist:
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                FORBIDDEN_WIN_OS_RE.search(text),
+                f"Windows OS primitive (CREATE_NO_WINDOW / MoveFileExW / \\\\?\\) must stay in crates/platform/: {rel}",
+            )
+
+    def test_no_legacy_brand_identifiers_in_production_sources(self) -> None:
+        for path in _tracked_files("crates", "apps", "packages", "python", "scripts", "custom_nodes"):
+            if path.suffix not in {".rs", ".ts", ".tsx", ".py", ".ps1", ".sh"} and path.name not in {
+                "Cargo.toml",
+                "package.json",
+            }:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if not _is_prod_source(rel):
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in production source {rel}",
+            )
+
+    def test_no_raw_internal_error_to_string_in_domains_or_mcp(self) -> None:
+        checked_prefixes = (
+            "crates/auth/src/",
+            "crates/assets/src/",
+            "crates/dictionary/src/",
+            "crates/models/src/",
+            "crates/workflows/src/",
+            "crates/generation/src/",
+            "crates/compute/src/",
+            "crates/vision/src/",
+            "crates/training/src/",
+            "crates/mcp/src/",
+        )
+        for path in _tracked_files("crates"):
+            if path.suffix != ".rs":
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if not _is_prod_source(rel) or not rel.startswith(checked_prefixes):
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                FORBIDDEN_RAW_INTERNAL_API_ERROR_RE.search(text),
+                f"Raw InternalError from .to_string() forbidden in {rel}; project via DiagnosticError::to_api_error()",
             )
 
     def test_cargo_workspace_layering(self) -> None:
@@ -142,11 +275,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
     def test_no_type_suppression_markers_in_production_sources(self) -> None:
         for path in _tracked_files("python", "scripts", "apps", "packages", "crates", "custom_nodes", "e2e"):
             rel = path.relative_to(ROOT).as_posix()
-            if (
-                "/tests/" in rel
-                or rel.endswith((".test.ts", ".test.tsx"))
-                or rel.startswith(("packages/protocol/src/generated/", "python/workbench_worker/schemas/"))
-            ):
+            if not _is_prod_source(rel):
                 continue
             if path.suffix == ".py":
                 text = path.read_text(encoding="utf-8")
@@ -160,20 +289,84 @@ class ArchitectureBoundaryTests(unittest.TestCase):
 
     def test_manifest_and_settings_specs_are_valid(self) -> None:
         manifest = tomllib.loads((ROOT / "manifest.toml").read_text(encoding="utf-8"))
-        for key in ("repo", "runtime", "local_defaults", "comfyui", "sync", "verify", "colab_defaults", "models"):
+        for key in (
+            "repo",
+            "runtime",
+            "vision_models",
+            "local_defaults",
+            "comfyui",
+            "sync",
+            "verify",
+            "colab_defaults",
+            "models",
+        ):
             self.assertIn(key, manifest, f"manifest.toml missing section [{key}]")
         models = cast("list[object]", manifest["models"])
         self.assertGreater(len(models), 0)
 
+        vision_models = cast("dict[str, dict[str, object]]", manifest["vision_models"])
+        for model_key in EXPECTED_VISION_MODELS:
+            self.assertIn(model_key, vision_models, f"manifest.toml missing [vision_models.{model_key}]")
+            entry = vision_models[model_key]
+            for field in ("name", "path", "url"):
+                val = entry.get(field)
+                self.assertIsInstance(val, str, f"manifest.toml [vision_models.{model_key}].{field} must be string")
+                self.assertTrue(
+                    str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
+                )
+
+        manifest_rs = (ROOT / "crates" / "platform" / "src" / "config" / "manifest.rs").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "builtin_vision_models",
+            manifest_rs,
+            "crates/platform/src/config/manifest.rs must not hardcode builtin_vision_models fallback",
+        )
+
         settings = json.loads((ROOT / "config" / "settings.json").read_text(encoding="utf-8"))
         self.assertIsInstance(settings, dict)
-        self.assertIn("compute", settings)
-        self.assertIn("appearance", settings)
-        for group_name in ("compute", "appearance"):
+        for group_name in ("compute", "appearance", "runtime", "intelligence"):
+            self.assertIn(group_name, settings, f"settings.json missing category '{group_name}'")
             group = cast("dict[str, dict[str, object]]", settings[group_name])
             self.assertGreater(len(group), 0)
             for key, spec in group.items():
-                self.assertIn("default", spec, f"settings.json {group_name}.{key} missing 'default'")
+                for field in (
+                    "key",
+                    "category",
+                    "kind",
+                    "default",
+                    "descriptionKey",
+                    "audience",
+                    "mutability",
+                    "impact",
+                    "dependencies",
+                ):
+                    self.assertIn(field, spec, f"settings.json {group_name}.{key} missing '{field}'")
+                self.assertEqual(spec["key"], key)
+                self.assertEqual(spec["category"], group_name)
+                kind = spec["kind"]
+                default = spec["default"]
+                self.assertIn(kind, VALID_CONFIG_KINDS, f"Invalid kind {kind!r} on {group_name}.{key}")
+                self.assertIsInstance(default, str)
+                self.assertIn(spec["audience"], VALID_CONFIG_AUDIENCES)
+                self.assertIn(spec["mutability"], VALID_CONFIG_MUTABILITY)
+                self.assertIsInstance(spec["impact"], str)
+                self.assertTrue(str(spec["impact"]).strip())
+                self.assertIsInstance(spec["dependencies"], list)
+                if kind == "enum":
+                    choices = spec.get("choices")
+                    self.assertIsInstance(choices, list)
+                    choices_list = cast("list[object]", choices)
+                    self.assertGreater(len(choices_list), 0)
+                    self.assertIn(default, choices_list, f"{group_name}.{key} default {default!r} not in choices")
+                elif kind == "bool":
+                    self.assertIn(default, ("true", "false"))
+                elif kind in {"int", "float"}:
+                    parsed = float(str(default))
+                    if "min" in spec:
+                        self.assertGreaterEqual(parsed, float(cast("int | float", spec["min"])))
+                    if "max" in spec:
+                        self.assertLessEqual(parsed, float(cast("int | float", spec["max"])))
+
         self.assertTrue((ROOT / "data" / "tags" / "dictionary.wbdict.zst").is_file())
 
 

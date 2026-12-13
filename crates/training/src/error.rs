@@ -2,7 +2,8 @@ use thiserror::Error;
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_compute::ComputeError;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::ApiError;
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::files::FileError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::store::StoreError;
@@ -49,24 +50,33 @@ impl TrainingError {
     }
 
     #[must_use]
-    pub fn to_api_error(&self) -> ApiError {
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(e) => e.to_api_error(),
-            Self::Asset(e) => e.to_api_error(),
-            Self::Compute(e) => e.to_api_error(),
-            Self::Job(e) => e.to_api_error(),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::Conflict(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
-            Self::InvalidInput(msg) => ApiError::new(ErrorCode::ValidationError, msg.clone()),
-            Self::File(e) => e.to_api_error(),
-            Self::Cancelled => ApiError::new(ErrorCode::Cancelled, "Training cancelled"),
-            Self::Store(_)
-            | Self::Io(_)
+            Self::Auth(e) => e.to_diagnostic_error(),
+            Self::Asset(e) => e.to_diagnostic_error(),
+            Self::Compute(e) => e.to_diagnostic_error(),
+            Self::Job(e) => DiagnosticError::from(e).with_context("training"),
+            Self::NotFound(msg) => DiagnosticError::not_found(msg.clone()).with_context("training"),
+            Self::Conflict(msg) => DiagnosticError::conflict(msg.clone()).with_context("training"),
+            Self::InvalidInput(msg) => {
+                DiagnosticError::validation(msg.clone()).with_context("training")
+            }
+            Self::File(e) => DiagnosticError::from(e).with_context("training"),
+            Self::Cancelled => {
+                DiagnosticError::cancelled("Training cancelled").with_context("training")
+            }
+            Self::Store(e) => DiagnosticError::from(e).with_context("training"),
+            Self::Io(_)
             | Self::Image(_)
             | Self::Json(_)
             | Self::TomlDe(_)
             | Self::TomlSer(_)
-            | Self::Internal(_) => ApiError::new(ErrorCode::InternalError, self.to_string()),
+            | Self::Internal(_) => DiagnosticError::internal("training", self.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }

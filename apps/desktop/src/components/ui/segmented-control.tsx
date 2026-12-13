@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { GlassSelection } from "./liquidGlass/GlassSelection";
 import { useSegmentedDrag } from "./useSegmentedDrag";
-import "./segmented-control.css";
+import "@/styles/components/ui/segmented-control.css";
 
 export interface SegmentedOption<T extends string> {
   value: T;

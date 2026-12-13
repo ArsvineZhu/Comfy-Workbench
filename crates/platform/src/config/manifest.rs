@@ -226,54 +226,8 @@ impl Manifest {
         }
     }
 
-    /// Returns all 4 vision models, merging `[vision_models.*]` in `manifest.toml`
-    /// with the pinned PixAI / U2Net defaults until `manifest.toml` declares all 4 directly.
+    /// Returns all vision models declared in `[vision_models.*]` in `manifest.toml`.
     pub fn all_vision_models(&self) -> BTreeMap<String, VisionModelSpec> {
-        let mut merged = builtin_vision_models();
-        for (id, spec) in &self.vision_models {
-            merged.insert(id.clone(), spec.clone());
-        }
-        merged
+        self.vision_models.clone()
     }
-}
-
-fn builtin_vision_models() -> BTreeMap<String, VisionModelSpec> {
-    let entries = [
-        VisionModelSpec {
-            id: "pixai_onnx".to_owned(),
-            name: "PixAI Tagger".to_owned(),
-            path: "pixai-tagger-v1.0/model_fp16.onnx".to_owned(),
-            url: "https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778563144a0e6fdf41ddadd84aae3cb0dbcf/model_fp16.onnx?download=true".to_owned(),
-            size_bytes: Some(992_916_002),
-            sha256: Some(
-                "cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303".to_owned(),
-            ),
-            license: None,
-        },
-        VisionModelSpec {
-            id: "pixai_config".to_owned(),
-            name: "PixAI Tagger Configuration".to_owned(),
-            path: "pixai-tagger-v1.0/config.json".to_owned(),
-            url: "https://huggingface.co/pixai-labs/pixai-tagger-v1.0/resolve/main/config.json"
-                .to_owned(),
-            size_bytes: None,
-            sha256: None,
-            license: None,
-        },
-        VisionModelSpec {
-            id: "u2net".to_owned(),
-            name: "U2Net".to_owned(),
-            path: "u2net/u2net.onnx".to_owned(),
-            url: "https://huggingface.co/skillsafe-ai/u2net/resolve/main/u2net.onnx".to_owned(),
-            size_bytes: None,
-            sha256: Some(
-                "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491".to_owned(),
-            ),
-            license: None,
-        },
-    ];
-    entries
-        .into_iter()
-        .map(|spec| (spec.id.clone(), spec))
-        .collect()
 }

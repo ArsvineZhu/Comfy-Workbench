@@ -1,9 +1,69 @@
+import type {
+  BatchSummary,
+  DetailedControlField as WorkflowControlField,
+  WorkflowSummary,
+} from "@comfy-workbench/protocol";
+import { workbenchApi } from "@/api/http";
 import type { Translate } from "@/i18n/catalog";
-import type { BatchSceneRequest } from "@/studio/contracts/batch";
+import type { ControlValue } from "@/lib/runOutputs";
 import type { PromptBasePreset, PromptCollection, PromptScene } from "@/studio/contracts/document";
-import type { WorkflowControlField, WorkflowRunRequest, WorkflowSummary } from "@/studio/contracts/workflow";
 import { compileCollectionScene } from "@/studio/document/compile";
 import { resolveEffectiveWorkflowValues } from "./workflowState";
+
+export interface WorkflowRunRequest {
+  positive: string;
+  negative: string;
+  overrides?: Record<string, ControlValue>;
+  inputAssets?: Record<string, string>;
+  randomSeed?: boolean;
+  batchSize?: number;
+  collectionId?: string | null;
+  collectionTitle?: string | null;
+  sceneId?: string | null;
+  sceneTitle?: string | null;
+  title?: string;
+}
+
+export type BatchItemStatus =
+  | "queued"
+  | "preparing"
+  | "submitting"
+  | "waiting"
+  | "running"
+  | "downloading"
+  | "reconnecting"
+  | "needs_review"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export const STOPPED_BATCH_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+export function isBatchItemCancellable(status: string): boolean {
+  return !STOPPED_BATCH_STATUSES.has(status) && status !== "needs_review";
+}
+
+export interface BatchSceneRequest {
+  sceneId: string;
+  title: string;
+  workflowName: string;
+  body: WorkflowRunRequest;
+}
+
+export async function updateBatchStatus(
+  id: string,
+  action: "resume" | "cancel",
+): Promise<BatchSummary> {
+  if (action === "cancel") {
+    await workbenchApi.generation.cancelBatch(id);
+    return workbenchApi.generation.getBatch(id);
+  }
+  return (await workbenchApi.generation.resumeBatch(id)).batch;
+}
 
 export type WorkflowRunPrompt = Pick<WorkflowRunRequest,
   "positive" | "negative" | "collectionId" | "collectionTitle" | "sceneId" | "sceneTitle" | "title">;

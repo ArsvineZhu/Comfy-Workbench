@@ -1,19 +1,15 @@
-use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rand::TryRng;
 use rand::rngs::SysRng;
 use serde::Serialize;
 use tokio::sync::oneshot;
-use tracing_subscriber::EnvFilter;
 use workbench_contracts::{HealthResponse, RuntimeFileInfo};
-use workbench_platform::config::read_runtime_file;
+use workbench_platform::config::{ConfigRegistry, read_runtime_file};
 use workbench_platform::network::NetworkHub;
 
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const ATTACH_RETRY_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Serialize)]
@@ -22,30 +18,6 @@ struct ReadyEvent<'a> {
     port: u16,
     token: &'a str,
     attached: bool,
-}
-
-pub fn init_tracing(backend_log: Option<&Path>) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
-
-    if let Some(log_path) = backend_log {
-        if let Some(parent) = log_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(file) = OpenOptions::new().create(true).append(true).open(log_path) {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_writer(Mutex::new(file))
-                .with_ansi(false)
-                .try_init();
-            return;
-        }
-    }
-
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(io::stderr)
-        .try_init();
 }
 
 pub fn generate_owner_token() -> Result<String, String> {
@@ -87,13 +59,8 @@ fn probe_host(host: &str) -> String {
 
 async fn is_runtime_healthy(info: &RuntimeFileInfo, host: &str, network: &NetworkHub) -> bool {
     let url = format!("http://{}:{}/health", probe_host(host), info.port);
-    let Ok(resp) = network
-        .loopback()
-        .get(&url)
-        .timeout(HEALTH_PROBE_TIMEOUT)
-        .send()
-        .await
-    else {
+    let timeout = ConfigRegistry::duration_ms("healthProbeTimeoutMs", 1500);
+    let Ok(resp) = network.loopback().get(&url).timeout(timeout).send().await else {
         return false;
     };
     if !resp.status().is_success() {

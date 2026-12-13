@@ -3,7 +3,7 @@ import { Check, ChevronDown, Plus } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SearchInput } from "@/components/ui/search-input";
 import { useI18n } from "@/i18n";
-import "./FontCombobox.css";
+import "@/styles/components/FontCombobox.css";
 
 type FontPreset<T extends string> = { value: T; label: string };
 type FontChoice<T extends string> =

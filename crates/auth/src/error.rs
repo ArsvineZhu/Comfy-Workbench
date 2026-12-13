@@ -1,5 +1,6 @@
 use thiserror::Error;
 use workbench_contracts::{ApiError, ErrorCode, GrantRequiredDetails};
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::store::StoreError;
 
 #[derive(Debug, Error)]
@@ -33,27 +34,38 @@ pub enum AuthError {
 }
 
 impl AuthError {
-    pub fn to_api_error(&self) -> ApiError {
+    #[must_use]
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::GrantRequired(details) => ApiError::grant_required(
-                details,
+            Self::GrantRequired(details) => DiagnosticError::grant_required(
+                details.clone(),
                 format!(
                     "Explicit grant required for {:?} '{}'",
                     details.resource_kind, details.resource_id
                 ),
-            ),
+            )
+            .with_context("auth"),
             Self::InvalidToken
             | Self::ExpiredToken
             | Self::RevokedToken
             | Self::InvalidSignature
-            | Self::ExpiredSignature => ApiError::new(ErrorCode::Unauthorized, self.to_string()),
-            Self::Forbidden(msg) => ApiError::new(ErrorCode::Forbidden, msg.clone()),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::InvalidState(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
-            Self::InvalidInput(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),
-            Self::Store(_) | Self::Json(_) | Self::Crypto(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+            | Self::ExpiredSignature => {
+                DiagnosticError::new(ErrorCode::Unauthorized, self.to_string(), self.to_string())
+                    .with_context("auth")
             }
+            Self::Forbidden(msg) => DiagnosticError::forbidden(msg.clone()).with_context("auth"),
+            Self::NotFound(msg) => DiagnosticError::not_found(msg.clone()).with_context("auth"),
+            Self::InvalidState(msg) => DiagnosticError::conflict(msg.clone()).with_context("auth"),
+            Self::InvalidInput(msg) => {
+                DiagnosticError::bad_request(msg.clone()).with_context("auth")
+            }
+            Self::Store(err) => DiagnosticError::from(err).with_context("auth"),
+            Self::Json(_) | Self::Crypto(_) => DiagnosticError::internal("auth", self.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }

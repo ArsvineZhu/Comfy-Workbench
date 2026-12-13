@@ -2,4 +2,4 @@
 import type { ApiErrorDetails } from "./ApiErrorDetails";
 import type { ErrorCode } from "./ErrorCode";
 
-export type ApiError = { code: ErrorCode, message: string, retryable: boolean, details?: ApiErrorDetails, };
+export type ApiError = { code: ErrorCode, message: string, messageKey?: string, retryable: boolean, traceId?: string, details?: ApiErrorDetails, };

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::ApiError;
+use workbench_platform::error::DiagnosticError;
 
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 
@@ -40,13 +41,19 @@ pub enum DictionaryError {
 
 impl DictionaryError {
     #[must_use]
-    pub fn to_api_error(&self) -> ApiError {
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
             Self::InvalidRule(msg) | Self::InvalidTag(msg) => {
-                ApiError::new(ErrorCode::ValidationError, msg.clone())
+                DiagnosticError::validation(msg.clone()).with_context("dictionary")
             }
-            other => ApiError::new(ErrorCode::InternalError, other.to_string()),
+            Self::Store(err) => DiagnosticError::from(err).with_context("dictionary"),
+            other => DiagnosticError::internal("dictionary", other.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }
 

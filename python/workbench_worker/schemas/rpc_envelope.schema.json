@@ -48,6 +48,12 @@
               "type": "null"
             }
           ]
+        },
+        "traceId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -77,6 +83,12 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "traceId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -281,6 +293,12 @@
         },
         "params": {
           "default": null
+        },
+        "traceId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

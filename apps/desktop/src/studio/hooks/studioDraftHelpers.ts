@@ -9,12 +9,12 @@ import type {
 import { createScene, tokensFromRaw } from "@/studio/document/model";
 import type { Translate } from "@/i18n/catalog";
 
-export const ACTIVE_COLLECTION_KEY = "comfystudio.activeCollectionId.v1";
+export const ACTIVE_COLLECTION_KEY = "workbench.activeCollectionId.v1";
 
 export type CollectionDraft = { document: PromptCollection; revision: string };
 
 function draftKey(id: string): string {
-  return `comfystudio.collectionDraft.${id}`;
+  return `workbench.collectionDraft.${id}`;
 }
 
 export function readStoredDraft(id: string): CollectionDraft | null {

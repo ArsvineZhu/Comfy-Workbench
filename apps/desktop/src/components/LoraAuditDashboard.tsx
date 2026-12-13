@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { AlertTriangle, Ban, CheckCircle2, Layers } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { DatasetAuditReport, LoraProjectItemDto } from "@/api/lora";
+import type { DatasetAuditReport, LoraProjectItemDto } from "@comfy-workbench/protocol";
 import { LoraAuditTagStatsCard } from "@/components/LoraAuditTagStatsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";

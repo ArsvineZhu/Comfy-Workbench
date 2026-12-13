@@ -266,25 +266,16 @@ async fn restart_remote_comfy(
     };
     let restart_script =
         build_link_start_script(&ctx.manifest, &ctx.local_overrides, &deploy_spec)?;
-    let restart_res = colab
-        .exec_script(
-            ColabExecParams {
-                session: sync_opts.session.to_owned(),
-                script: restart_script,
-                timeout_s: Some(0.0),
-                env: resolve_hf_env(Some(ctx)),
-                max_retries: Some(2),
-                stream: Some(true),
-            },
-            call_opts,
-        )
-        .await?;
-    if restart_res.exit_code != 0 || !restart_res.output.contains("COMFYUI_READY") {
-        return Err(ComputeError::Internal(format!(
-            "Failed restarting ComfyUI after sync (exit {}): {}",
-            restart_res.exit_code, restart_res.output
-        )));
-    }
+    crate::colab_ops::exec_checked_script(
+        colab,
+        sync_opts.session,
+        restart_script,
+        resolve_hf_env(Some(&ctx.secrets)),
+        Some("COMFYUI_READY"),
+        "ComfyUI restart after sync",
+        call_opts,
+    )
+    .await?;
     Ok(())
 }
 
@@ -471,25 +462,16 @@ async fn run_fetch_models_inner(
         &drive_root,
         verify_sha256,
     )?;
-    let exec_res = colab
-        .exec_script(
-            ColabExecParams {
-                session: session.to_owned(),
-                script,
-                timeout_s: Some(0.0),
-                env: resolve_hf_env(Some(ctx)),
-                max_retries: Some(2),
-                stream: Some(true),
-            },
-            opts,
-        )
-        .await?;
-    if exec_res.exit_code != 0 {
-        return Err(ComputeError::Internal(format!(
-            "fetch-models failed (exit {})",
-            exec_res.exit_code
-        )));
-    }
+    crate::colab_ops::exec_checked_script(
+        colab,
+        session,
+        script,
+        resolve_hf_env(Some(&ctx.secrets)),
+        None,
+        "fetch-models",
+        opts,
+    )
+    .await?;
     let count = ctx
         .manifest
         .models

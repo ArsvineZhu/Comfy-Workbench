@@ -1,38 +1,31 @@
 import type {
-  AssetDetail as ProtocolAssetDetail,
+  AssetDetail,
+  AssetNsfwVerdict,
   AssetPalette,
-  AssetTag as ProtocolAssetTag,
+  AssetTag,
   ComputeReceipt,
   SignedAssetSummary,
   TagGroupId,
   VisionAnalysisResult,
   VisionComputeMode,
-  WatermarkCandidateDto,
-  WatermarkRegionRect,
 } from "@comfy-workbench/protocol";
-import type { NsfwCheckItem, NsfwVerdict } from "@/lib/nsfw";
+import type { NsfwCheckItem } from "@/lib/nsfw";
 import { lookupDictionaryTags } from "@/lib/dictionary";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
 import { workbenchApi } from "./http";
-
-export type {
-  SignedAssetSummary as AssetSummary,
-  WatermarkCandidateDto as WatermarkCandidate,
-  WatermarkRegionRect as ImageRegion,
-};
 
 export type VisionSource =
   | { sha256: string }
   | { scope: "input" | "output"; path: string; instance?: string };
 
-export interface AssetTag extends ProtocolAssetTag {
+export interface HydratedAssetTag extends AssetTag {
   chinese: string;
   isNsfw: boolean;
 }
 
-export interface AssetDetail {
+export interface HydratedAssetDetail {
   asset: SignedAssetSummary;
-  tags: AssetTag[];
+  tags: HydratedAssetTag[];
   palette: AssetPalette | null;
   compute?: ComputeReceipt;
 }
@@ -47,7 +40,7 @@ function pickPalette(palettes: AssetPalette[]): AssetPalette | null {
   return palettes.find((p) => p.isSubject) ?? palettes[0] ?? null;
 }
 
-async function hydrateAssetDetail(detail: ProtocolAssetDetail): Promise<AssetDetail> {
+async function hydrateAssetDetail(detail: AssetDetail): Promise<HydratedAssetDetail> {
   const tagNames = detail.tags.map((item) => item.tag);
   const infoMap = tagNames.length > 0 ? await lookupDictionaryTags(tagNames) : null;
 
@@ -75,7 +68,7 @@ async function hydrateAssetDetail(detail: ProtocolAssetDetail): Promise<AssetDet
 async function hydrateAnalysisResult(
   sha: string,
   result: VisionAnalysisResult,
-): Promise<AssetDetail> {
+): Promise<HydratedAssetDetail> {
   const detail = await workbenchApi.assets.getAsset(sha);
   const hydrated = await hydrateAssetDetail(detail);
   return {
@@ -85,7 +78,7 @@ async function hydrateAnalysisResult(
   };
 }
 
-export async function fetchAssetDetail(sha: string): Promise<AssetDetail> {
+export async function fetchAssetDetail(sha: string): Promise<HydratedAssetDetail> {
   return hydrateAssetDetail(await workbenchApi.assets.getAsset(sha));
 }
 
@@ -98,12 +91,12 @@ export async function addToVisionWorkspace(source: VisionSource): Promise<Signed
 
 export async function checkMediaNsfw(
   items: NsfwCheckItem[],
-): Promise<{ results: Record<string, NsfwVerdict> }> {
+): Promise<{ results: Record<string, AssetNsfwVerdict> }> {
   const shas = Array.from(
     new Set(items.map((item) => item.sha256?.toLowerCase()).filter((s): s is string => Boolean(s))),
   );
   const res = shas.length > 0 ? await workbenchApi.vision.checkNsfw(shas) : { results: {} };
-  const normalized: Record<string, NsfwVerdict> = {};
+  const normalized: Record<string, AssetNsfwVerdict> = {};
   for (const item of items) {
     const sha = item.sha256?.toLowerCase();
     if (!sha) continue;
@@ -124,7 +117,7 @@ export async function analyzeVisionAsset(
     visionCompute?: VisionComputeMode;
     paletteOnly?: boolean;
   },
-): Promise<AssetDetail> {
+): Promise<HydratedAssetDetail> {
   if (params.paletteOnly) {
     const palette = await workbenchApi.vision.recomputePalette({
       sha256: sha,

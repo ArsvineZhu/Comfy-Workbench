@@ -1,12 +1,12 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { ImageRegion, WatermarkCandidate } from "@/api/vision";
+import type { WatermarkCandidateDto, WatermarkRegionRect } from "@comfy-workbench/protocol";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 interface DragDraft { startX: number; startY: number; curX: number; curY: number }
 
-function normalizeBox(draft: DragDraft): ImageRegion {
+function normalizeBox(draft: DragDraft): WatermarkRegionRect {
   return {
     x: Number(Math.min(draft.startX, draft.curX).toFixed(4)),
     y: Number(Math.min(draft.startY, draft.curY).toFixed(4)),
@@ -15,18 +15,18 @@ function normalizeBox(draft: DragDraft): ImageRegion {
   };
 }
 
-function position(rect: ImageRegion): CSSProperties {
+function position(rect: WatermarkRegionRect): CSSProperties {
   return { left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` };
 }
 
 export function WatermarkRegionCanvas({ children, rects, candidates, editing, disabled, onChange, className, style,
   removeOnImage = true }: {
   children: ReactNode;
-  rects: ImageRegion[];
-  candidates: WatermarkCandidate[];
+  rects: WatermarkRegionRect[];
+  candidates: WatermarkCandidateDto[];
   editing: boolean;
   disabled: boolean;
-  onChange: (next: ImageRegion[]) => void;
+  onChange: (next: WatermarkRegionRect[]) => void;
   className?: string;
   style?: CSSProperties;
   removeOnImage?: boolean;

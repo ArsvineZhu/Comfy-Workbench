@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { CloudUpload, Loader2, PackageCheck, Play, RefreshCw, Rocket, Wrench } from "lucide-react";
-import type { InstanceDescriptor } from "@/api/compute";
-import type { ColabReadinessReport, LoraPreset, TrainingPlanConfig } from "@/api/lora";
+import type {
+  ColabReadinessReport,
+  InstanceDescriptor,
+  LoraPreset,
+  TrainingPlanConfig,
+} from "@comfy-workbench/protocol";
 import { type GpuPreset, isJobActiveStatus, isLoraJobKind, type JobSnapshot } from "@/api/system";
 import { ActiveJobBanner } from "@/components/ActiveJobBanner";
 import { LoraReadinessBar } from "@/components/LoraReadinessBar";
@@ -15,8 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { ActionTip, InfoTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
-import { GPU_OPTIONS } from "@/lib/settings";
-import "./LoraColabPanel.css";
+import { FALLBACK_GPU_OPTIONS } from "@/lib/appearance";
+import "@/styles/components/LoraColabPanel.css";
 
 const LATEST_CHECKPOINT_VALUE = "__latest__";
 
@@ -242,7 +246,7 @@ export function LoraColabPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {GPU_OPTIONS.map((opt) => (
+                {FALLBACK_GPU_OPTIONS.map((opt) => (
                   <SelectItem key={opt} value={opt}>
                     {opt}
                   </SelectItem>

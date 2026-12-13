@@ -17,7 +17,9 @@ use workbench_contracts::{
     RpcId, RpcNotification, RpcRequest, RpcResponse, WorkerErrorCode,
 };
 
+use crate::config::ConfigRegistry;
 use crate::process::{ProcessError, ProcessSupervisor, SpawnConfig, SupervisedChild};
+use crate::telemetry::{TraceContext, current_trace_context, with_trace_context};
 
 const STDERR_RING_CAPACITY: usize = 200;
 
@@ -45,6 +47,8 @@ pub enum RpcClientError {
     TransportClosed,
     #[error("rpc call cancelled")]
     Cancelled,
+    #[error("rpc call timed out after {0:?}")]
+    Timeout(Duration),
     #[error("worker exited before responding")]
     WorkerExited,
     #[error("remote rpc error ({code}): {message}")]
@@ -75,10 +79,12 @@ impl RpcClientError {
 
 type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<RpcResponse, RpcClientError>>>>>;
 type RequestCallbackMap = Arc<Mutex<HashMap<RpcId, JsonRpcCallbacks>>>;
+type RequestTraceMap = Arc<Mutex<HashMap<RpcId, TraceContext>>>;
 
 struct CallCleanupGuard {
     pending: PendingMap,
     request_callbacks: RequestCallbackMap,
+    request_traces: RequestTraceMap,
     id: RpcId,
 }
 
@@ -90,6 +96,9 @@ impl Drop for CallCleanupGuard {
         if let Ok(mut guard) = self.request_callbacks.lock() {
             guard.remove(&self.id);
         }
+        if let Ok(mut guard) = self.request_traces.lock() {
+            guard.remove(&self.id);
+        }
     }
 }
 
@@ -98,8 +107,10 @@ pub struct JsonRpcProcess {
     stdin_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     pending: PendingMap,
     request_callbacks: RequestCallbackMap,
+    request_traces: RequestTraceMap,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     last_activity: Arc<Mutex<Instant>>,
+    call_timeout: Duration,
     next_id: AtomicI64,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -127,6 +138,7 @@ impl JsonRpcProcess {
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let request_callbacks: RequestCallbackMap = Arc::new(Mutex::new(HashMap::new()));
+        let request_traces: RequestTraceMap = Arc::new(Mutex::new(HashMap::new()));
         let stderr_ring: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
@@ -148,6 +160,7 @@ impl JsonRpcProcess {
 
         let reader_pending = Arc::clone(&pending);
         let reader_req_cbs = Arc::clone(&request_callbacks);
+        let reader_req_traces = Arc::clone(&request_traces);
         let reader_activity = Arc::clone(&last_activity);
         let reader_stdin = stdin_tx.clone();
         let reader_callbacks = callbacks.clone();
@@ -163,16 +176,12 @@ impl JsonRpcProcess {
                     trimmed,
                     &reader_pending,
                     &reader_req_cbs,
+                    &reader_req_traces,
                     &reader_stdin,
                     &reader_callbacks,
                 );
             }
-            if let Ok(mut map) = reader_pending.lock() {
-                map.clear();
-            }
-            if let Ok(mut map) = reader_req_cbs.lock() {
-                map.clear();
-            }
+            clear_maps(&reader_pending, &reader_req_cbs, &reader_req_traces);
         });
 
         let err_ring = Arc::clone(&stderr_ring);
@@ -194,16 +203,25 @@ impl JsonRpcProcess {
             }
         });
 
+        let call_timeout = ConfigRegistry::duration_secs("workerRpcTimeoutSecs", 120);
         Ok(Self {
             child: AsyncMutex::new(child),
             stdin_tx: Mutex::new(Some(stdin_tx)),
             pending,
             request_callbacks,
+            request_traces,
             stderr_ring,
             last_activity,
+            call_timeout,
             next_id: AtomicI64::new(1),
             tasks: Mutex::new(vec![writer_task, stdout_task, stderr_task]),
         })
+    }
+
+    #[must_use]
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = timeout;
+        self
     }
 
     pub async fn call<P, R>(
@@ -239,18 +257,28 @@ impl JsonRpcProcess {
             return Err(RpcClientError::Cancelled);
         }
         let id = RpcId::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let request = RpcRequest::new(id.clone(), method, serde_json::to_value(params)?);
+        let trace_ctx = current_trace_context();
+        let mut request = RpcRequest::new(id.clone(), method, serde_json::to_value(params)?);
+        if let Some(ctx) = &trace_ctx {
+            request = request.with_trace_id(ctx.trace_id.clone());
+        }
         let encoded = serde_json::to_string(&request)?;
 
         let _cleanup_guard = CallCleanupGuard {
             pending: Arc::clone(&self.pending),
             request_callbacks: Arc::clone(&self.request_callbacks),
+            request_traces: Arc::clone(&self.request_traces),
             id: id.clone(),
         };
         if let Some(cb) = callbacks
             && let Ok(mut map) = self.request_callbacks.lock()
         {
             map.insert(id.clone(), cb);
+        }
+        if let Some(ctx) = trace_ctx
+            && let Ok(mut map) = self.request_traces.lock()
+        {
+            map.insert(id.clone(), ctx);
         }
 
         let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -266,23 +294,32 @@ impl JsonRpcProcess {
                 res.map_err(|_| RpcClientError::WorkerExited)??
             }
             () = cancel.cancelled() => {
-                let cancel_notif = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "$/cancel",
-                    "params": CancelParams { id: id.clone() },
-                });
-                if let Ok(line) = serde_json::to_string(&cancel_notif) {
-                    let _ = self.send_line(line);
-                }
+                self.send_cancel(&id);
                 if let Ok(Ok(resp)) = tokio::time::timeout(cancel_grace, &mut resp_rx).await {
                     resp?
                 } else {
                     return Err(RpcClientError::Cancelled);
                 }
             }
+            () = tokio::time::sleep(self.call_timeout) => {
+                self.send_cancel(&id);
+                let _ = tokio::time::timeout(cancel_grace, &mut resp_rx).await;
+                return Err(RpcClientError::Timeout(self.call_timeout));
+            }
         };
 
         decode_response(response)
+    }
+
+    fn send_cancel(&self, id: &RpcId) {
+        let cancel_notif = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel",
+            "params": CancelParams { id: id.clone() },
+        });
+        if let Ok(line) = serde_json::to_string(&cancel_notif) {
+            let _ = self.send_line(line);
+        }
     }
 
     pub fn last_activity_elapsed(&self) -> Duration {
@@ -300,41 +337,31 @@ impl JsonRpcProcess {
     }
 
     pub async fn shutdown(&self, grace: Duration) -> Result<(), ProcessError> {
-        if let Ok(mut guard) = self.stdin_tx.lock() {
-            guard.take();
-        }
-        let mut child = self.child.lock().await;
-        let term_res = child.terminate(grace).await;
-        drop(child);
-        self.abort_tasks_and_clear();
-        term_res?;
-        Ok(())
+        self.terminate_inner(Some(grace)).await
     }
 
     pub async fn kill(&self) -> Result<(), ProcessError> {
+        self.terminate_inner(None).await
+    }
+
+    async fn terminate_inner(&self, grace: Option<Duration>) -> Result<(), ProcessError> {
         if let Ok(mut guard) = self.stdin_tx.lock() {
             guard.take();
         }
         let mut child = self.child.lock().await;
-        let kill_res = child.force_kill().await;
+        let res = match grace {
+            Some(g) => child.terminate(g).await,
+            None => child.force_kill().await,
+        };
         drop(child);
-        self.abort_tasks_and_clear();
-        kill_res?;
-        Ok(())
-    }
-
-    fn abort_tasks_and_clear(&self) {
         if let Ok(mut handles) = self.tasks.lock() {
             for handle in handles.drain(..) {
                 handle.abort();
             }
         }
-        if let Ok(mut map) = self.pending.lock() {
-            map.clear();
-        }
-        if let Ok(mut map) = self.request_callbacks.lock() {
-            map.clear();
-        }
+        clear_maps(&self.pending, &self.request_callbacks, &self.request_traces);
+        res?;
+        Ok(())
     }
 
     fn send_line(&self, line: String) -> Result<(), RpcClientError> {
@@ -350,19 +377,32 @@ impl JsonRpcProcess {
     }
 }
 
-fn resolve_log_cb(
+fn clear_maps(pending: &PendingMap, cbs: &RequestCallbackMap, traces: &RequestTraceMap) {
+    if let Ok(mut m) = pending.lock() {
+        m.clear();
+    }
+    if let Ok(mut m) = cbs.lock() {
+        m.clear();
+    }
+    if let Ok(mut m) = traces.lock() {
+        m.clear();
+    }
+}
+
+fn resolve_cb<T>(
     req_cbs: &RequestCallbackMap,
     request_id: Option<&RpcId>,
-    defaults: &JsonRpcCallbacks,
-) -> Option<Arc<dyn Fn(LogParams) + Send + Sync>> {
+    pick: impl Fn(&JsonRpcCallbacks) -> Option<T>,
+    fallback: Option<T>,
+) -> Option<T> {
     if let Ok(map) = req_cbs.lock() {
         if let Some(rid) = request_id
-            && let Some(cb) = map.get(rid).and_then(|c| c.on_log.clone())
+            && let Some(cb) = map.get(rid).and_then(&pick)
         {
             return Some(cb);
         }
         if request_id.is_none() {
-            let mut active = map.values().filter_map(|c| c.on_log.clone());
+            let mut active = map.values().filter_map(&pick);
             if let Some(first) = active.next()
                 && active.next().is_none()
             {
@@ -370,49 +410,37 @@ fn resolve_log_cb(
             }
         }
     }
-    defaults.on_log.clone()
+    fallback
 }
 
-fn resolve_progress_cb(
-    req_cbs: &RequestCallbackMap,
-    request_id: &RpcId,
-    defaults: &JsonRpcCallbacks,
-) -> Option<Arc<dyn Fn(ProgressParams) + Send + Sync>> {
-    if let Ok(map) = req_cbs.lock()
-        && let Some(cb) = map.get(request_id).and_then(|c| c.on_progress.clone())
-    {
-        return Some(cb);
-    }
-    defaults.on_progress.clone()
-}
-
-fn resolve_prompt_cb(
-    req_cbs: &RequestCallbackMap,
-    request_id: &RpcId,
-    defaults: &JsonRpcCallbacks,
-) -> Option<PromptHandler> {
-    if let Ok(map) = req_cbs.lock()
-        && let Some(cb) = map.get(request_id).and_then(|c| c.on_prompt.clone())
-    {
-        return Some(cb);
-    }
-    defaults.on_prompt.clone()
+fn resolve_request_trace(req_traces: &RequestTraceMap, request_id: &RpcId) -> Option<TraceContext> {
+    req_traces
+        .lock()
+        .ok()
+        .and_then(|map| map.get(request_id).cloned())
 }
 
 fn handle_stdout_line(
     trimmed: &str,
     pending: &PendingMap,
     req_cbs: &RequestCallbackMap,
+    req_traces: &RequestTraceMap,
     stdin_tx: &mpsc::UnboundedSender<String>,
     callbacks: &JsonRpcCallbacks,
 ) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         tracing::warn!("ignoring non-JSON worker stdout line: {trimmed}");
-        if let Some(cb) = resolve_log_cb(req_cbs, None, callbacks) {
+        if let Some(cb) = resolve_cb(
+            req_cbs,
+            None,
+            |c| c.on_log.clone(),
+            callbacks.on_log.clone(),
+        ) {
             cb(LogParams {
                 request_id: None,
                 level: "warn".to_owned(),
                 message: format!("[stdout-noise] {trimmed}"),
+                trace_id: None,
             });
         }
         return;
@@ -448,21 +476,60 @@ fn handle_stdout_line(
     }
 
     if obj.contains_key("method") {
-        match serde_json::from_value::<RpcNotification>(value) {
-            Ok(RpcNotification::Progress(progress)) => {
-                if let Some(cb) = resolve_progress_cb(req_cbs, &progress.request_id, callbacks) {
-                    cb(progress);
-                }
+        handle_notification(value, req_cbs, req_traces, stdin_tx, callbacks);
+    }
+}
+
+fn fill_trace(trace_id: &mut Option<String>, req_traces: &RequestTraceMap, rid: Option<&RpcId>) {
+    if trace_id.is_none()
+        && let Some(rid) = rid
+        && let Some(ctx) = resolve_request_trace(req_traces, rid)
+    {
+        *trace_id = Some(ctx.trace_id);
+    }
+}
+
+fn handle_notification(
+    value: serde_json::Value,
+    req_cbs: &RequestCallbackMap,
+    req_traces: &RequestTraceMap,
+    stdin_tx: &mpsc::UnboundedSender<String>,
+    callbacks: &JsonRpcCallbacks,
+) {
+    match serde_json::from_value::<RpcNotification>(value) {
+        Ok(RpcNotification::Progress(mut p)) => {
+            fill_trace(&mut p.trace_id, req_traces, Some(&p.request_id));
+            if let Some(cb) = resolve_cb(
+                req_cbs,
+                Some(&p.request_id),
+                |c| c.on_progress.clone(),
+                callbacks.on_progress.clone(),
+            ) {
+                cb(p);
             }
-            Ok(RpcNotification::Log(log)) => {
-                if let Some(cb) = resolve_log_cb(req_cbs, log.request_id.as_ref(), callbacks) {
-                    cb(log);
-                }
+        }
+        Ok(RpcNotification::Log(mut l)) => {
+            fill_trace(&mut l.trace_id, req_traces, l.request_id.as_ref());
+            if let Some(cb) = resolve_cb(
+                req_cbs,
+                l.request_id.as_ref(),
+                |c| c.on_log.clone(),
+                callbacks.on_log.clone(),
+            ) {
+                cb(l);
             }
-            Ok(RpcNotification::PromptRequest(req)) => {
-                let tx = stdin_tx.clone();
-                let handler = resolve_prompt_cb(req_cbs, &req.request_id, callbacks);
-                tokio::spawn(async move {
+        }
+        Ok(RpcNotification::PromptRequest(req)) => {
+            let tx = stdin_tx.clone();
+            let handler = resolve_cb(
+                req_cbs,
+                Some(&req.request_id),
+                |c| c.on_prompt.clone(),
+                callbacks.on_prompt.clone(),
+            );
+            let active_trace = resolve_request_trace(req_traces, &req.request_id);
+            tokio::spawn(async move {
+                let fut = async move {
                     let reply = if let Some(cb) = handler {
                         cb(req).await
                     } else {
@@ -472,19 +539,20 @@ fn handle_stdout_line(
                             cancelled: true,
                         }
                     };
-                    let envelope = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "method": "$/prompt_reply",
-                        "params": reply,
-                    });
+                    let envelope = serde_json::json!({ "jsonrpc": "2.0", "method": "$/prompt_reply", "params": reply });
                     if let Ok(line) = serde_json::to_string(&envelope) {
                         let _ = tx.send(line);
                     }
-                });
-            }
-            Ok(RpcNotification::PromptReply(_) | RpcNotification::Cancel(_)) => {}
-            Err(err) => tracing::warn!("ignoring unknown worker notification: {err}"),
+                };
+                if let Some(ctx) = active_trace {
+                    with_trace_context(ctx, fut).await;
+                } else {
+                    fut.await;
+                }
+            });
         }
+        Ok(RpcNotification::PromptReply(_) | RpcNotification::Cancel(_)) => {}
+        Err(err) => tracing::warn!("ignoring unknown worker notification: {err}"),
     }
 }
 

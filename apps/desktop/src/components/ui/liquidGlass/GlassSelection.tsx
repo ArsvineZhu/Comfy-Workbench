@@ -1,7 +1,7 @@
 import { Material } from "./vendor/adapted/Material";
 import { glassOptics } from "./optics";
-import styles from "./GlassSelection.module.css";
-import "./vendor/leonard/liquid-glass.css";
+import styles from "@/styles/components/ui/liquidGlass/GlassSelection.module.css";
+import "@/styles/components/ui/liquidGlass/vendor/leonard/liquid-glass.css";
 
 export function GlassSelection() {
   return (

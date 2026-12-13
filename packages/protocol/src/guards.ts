@@ -66,7 +66,9 @@ export function isApiErrorEnvelope(value: unknown): value is ApiError {
   return (
     isErrorCode(value.code) &&
     typeof value.message === "string" &&
-    typeof value.retryable === "boolean"
+    typeof value.retryable === "boolean" &&
+    (value.messageKey === undefined || typeof value.messageKey === "string") &&
+    (value.traceId === undefined || typeof value.traceId === "string")
   );
 }
 
@@ -91,6 +93,7 @@ export function isTaggedEvent(value: unknown): value is TaggedEvent {
     Number.isFinite(value.id) &&
     typeof value.timestampMs === "number" &&
     Number.isFinite(value.timestampMs) &&
+    (value.traceId === undefined || typeof value.traceId === "string") &&
     isSensitivity(value.sensitivity) &&
     isRecord(value.event) &&
     typeof value.event.type === "string"

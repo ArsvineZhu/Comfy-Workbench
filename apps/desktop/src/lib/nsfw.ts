@@ -1,10 +1,4 @@
-export interface NsfwVerdict {
-  isNsfw: boolean;
-  level: string;
-  score: number;
-  source: string;
-  updatedAt?: string;
-}
+import type { AssetNsfwVerdict } from "@comfy-workbench/protocol";
 
 export interface NsfwCheckItem {
   id: string;
@@ -54,7 +48,12 @@ function verdictPriority(source: string): number {
   return SOURCE_PRIORITY[key] ?? 3;
 }
 
-export function shouldSupersedeNsfwVerdict(existing: NsfwVerdict | undefined, incoming: NsfwVerdict): boolean {
+type NsfwVerdictLike = Pick<AssetNsfwVerdict, "isNsfw" | "level" | "score" | "source">;
+
+export function shouldSupersedeNsfwVerdict(
+  existing: NsfwVerdictLike | undefined,
+  incoming: NsfwVerdictLike,
+): boolean {
   if (!existing) {
     return true;
   }

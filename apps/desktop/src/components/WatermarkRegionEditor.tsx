@@ -1,23 +1,23 @@
 import { useEffect, useState } from "react";
+import type { AssetNsfwVerdict, WatermarkRegionRect } from "@comfy-workbench/protocol";
 import { ImageOff } from "lucide-react";
-import type { ImageRegion } from "@/api/vision";
 import { SafeMediaFrame } from "@/components/SafeImage";
 import { WatermarkRegionCanvas } from "@/components/WatermarkRegionCanvas";
 import { WatermarkRegionControls } from "@/components/WatermarkRegionControls";
 import { useWatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { useI18n } from "@/i18n";
-import { type NsfwVerdict, nsfwCheckForAsset } from "@/lib/nsfw";
-import "./WatermarkRegionEditor.css";
+import { nsfwCheckForAsset } from "@/lib/nsfw";
+import "@/styles/components/WatermarkRegionEditor.css";
 
 export function WatermarkRegionEditor({ sha256, imageUrl, alt, rects, disabled, knownVerdict, explicitHint, onChange }: {
   sha256: string;
   imageUrl: string;
   alt: string;
-  rects: ImageRegion[];
+  rects: WatermarkRegionRect[];
   disabled: boolean;
-  knownVerdict?: NsfwVerdict | null;
+  knownVerdict?: AssetNsfwVerdict | null;
   explicitHint?: boolean;
-  onChange: (next: ImageRegion[]) => void;
+  onChange: (next: WatermarkRegionRect[]) => void;
 }) {
   const { t } = useI18n();
   const regions = useWatermarkRegions({ sha256, draft: rects, onChange });

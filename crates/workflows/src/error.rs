@@ -1,6 +1,7 @@
 use thiserror::Error;
 use workbench_auth::AuthError;
-use workbench_contracts::{ApiError, ApiErrorDetails, ErrorCode};
+use workbench_contracts::{ApiError, ApiErrorDetails};
+use workbench_platform::error::DiagnosticError;
 
 #[derive(Debug, Error)]
 pub enum WorkflowError {
@@ -28,33 +29,45 @@ pub enum WorkflowError {
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("internal workflow error: {0}")]
+    Internal(String),
 }
 
 impl WorkflowError {
     #[must_use]
-    pub fn to_api_error(&self) -> ApiError {
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(err) => err.to_api_error(),
-            Self::Forbidden(msg) => ApiError::new(ErrorCode::Forbidden, msg.clone()),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::Conflict(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
+            Self::Auth(err) => err.to_diagnostic_error(),
+            Self::Forbidden(msg) => {
+                DiagnosticError::forbidden(msg.clone()).with_context("workflows")
+            }
+            Self::NotFound(msg) => {
+                DiagnosticError::not_found(msg.clone()).with_context("workflows")
+            }
+            Self::Conflict(msg) => DiagnosticError::conflict(msg.clone()).with_context("workflows"),
             Self::Validation(msg) | Self::InvalidWorkflow(msg) => {
-                ApiError::new(ErrorCode::ValidationError, msg.clone())
+                DiagnosticError::validation(msg.clone()).with_context("workflows")
             }
             Self::ModeError {
                 code,
                 field,
                 message,
-            } => ApiError::new(ErrorCode::ValidationError, message.clone()).with_details(
-                ApiErrorDetails::WorkflowModeError {
+            } => DiagnosticError::validation(message.clone())
+                .with_context("workflows::modes")
+                .with_details(ApiErrorDetails::WorkflowModeError {
                     mode_error_code: code.clone(),
                     field: (!field.is_empty()).then_some(field.clone()),
-                },
-            ),
-            Self::Store(_) | Self::Io(_) | Self::Json(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+                }),
+            Self::Store(err) => DiagnosticError::from(err).with_context("workflows"),
+            Self::Io(_) | Self::Json(_) | Self::Internal(_) => {
+                DiagnosticError::internal("workflows", self.to_string())
             }
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 
     pub fn mode_invalid(field: impl Into<String>, message: impl Into<String>) -> Self {

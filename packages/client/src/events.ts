@@ -1,6 +1,6 @@
 import { type DomainEvent, type TaggedEvent, isTaggedEvent } from "@comfy-workbench/protocol";
 import { WorkbenchHttpError, parseHttpError } from "./errors";
-import { type QueryParams, type ResolvedAuthContext, buildRequestUrl } from "./transport";
+import { type QueryParams, type ResolvedAuthContext, buildRequestUrl, createTraceId } from "./transport";
 
 export type DomainEventByType<K extends DomainEvent["type"]> = Extract<DomainEvent, { type: K }>;
 
@@ -330,6 +330,8 @@ export class WorkbenchEventStream {
     const headers = new Headers(ctx.defaultHeaders);
     headers.set("Accept", "text/event-stream");
     headers.set("Cache-Control", "no-cache");
+    const requestTraceId = headers.get("x-trace-id")?.trim() || createTraceId();
+    headers.set("x-trace-id", requestTraceId);
     if (ctx.token) {
       headers.set("Authorization", `Bearer ${ctx.token}`);
     }
@@ -346,15 +348,17 @@ export class WorkbenchEventStream {
       signal,
     });
 
+    const responseTraceId = response.headers.get("x-trace-id")?.trim() || requestTraceId;
     if (!response.ok) {
       const bodyText = await response.text().catch(() => "");
-      throw parseHttpError(response.status, bodyText);
+      throw parseHttpError(response.status, bodyText, responseTraceId);
     }
     if (!response.body) {
       throw new WorkbenchHttpError("Event stream response had no body", {
         code: "UPSTREAM_ERROR",
         status: response.status,
         retryable: true,
+        traceId: responseTraceId,
       });
     }
 

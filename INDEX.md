@@ -7,11 +7,11 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 - [Cargo.toml](Cargo.toml) & [pnpm-workspace.yaml](pnpm-workspace.yaml) & [pyproject.toml](pyproject.toml) — Rust、TypeScript/pnpm 与 Python/uv 三端工作区清单。
 - [justfile](justfile) — 跨平台开发与验收任务入口（`just check`、`just verify`、`just verify-json`、`just hygiene`、`just contracts-update`、`just dict-build`、`just index`）。
 - [manifest.toml](manifest.toml) — ComfyUI 0.47.3 提交钉住、远端依赖节点提交与内置节点包（`ComfyUI-Prompt-IDE`）、37 个模型清单（总计 32.05 GiB，核心组 14.63 GiB / 22 个模型）、声明式 `[sync.bundled_nodes]` 规则与云端预热 Profile。
-- [config/settings.json](config/settings.json) — 工作台偏好默认值与选项的单一真相源（Rust 核心与桌面端共用）。
+- [config/settings.json](config/settings.json) — 工作台偏好元数据与默认值的单一真相源（由 Rust 核心加载校验并通过 `/api/settings/schema` 驱动前端）。
 - [local.toml.example](local.toml.example) — 宿主机本机配置模板（Git 忽略的 `local.toml` 从此复制）。
-- [bootstrap.ps1](bootstrap.ps1) / [bootstrap.sh](bootstrap.sh) — 安装并校验 Rust、uv/Python 与 pnpm 本地开发环境。
-- [start.ps1](start.ps1) / [start.sh](start.sh) — 启动本地 ComfyUI 推理后端。
-- [studio.ps1](studio.ps1) / [studio.sh](studio.sh) — 启动桌面端、热重载开发模式（`-Dev` / `--dev`）、浏览器网页模式（`-Web` / `--web`）或转发 `workbench` CLI 命令。
+- [bootstrap.cmd](bootstrap.cmd) / [bootstrap.sh](bootstrap.sh) — 安装并校验 Rust、uv/Python 与 pnpm 本地开发环境（支持 `--build` 编译二进制，透传至 [scripts/launch.py](scripts/launch.py)）。
+- [start.cmd](start.cmd) / [start.sh](start.sh) — 启动本地 ComfyUI 推理后端（透传至 [scripts/launch.py](scripts/launch.py)）。
+- [studio.cmd](studio.cmd) / [studio.sh](studio.sh) — 启动桌面端、热重载开发模式（`--dev`）、浏览器网页模式（`--web`）或转发 `workbench` CLI 命令（透传至 [scripts/launch.py](scripts/launch.py)）。
 - [workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) & [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json) — 随仓库分发的两套生产工作流。
 - [data/tags/](data/tags/) — 15.5 万 Danbooru 双语词库源文件与预编译压缩二进制索引 [dictionary.wbdict.zst](data/tags/dictionary.wbdict.zst)。
 
@@ -36,7 +36,7 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 
 - [apps/server/](apps/server/) — `comfy-workbench-server` 独立控制面守护进程（支持 `--desktop-sidecar`、`--attach-or-spawn`、`--web` 与 `data_dir` 单实例锁）。
 - [apps/cli/](apps/cli/) — `workbench` 命令行客户端（`health`、`settings`、`dict`、`workflows`、`runs`、`models`、`compute`、`jobs`、`agent`、`mcp`，全局支持 `--json`）。
-- [apps/desktop/](apps/desktop/) — React 19 + TypeScript + Tailwind CSS v4 + Radix UI 桌面与浏览器共享前端（Studio、Hub、Agent 访问控制 UI、SSE 驱动状态与前端架构测试 [architecture.test.ts](apps/desktop/src/architecture.test.ts)）及 Tauri v2 原生壳 [apps/desktop/src-tauri/](apps/desktop/src-tauri/)。
+- [apps/desktop/](apps/desktop/) — React 19 + TypeScript + Tailwind CSS v4 + Radix UI 桌面与浏览器共享前端（Studio、Hub、Agent 访问控制 UI、SSE 驱动状态与前端架构测试 [architecture.test.ts](apps/desktop/tests/architecture.test.ts)）及 Tauri v2 原生壳 [apps/desktop/src-tauri/](apps/desktop/src-tauri/)。
 - [packages/protocol/](packages/protocol/) — `@comfy-workbench/protocol` 自动生成的 TypeScript 协议类型与运行时守卫。
 - [packages/client/](packages/client/) — `@comfy-workbench/client` 统一 HTTP 客户端、错误规范化与支持 `Last-Event-ID` 续传的 SSE 客户端。
 
@@ -48,7 +48,10 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 ## 文档、脚本、端到端与治理（`docs/`、`scripts/`、`tests/`、`e2e/`）
 
 - [docs/architecture-v2.md](docs/architecture-v2.md) — v2 模块化单体架构、Agent 安全模型与协议设计规格。
+- [docs/architecture-principles.md](docs/architecture-principles.md) — 与具体技术栈无关的通用架构规范、十六项基础能力正交边界与 AI 协作防腐原则。
+- [docs/architecture-refactor-plan.md](docs/architecture-refactor-plan.md) — Comfy-Workbench 代码实证诊断、深模块收口与基础能力重构方案。
 - [docs/agent-workflow.md](docs/agent-workflow.md) — 开发者与外部 Agent 的环境准备、校验范围、MCP 接入与合成数据调试指南。
+- [scripts/launch.py](scripts/launch.py) — `bootstrap`、`start` 与 `studio` 统一跨平台启动与环境准备入口。
 - [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库分层增量验收入口（`rust`、`contracts`、`dictionary`、`py-worker`、`desktop`、`tauri`、`prompt-ide`、`scripts`、`hygiene`、`length`、`e2e`，支持 `--changed` 与 `--json`）。
 - [scripts/build_windows_portable.py](scripts/build_windows_portable.py) — Windows x64 便携包构建脚本。
 - [e2e/](e2e/) — 全栈 Playwright 端到端测试套件（服务端 + SPA + CLI + MCP + 隔离模拟器，通过 `just e2e` 运行）。

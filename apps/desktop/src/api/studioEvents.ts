@@ -1,6 +1,64 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { DomainEventByType, WorkbenchEventStream } from "@comfy-workbench/client";
 import type { AgentProposal, DomainEvent, JobLogEntry, TaggedEvent } from "@comfy-workbench/protocol";
+import { agentKeys } from "./agentQueries";
 import { workbenchClient } from "./http";
+import { hubKeys, runtimeKeys } from "./hubQueries";
+import { invalidateStudioMedia, studioKeys } from "./media";
+
+export function invalidateRuntimeQueryKeysForEvent(
+  queryClient: QueryClient,
+  ev: DomainEvent,
+  options?: { hasPendingSettingsWrite?: boolean },
+): void {
+  switch (ev.type) {
+    case "instance_status_changed":
+      void queryClient.invalidateQueries({ queryKey: runtimeKeys.instances });
+      break;
+    case "settings_changed":
+      if (!options?.hasPendingSettingsWrite) {
+        void queryClient.invalidateQueries({ queryKey: runtimeKeys.system });
+      }
+      break;
+    case "job_state_changed":
+      void queryClient.invalidateQueries({ queryKey: runtimeKeys.jobs });
+      if (ev.status === "succeeded") {
+        void queryClient.invalidateQueries({ queryKey: runtimeKeys.localModels });
+      }
+      if (ev.status === "succeeded" || ev.status === "failed" || ev.status === "cancelled") {
+        void queryClient.invalidateQueries({ queryKey: runtimeKeys.instances });
+        if (ev.kind === "loraTag" || ev.kind === "loraWatermarkScan") {
+          void queryClient.invalidateQueries({ queryKey: hubKeys.loraProjectPrefix });
+          if (ev.kind === "loraWatermarkScan") {
+            void queryClient.invalidateQueries({ queryKey: hubKeys.watermarksPrefix });
+          }
+        }
+      }
+      break;
+    case "batch_status_changed":
+      void queryClient.invalidateQueries({ queryKey: studioKeys.batches }, { cancelRefetch: false });
+      if (ev.outputChanged) {
+        void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
+        void invalidateStudioMedia(queryClient, "output");
+      }
+      break;
+    case "run_updated":
+      void queryClient.invalidateQueries({ queryKey: hubKeys.runs });
+      break;
+    case "collection_updated":
+      void queryClient.invalidateQueries({ queryKey: studioKeys.collections });
+      void queryClient.invalidateQueries({ queryKey: studioKeys.collection(ev.collectionId) });
+      break;
+    case "agent_grant_changed":
+      void queryClient.invalidateQueries({ queryKey: agentKeys.grants() });
+      void queryClient.invalidateQueries({ queryKey: agentKeys.tokens });
+      void queryClient.invalidateQueries({ queryKey: agentKeys.auditPrefix });
+      break;
+    case "agent_proposal_created":
+      void queryClient.invalidateQueries({ queryKey: agentKeys.proposals() });
+      break;
+  }
+}
 
 export type StudioComfyEvent =
   | DomainEventByType<"comfy_progress">

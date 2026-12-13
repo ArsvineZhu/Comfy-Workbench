@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use workbench_contracts::RuntimeMode;
+use workbench_contracts::{
+    ENV_DATA_DIR, ENV_EPHEMERAL_SECRETS, ENV_PYTHON, ENV_TOKEN, RuntimeMode,
+};
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -12,7 +14,7 @@ use workbench_contracts::RuntimeMode;
 #[allow(clippy::struct_excessive_bools)]
 pub struct ServerArgs {
     /// Override persistent data directory (SQLite DB, assets, lock, runtime file).
-    #[arg(long, env = "COMFY_STUDIO_DATA_DIR")]
+    #[arg(long, env = ENV_DATA_DIR)]
     pub data_dir: Option<PathBuf>,
 
     /// Bind host (defaults to loopback 127.0.0.1).
@@ -44,7 +46,7 @@ pub struct ServerArgs {
     pub spa_dir: Option<PathBuf>,
 
     /// Explicit owner bearer token (auto-generated CSPRNG token if omitted).
-    #[arg(long, env = "COMFY_WORKBENCH_TOKEN")]
+    #[arg(long, env = ENV_TOKEN)]
     pub token: Option<String>,
 
     /// Optional repository root override (manifest.toml / workflows / data).
@@ -60,13 +62,13 @@ pub struct ServerArgs {
     pub local_config: Option<PathBuf>,
 
     /// Optional explicit Python interpreter override for workers and local ComfyUI.
-    #[arg(long, env = "COMFY_WORKBENCH_PYTHON")]
+    #[arg(long, env = ENV_PYTHON)]
     pub python: Option<PathBuf>,
 
     /// Use an in-memory secret store instead of the OS keyring (for isolated runs).
     #[arg(
         long,
-        env = "COMFY_WORKBENCH_EPHEMERAL_SECRETS",
+        env = ENV_EPHEMERAL_SECRETS,
         default_value_t = false
     )]
     pub ephemeral_secrets: bool,

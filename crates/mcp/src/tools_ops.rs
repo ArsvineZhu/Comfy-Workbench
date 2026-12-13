@@ -10,7 +10,6 @@ use workbench_contracts::{
     ColabUpPayload, ErrorCode, JobId, JobStatus,
 };
 
-use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{ComputeInstancesEnvelope, JobLogsEnvelope, JobsEnvelope};
 use crate::server::WorkbenchMcpServer;
 
@@ -77,26 +76,15 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let instances = match self.services.compute.list_instances(&principal).await {
-            Ok(list) => list,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "compute_instances_list",
-                    None,
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+        let instances = self
+            .services
+            .compute
+            .list_instances(&principal)
+            .await
+            .map_err(|e| self.err_meta(&principal, "compute_instances_list", &e.to_api_error()))?;
+        self.ok_meta(
             &principal,
             "compute_instances_list",
-            None,
-            None,
-            false,
             &ComputeInstancesEnvelope { instances },
         )
     }
@@ -110,28 +98,13 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let status = match self.services.compute.status(&principal).await {
-            Ok(summary) => summary,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "compute_status",
-                    None,
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "compute_status",
-            None,
-            None,
-            false,
-            &status,
-        )
+        let status = self
+            .services
+            .compute
+            .status(&principal)
+            .await
+            .map_err(|e| self.err_meta(&principal, "compute_status", &e.to_api_error()))?;
+        self.ok_meta(&principal, "compute_status", &status)
     }
 
     #[tool(
@@ -148,26 +121,18 @@ impl WorkbenchMcpServer {
             && !principal.has_capability(AgentCapability::ComputeRead)
             && !principal.has_capability(AgentCapability::ComputeControl)
         {
-            let err = ApiError::new(ErrorCode::Forbidden, "Agent lacks ComputeRead capability");
-            return Err(audit_and_map_err(
-                &self.services,
+            return Err(self.err_meta(
                 &principal,
                 "compute_preflight",
-                None,
-                None,
-                &err,
+                &ApiError::new(ErrorCode::Forbidden, "Agent lacks ComputeRead capability"),
             ));
         }
-        let preflight = self.services.build_compute_preflight(&principal).await;
-        ok_structured(
-            &self.services,
-            &principal,
-            "compute_preflight",
-            None,
-            None,
-            false,
-            &preflight,
-        )
+        let preflight = self
+            .services
+            .compute
+            .build_preflight(&principal, &self.services.data_dir)
+            .await;
+        self.ok_meta(&principal, "compute_preflight", &preflight)
     }
 
     #[tool(
@@ -180,29 +145,22 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ComputeSelectParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let req = ActiveInstanceRequest {
-            url: params.url.clone(),
-        };
-        let status = match self
+        let req = ActiveInstanceRequest { url: params.url };
+        let status = self
             .services
             .compute
             .set_active_instance(&principal, &req.url)
             .await
-        {
-            Ok(s) => s,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "compute_select_instance",
                     None,
                     Some(&req.url),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "compute_select_instance",
             None,
@@ -222,36 +180,23 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ComputeColabUpParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let req = self.services.build_colab_up_request(ColabUpPayload {
-            gpu: params.gpu,
-            session: params.session,
-            ..ColabUpPayload::default()
-        });
-        let snap = match self.services.compute.colab_up(&principal, &req) {
-            Ok(s) => s,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "compute_colab_up",
-                    None,
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
+        let req = self.services.compute.build_colab_up_request(
+            &self.services.data_dir,
+            ColabUpPayload {
+                gpu: params.gpu,
+                session: params.session,
+                ..ColabUpPayload::default()
+            },
+        );
+        let snap = self
+            .services
+            .compute
+            .colab_up(&principal, &req)
+            .map_err(|e| self.err_meta(&principal, "compute_colab_up", &e.to_api_error()))?;
         if snap.status == JobStatus::Queued {
             self.services.spawn_colab_up(snap.id.clone(), req);
         }
-        ok_structured(
-            &self.services,
-            &principal,
-            "compute_colab_up",
-            None,
-            None,
-            false,
-            &snap,
-        )
+        self.ok_meta(&principal, "compute_colab_up", &snap)
     }
 
     #[tool(
@@ -268,7 +213,7 @@ impl WorkbenchMcpServer {
             session: params.session,
             endpoint: params.endpoint,
         };
-        let res = match self
+        let res = self
             .services
             .compute
             .colab_stop(
@@ -278,28 +223,8 @@ impl WorkbenchMcpServer {
                 CancellationToken::new(),
             )
             .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "compute_colab_stop",
-                    None,
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "compute_colab_stop",
-            None,
-            None,
-            false,
-            &res,
-        )
+            .map_err(|e| self.err_meta(&principal, "compute_colab_stop", &e.to_api_error()))?;
+        self.ok_meta(&principal, "compute_colab_stop", &res)
     }
 
     #[tool(
@@ -312,37 +237,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ComputeColabTunnelParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let spec = self.services.build_colab_tunnel_spec(ColabTunnelPayload {
-            session: params.session,
-            ..ColabTunnelPayload::default()
-        });
-        let status = match self
+        let spec = self.services.compute.build_colab_tunnel_spec(
+            &self.services.data_dir,
+            ColabTunnelPayload {
+                session: params.session,
+                ..ColabTunnelPayload::default()
+            },
+        );
+        let status = self
             .services
             .compute
             .colab_tunnel(&principal, &spec, CancellationToken::new())
             .await
-        {
-            Ok(s) => s,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "compute_colab_tunnel",
-                    None,
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "compute_colab_tunnel",
-            None,
-            None,
-            false,
-            &status,
-        )
+            .map_err(|e| self.err_meta(&principal, "compute_colab_tunnel", &e.to_api_error()))?;
+        self.ok_meta(&principal, "compute_colab_tunnel", &status)
     }
 
     #[tool(
@@ -355,24 +263,11 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<JobsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let (jobs, any_redacted) = match self
+        let (jobs, any_redacted) = self
             .services
             .list_jobs_for(&principal, params.limit.unwrap_or(50))
-        {
-            Ok(pair) => pair,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "jobs_list",
-                    None,
-                    None,
-                    &err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+            .map_err(|e| self.err_meta(&principal, "jobs_list", &e))?;
+        self.ok_res(
             &principal,
             "jobs_list",
             None,
@@ -393,32 +288,15 @@ impl WorkbenchMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
         let job_id = JobId(params.job_id.clone());
-        let (clean, res_ref, redacted) = match self.services.get_job_for(&principal, &job_id) {
-            Ok(triple) => triple,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "job_get",
-                    None,
-                    Some(&params.job_id),
-                    &err,
-                ));
-            }
-        };
+        let (clean, res_ref, redacted) = self
+            .services
+            .get_job_for(&principal, &job_id)
+            .map_err(|e| self.err_res(&principal, "job_get", None, Some(&params.job_id), &e))?;
         let rk = res_ref.as_ref().map(|r| r.kind);
         let rid = res_ref
             .as_ref()
             .map_or(params.job_id.as_str(), |r| r.id.as_str());
-        ok_structured(
-            &self.services,
-            &principal,
-            "job_get",
-            rk,
-            Some(rid),
-            redacted,
-            &clean,
-        )
+        self.ok_res(&principal, "job_get", rk, Some(rid), redacted, &clean)
     }
 
     #[tool(
@@ -432,25 +310,11 @@ impl WorkbenchMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
         let job_id = JobId(params.job_id.clone());
-        let logs =
-            match self
-                .services
-                .get_job_logs_for(&principal, &job_id, params.since.unwrap_or(0))
-            {
-                Ok(list) => list,
-                Err(err) => {
-                    return Err(audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "job_logs",
-                        None,
-                        Some(&params.job_id),
-                        &err,
-                    ));
-                }
-            };
-        ok_structured(
-            &self.services,
+        let logs = self
+            .services
+            .get_job_logs_for(&principal, &job_id, params.since.unwrap_or(0))
+            .map_err(|e| self.err_res(&principal, "job_logs", None, Some(&params.job_id), &e))?;
+        self.ok_res(
             &principal,
             "job_logs",
             None,
@@ -471,21 +335,11 @@ impl WorkbenchMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
         let job_id = JobId(params.job_id.clone());
-        let snap = match self.services.cancel_job_for(&principal, &job_id) {
-            Ok(s) => s,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "job_cancel",
-                    None,
-                    Some(&params.job_id),
-                    &err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+        let snap = self
+            .services
+            .cancel_job_for(&principal, &job_id)
+            .map_err(|e| self.err_res(&principal, "job_cancel", None, Some(&params.job_id), &e))?;
+        self.ok_res(
             &principal,
             "job_cancel",
             None,

@@ -8,11 +8,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use workbench_contracts::{
-    AddMediaToVisionResponse, DeleteMediaFileResponse, StageOutputPayload, StageOutputResponse,
-    StudioMediaListResponse, StudioMediaMetadataResponse, StudioMediaModelsResponse,
-    SyncMediaPayload, SyncMediaResponse, UploadMediaResponse, VisionImportPayload,
+    AddMediaToVisionResponse, DeleteMediaFileResponse, Principal, StageOutputPayload,
+    StageOutputResponse, StudioMediaListResponse, StudioMediaMetadataResponse,
+    StudioMediaModelsResponse, SyncMediaPayload, SyncMediaResponse, UploadMediaResponse,
+    VisionImportPayload,
 };
-use workbench_core::ListStudioMediaParams;
+use workbench_generation::ListStudioMediaParams;
 
 use crate::error::ApiResult;
 use crate::middleware::{ApiState, AuthPrincipal};
@@ -34,7 +35,7 @@ struct MediaImagesQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MediaMetadataQuery {
+struct MediaPathQuery {
     #[serde(default = "default_output")]
     scope: String,
     #[serde(default)]
@@ -42,17 +43,6 @@ struct MediaMetadataQuery {
     #[serde(default)]
     sha256: String,
     instance: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeleteMediaQuery {
-    #[serde(default = "default_output")]
-    scope: String,
-    #[serde(default)]
-    path: String,
-    #[serde(default)]
-    sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,16 +52,6 @@ struct MediaModelsQuery {
     kind: String,
     #[serde(default)]
     q: String,
-    instance: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RemoteViewQuery {
-    #[serde(default = "default_output")]
-    scope: String,
-    #[serde(default)]
-    path: String,
     instance: Option<String>,
 }
 
@@ -109,17 +89,32 @@ pub fn router() -> Router<ApiState> {
         .route("/api/studio/media/models", get(list_media_models))
 }
 
+async fn resolve_target(
+    state: &ApiState,
+    principal: &Principal,
+    instance: Option<&str>,
+) -> ApiResult<String> {
+    Ok(state
+        .services
+        .resolve_agent_scoped_target(principal, instance)
+        .await?
+        .url)
+}
+
 async fn list_media_images(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<MediaImagesQuery>,
 ) -> ApiResult<Json<StudioMediaListResponse>> {
+    let url = resolve_target(&state, &principal, query.instance.as_deref()).await?;
     Ok(Json(
         state
             .services
+            .generation
             .list_studio_media_images(
                 &principal,
-                ListStudioMediaParams {
+                Some(url.as_str()),
+                &ListStudioMediaParams {
                     scope: query.scope,
                     q: query.q,
                     offset: query.offset,
@@ -135,16 +130,13 @@ async fn list_media_images(
 async fn remote_media_view(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<RemoteViewQuery>,
+    Query(query): Query<MediaPathQuery>,
 ) -> ApiResult<Response> {
+    let url = resolve_target(&state, &principal, query.instance.as_deref()).await?;
     let (bytes, mime) = state
         .services
-        .remote_studio_media_view(
-            &principal,
-            &query.scope,
-            &query.path,
-            query.instance.as_deref(),
-        )
+        .generation
+        .remote_studio_media_view(&principal, &url, &query.scope, &query.path)
         .await?;
     let mut resp = (StatusCode::OK, bytes).into_response();
     if let Ok(ct) = HeaderValue::from_str(&mime) {
@@ -160,17 +152,23 @@ async fn remote_media_view(
 async fn get_media_metadata(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<MediaMetadataQuery>,
+    Query(query): Query<MediaPathQuery>,
 ) -> ApiResult<Json<StudioMediaMetadataResponse>> {
+    let url = if query.sha256.trim().is_empty() {
+        Some(resolve_target(&state, &principal, query.instance.as_deref()).await?)
+    } else {
+        None
+    };
     Ok(Json(
         state
             .services
+            .generation
             .get_studio_media_metadata(
                 &principal,
+                url.as_deref(),
                 &query.scope,
                 &query.path,
                 &query.sha256,
-                query.instance.as_deref(),
             )
             .await?,
     ))
@@ -179,10 +177,20 @@ async fn get_media_metadata(
 async fn delete_media_file(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<DeleteMediaQuery>,
+    Query(query): Query<MediaPathQuery>,
 ) -> ApiResult<Json<DeleteMediaFileResponse>> {
-    Ok(Json(state.services.delete_studio_media_file(
+    let local_root = state
+        .services
+        .local_overrides
+        .local
+        .comfy_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    Ok(Json(state.services.generation.delete_studio_media_file(
         &principal,
+        local_root.as_deref(),
         &query.scope,
         &query.path,
         &query.sha256,
@@ -194,10 +202,12 @@ async fn stage_output(
     AuthPrincipal(principal): AuthPrincipal,
     Json(payload): Json<StageOutputPayload>,
 ) -> ApiResult<Json<StageOutputResponse>> {
+    let url = resolve_target(&state, &principal, payload.instance.as_deref()).await?;
     Ok(Json(
         state
             .services
-            .stage_studio_output(&principal, payload)
+            .generation
+            .stage_studio_output(&principal, &url, payload)
             .await?,
     ))
 }
@@ -208,10 +218,12 @@ async fn upload_media(
     Query(query): Query<UploadMediaQuery>,
     body: Bytes,
 ) -> ApiResult<Json<UploadMediaResponse>> {
+    let url = resolve_target(&state, &principal, query.instance.as_deref()).await?;
     Ok(Json(
         state
             .services
-            .upload_studio_media_bytes(&principal, body.to_vec(), query.instance.as_deref())
+            .generation
+            .upload_studio_media_bytes(&principal, Some(url.as_str()), body.to_vec())
             .await?,
     ))
 }
@@ -222,8 +234,13 @@ async fn sync_media(
     payload: Option<Json<SyncMediaPayload>>,
 ) -> ApiResult<Json<SyncMediaResponse>> {
     let req = payload.map(|Json(p)| p).unwrap_or_default();
+    let url = resolve_target(&state, &principal, req.instance.as_deref()).await?;
     Ok(Json(
-        state.services.sync_studio_media(&principal, req).await?,
+        state
+            .services
+            .generation
+            .sync_studio_media(&principal, &url, req)
+            .await?,
     ))
 }
 
@@ -232,12 +249,22 @@ async fn add_media_to_vision(
     AuthPrincipal(principal): AuthPrincipal,
     Json(payload): Json<VisionImportPayload>,
 ) -> ApiResult<Json<AddMediaToVisionResponse>> {
-    Ok(Json(
-        state
-            .services
-            .add_studio_media_to_vision(&principal, payload)
-            .await?,
-    ))
+    let comfy_url = if payload
+        .sha256
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        None
+    } else {
+        Some(resolve_target(&state, &principal, payload.instance.as_deref()).await?)
+    };
+    let summary = state
+        .services
+        .generation
+        .import_studio_media_to_vision_asset(&principal, comfy_url.as_deref(), &payload)
+        .await?;
+    let asset = state.services.assets.sign_summary(&principal, summary)?;
+    Ok(Json(AddMediaToVisionResponse { asset }))
 }
 
 async fn list_media_models(
@@ -245,10 +272,18 @@ async fn list_media_models(
     AuthPrincipal(principal): AuthPrincipal,
     Query(query): Query<MediaModelsQuery>,
 ) -> ApiResult<Json<StudioMediaModelsResponse>> {
+    let url = resolve_target(&state, &principal, query.instance.as_deref()).await?;
     Ok(Json(
         state
             .services
-            .list_studio_media_models(&principal, &query.kind, &query.q, query.instance.as_deref())
+            .generation
+            .list_studio_media_models(
+                &principal,
+                Some(url.as_str()),
+                &state.services.manifest.models,
+                &query.kind,
+                &query.q,
+            )
             .await?,
     ))
 }

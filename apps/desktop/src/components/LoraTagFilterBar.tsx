@@ -10,7 +10,7 @@ import { useI18n } from "@/i18n";
 import { NEUTRAL_TAG_PILL_CLASS, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { mergeUniqueTags, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
-import "./LoraTagSettings.css";
+import "@/styles/components/LoraTagSettings.css";
 
 const QUICK_BLACKLIST_TAGS = ["censored", "uncensored", "mosaic censoring", "bar censor"];
 

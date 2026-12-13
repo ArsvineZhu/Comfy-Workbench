@@ -13,10 +13,12 @@ use workbench_contracts::{
 use workbench_platform::config::{LocalOverrides, Manifest};
 use workbench_platform::jobs::JobScheduler;
 use workbench_platform::network::NetworkHub;
+use workbench_platform::os::find_executable_on_path;
 use workbench_platform::secrets::SecretStore;
 use workbench_platform::store::StudioStore;
 
 use crate::colab_jobs::{LiveSyncOptions, run_live_sync_steps};
+use crate::colab_requests::ColabUpRequest;
 use crate::provider::{
     ColabCallOptions, ColabRemoteOps, ComputeError, probe_loopback_system_stats,
 };
@@ -24,7 +26,6 @@ use crate::remote_scripts::{
     RemoteDeploySpec, build_link_start_script, build_setup_script, build_share_script,
     extract_share_url, resolve_stage_options,
 };
-use crate::service::ColabUpRequest;
 use crate::ssh_tunnel::SshTunnelManager;
 use crate::state::save_last_colab_tunnel;
 
@@ -48,20 +49,8 @@ pub fn resolve_colab_exe(repo_root: Option<&Path>, configured: &str) -> String {
     if !trimmed.is_empty() && trimmed != "colab" {
         return trimmed.to_owned();
     }
-    #[cfg(windows)]
-    let candidates = ["colab.exe", "colab"];
-    #[cfg(not(windows))]
-    let candidates = ["colab"];
-
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for name in candidates {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return candidate.to_string_lossy().into_owned();
-                }
-            }
-        }
+    if let Some(found) = find_executable_on_path("colab") {
+        return found.to_string_lossy().into_owned();
     }
     if let Some(root) = repo_root {
         let rel_paths: &[&[&str]] = if cfg!(windows) {
@@ -77,10 +66,9 @@ pub fn resolve_colab_exe(repo_root: Option<&Path>, configured: &str) -> String {
             ]
         };
         for parts in rel_paths {
-            let mut candidate = root.to_path_buf();
-            for seg in *parts {
-                candidate.push(seg);
-            }
+            let candidate = parts
+                .iter()
+                .fold(root.to_path_buf(), |acc, seg| acc.join(seg));
             if candidate.is_file() {
                 return candidate.to_string_lossy().into_owned();
             }
@@ -89,22 +77,18 @@ pub fn resolve_colab_exe(repo_root: Option<&Path>, configured: &str) -> String {
     "colab".to_owned()
 }
 
-pub(crate) fn resolve_hf_env(
-    ctx: Option<&ColabRuntimeContext>,
-) -> Option<BTreeMap<String, String>> {
-    let secret_tok = ctx
-        .and_then(|c| c.secrets.get("hf_token").ok().flatten())
+pub fn resolve_hf_env(secrets: Option<&Arc<dyn SecretStore>>) -> Option<BTreeMap<String, String>> {
+    let secret_tok = secrets
+        .and_then(|s| s.get("hf_token").ok().flatten())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     let env_tok = std::env::var("HF_TOKEN")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    secret_tok.or(env_tok).map(|token| {
-        let mut map = BTreeMap::new();
-        map.insert("HF_TOKEN".to_owned(), token);
-        map
-    })
+    secret_tok
+        .or(env_tok)
+        .map(|token| BTreeMap::from([("HF_TOKEN".to_owned(), token)]))
 }
 
 fn hardware_matches(existing_hw: &str, requested_gpu: Option<&str>) -> bool {
@@ -179,7 +163,7 @@ pub(crate) async fn ensure_colab_session(
     create_session_with_gpu_retry(colab, jobs, job_id, req, gpu_retry_delay(), opts).await
 }
 
-async fn create_session_with_gpu_retry(
+pub async fn create_session_with_gpu_retry(
     colab: &dyn ColabRemoteOps,
     jobs: &JobScheduler,
     job_id: &JobId,
@@ -315,59 +299,67 @@ pub(crate) async fn run_colab_deploy_steps(
         include_stager: true,
         restart_comfyui: false,
     };
-    let hf_env = resolve_hf_env(ctx);
-
+    let hf_env = resolve_hf_env(ctx.map(|c| &c.secrets));
     let _ = jobs.append_log(
         job_id,
         "info",
         "Deploying ComfyUI, custom nodes, and NVMe stager on Colab...",
     );
-    let setup_script = build_setup_script(manifest, overrides, &deploy_spec)?;
-    let setup_res = colab
-        .exec_script(
-            ColabExecParams {
-                session: req.session.clone(),
-                script: setup_script,
-                timeout_s: Some(0.0),
-                env: hf_env.clone(),
-                max_retries: Some(2),
-                stream: Some(true),
-            },
-            call_opts.clone(),
-        )
-        .await?;
-    if setup_res.exit_code != 0 || !setup_res.output.contains("SETUP_COMPLETE") {
-        return Err(ComputeError::Internal(format!(
-            "Remote setup failed on '{}' (exit {})",
-            req.session, setup_res.exit_code
-        )));
-    }
-
+    exec_checked_script(
+        colab,
+        &req.session,
+        build_setup_script(manifest, overrides, &deploy_spec)?,
+        hf_env.clone(),
+        Some("SETUP_COMPLETE"),
+        "Remote setup",
+        call_opts.clone(),
+    )
+    .await?;
+    let mut link_spec = deploy_spec;
+    link_spec.include_stager = false;
     let _ = jobs.append_log(
         job_id,
         "info",
         "Linking Drive directories and starting remote ComfyUI...",
     );
-    let mut link_spec = deploy_spec;
-    link_spec.include_stager = false;
-    let start_script = build_link_start_script(manifest, overrides, &link_spec)?;
-    let start_res = colab
+    exec_checked_script(
+        colab,
+        &req.session,
+        build_link_start_script(manifest, overrides, &link_spec)?,
+        hf_env,
+        Some("COMFYUI_READY"),
+        "Remote ComfyUI startup",
+        call_opts,
+    )
+    .await
+}
+
+pub(crate) async fn exec_checked_script(
+    colab: &dyn ColabRemoteOps,
+    session: &str,
+    script: String,
+    env: Option<BTreeMap<String, String>>,
+    marker: Option<&str>,
+    err_label: &str,
+    call_opts: ColabCallOptions,
+) -> Result<(), ComputeError> {
+    let res = colab
         .exec_script(
             ColabExecParams {
-                session: req.session.clone(),
-                script: start_script,
+                session: session.to_owned(),
+                script,
                 timeout_s: Some(0.0),
-                env: hf_env,
+                env,
                 max_retries: Some(2),
                 stream: Some(true),
             },
             call_opts,
         )
         .await?;
-    if start_res.exit_code != 0 || !start_res.output.contains("COMFYUI_READY") {
+    if res.exit_code != 0 || marker.is_some_and(|m| !res.output.contains(m)) {
         return Err(ComputeError::Internal(format!(
-            "Remote ComfyUI startup failed on '{}' (exit {})",
-            req.session, start_res.exit_code
+            "{err_label} failed on '{session}' (exit {})",
+            res.exit_code
         )));
     }
     Ok(())
@@ -532,7 +524,3 @@ pub(crate) fn build_local_config_summary(
         installed,
     }
 }
-
-#[cfg(test)]
-#[path = "colab_ops_tests.rs"]
-mod tests;

@@ -3,16 +3,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AccessLevel, AgentCapability, MediaPolicy, ResourceKind } from "@comfy-workbench/protocol";
 import { Copy, Plus } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { type MessageKey, useI18n } from "@/i18n";
 import { accessLevelLabel, mediaPolicyLabel, resourceKindLabel } from "@/lib/agentLabels";
 import { copyText } from "@/lib/platform";
-import "./ShareWithAgentDialog.css";
+import "@/styles/components/ShareWithAgentDialog.css";
 
 type TtlPreset = "15m" | "1h" | "24h" | "never";
 
@@ -22,7 +23,7 @@ interface ShareWithAgentDialogProps {
   resourceKind: ResourceKind;
   resourceId: string;
   resourceLabel: string;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 function defaultCapsForKind(kind: ResourceKind): AgentCapability[] {
@@ -90,10 +91,7 @@ export function ShareWithAgentDialog({
     }
   }, [effectiveTokenId, existingGrant, open]);
 
-  const showError = (err: unknown) => {
-    const notice = formatErrorNotice(err);
-    onNotify(notice.message, "error", notice.detail);
-  };
+  const showError = (err: unknown) => notifyApiError(onNotify, t, err);
 
   const mintMutation = useMutation({
     mutationFn: (name: string) =>

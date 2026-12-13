@@ -35,7 +35,7 @@ import { type JobLogStore, useJobLogSnapshot } from "@/hooks/jobLogStore";
 import { useI18n, type MessageKey } from "@/i18n";
 import { openExternalUrl } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import "./TerminalTray.css";
+import "@/styles/components/TerminalTray.css";
 
 interface CoalescedJobOption {
   id: string;

@@ -1,5 +1,5 @@
+import type { LintRule, LintRulesDocument } from "@comfy-workbench/protocol";
 import { defaultTranslate, type MessageKey, type Translate } from "@/i18n/catalog";
-import type { LintRule, LintRulesDocument } from "@/studio/contracts/intelligence";
 import type { ResolvedTokenEntry } from "./inheritance";
 import { normalizeTokenKey } from "./raw";
 

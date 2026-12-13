@@ -7,13 +7,22 @@ use workbench_contracts::{
 use super::JobError;
 use crate::store::{OptionalExtension, StoreError, params, parse_rfc3339_utc};
 
+pub(super) type OrphanJobMeta = (JobId, JobKind, Option<ResourceRef>, Option<String>);
+type JobMetaRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 pub(super) fn reconcile_orphans_tx(
     tx: &rusqlite::Transaction<'_>,
     now_str: &str,
-) -> Result<Vec<(JobId, JobKind, Option<ResourceRef>)>, JobError> {
+) -> Result<Vec<OrphanJobMeta>, JobError> {
     let mut stmt = tx
         .prepare(
-            "SELECT id, kind, resource_kind, resource_id FROM jobs \
+            "SELECT id, kind, resource_kind, resource_id, trace_id FROM jobs \
              WHERE status IN ('queued', 'running', 'waitingInput', 'cancelling', 'reconciling')",
         )
         .map_err(StoreError::from)?;
@@ -23,7 +32,8 @@ pub(super) fn reconcile_orphans_tx(
             let kind: String = row.get(1)?;
             let rk: Option<String> = row.get(2)?;
             let rid: Option<String> = row.get(3)?;
-            Ok((id, kind, rk, rid))
+            let trace_id: Option<String> = row.get(4)?;
+            Ok((id, kind, rk, rid, trace_id))
         })
         .map_err(StoreError::from)?
         .collect::<Result<Vec<_>, _>>()
@@ -40,10 +50,10 @@ pub(super) fn reconcile_orphans_tx(
     }
 
     let mut out = Vec::with_capacity(rows.len());
-    for (id, kind_raw, rk_raw, rid_raw) in rows {
+    for (id, kind_raw, rk_raw, rid_raw, trace_id) in rows {
         let kind = parse_job_kind(&kind_raw)?;
         let resource_ref = parse_resource_ref(rk_raw.as_deref(), rid_raw.as_deref())?;
-        out.push((JobId(id), kind, resource_ref));
+        out.push((JobId(id), kind, resource_ref, trace_id));
     }
     Ok(out)
 }
@@ -55,8 +65,10 @@ pub(super) fn insert_log_tx(
     now_str: &str,
     level: &str,
     message: &str,
-) -> Result<(JobLogEntry, Option<ResourceRef>), JobError> {
-    let (_status, _kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+    active_trace_id: Option<String>,
+) -> Result<(JobLogEntry, Option<ResourceRef>, Option<String>), JobError> {
+    let (_status, _kind, resource_ref, job_trace_id) = fetch_job_meta(tx, job_id)?;
+    let trace_id = active_trace_id.or(job_trace_id);
     let next_seq: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM job_logs WHERE job_id = ?1",
@@ -76,8 +88,9 @@ pub(super) fn insert_log_tx(
         timestamp: now,
         level: level.to_owned(),
         message: message.to_owned(),
+        trace_id: trace_id.clone(),
     };
-    Ok((entry, resource_ref))
+    Ok((entry, resource_ref, trace_id))
 }
 
 pub(super) fn apply_submit_input_tx(
@@ -85,8 +98,8 @@ pub(super) fn apply_submit_input_tx(
     job_id: &JobId,
     now_str: &str,
     reply: &mut PromptReplyParams,
-) -> Result<(JobKind, Option<ResourceRef>, JobSnapshot), JobError> {
-    let (current, kind, resource_ref) = fetch_job_meta(tx, job_id)?;
+) -> Result<(JobKind, Option<ResourceRef>, Option<String>, JobSnapshot), JobError> {
+    let (current, kind, resource_ref, trace_id) = fetch_job_meta(tx, job_id)?;
     if current != JobStatus::WaitingInput {
         return Err(JobError::InvalidTransition {
             job_id: job_id.0.clone(),
@@ -125,27 +138,28 @@ pub(super) fn apply_submit_input_tx(
     )
     .map_err(StoreError::from)?;
     let snap = require_snapshot_in(tx, job_id)?;
-    Ok((kind, resource_ref, snap))
+    Ok((kind, resource_ref, trace_id, snap))
 }
 
 pub(super) fn fetch_job_meta(
     tx: &rusqlite::Transaction<'_>,
     job_id: &JobId,
-) -> Result<(JobStatus, JobKind, Option<ResourceRef>), JobError> {
-    let row: Option<(String, String, Option<String>, Option<String>)> = tx
+) -> Result<(JobStatus, JobKind, Option<ResourceRef>, Option<String>), JobError> {
+    let row: Option<JobMetaRow> = tx
         .query_row(
-            "SELECT status, kind, resource_kind, resource_id FROM jobs WHERE id = ?1",
+            "SELECT status, kind, resource_kind, resource_id, trace_id FROM jobs WHERE id = ?1",
             params![job_id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(StoreError::from)?;
-    let (status_raw, kind_raw, rk, rid) =
+    let (status_raw, kind_raw, rk, rid, trace_id) =
         row.ok_or_else(|| JobError::NotFound(job_id.0.clone()))?;
     Ok((
         parse_job_status(&status_raw)?,
         parse_job_kind(&kind_raw)?,
         parse_resource_ref(rk.as_deref(), rid.as_deref())?,
+        trace_id,
     ))
 }
 
@@ -173,7 +187,7 @@ pub(super) fn select_snapshot_with_ref(
              j.created_at, j.started_at, j.finished_at, j.progress_json, j.result_json, \
              j.error, j.pending_prompt_json, \
              (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id), \
-             j.resource_kind, j.resource_id \
+             j.resource_kind, j.resource_id, j.trace_id \
              FROM jobs j WHERE j.id = ?1",
             params![job_id.as_str()],
             row_to_snapshot_with_ref,
@@ -213,8 +227,9 @@ pub(super) fn select_logs_since(
 ) -> Result<Vec<JobLogEntry>, JobError> {
     let mut stmt = conn
         .prepare(
-            "SELECT job_id, seq, timestamp, level, message FROM job_logs \
-             WHERE job_id = ?1 AND seq >= ?2 ORDER BY seq ASC",
+            "SELECT l.job_id, l.seq, l.timestamp, l.level, l.message, j.trace_id \
+             FROM job_logs l LEFT JOIN jobs j ON j.id = l.job_id \
+             WHERE l.job_id = ?1 AND l.seq >= ?2 ORDER BY l.seq ASC",
         )
         .map_err(StoreError::from)?;
     let rows = stmt
@@ -224,20 +239,22 @@ pub(super) fn select_logs_since(
             let ts: String = row.get(2)?;
             let level: String = row.get(3)?;
             let message: String = row.get(4)?;
-            Ok((id, seq, ts, level, message))
+            let trace_id: Option<String> = row.get(5)?;
+            Ok((id, seq, ts, level, message, trace_id))
         })
         .map_err(StoreError::from)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
 
     rows.into_iter()
-        .map(|(id, seq, ts, level, message)| {
+        .map(|(id, seq, ts, level, message, trace_id)| {
             Ok(JobLogEntry {
                 job_id: JobId(id),
                 seq,
                 timestamp: parse_rfc3339_utc(&ts)?,
                 level,
                 message,
+                trace_id,
             })
         })
         .collect()
@@ -263,7 +280,7 @@ pub(super) fn select_job_list_with_refs(
              j.created_at, j.started_at, j.finished_at, j.progress_json, j.result_json, \
              j.error, j.pending_prompt_json, \
              (SELECT COALESCE(MAX(l.seq), 0) + 1 FROM job_logs l WHERE l.job_id = j.id), \
-             j.resource_kind, j.resource_id \
+             j.resource_kind, j.resource_id, j.trace_id \
              FROM jobs j ORDER BY j.created_at DESC, j.id DESC LIMIT ?1",
         )
         .map_err(StoreError::from)?;
@@ -303,6 +320,7 @@ fn row_to_snapshot(
     let error: Option<String> = row.get(10)?;
     let prompt_raw: Option<String> = row.get(11)?;
     let next_log_seq: i64 = row.get(12)?;
+    let trace_id: Option<String> = row.get(15)?;
 
     let parsed = (|| -> Result<JobSnapshot, JobError> {
         let progress = decode_optional_json::<JobProgressSnapshot>(
@@ -318,6 +336,7 @@ fn row_to_snapshot(
             label,
             status: parse_job_status(&status_raw)?,
             origin_principal_id,
+            trace_id,
             created_at: parse_rfc3339_utc(&created_raw)?,
             started_at: started_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
             finished_at: finished_raw.as_deref().map(parse_rfc3339_utc).transpose()?,
@@ -349,40 +368,17 @@ fn decode_optional_json<T: serde::de::DeserializeOwned>(
     })
 }
 
+fn parse_serde_enum<T: serde::de::DeserializeOwned>(raw: &str, label: &str) -> Result<T, JobError> {
+    serde_json::from_value(serde_json::Value::String(raw.to_owned()))
+        .map_err(|_| JobError::Store(StoreError::InvalidData(format!("unknown {label} '{raw}'"))))
+}
+
 pub(super) fn parse_job_kind(raw: &str) -> Result<JobKind, JobError> {
-    match raw {
-        "colabUp" => Ok(JobKind::ColabUp),
-        "colabSync" => Ok(JobKind::ColabSync),
-        "colabFetchModels" => Ok(JobKind::ColabFetchModels),
-        "colabTrain" => Ok(JobKind::ColabTrain),
-        "colabAttachTrain" => Ok(JobKind::ColabAttachTrain),
-        "localSync" => Ok(JobKind::LocalSync),
-        "modelDownload" => Ok(JobKind::ModelDownload),
-        "loraTag" => Ok(JobKind::LoraTag),
-        "loraWatermarkScan" => Ok(JobKind::LoraWatermarkScan),
-        "studioBatch" => Ok(JobKind::StudioBatch),
-        "visionAnalyze" => Ok(JobKind::VisionAnalyze),
-        other => Err(JobError::Store(StoreError::InvalidData(format!(
-            "unknown job kind '{other}'"
-        )))),
-    }
+    parse_serde_enum(raw, "job kind")
 }
 
 pub(super) fn parse_job_status(raw: &str) -> Result<JobStatus, JobError> {
-    match raw {
-        "queued" => Ok(JobStatus::Queued),
-        "running" => Ok(JobStatus::Running),
-        "awaitingApproval" => Ok(JobStatus::AwaitingApproval),
-        "waitingInput" => Ok(JobStatus::WaitingInput),
-        "cancelling" => Ok(JobStatus::Cancelling),
-        "cancelled" => Ok(JobStatus::Cancelled),
-        "succeeded" => Ok(JobStatus::Succeeded),
-        "failed" => Ok(JobStatus::Failed),
-        "reconciling" => Ok(JobStatus::Reconciling),
-        other => Err(JobError::Store(StoreError::InvalidData(format!(
-            "unknown job status '{other}'"
-        )))),
-    }
+    parse_serde_enum(raw, "job status")
 }
 
 pub(super) fn serialize_resource_ref(
@@ -408,20 +404,8 @@ pub(super) fn parse_resource_ref(
     let (Some(kind_str), Some(id_str)) = (kind_raw, id_raw) else {
         return Ok(None);
     };
-    let kind = match kind_str {
-        "collection" => ResourceKind::Collection,
-        "scene" => ResourceKind::Scene,
-        "run" => ResourceKind::Run,
-        "asset" => ResourceKind::Asset,
-        "loraProject" => ResourceKind::LoraProject,
-        other => {
-            return Err(JobError::Store(StoreError::InvalidData(format!(
-                "unknown resource kind '{other}'"
-            ))));
-        }
-    };
     Ok(Some(ResourceRef {
-        kind,
+        kind: parse_serde_enum::<ResourceKind>(kind_str, "resource kind")?,
         id: id_str.to_owned(),
     }))
 }

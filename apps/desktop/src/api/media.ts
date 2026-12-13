@@ -1,9 +1,14 @@
 import { infiniteQueryOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
-import type { StageOutputResponse, StudioMediaItem, UploadMediaResponse } from "@comfy-workbench/protocol";
+import type {
+  AssetNsfwVerdict,
+  StageOutputResponse,
+  StudioMediaItem,
+  UploadMediaResponse,
+} from "@comfy-workbench/protocol";
 import { workbenchApi } from "@/api/http";
 import { hubKeys } from "@/api/hubQueries";
 import type { VisionSource } from "@/api/vision";
-import { nsfwCheckForAsset, type NsfwCheckItem, type NsfwVerdict } from "@/lib/nsfw";
+import { nsfwCheckForAsset, type NsfwCheckItem } from "@/lib/nsfw";
 
 export type { StudioMediaItem };
 
@@ -36,10 +41,8 @@ export function mediaItemPath(item: StudioMediaItem): string {
   return item.path ?? item.name;
 }
 
-export function mediaItemKnownVerdict(item: StudioMediaItem): NsfwVerdict | null {
-  return item.isNsfw
-    ? { isNsfw: true, level: "explicit", score: 1, source: "server" }
-    : null;
+export function mediaItemKnownVerdict(item: StudioMediaItem): AssetNsfwVerdict | null {
+  return item.nsfwVerdict ?? null;
 }
 
 export function stagedWidgetValue(

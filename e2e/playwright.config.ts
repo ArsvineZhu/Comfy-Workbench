@@ -42,12 +42,12 @@ const chromiumExe = resolveChromiumExecutable();
 
 export default defineConfig({
   testDir: "./specs",
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: true,
+  workers: process.env.CI ? 2 : 3,
   retries: 0,
-  timeout: 90_000,
+  timeout: 60_000,
   expect: {
-    timeout: 15_000,
+    timeout: 12_000,
   },
   reporter: [["list"]],
   use: {

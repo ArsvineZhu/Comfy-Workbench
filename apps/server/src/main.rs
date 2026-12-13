@@ -10,22 +10,25 @@ use clap::Parser;
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 use workbench_api::{API_VERSION, ApiConfig, build_router};
-use workbench_contracts::RuntimeFileInfo;
+use workbench_contracts::{ENV_DATA_DIR, RuntimeFileInfo};
 use workbench_core::{AppServices, CoreBootstrapConfig};
 use workbench_platform::config::{
     InstanceLock, LocalOverrides, LockError, find_repo_root, resolve_data_dir,
 };
 use workbench_platform::network::NetworkHub;
+use workbench_platform::telemetry::{attach_diagnostics_sink, init_early_telemetry};
 
 use crate::cli::ServerArgs;
 use crate::runtime::{
-    emit_ready_line, generate_owner_token, init_tracing, probe_existing_instance, wait_for_shutdown,
+    emit_ready_line, generate_owner_token, probe_existing_instance, wait_for_shutdown,
 };
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = ServerArgs::parse();
-    init_tracing(args.backend_log.as_deref());
+    if let Err(err) = init_early_telemetry(args.backend_log.as_deref()) {
+        eprintln!("warning: early telemetry init failed: {err}");
+    }
 
     match run_server(args).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -53,6 +56,10 @@ async fn run_server(args: ServerArgs) -> Result<(), String> {
             ));
         }
     };
+
+    if let Err(err) = attach_diagnostics_sink(&data_dir) {
+        warn!("failed to attach diagnostics JSONL sink: {err}");
+    }
 
     let owner_token = match args
         .token
@@ -170,7 +177,7 @@ async fn handle_already_locked(args: &ServerArgs, data_dir: &Path) -> Result<(),
 }
 
 fn resolve_cli_data_dir(args: &ServerArgs, repo_root: Option<&Path>) -> PathBuf {
-    let env_dir = std::env::var("COMFY_STUDIO_DATA_DIR").ok();
+    let env_dir = std::env::var(ENV_DATA_DIR).ok();
     let local_pair = if let Some(explicit) = &args.local_config {
         LocalOverrides::from_file(explicit)
             .ok()

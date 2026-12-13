@@ -24,7 +24,12 @@ fn enqueue_train_inner(
     name: String,
     body: ColabTrainPayload,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let req = state.services.build_colab_train_request(name, body);
+    let req = workbench_training::build_colab_train_request(
+        name,
+        body,
+        &state.services.local_overrides,
+        &state.services.manifest,
+    );
     let snap = state
         .services
         .training_runner
@@ -62,7 +67,11 @@ pub(super) async fn colab_readiness(
     Path(name): Path<String>,
     Query(query): Query<ReadinessQuery>,
 ) -> ApiResult<Json<ColabReadinessReport>> {
-    let drive_root = state.services.resolve_colab_drive_root(query.drive_root);
+    let drive_root = workbench_training::resolve_colab_drive_root(
+        query.drive_root,
+        &state.services.local_overrides,
+        &state.services.manifest,
+    );
     let lora_root = query
         .lora_root
         .map(|s| s.trim().to_owned())
@@ -77,7 +86,10 @@ pub(super) async fn colab_readiness(
             Some(lora_root.as_str()),
             CancellationToken::new(),
         ),
-        state.services.build_compute_preflight(&principal),
+        state
+            .services
+            .compute
+            .build_preflight(&principal, &state.services.data_dir),
     );
     let mut report = report_res?;
     report.authenticated = preflight.google_auth.authenticated || report.authenticated;
@@ -94,9 +106,12 @@ fn enqueue_colab_stage(
     kind: JobKind,
     label_prefix: &str,
 ) -> ApiResult<Json<JobSnapshot>> {
-    let req = state
-        .services
-        .build_colab_train_request(name.to_owned(), body);
+    let req = workbench_training::build_colab_train_request(
+        name.to_owned(),
+        body,
+        &state.services.local_overrides,
+        &state.services.manifest,
+    );
     let snap = state.services.training_runner.enqueue_stage_job(
         principal,
         name,

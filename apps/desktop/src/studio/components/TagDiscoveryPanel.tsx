@@ -1,4 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import type {
+  LlmConnectionTestResponse,
+  LlmSettingsView,
+  SceneToTagsResponse,
+  UpdateLlmSettingsPayload,
+} from "@comfy-workbench/protocol";
 import { Check, Plus, Settings2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -8,15 +14,9 @@ import { Switch } from "@/components/ui/switch";
 import { InfoTip } from "@/components/ui/tooltip";
 import { useKeywordSearch } from "@/hooks/useKeywordSearch";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
+import type { TagCategory } from "@/lib/dictionary";
 import { formatTagCount } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
-import type {
-  LlmConnectionTestResponse,
-  LlmSettingsView,
-  SceneToTagsResponse,
-  TagCategory,
-  UpdateLlmSettingsPayload,
-} from "@/studio/contracts/intelligence";
 import { useI18n } from "@/i18n";
 
 interface TagDiscoveryPanelProps {

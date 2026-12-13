@@ -281,7 +281,7 @@ fn split_tokens(norm_space: &str) -> Vec<&str> {
     expanded
 }
 
-/// Authoritative NSFW tag check matching `src/comfy_studio/vision/tag_classifier.py::is_nsfw_tag`.
+/// Authoritative NSFW tag check across raw and canonical Danbooru/PixAI tags.
 pub fn is_nsfw_tag(tag: &str, canonical: &str) -> bool {
     is_nsfw_tag_with_extras::<std::collections::hash_map::RandomState>(tag, canonical, None)
 }

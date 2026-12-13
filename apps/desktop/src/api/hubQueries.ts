@@ -2,6 +2,14 @@ import { queryOptions } from "@tanstack/react-query";
 import { workbenchApi } from "./http";
 import { fetchAssetDetail } from "./vision";
 
+export const runtimeKeys = {
+  system: ["runtime", "system"] as const,
+  instances: ["runtime", "instances"] as const,
+  jobs: ["runtime", "jobs"] as const,
+  localModels: ["runtime", "local-models"] as const,
+  compute: ["runtime", "instances"] as const,
+};
+
 export const hubKeys = {
   runs: ["history", "runs"] as const,
   assets: ["vision", "assets"] as const,
@@ -59,8 +67,8 @@ export const hubQueries = {
     queryFn: ({ signal }) => workbenchApi.compute.preflight(signal),
   }),
   computeStatus: () => queryOptions({
-    queryKey: ["runtime", "compute"],
+    queryKey: runtimeKeys.instances,
     queryFn: ({ signal }) => workbenchApi.compute.status(signal),
-    staleTime: 15_000,
+    staleTime: 10_000,
   }),
 };

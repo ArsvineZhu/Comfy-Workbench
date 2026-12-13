@@ -1,21 +1,19 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { workbenchApi } from "@/api/http";
-import { hubKeys, hubQueries } from "@/api/hubQueries";
+import type { CreateLoraProjectInput } from "@comfy-workbench/client";
 import type {
-  CreateLoraProjectInput,
   LoraConfigPatch,
   LoraPreset,
   LoraProjectDetail,
   LoraProjectItemDto,
-} from "@/api/lora";
-import type { ImageRegion } from "@/api/vision";
+  WatermarkRegionRect,
+} from "@comfy-workbench/protocol";
+import { workbenchApi } from "@/api/http";
+import { hubKeys, hubQueries } from "@/api/hubQueries";
 import type { JobSummary, VisionComputeMode } from "@/api/system";
-import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useI18n } from "@/i18n";
-import { isSupportedImageFile } from "@/lib/files";
 import { toDisplayTag } from "@/lib/tagNormalize";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, isSupportedImageFile } from "@/lib/utils";
 
 const WINDOWS_RESERVED_SLUGS = new Set([
   "CON", "PRN", "AUX", "NUL",
@@ -68,7 +66,29 @@ export function useLoraProject({
   const preset = selectedForm?.preset ?? detail?.summary.preset ?? "locon";
   const targetSteps = selectedForm?.targetSteps ?? detail?.config.targetSteps ?? 1600;
 
-  const { busyKey: effectiveBusy, isBusy: anyBusy, run } = useAsyncAction((msg) => onNotify(msg, "error"));
+  const [effectiveBusy, setEffectiveBusy] = useState<string | null>(null);
+  const anyBusy = effectiveBusy !== null;
+  const run = useCallback(
+    async <T = void>(
+      key: string,
+      fn: () => Promise<T>,
+      options?: { rethrow?: boolean },
+    ): Promise<T | undefined> => {
+      setEffectiveBusy(key);
+      try {
+        return await fn();
+      } catch (err) {
+        onNotify(errorMessage(err), "error");
+        if (options?.rethrow) {
+          throw err;
+        }
+        return undefined;
+      } finally {
+        setEffectiveBusy(null);
+      }
+    },
+    [onNotify],
+  );
 
   const loadReadiness = async (name: string) => {
     if (name) {
@@ -250,7 +270,7 @@ export function useLoraProject({
     });
   };
 
-  const saveMasks = async (sha256: string, maskRects: ImageRegion[]) => {
+  const saveMasks = async (sha256: string, maskRects: WatermarkRegionRect[]) => {
     if (!selectedName) {
       return;
     }
@@ -343,7 +363,7 @@ export function useLoraProject({
         onNotify(t("lora.toast.batchImported", { count: res.updatedCount }));
       }
       if (failures.length > 0) {
-        onNotify(`${failures.length} 个文件导入失败：${failures[0]}`, "error");
+        onNotify(t("lora.toast.importFailures", { count: failures.length, first: failures[0] ?? "" }), "error");
       }
     });
   };

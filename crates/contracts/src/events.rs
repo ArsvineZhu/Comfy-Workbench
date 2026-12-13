@@ -118,6 +118,9 @@ pub struct TaggedEvent {
     pub timestamp_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub resource_ref: Option<ResourceRef>,
     pub sensitivity: Sensitivity,
     pub event: DomainEvent,

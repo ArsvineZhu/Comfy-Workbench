@@ -46,7 +46,10 @@ async fn submit_generation(
     AuthPrincipal(principal): AuthPrincipal,
     Json(req): Json<SubmitGenerationRequest>,
 ) -> ApiResult<Json<BatchJobResponse>> {
-    let (_, workflow) = state.services.load_workflow_json(&req.workflow_name)?;
+    let (_, workflow) = state
+        .services
+        .workflow_catalog
+        .load_workflow_json(&req.workflow_name)?;
     let target = state
         .services
         .resolve_agent_scoped_target(&principal, req.instance_url.as_deref())
@@ -96,7 +99,10 @@ async fn submit_batch(
     let mut workflows = BTreeMap::new();
     for scene in &req.scenes {
         if !workflows.contains_key(&scene.workflow_name) {
-            let (_, wf) = state.services.load_workflow_json(&scene.workflow_name)?;
+            let (_, wf) = state
+                .services
+                .workflow_catalog
+                .load_workflow_json(&scene.workflow_name)?;
             workflows.insert(scene.workflow_name.clone(), wf);
         }
     }

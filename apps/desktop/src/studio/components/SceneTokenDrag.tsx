@@ -5,7 +5,7 @@ import {
   type CollisionDetection,
 } from "@dnd-kit/core";
 import type { SceneTokenList } from "@/studio/document/model";
-import "./SceneTokenDrag.css";
+import "@/styles/studio/SceneTokenDrag.css";
 
 export type MoveSceneToken = (id: string, from: SceneTokenList, to: SceneTokenList, before?: string) => void;
 export type SceneTokenDestination = { list: SceneTokenList; label: string };

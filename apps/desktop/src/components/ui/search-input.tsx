@@ -3,7 +3,7 @@ import { Search, X } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
-import "./search-input.css";
+import "@/styles/components/ui/search-input.css";
 
 interface SearchInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> {
   value: string;

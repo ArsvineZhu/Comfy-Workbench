@@ -53,6 +53,7 @@ fn tagged_union_wire_shapes_for_principal_event_and_rpc_notifications() {
     let tagged = TaggedEvent {
         id: 7,
         timestamp_ms: Utc::now().timestamp_millis(),
+        trace_id: Some("trace-abc".to_owned()),
         resource_ref: None,
         sensitivity: Sensitivity::Public,
         event: DomainEvent::JobStateChanged {
@@ -66,6 +67,11 @@ fn tagged_union_wire_shapes_for_principal_event_and_rpc_notifications() {
     let ev_json = serde_json::to_value(&tagged).unwrap();
     assert_eq!(ev_json["event"]["type"], "job_state_changed");
     assert_eq!(ev_json["event"]["status"], "awaitingApproval");
+    assert_eq!(ev_json["traceId"], "trace-abc");
+    assert_eq!(ErrorCode::from_http_status(401), ErrorCode::Unauthorized);
+    assert_eq!(ErrorCode::from_http_status(503), ErrorCode::UpstreamError);
+    assert_eq!(ErrorCode::from_http_status(418), ErrorCode::BadRequest);
+    assert_eq!(ErrorCode::Timeout.http_status(), 504);
 
     let reply_json = serde_json::to_value(RpcNotification::PromptReply(PromptReplyParams {
         prompt_id: "p1".to_owned(),

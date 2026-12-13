@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use workbench_auth::AuthError;
 use workbench_contracts::{ApiError, ApiErrorDetails, ErrorCode};
+use workbench_platform::telemetry::current_trace_id;
 
 #[derive(Debug, Error)]
 pub enum McpError {
@@ -35,6 +36,12 @@ pub(crate) fn api_error_to_mcp_error(err: &ApiError) -> ErrorData {
         fallback.insert("retryable".to_owned(), Value::Bool(err.retryable));
         fallback
     };
+
+    if !data_map.contains_key("traceId")
+        && let Some(tid) = current_trace_id()
+    {
+        data_map.insert("traceId".to_owned(), Value::String(tid));
+    }
 
     if err.code == ErrorCode::GrantRequired
         && let Some(ApiErrorDetails::GrantRequired(details)) = err.details.as_ref()

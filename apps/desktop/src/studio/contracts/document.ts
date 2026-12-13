@@ -16,7 +16,7 @@ import type {
   TagToken,
   WardrobeMode,
 } from "@comfy-workbench/protocol";
-import type { ControlValue } from "@/api/history";
+import type { ControlValue } from "@/lib/runOutputs";
 
 export type {
   CollectionBundle,

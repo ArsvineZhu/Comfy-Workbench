@@ -10,7 +10,7 @@
     }
   },
   "scripts": {
-    "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src",
+    "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

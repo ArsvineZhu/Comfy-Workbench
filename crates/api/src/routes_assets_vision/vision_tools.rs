@@ -249,8 +249,8 @@ pub(super) async fn nsfw_check(
         tokio::task::spawn_blocking(move || vision.evaluate_fast_nsfw_batch(&authorized_shas))
             .await
             .map_err(|err| {
-                ApiResponseError::new(
-                    workbench_contracts::ErrorCode::InternalError,
+                workbench_platform::error::DiagnosticError::internal(
+                    "vision_nsfw_fast_eval",
                     format!("fast NSFW evaluation task panicked: {err}"),
                 )
             })??;

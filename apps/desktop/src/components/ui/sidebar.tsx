@@ -1,6 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import "./sidebar.css";
+import "@/styles/components/ui/sidebar.css";
 
 interface SidebarProps {
   open: boolean;

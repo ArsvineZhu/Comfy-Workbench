@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { RunOutputDto } from "@/api/history";
+import type { RunOutputDto } from "@comfy-workbench/protocol";
 import type { VisionSource } from "@/api/vision";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
 import { SafeImage } from "@/components/SafeImage";
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Eye, ZoomIn } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { isProductOutput, normalizeOutputStage, orderedRunOutputs, outputDimensions, outputImageUrl, outputProtection } from "@/lib/runOutputs";
-import "./RunOutputGallery.css";
+import "@/styles/views/RunOutputGallery.css";
 
 export function RunOutputGallery({ outputs, prompt, onSendToVision, sendingToVision = false }: {
   outputs: RunOutputDto[];

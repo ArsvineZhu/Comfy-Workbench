@@ -1,13 +1,13 @@
 import { useState } from "react";
+import type { DetailedControlField as WorkflowControlField } from "@comfy-workbench/protocol";
 import { Layers, RotateCcw } from "lucide-react";
-import type { ControlValue } from "@/api/history";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import type { ControlValue } from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
 import type { ControlProvenance } from "@/studio/lib/workflowState";
 import { WorkflowImageInputCard } from "./WorkflowImageInputCard";

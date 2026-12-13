@@ -31,7 +31,7 @@ interface MaskCache {
 const MAX_PREVIEW_DIM = 1024;
 
 async function loadImageBitmap(url: string, signal: AbortSignal): Promise<ImageBitmap> {
-  const blob = await fetchBlob(url, { mode: "cors", signal });
+  const blob = await fetchBlob(url, signal);
   return createImageBitmap(blob);
 }
 

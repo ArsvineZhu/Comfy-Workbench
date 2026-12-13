@@ -6,12 +6,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use workbench_assets::AssetService;
 use workbench_compute::{load_last_colab_tunnel, resolve_colab_exe};
-use workbench_contracts::Principal;
+use workbench_contracts::{ENV_EPHEMERAL_SECRETS, Principal};
 use workbench_generation::GenerationService;
 use workbench_platform::config::expand_tilde;
 use workbench_training::{ColabTrainingRunner, TrainingService};
 use workbench_vision::{NsfwScanQueue, VisionService, VisionWorkerOps};
-use workbench_workflows::WorkflowDocumentStore;
+use workbench_workflows::{LlmIntelligenceService, WorkflowCatalog, WorkflowDocumentStore};
 
 use crate::builders::{
     build_compute_stack, build_model_service, build_platform_infra, build_vision_pool,
@@ -26,15 +26,17 @@ const SHUTDOWN_LOCAL_GRACE: Duration = Duration::from_secs(3);
 const STARTUP_TUNNEL_TIMEOUT: Duration = Duration::from_secs(10);
 const VISION_REAP_INTERVAL: Duration = Duration::from_mins(1);
 
+fn is_ephemeral_secrets(config: &CoreBootstrapConfig) -> bool {
+    config.ephemeral_secrets
+        || std::env::var(ENV_EPHEMERAL_SECRETS)
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 impl AppServices {
     /// Boot and assemble the entire platform + domain dependency graph from `CoreBootstrapConfig`.
     pub fn boot(config: &CoreBootstrapConfig) -> Result<Arc<Self>, CoreError> {
         let env = resolve_bootstrap_env(config)?;
-        let ephemeral_secrets = config.ephemeral_secrets
-            || std::env::var("COMFY_WORKBENCH_EPHEMERAL_SECRETS").is_ok_and(|v| {
-                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-            });
-        let infra = build_platform_infra(&env, config.in_memory_db, ephemeral_secrets)?;
+        let infra = build_platform_infra(&env, config.in_memory_db, is_ephemeral_secrets(config))?;
 
         let dictionary = Arc::new(RwLock::new(load_single_dictionary(
             env.repo_root.as_deref(),
@@ -86,20 +88,31 @@ impl AppServices {
             assets.clone(),
             infra.signer.clone(),
         );
-        let training_runner = ColabTrainingRunner::new(
-            training.clone(),
-            infra.jobs.clone(),
-            compute.colab_ops(),
-            env.data_dir.join("lora_staging"),
-        )
-        .with_manifest(env.manifest.clone())
-        .with_secrets(Arc::clone(&infra.secrets))
-        .with_hf_endpoint(env.local_overrides.models.hf_endpoint.clone());
-        let settings = SettingsService::new(infra.store.clone(), infra.events.clone())?;
         let shutdown_token = CancellationToken::new();
-        let dispatcher = JobDispatcher::new(shutdown_token.clone());
-
         Ok(Arc::new(Self {
+            training_runner: ColabTrainingRunner::new(
+                training.clone(),
+                infra.jobs.clone(),
+                compute.colab_ops(),
+                env.data_dir.join("lora_staging"),
+            )
+            .with_manifest(env.manifest.clone())
+            .with_secrets(Arc::clone(&infra.secrets))
+            .with_hf_endpoint(env.local_overrides.models.hf_endpoint.clone()),
+            settings: SettingsService::new(infra.store.clone(), infra.events.clone())?,
+            dispatcher: JobDispatcher::new(shutdown_token.clone()),
+            workflow_catalog: WorkflowCatalog::new(
+                &env.data_dir,
+                env.repo_root.clone(),
+                env.manifest.sync.workflows.clone(),
+            ),
+            intelligence: LlmIntelligenceService::new(
+                infra.store.clone(),
+                Arc::clone(&infra.secrets),
+                infra.network.clone(),
+                Arc::clone(&dictionary),
+            )
+            .with_events(infra.events.clone()),
             data_dir: env.data_dir,
             repo_root: env.repo_root,
             manifest: env.manifest,
@@ -122,9 +135,6 @@ impl AppServices {
             vision,
             nsfw_queue,
             training,
-            training_runner,
-            settings,
-            dispatcher,
             vision_pool,
             colab_provider,
             tunnel_manager,

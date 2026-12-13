@@ -531,7 +531,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "workbench-api",
  "workbench-contracts",
  "workbench-core",
@@ -3830,8 +3829,7 @@ name = "workbench-core"
 version = "2.0.0"
 dependencies = [
  "chrono",
- "serde",
- "serde_json",
+ "reqwest",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3955,6 +3953,8 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+ "tracing-subscriber",
+ "uuid",
  "walkdir",
  "windows-sys 0.101.0",
  "workbench-contracts",
@@ -4018,6 +4018,7 @@ dependencies = [
  "uuid",
  "workbench-auth",
  "workbench-contracts",
+ "workbench-dictionary",
  "workbench-platform",
 ]
 

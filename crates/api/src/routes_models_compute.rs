@@ -210,7 +210,10 @@ async fn colab_up(
     payload: Option<Json<ColabUpPayload>>,
 ) -> ApiResult<Json<JobSnapshot>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let req = state.services.build_colab_up_request(body);
+    let req = state
+        .services
+        .compute
+        .build_colab_up_request(&state.services.data_dir, body);
     let snap = state.services.compute.colab_up(&principal, &req)?;
     if snap.status == JobStatus::Queued {
         state.services.spawn_colab_up(snap.id.clone(), req);
@@ -224,7 +227,10 @@ async fn colab_tunnel(
     payload: Option<Json<ColabTunnelPayload>>,
 ) -> ApiResult<Json<TunnelStatus>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let spec = state.services.build_colab_tunnel_spec(body);
+    let spec = state
+        .services
+        .compute
+        .build_colab_tunnel_spec(&state.services.data_dir, body);
     let status = state
         .services
         .compute

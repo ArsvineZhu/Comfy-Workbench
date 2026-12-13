@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CloudDownload, Eye, ImagePlus, RefreshCw, Send, Trash2 } from "lucide-react";
 import type { VisionSource } from "@/api/vision";
-import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
+import { notifyApiError, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { RunParamsCard } from "@/components/RunParamsCard";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +25,7 @@ import {
   type StudioMediaItem,
 } from "@/api/media";
 import { GALLERY_PAGE_SIZE, studioQueries } from "@/studio/queries";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { type MessageKey, useI18n } from "@/i18n";
 
 interface NativeGalleryViewProps {
@@ -33,7 +34,7 @@ interface NativeGalleryViewProps {
   sendingToVision: boolean;
   onSendPromptToScene: (positive: string, negative: string) => void;
   onUseAsWorkflowInput: (widgetValue: string, sha256?: string | null) => void;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 const SOURCE_BADGE: Record<string, MessageKey> = {
@@ -91,10 +92,9 @@ export function NativeGalleryView({
   const queryError = gallery.error ?? (selected?.source === "remote" ? metadataQuery.error : null);
   useEffect(() => {
     if (queryError) {
-      const notice = formatErrorNotice(queryError);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, queryError);
     }
-  }, [onNotify, queryError]);
+  }, [onNotify, queryError, t]);
 
   const handleStage = async (item: StudioMediaItem) => {
     try {
@@ -103,8 +103,7 @@ export function NativeGalleryView({
       onUseAsWorkflowInput(stagedWidgetValue(staged), staged.sha256 || item.sha256 || null);
       onNotify(t("studio.stagedInput", { name: staged.name }));
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     }
   };
 
@@ -121,8 +120,7 @@ export function NativeGalleryView({
       void invalidateStudioMedia(queryClient, itemScope);
       onNotify(t("studio.imageDeleted"));
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     }
   };
 
@@ -138,8 +136,7 @@ export function NativeGalleryView({
       );
       void invalidateStudioMedia(queryClient, "output");
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     } finally {
       setSyncing(false);
     }
@@ -192,10 +189,7 @@ export function NativeGalleryView({
                       void invalidateStudioMedia(queryClient, "input");
                       onNotify(t("studio.imageUploaded", { name: file.name }));
                     })
-                    .catch((err) => {
-                      const notice = formatErrorNotice(err);
-                      onNotify(notice.message, "error", notice.detail);
-                    });
+                    .catch((err) => notifyApiError(onNotify, t, err));
                 }
                 e.target.value = "";
               }}

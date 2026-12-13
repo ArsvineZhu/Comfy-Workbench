@@ -1,11 +1,15 @@
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, LOCATION};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION};
 use reqwest::{Client, Method, Response, StatusCode, Url, redirect};
 use thiserror::Error;
 
+use crate::config::ConfigRegistry;
+use crate::telemetry::current_trace_id;
+
 const DEFAULT_USER_AGENT: &str = "comfy-workbench/2.0";
 const DEFAULT_MAX_REDIRECTS: usize = 10;
+const TRACE_HEADER_NAME: &str = "x-trace-id";
 
 #[derive(Debug, Error)]
 pub enum NetworkError {
@@ -59,24 +63,25 @@ pub struct NetworkHub {
 
 impl NetworkHub {
     pub fn new() -> Result<Self, NetworkError> {
-        let loopback = Client::builder()
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .user_agent(DEFAULT_USER_AGENT)
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(8)
-            .build()
-            .map_err(|err| NetworkError::Build(err.to_string()))?;
+        Self::with_connect_timeouts(
+            ConfigRegistry::duration_secs("comfyConnectTimeoutSecs", 10),
+            ConfigRegistry::duration_secs("externalConnectTimeoutSecs", 15),
+        )
+    }
 
-        let external = Client::builder()
-            .redirect(redirect::Policy::none())
-            .user_agent(DEFAULT_USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(8)
-            .build()
-            .map_err(|err| NetworkError::Build(err.to_string()))?;
+    pub fn loopback_client_with_timeout(request_timeout: Duration) -> Result<Client, NetworkError> {
+        let connect = ConfigRegistry::duration_secs("comfyConnectTimeoutSecs", 10);
+        build_http_client(true, connect, Some(request_timeout))
+    }
 
-        Ok(Self { loopback, external })
+    pub fn with_connect_timeouts(
+        loopback_connect: Duration,
+        external_connect: Duration,
+    ) -> Result<Self, NetworkError> {
+        Ok(Self {
+            loopback: build_http_client(true, loopback_connect, None)?,
+            external: build_http_client(false, external_connect, None)?,
+        })
     }
 
     pub fn loopback(&self) -> &Client {
@@ -130,6 +135,15 @@ async fn send_safe_redirects_inner(
 ) -> Result<Response, NetworkError> {
     let mut current_url = Url::parse(initial_url)
         .map_err(|err| NetworkError::InvalidUrl(initial_url.to_owned(), err.to_string()))?;
+
+    let trace_header = HeaderName::from_static(TRACE_HEADER_NAME);
+    if is_loopback_host(current_url.host_str())
+        && !headers.contains_key(&trace_header)
+        && let Some(tid) = current_trace_id()
+        && let Ok(val) = HeaderValue::from_str(&tid)
+    {
+        headers.insert(trace_header, val);
+    }
 
     for _hop in 0..=max_redirects {
         let mut req = client
@@ -199,4 +213,25 @@ pub fn is_loopback_host(host: Option<&str>) -> bool {
         host.map(str::to_ascii_lowercase).as_deref(),
         Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
     )
+}
+
+fn build_http_client(
+    no_proxy: bool,
+    connect_timeout: Duration,
+    request_timeout: Option<Duration>,
+) -> Result<Client, NetworkError> {
+    let mut builder = Client::builder()
+        .redirect(redirect::Policy::none())
+        .user_agent(DEFAULT_USER_AGENT)
+        .connect_timeout(connect_timeout)
+        .pool_max_idle_per_host(8);
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    if let Some(timeout) = request_timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
+        .build()
+        .map_err(|err| NetworkError::Build(err.to_string()))
 }

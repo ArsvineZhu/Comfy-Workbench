@@ -14,8 +14,10 @@ Read the [CONSTITUTION](docs/agents/antirlhf/CONSTITUTION.zh-CN.md) before actin
 - **桌面壳、前端与共享 SDK**：Tauri v2 壳与 React 19 前端位于 [apps/desktop/](apps/desktop/)；由 Rust `ts-rs` 导出的协议类型位于 [packages/protocol/](packages/protocol/)，共享 TypeScript HTTP/SSE 客户端位于 [packages/client/](packages/client/)。
 - **崩溃隔离的 Python Worker**：ONNX/CV/Colab 计算任务通过持久 stdio JSON-RPC 子进程运行在 [python/workbench_worker/](python/workbench_worker/)（`vision_worker.py`、`cv_worker.py`、`colab_worker.py`），无头推理节点位于 [custom_nodes/ComfyUI-Prompt-IDE/](custom_nodes/ComfyUI-Prompt-IDE/)。
 - **当前格式**：代码、CLI 和 HTTP 接口只维护当前定义。运行时禁止持久数据迁移（`ALTER TABLE` / `PRAGMA table_info`）；v1 旧版本与一次性导入工具已通过 Git 标签归档。内部重构保留版本号原值。
-- **强门禁约束**（由 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)、[apps/desktop/src/architecture.test.ts](apps/desktop/src/architecture.test.ts) 与 Rust workspace lints 强制执行）：
+- **强门禁约束**（由 [tests/test_architecture_boundaries.py](tests/test_architecture_boundaries.py)、[apps/desktop/tests/architecture.test.ts](apps/desktop/tests/architecture.test.ts) 与 Rust workspace lints 强制执行）：
   - 根 [Cargo.toml](Cargo.toml) 在生产代码启用 `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` 与严格 clippy pedantic 规则；所有测试与校验保持零警告。
+  - 样式、结构与测试目录级分离：Rust 测试统一位于 `crates/*/tests/` 与 `apps/*/tests/`（生产 `src/` 零 `#[cfg(test)]` 与零 `*_tests.rs`）；前端测试统一位于 `apps/desktop/tests/` 与 `packages/client/tests/`；前端样式统一归于 `apps/desktop/src/styles/{components,views,studio}/`，`src/{components,views,studio}/` 仅保留结构与交互代码。
+  - 生产源码与测试双轨净缩减：重构与演进必须按**生产源码行数**与**测试代码行数**分别核算，生产源码自身必须严格净缩减（严禁将删减测试计入源码缩减），禁止通过浅层包装、覆盖率导向单测或慢速冗余 E2E 膨胀代码与验证耗时。
   - `src/` 旧控制面已移除；`rusqlite` 仅封装在 `crates/platform/src/store/` 与 `crates/platform/src/jobs/`（`Connection::open` 仅允许在 `store/`），`python/` 严禁导入 `sqlite3`。
   - `colab_cli` 仅允许在 `python/workbench_worker/colab/` 导入。
   - [crates/workflows/spec/workflow_modes.json](crates/workflows/spec/workflow_modes.json) 与 [custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json](custom_nodes/ComfyUI-Prompt-IDE/prompt_ide/workflow_modes.json) 必须保持完全一致，并由 [tests/test_workflow_modes_parity.py](tests/test_workflow_modes_parity.py) 与 Rust 黄金测试 `crates/workflows/tests/modes_golden.rs` 双端校验。
@@ -32,9 +34,9 @@ Read the [CONSTITUTION](docs/agents/antirlhf/CONSTITUTION.zh-CN.md) before actin
 ## 单一真相源与治理
 
 - **清单与工作流**：[manifest.toml](manifest.toml) 为 ComfyUI 版本、模型校验、工作流列表（[workflows/CunnyLite-EX-V1.json](workflows/CunnyLite-EX-V1.json) 与 [workflows/NoobAI-VPred-V1.json](workflows/NoobAI-VPred-V1.json)）及 `[sync.bundled_nodes]` 的单一真相源；同步内置节点时排除未跟踪的 `prompt_ide/color_profiles/*.json`。增删模型时同步更新目标文件名、字节数、完整 SHA-256 及 `README.md` / `INDEX.md` 体积说明。
-- **配置与词库**：工作台偏好的默认值和选项定义在 [config/settings.json](config/settings.json)，由 Rust 核心与桌面前端直接读取；宿主机覆盖模板见 [local.toml.example](local.toml.example)。双语词库源文件位于 `data/tags/`，编译产物为 [data/tags/dictionary.wbdict.zst](data/tags/dictionary.wbdict.zst)（通过 `workbench-dict-build` 生成与校验）。
+- **配置与词库**：工作台偏好的元数据（类型、边界、默认值、受众与重载语义）定义在 [config/settings.json](config/settings.json)，由 Rust 核心加载校验并通过 `/api/settings/schema` 向前端驱动；宿主机覆盖模板见 [local.toml.example](local.toml.example)。双语词库源文件位于 `data/tags/`，编译产物为 [data/tags/dictionary.wbdict.zst](data/tags/dictionary.wbdict.zst)（通过 `workbench-dict-build` 生成与校验）。
 - **文件行数、质量工具链与代码图谱**：文件长度上限定义在 [.config/skills/length.toml](.config/skills/length.toml)；Rust 依赖与许可治理位于 [deny.toml](deny.toml)（`cargo-deny`、`cargo-shear`）和 [.config/nextest.toml](.config/nextest.toml)，拼写校验位于 [_typos.toml](_typos.toml)（`typos`），前端静态检查位于 [.oxlintrc.json](.oxlintrc.json)（`oxlint`），常用开发任务汇总在 [justfile](justfile)；`.codegraph/` 为本地代码图谱索引缓存，需要刷新时运行 `just index` 或 `codegraph index`。
-- **前端样式归属**：组件结构、交互与数据保留在 TSX；布局、外观和状态规则放在同目录 CSS 文件，复用 `apps/desktop/src/styles/tokens.css` 语义变量。共享控件使用 `@layer components`，避免在结构里堆叠长串样式类。
+- **前端样式、结构与测试分离**：组件结构、交互与数据保留在 `apps/desktop/src/{components,views,studio,...}/` 的 TSX/TS 文件；布局、外观和状态规则收敛在 `apps/desktop/src/styles/{components,views,studio}/` 独立样式目录，复用 `apps/desktop/src/styles/tokens.css` 语义变量；测试统一位于 `apps/desktop/tests/` 与 `packages/client/tests/`。共享控件使用 `@layer components`，避免在结构里堆叠长串样式类。
 - **少依赖不是目的**：优先使用成熟依赖承载复杂能力，减少自维护代码；仅在需求超出依赖边界或依赖远重于所需时才自行实现。
 
 ## 开发与校验命令

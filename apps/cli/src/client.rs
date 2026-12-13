@@ -1,16 +1,26 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use workbench_contracts::{ApiError, ErrorCode, RuntimeFileInfo};
-use workbench_core::{LocalOverrides, find_repo_root, read_runtime_file, resolve_data_dir};
+use workbench_contracts::{
+    ApiError, ENV_AGENT_TOKEN, ENV_DATA_DIR, ENV_TOKEN, ENV_URL, ErrorCode, RuntimeFileInfo,
+};
+use workbench_core::{
+    LocalOverrides, find_repo_root, loopback_http_client, read_runtime_file, resolve_data_dir,
+};
+
+pub use workbench_contracts::RUNTIME_FILENAME;
 
 use crate::error::CliError;
 
-pub const RUNTIME_FILENAME: &str = ".workbench.runtime.json";
-const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_mins(1);
+static CLI_TRACE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_cli_trace_id() -> String {
+    let seq = CLI_TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("cli-{}-{seq}", std::process::id())
+}
 
 pub(crate) fn env_non_empty(keys: &[&str]) -> Option<String> {
     for key in keys {
@@ -31,8 +41,8 @@ pub struct ConnectionConfig {
 }
 
 impl ConnectionConfig {
-    /// Resolve daemon connection from explicit flags, env vars (`WORKBENCH_URL`,
-    /// `WORKBENCH_AGENT_TOKEN`, `WORKBENCH_TOKEN` / `COMFY_WORKBENCH_TOKEN`), or
+    /// Resolve daemon connection from explicit flags, env vars (`COMFY_WORKBENCH_URL`,
+    /// `COMFY_WORKBENCH_AGENT_TOKEN`, `COMFY_WORKBENCH_TOKEN`), or
     /// `<data_dir>/.workbench.runtime.json`.
     pub fn resolve(
         url_arg: Option<&str>,
@@ -44,19 +54,17 @@ impl ConnectionConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|u| u.trim_end_matches('/').to_owned())
-            .or_else(|| {
-                env_non_empty(&["WORKBENCH_URL"]).map(|u| u.trim_end_matches('/').to_owned())
-            });
+            .or_else(|| env_non_empty(&[ENV_URL]).map(|u| u.trim_end_matches('/').to_owned()));
         let explicit_agent = agent_token_arg
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| env_non_empty(&["WORKBENCH_AGENT_TOKEN"]));
+            .or_else(|| env_non_empty(&[ENV_AGENT_TOKEN]));
         let explicit_owner = token_arg
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| env_non_empty(&["WORKBENCH_TOKEN", "COMFY_WORKBENCH_TOKEN"]));
+            .or_else(|| env_non_empty(&[ENV_TOKEN]));
         let explicit_token = explicit_agent.or(explicit_owner);
 
         if let Some(base_url) = explicit_url {
@@ -73,10 +81,10 @@ impl ConnectionConfig {
 
         let Some(rt) = data_dir.map(read_runtime_info).transpose()?.flatten() else {
             let detail = data_dir.map_or_else(
-                || "start Comfy Workbench, pass --url, or set WORKBENCH_URL".to_owned(),
+                || format!("start Comfy Workbench, pass --url, or set {ENV_URL}"),
                 |dir| {
                     format!(
-                        "no active runtime file in '{}' (start Comfy Workbench, pass --url, or set WORKBENCH_URL)",
+                        "no active runtime file in '{}' (start Comfy Workbench, pass --url, or set {ENV_URL})",
                         dir.display()
                     )
                 },
@@ -101,7 +109,7 @@ pub fn read_runtime_info(data_dir: &Path) -> Result<Option<RuntimeFileInfo>, Cli
 }
 
 pub fn default_data_dir(explicit: Option<&Path>) -> PathBuf {
-    let env_dir = env_non_empty(&["WORKBENCH_DATA_DIR", "COMFY_STUDIO_DATA_DIR"]);
+    let env_dir = env_non_empty(&[ENV_DATA_DIR]);
     let repo_root = find_repo_root(None);
     let local_pair = repo_root.as_deref().and_then(|root| {
         let path = root.join("local.toml");
@@ -122,10 +130,7 @@ pub struct DaemonClient {
 
 impl DaemonClient {
     pub fn new(config: ConnectionConfig) -> Result<Self, CliError> {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(DEFAULT_HTTP_TIMEOUT)
-            .build()?;
+        let http = loopback_http_client()?;
         Ok(Self { http, config })
     }
 
@@ -172,15 +177,23 @@ impl DaemonClient {
         let raw_url = format!("{}{}", self.config.base_url, normalized);
         let url = reqwest::Url::parse(&raw_url)
             .map_err(|e| CliError::Usage(format!("invalid URL: {e}")))?;
+        let trace_id = next_cli_trace_id();
         let mut req = self
             .http
             .request(Method::GET, url)
-            .header("x-workbench-transport", "cli");
+            .header("x-workbench-transport", "cli")
+            .header("x-trace-id", &trace_id);
         if let Some(ref token) = self.config.bearer_token {
             req = req.bearer_auth(token);
         }
         let resp = req.send().await?;
         let status = resp.status().as_u16();
+        let resp_trace = resp
+            .headers()
+            .get("x-trace-id")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned)
+            .unwrap_or(trace_id);
         let content_type = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -190,8 +203,11 @@ impl DaemonClient {
         let bytes = resp.bytes().await?;
         if !(200..300).contains(&status) {
             let text = String::from_utf8_lossy(&bytes);
-            let api_error = parse_api_error(status, &text);
-            return Err(CliError::Api { status, api_error });
+            let api_error = parse_api_error(status, &text, Some(&resp_trace));
+            return Err(CliError::Api {
+                status,
+                api_error: Box::new(api_error),
+            });
         }
         Ok((bytes.to_vec(), content_type))
     }
@@ -216,10 +232,12 @@ impl DaemonClient {
             reqwest::Url::parse_with_params(&raw_url, query)
                 .map_err(|e| CliError::Usage(format!("invalid URL query: {e}")))?
         };
+        let trace_id = next_cli_trace_id();
         let mut req = self
             .http
             .request(method, url)
-            .header("x-workbench-transport", "cli");
+            .header("x-workbench-transport", "cli")
+            .header("x-trace-id", &trace_id);
         if let Some(ref token) = self.config.bearer_token {
             req = req.bearer_auth(token);
         }
@@ -229,10 +247,19 @@ impl DaemonClient {
 
         let resp = req.send().await?;
         let status = resp.status().as_u16();
+        let resp_trace = resp
+            .headers()
+            .get("x-trace-id")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned)
+            .unwrap_or(trace_id);
         let text = resp.text().await?;
         if !(200..300).contains(&status) {
-            let api_error = parse_api_error(status, &text);
-            return Err(CliError::Api { status, api_error });
+            let api_error = parse_api_error(status, &text, Some(&resp_trace));
+            return Err(CliError::Api {
+                status,
+                api_error: Box::new(api_error),
+            });
         }
         if text.trim().is_empty() {
             return Ok(serde_json::from_str("null")?);
@@ -241,31 +268,24 @@ impl DaemonClient {
     }
 }
 
-fn parse_api_error(status: u16, body: &str) -> ApiError {
-    if let Ok(parsed) = serde_json::from_str::<ApiError>(body) {
+fn parse_api_error(status: u16, body: &str, trace_id: Option<&str>) -> ApiError {
+    if let Ok(mut parsed) = serde_json::from_str::<ApiError>(body) {
+        if parsed.trace_id.is_none()
+            && let Some(tid) = trace_id
+        {
+            parsed.trace_id = Some(tid.to_owned());
+        }
         return parsed;
     }
-    let code = match status {
-        400 => ErrorCode::BadRequest,
-        401 => ErrorCode::Unauthorized,
-        403 => ErrorCode::Forbidden,
-        404 => ErrorCode::NotFound,
-        409 => ErrorCode::Conflict,
-        422 => ErrorCode::ValidationError,
-        429 => ErrorCode::RateLimited,
-        502 => ErrorCode::UpstreamError,
-        504 => ErrorCode::Timeout,
-        _ => ErrorCode::InternalError,
-    };
+    let code = ErrorCode::from_http_status(status);
     let message = if body.trim().is_empty() {
         format!("HTTP {status}")
     } else {
         body.trim().to_owned()
     };
-    ApiError {
-        code,
-        message,
-        retryable: matches!(status, 429 | 502 | 503 | 504),
-        details: None,
+    let mut err = ApiError::new(code, message).retryable(matches!(status, 429 | 502 | 503 | 504));
+    if let Some(tid) = trace_id {
+        err = err.with_trace_id(tid);
     }
+    err
 }

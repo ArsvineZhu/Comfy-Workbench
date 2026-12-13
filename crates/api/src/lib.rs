@@ -113,4 +113,5 @@ pub fn build_router(services: Arc<AppServices>, config: ApiConfig) -> Router {
 
     app.layer(middleware::build_cors_layer())
         .layer(axum_mw::from_fn(middleware::timing_and_security_headers))
+        .layer(axum_mw::from_fn(middleware::trace_context))
 }

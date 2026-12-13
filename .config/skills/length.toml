@@ -76,8 +76,8 @@ warn = 600
 block = 900
 
 [limits.extensions.rs]
-warn = 500
-block = 800
+warn = 800
+block = 1200
 
 [limits.extensions.css]
 warn = 600

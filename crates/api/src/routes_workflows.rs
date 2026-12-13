@@ -65,7 +65,9 @@ async fn list_workflows(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<Vec<WorkflowSummary>>> {
-    Ok(Json(state.services.list_workflow_summaries(&principal)?))
+    Ok(Json(
+        state.services.workflow_catalog.list_summaries(&principal)?,
+    ))
 }
 
 async fn workflow_schema(
@@ -89,7 +91,7 @@ async fn compile_workflow_route(
     Json(req): Json<WorkflowCompileRequest>,
 ) -> ApiResult<Json<CompiledWorkflow>> {
     require_meta_read(&principal)?;
-    let (_, wf) = state.services.load_workflow_json(&name)?;
+    let (_, wf) = state.services.workflow_catalog.load_workflow_json(&name)?;
     let compiled = compile_workflow(
         &wf,
         &CompileOptions {

@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import type { SceneToTagsResponse } from "@comfy-workbench/protocol";
 import { Boxes, FileText, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, Sparkles } from "lucide-react";
-import { type ControlValue, extractControlOverrides } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { WorkspaceLoading } from "@/components/WorkspaceLoading";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Sidebar } from "@/components/ui/sidebar";
-import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { useI18n } from "@/i18n";
+import { type ControlValue, extractControlOverrides } from "@/lib/runOutputs";
 import { errorMessage } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
-import type { SceneToTagsResponse } from "@/studio/contracts/intelligence";
 import { createSection, createToken, tokensFromRaw } from "@/studio/document/model";
 import { usePromptIntelligence } from "@/studio/hooks/usePromptIntelligence";
 import { useStudioState } from "@/studio/hooks/useStudioState";
@@ -30,12 +30,20 @@ import { PresetLibraryModal } from "./PresetLibraryModal";
 import { PreviewStage } from "./PreviewStage";
 import { SceneWorkspace } from "./SceneWorkspace";
 import { SwapCharacterModal } from "./SwapCharacterModal";
-import "./StudioLayout.css";
+import "@/styles/studio/StudioLayout.css";
 
-const loadNativeGalleryView = () => import("./NativeGalleryView");
-const loadNativeModelLibrary = () => import("./NativeModelLibrary");
-const loadTagDiscoveryPanel = () => import("./TagDiscoveryPanel");
-const loadWorkflowInspector = () => import("./WorkflowInspector");
+const NativeGalleryView = lazy(() =>
+  import("./NativeGalleryView").then((m) => ({ default: m.NativeGalleryView })),
+);
+const NativeModelLibrary = lazy(() =>
+  import("./NativeModelLibrary").then((m) => ({ default: m.NativeModelLibrary })),
+);
+const TagDiscoveryPanel = lazy(() =>
+  import("./TagDiscoveryPanel").then((m) => ({ default: m.TagDiscoveryPanel })),
+);
+const WorkflowInspector = lazy(() =>
+  import("./WorkflowInspector").then((m) => ({ default: m.WorkflowInspector })),
+);
 
 type StudioSubView = "compose" | "discover" | "gallery" | "models";
 
@@ -46,7 +54,7 @@ interface StudioWorkspaceProps {
   onConsumeInboundDraft: () => void;
   onSendToVision: (source: VisionSource) => Promise<boolean>;
   sendingToVision: boolean;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 const QUICK_PARAM_KEYS = ["width", "height", "steps", "cfg", "denoise", "sampler_name", "scheduler"] as const;
@@ -70,10 +78,6 @@ export function StudioWorkspace({
   const [subView, setSubView] = useState<StudioSubView>("compose");
   const [railOpen, setRailOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const NativeGalleryView = useWorkspaceModule(loadNativeGalleryView, subView === "gallery")?.NativeGalleryView;
-  const NativeModelLibrary = useWorkspaceModule(loadNativeModelLibrary, subView === "models")?.NativeModelLibrary;
-  const TagDiscoveryPanel = useWorkspaceModule(loadTagDiscoveryPanel, subView === "discover")?.TagDiscoveryPanel;
-  const WorkflowInspector = useWorkspaceModule(loadWorkflowInspector, inspectorOpen)?.WorkflowInspector;
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [bundleOpen, setBundleOpen] = useState(false);
   const [swapModalOpen, setSwapModalOpen] = useState(false);
@@ -332,61 +336,66 @@ export function StudioWorkspace({
             )
           ) : null}
 
-          {subView === "discover" && TagDiscoveryPanel ? (
-            <TagDiscoveryPanel
-              llmSettings={intel.llmSettings}
-              onSaveLlmSettings={intel.saveLlmSettings}
-              onTestLlm={intel.testLlmConnection}
-              onSceneToTags={intel.sceneToTags}
-              onInsertTags={insertTagsIntoActiveScene}
-              onApplySceneGroups={applySceneGroups}
-              onNotify={onNotify}
-            />
+          {subView === "discover" ? (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <TagDiscoveryPanel
+                llmSettings={intel.llmSettings}
+                onSaveLlmSettings={intel.saveLlmSettings}
+                onTestLlm={intel.testLlmConnection}
+                onSceneToTags={intel.sceneToTags}
+                onInsertTags={insertTagsIntoActiveScene}
+                onApplySceneGroups={applySceneGroups}
+                onNotify={onNotify}
+              />
+            </Suspense>
           ) : null}
 
-          {subView === "gallery" && NativeGalleryView ? (
-            <NativeGalleryView
-              activeInstanceUrl={activeInstanceUrl}
-              onSendToVision={onSendToVision}
-              sendingToVision={sendingToVision}
-              onSendPromptToScene={(pos, neg) => {
-                studio.updateActiveScene((scene) => ({
-                  ...scene,
-                  sections: [...scene.sections, createSection(t("studio.galleryExtracted"), tokensFromRaw(pos, { kind: "import", source: "gallery" }))],
-                  negative: [...scene.negative, ...tokensFromRaw(neg, { kind: "import", source: "gallery" })],
-                }));
-                setSubView("compose");
-                onNotify(t("studio.imagePromptAppended"));
-              }}
-              onUseAsWorkflowInput={(val, sha256) => {
-                const imgField = runner.controls.find((c) => c.kind === "image" && !runner.inputAssets[c.key] && !String(runner.values[c.key] ?? "").trim())
-                  ?? runner.controls.find((c) => c.kind === "image");
-                if (imgField) {
-                  runner.patchImageInput(imgField.key, val, sha256);
-                  onNotify(t("studio.fieldFilled", { field: imgField.label }));
-                } else {
-                  runner.setBindingValue("reference", val, { targetScope: "scene", inputAssetPatch: sha256 ? { reference: sha256 } : undefined });
-                }
-              }}
-              onNotify={onNotify}
-            />
+          {subView === "gallery" ? (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <NativeGalleryView
+                activeInstanceUrl={activeInstanceUrl}
+                onSendToVision={onSendToVision}
+                sendingToVision={sendingToVision}
+                onSendPromptToScene={(pos, neg) => {
+                  studio.updateActiveScene((scene) => ({
+                    ...scene,
+                    sections: [...scene.sections, createSection(t("studio.galleryExtracted"), tokensFromRaw(pos, { kind: "import", source: "gallery" }))],
+                    negative: [...scene.negative, ...tokensFromRaw(neg, { kind: "import", source: "gallery" })],
+                  }));
+                  setSubView("compose");
+                  onNotify(t("studio.imagePromptAppended"));
+                }}
+                onUseAsWorkflowInput={(val, sha256) => {
+                  const imgField = runner.controls.find((c) => c.kind === "image" && !runner.inputAssets[c.key] && !String(runner.values[c.key] ?? "").trim())
+                    ?? runner.controls.find((c) => c.kind === "image");
+                  if (imgField) {
+                    runner.patchImageInput(imgField.key, val, sha256);
+                    onNotify(t("studio.fieldFilled", { field: imgField.label }));
+                  } else {
+                    runner.setBindingValue("reference", val, { targetScope: "scene", inputAssetPatch: sha256 ? { reference: sha256 } : undefined });
+                  }
+                }}
+                onNotify={onNotify}
+              />
+            </Suspense>
           ) : null}
 
-          {subView === "models" && NativeModelLibrary ? (
-            <NativeModelLibrary
-              activeInstanceUrl={activeInstanceUrl}
-              onBindModelToWorkflow={(target, relPath) => {
-                if (target === "checkpoint") {
-                  runner.setBindingValue("checkpoint", relPath, { targetScope: "collection" });
-                  return;
-                }
-                const ctrl = target === "characterLora" ? findCharacterLoraControl(runner.controls) : findStyleLoraControl(runner.controls);
-                runner.patchValues({ [ctrl ? ctrl.key : target]: relPath }, { targetScope: "collection" });
-              }}
-              onNotify={onNotify}
-            />
+          {subView === "models" ? (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <NativeModelLibrary
+                activeInstanceUrl={activeInstanceUrl}
+                onBindModelToWorkflow={(target, relPath) => {
+                  if (target === "checkpoint") {
+                    runner.setBindingValue("checkpoint", relPath, { targetScope: "collection" });
+                    return;
+                  }
+                  const ctrl = target === "characterLora" ? findCharacterLoraControl(runner.controls) : findStyleLoraControl(runner.controls);
+                  runner.patchValues({ [ctrl ? ctrl.key : target]: relPath }, { targetScope: "collection" });
+                }}
+                onNotify={onNotify}
+              />
+            </Suspense>
           ) : null}
-          {((subView === "discover" && !TagDiscoveryPanel) || (subView === "gallery" && !NativeGalleryView) || (subView === "models" && !NativeModelLibrary)) ? <WorkspaceLoading /> : null}
         </div>
       </div>
 
@@ -437,24 +446,28 @@ export function StudioWorkspace({
 
       <Sidebar open={inspectorOpen} desktopWidth={290} className="w-full lg:w-[290px] max-h-[min(50vh,480px)] lg:max-h-none border-r-0 border-t lg:border-t-0">
         <div className="h-full min-h-[300px] lg:min-h-0">
-          {WorkflowInspector ? <WorkflowInspector
-            controls={runner.controls}
-            values={runner.values}
-            provenanceByKey={runner.provenanceByKey}
-            inputAssets={runner.inputAssets}
-            activeInstanceUrl={activeInstanceUrl}
-            onPatchValues={runner.patchValues}
-            onPatchImage={runner.patchImageInput}
-            randomSeed={runner.randomSeed}
-            onChangeRandomSeed={runner.setRandomSeed}
-            onApplyParamsToCollectionDefaults={handleApplyParamsToCollectionDefaults}
-            onResetOverride={runner.resetControl}
-            onPromoteToCollection={(key) => {
-              runner.promoteControlToCollection(key);
-              onNotify(t("studio.sharedParamSaved"));
-            }}
-            onNotify={onNotify}
-          /> : inspectorOpen ? <WorkspaceLoading /> : null}
+          {inspectorOpen ? (
+            <Suspense fallback={<WorkspaceLoading />}>
+              <WorkflowInspector
+                controls={runner.controls}
+                values={runner.values}
+                provenanceByKey={runner.provenanceByKey}
+                inputAssets={runner.inputAssets}
+                activeInstanceUrl={activeInstanceUrl}
+                onPatchValues={runner.patchValues}
+                onPatchImage={runner.patchImageInput}
+                randomSeed={runner.randomSeed}
+                onChangeRandomSeed={runner.setRandomSeed}
+                onApplyParamsToCollectionDefaults={handleApplyParamsToCollectionDefaults}
+                onResetOverride={runner.resetControl}
+                onPromoteToCollection={(key) => {
+                  runner.promoteControlToCollection(key);
+                  onNotify(t("studio.sharedParamSaved"));
+                }}
+                onNotify={onNotify}
+              />
+            </Suspense>
+          ) : null}
         </div>
       </Sidebar>
 

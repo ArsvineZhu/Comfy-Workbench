@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { CreateLoraProjectInput, LoraBaseModelEntry, LoraPreset, PredictionType } from "@/api/lora";
+import type { CreateLoraProjectInput } from "@comfy-workbench/client";
+import type { LoraBaseModelEntry, LoraPreset, PredictionType } from "@comfy-workbench/protocol";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";

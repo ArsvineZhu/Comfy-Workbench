@@ -17,6 +17,7 @@ use workbench_contracts::{
     ColabVisionBatchResult, ErrorCode, InstanceDescriptor, InstanceHardware, InstanceKind,
     PromptReplyParams, PromptRequestParams, WorkerErrorCode,
 };
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::network::NetworkHub;
 use workbench_platform::process::{ProcessError, RpcClientError};
@@ -63,27 +64,43 @@ impl ComputeError {
         )
     }
 
-    pub fn to_api_error(&self) -> ApiError {
+    #[must_use]
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         if self.is_cancelled() {
-            return ApiError::new(ErrorCode::Cancelled, "Compute operation cancelled");
+            return DiagnosticError::cancelled("Compute operation cancelled")
+                .with_context("compute");
         }
         match self {
-            Self::Auth(err) => err.to_api_error(),
-            Self::InvalidInput(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
+            Self::Auth(err) => err.to_diagnostic_error(),
+            Self::InvalidInput(msg) => {
+                DiagnosticError::bad_request(msg.clone()).with_context("compute")
+            }
+            Self::NotFound(msg) => DiagnosticError::not_found(msg.clone()).with_context("compute"),
             Self::Cancelled | Self::Rpc(RpcClientError::Cancelled) => {
-                ApiError::new(ErrorCode::Cancelled, "Compute operation cancelled")
+                DiagnosticError::cancelled("Compute operation cancelled").with_context("compute")
             }
-            Self::Rpc(rpc) if rpc.worker_error_code() == Some(WorkerErrorCode::InvalidInput) => {
-                ApiError::new(ErrorCode::BadRequest, rpc.to_string())
+            Self::Rpc(RpcClientError::Remote { message, error, .. })
+                if error.data.as_ref().map(|d| d.error_code)
+                    == Some(WorkerErrorCode::InvalidInput) =>
+            {
+                DiagnosticError::bad_request(message.clone()).with_context("compute::rpc")
             }
-            Self::Rpc(err) => {
-                ApiError::new(ErrorCode::UpstreamError, err.to_string()).retryable(true)
-            }
-            Self::Store(_) | Self::Job(_) | Self::Process(_) | Self::Io(_) | Self::Internal(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+            Self::Rpc(err) => DiagnosticError::from(err)
+                .with_context("compute")
+                .with_retryable(true),
+            Self::Store(err) => DiagnosticError::from(err).with_context("compute"),
+            Self::Job(err) => DiagnosticError::from(err).with_context("compute"),
+            Self::Process(err) => DiagnosticError::from(err).with_context("compute"),
+            Self::Io(_) | Self::Internal(_) => {
+                DiagnosticError::internal("compute", self.to_string())
             }
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        let _ = ErrorCode::BadRequest;
+        self.to_diagnostic_error().to_api_error()
     }
 }
 
@@ -275,51 +292,4 @@ pub fn parse_model_counts_from_object_info(info: &Value) -> (Option<u32>, Option
     let checkpoints = count_choices(&["CheckpointLoaderSimple", "CheckpointLoader"], "ckpt_name");
     let loras = count_choices(&["LoraLoader", "LoraLoaderModelOnly"], "lora_name");
     (checkpoints, loras)
-}
-
-#[cfg(test)]
-mod tests {
-    use workbench_contracts::{ErrorCode, RpcError, RpcErrorData, WorkerErrorCode};
-    use workbench_platform::process::RpcClientError;
-
-    use super::ComputeError;
-
-    #[test]
-    fn rpc_invalid_input_maps_to_non_retryable_bad_request() {
-        let err = ComputeError::Rpc(RpcClientError::Remote {
-            code: -32602,
-            message: "Unknown session id".to_owned(),
-            error: RpcError {
-                code: -32602,
-                message: "Unknown session id".to_owned(),
-                data: Some(RpcErrorData {
-                    error_code: WorkerErrorCode::InvalidInput,
-                    details: None,
-                }),
-            },
-        });
-        let api_err = err.to_api_error();
-        assert_eq!(api_err.code, ErrorCode::BadRequest);
-        assert!(!api_err.retryable);
-        assert!(api_err.message.contains("Unknown session id"));
-    }
-
-    #[test]
-    fn rpc_transient_network_remains_retryable_upstream_error() {
-        let err = ComputeError::Rpc(RpcClientError::Remote {
-            code: -32000,
-            message: "Colab proxy reset".to_owned(),
-            error: RpcError {
-                code: -32000,
-                message: "Colab proxy reset".to_owned(),
-                data: Some(RpcErrorData {
-                    error_code: WorkerErrorCode::TransientNetwork,
-                    details: None,
-                }),
-            },
-        });
-        let api_err = err.to_api_error();
-        assert_eq!(api_err.code, ErrorCode::UpstreamError);
-        assert!(api_err.retryable);
-    }
 }

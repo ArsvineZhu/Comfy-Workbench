@@ -1,6 +1,6 @@
-import type { JsonValue } from "@comfy-workbench/protocol";
-import type { ControlValue } from "@/api/history";
+import type { DetailedControlField as WorkflowControlField, JsonValue } from "@comfy-workbench/protocol";
 import { defaultTranslate, type Translate } from "@/i18n/catalog";
+import type { ControlValue } from "@/lib/runOutputs";
 import type {
   PromptBasePreset,
   PromptCollection,
@@ -8,7 +8,6 @@ import type {
   SceneWorkflowState,
   TagToken,
 } from "@/studio/contracts/document";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { createSection, createUuid, nowIso, tokensFromRaw } from "@/studio/document/model";
 import {
   findCharacterLoraControl,

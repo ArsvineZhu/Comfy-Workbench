@@ -9,7 +9,6 @@ use workbench_contracts::{
     AgentProposalPatch, AgentProposalStatus, ApiError, ErrorCode, ResourceKind,
 };
 
-use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{CollectionsEnvelope, ProposalsEnvelope};
 use crate::server::WorkbenchMcpServer;
 
@@ -54,29 +53,26 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let collections = match self.services.workflows.list_collections(&principal) {
-            Ok(list) => list,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
+        let collections = self
+            .services
+            .workflows
+            .list_collections(&principal)
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "collections_list",
                     Some(ResourceKind::Collection),
                     None,
-                    &api_err,
-                ));
-            }
-        };
-        let payload = CollectionsEnvelope { collections };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "collections_list",
             Some(ResourceKind::Collection),
             None,
             false,
-            &payload,
+            &CollectionsEnvelope { collections },
         )
     }
 
@@ -90,26 +86,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<CollectionGetParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let stored = match self
+        let stored = self
             .services
             .workflows
             .get_collection(&principal, &params.collection_id)
-        {
-            Ok(col) => col,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "collection_get",
                     Some(ResourceKind::Collection),
                     Some(&params.collection_id),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "collection_get",
             Some(ResourceKind::Collection),
@@ -129,26 +119,24 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<SceneCompilePromptParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let compiled = match self.services.workflows.compile_scene_prompt(
-            &principal,
-            &params.collection_id,
-            params.scene_id.as_deref(),
-        ) {
-            Ok(res) => res,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
+        let compiled = self
+            .services
+            .workflows
+            .compile_scene_prompt(
+                &principal,
+                &params.collection_id,
+                params.scene_id.as_deref(),
+            )
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "scene_compile_prompt",
                     Some(ResourceKind::Collection),
                     Some(&params.collection_id),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "scene_compile_prompt",
             Some(ResourceKind::Collection),
@@ -169,43 +157,39 @@ impl WorkbenchMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
         if params.summary.trim().is_empty() {
-            let api_err = ApiError::new(
-                ErrorCode::ValidationError,
-                "proposal summary must not be empty",
-            );
-            return Err(audit_and_map_err(
-                &self.services,
+            return Err(self.err_res(
                 &principal,
                 "proposal_create",
                 Some(params.resource_kind),
                 Some(&params.resource_id),
-                &api_err,
+                &ApiError::new(
+                    ErrorCode::ValidationError,
+                    "proposal summary must not be empty",
+                ),
             ));
         }
-        let proposal = match self.services.auth.create_proposal(
-            &principal,
-            CreateProposalRequest {
-                resource_kind: params.resource_kind,
-                resource_id: params.resource_id.clone(),
-                summary: params.summary,
-                patch: params.patch,
-            },
-        ) {
-            Ok(p) => p,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
+        let proposal = self
+            .services
+            .auth
+            .create_proposal(
+                &principal,
+                CreateProposalRequest {
+                    resource_kind: params.resource_kind,
+                    resource_id: params.resource_id.clone(),
+                    summary: params.summary,
+                    patch: params.patch,
+                },
+            )
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "proposal_create",
                     Some(params.resource_kind),
                     Some(&params.resource_id),
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "proposal_create",
             Some(params.resource_kind),
@@ -225,33 +209,15 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ProposalsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let visible = match self
+        let proposals = self
             .services
             .auth
             .list_proposals_for(&principal, params.status)
-        {
-            Ok(list) => list,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "proposals_list",
-                    None,
-                    None,
-                    &api_err,
-                ));
-            }
-        };
-        let payload = ProposalsEnvelope { proposals: visible };
-        ok_structured(
-            &self.services,
+            .map_err(|e| self.err_meta(&principal, "proposals_list", &e.to_api_error()))?;
+        self.ok_meta(
             &principal,
             "proposals_list",
-            None,
-            None,
-            false,
-            &payload,
+            &ProposalsEnvelope { proposals },
         )
     }
 }

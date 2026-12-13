@@ -66,7 +66,7 @@ pub(super) fn parse_media_policy(raw: &str) -> Result<MediaPolicy, CliError> {
 
 pub fn print_guide(as_json: bool) -> Result<(), CliError> {
     let guide = serde_json::json!({
-        "auth": "Set WORKBENCH_AGENT_TOKEN=cw_ag_... (or pass --agent-token) plus --data-dir <studio_data> or WORKBENCH_URL",
+        "auth": "Set COMFY_WORKBENCH_AGENT_TOKEN=cw_ag_... (or pass --agent-token) plus --data-dir <studio_data> or COMFY_WORKBENCH_URL",
         "commands": [
             "workbench --json agent whoami",
             "workbench --json collections list|get|compile",
@@ -93,7 +93,7 @@ pub fn print_guide(as_json: bool) -> Result<(), CliError> {
     print_value(&guide, as_json, |_| {
         [
             "Comfy Workbench Agent Quickstart:",
-            "  1. Auth: WORKBENCH_AGENT_TOKEN=cw_ag_... workbench --data-dir <studio_data> --json agent whoami",
+            "  1. Auth: COMFY_WORKBENCH_AGENT_TOKEN=cw_ag_... workbench --data-dir <studio_data> --json agent whoami",
             "  2. Studio & Assets: workbench --json collections list | assets list | assets download <sha> --out <path>",
             "  3. LoRA Pipeline: workbench --json lora list|get|audit|plan|prepare|propose-captions|readiness|train|attach|deploy",
             "  4. Compute & Jobs: workbench --json compute preflight|instances|select|colab-up | jobs logs <id> --follow",

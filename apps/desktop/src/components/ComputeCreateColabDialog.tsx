@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Loader2, Play } from "lucide-react";
-import type { StageCatalog } from "@/api/compute";
+import type { StageCatalog } from "@comfy-workbench/protocol";
 import type { GpuPreset, StudioSettings } from "@/api/system";
 import { ComputeStageProfileRow } from "@/components/ComputeStageProfileRow";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useI18n } from "@/i18n";
-import { GPU_OPTIONS } from "@/lib/settings";
+import { FALLBACK_GPU_OPTIONS } from "@/lib/appearance";
 
 interface ComputeCreateColabDialogProps {
   open: boolean;
@@ -88,7 +88,7 @@ export function ComputeCreateColabDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {GPU_OPTIONS.map((option) => (
+                    {FALLBACK_GPU_OPTIONS.map((option) => (
                       <SelectItem key={option} value={option}>
                         NVIDIA {option}
                       </SelectItem>

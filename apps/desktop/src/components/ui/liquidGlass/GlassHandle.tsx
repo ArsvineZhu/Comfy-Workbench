@@ -1,7 +1,7 @@
 import { useRef, type CSSProperties, type RefObject } from 'react';
 import { GlassSurface } from './GlassSurface';
-import motion from './GlassSurface.module.css';
-import styles from './GlassHandle.module.css';
+import motion from '@/styles/components/ui/liquidGlass/GlassSurface.module.css';
+import styles from '@/styles/components/ui/liquidGlass/GlassHandle.module.css';
 
 /** A solid resting capsule reveals one clear lens while the native control is held. */
 export function GlassHandle({

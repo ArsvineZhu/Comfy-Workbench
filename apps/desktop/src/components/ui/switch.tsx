@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { GlassHandle } from "./liquidGlass/GlassHandle";
-import "./switch.css";
+import "@/styles/components/ui/switch.css";
 
 interface SwitchProps {
   checked: boolean;

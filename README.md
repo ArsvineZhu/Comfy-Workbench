@@ -22,14 +22,15 @@ cd comfy-workbench
 
 | 平台 | 准备环境 | 启动本地 ComfyUI | 启动工作台 |
 | --- | --- | --- | --- |
-| Windows PowerShell | `.\bootstrap.ps1` | `.\start.ps1` | `.\studio.ps1` |
+| Windows（双击或命令行） | `bootstrap.cmd` | `start.cmd` | `studio.cmd` |
 | Linux / macOS | `./bootstrap.sh` | `./start.sh` | `./studio.sh` |
 
-`studio.ps1` / `studio.sh` 常用模式：
+`bootstrap` / `studio` 常用模式：
 
 ```sh
-.\studio.ps1 -Dev      # 热重载开发模式（Rust 核心 + Tauri v2 dev）
-.\studio.ps1 -Web      # 浏览器网页模式（--web --spa-dir apps/desktop/dist）
+bootstrap.cmd --build  # Windows 同步工具链并编译服务端与 CLI（POSIX 用 ./bootstrap.sh --build）
+studio.cmd --dev       # Windows 热重载开发模式（Rust 核心 + Tauri v2 dev）
+studio.cmd --web       # Windows 浏览器网页模式（--web --spa-dir apps/desktop/dist）
 ./studio.sh --dev      # Linux / macOS 热重载开发模式
 ./studio.sh --web      # Linux / macOS 浏览器网页模式
 ```

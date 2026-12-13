@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import cast
 
 from workbench_worker.colab_worker import build_colab_server
 from workbench_worker.cv_worker import build_cv_server
-from workbench_worker.rpc import WorkerRpcError
+from workbench_worker.rpc import JsonDict, JsonRpcServer, RequestContext, WorkerRpcError
 from workbench_worker.vision_worker import build_vision_server
 
 _SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "workbench_worker" / "schemas"
@@ -99,6 +100,46 @@ class SchemaParityTests(unittest.TestCase):
         _assert_matches_schema_object(self, err_payload, envelope_defs["RpcError"], "WorkerRpcError")
         err_data = cast(dict[str, object], err_payload["data"])
         _assert_matches_schema_object(self, err_data, envelope_defs["RpcErrorData"], "WorkerRpcError.data")
+
+    def test_trace_id_propagates_from_rpc_request_to_log_and_progress_schemas(self) -> None:
+        envelope_defs = _load_defs("rpc_envelope.schema.json")
+        self.assertIn("traceId", cast(dict[str, object], envelope_defs["RpcRequest"]["properties"]))
+        self.assertIn("traceId", cast(dict[str, object], envelope_defs["LogParams"]["properties"]))
+        self.assertIn("traceId", cast(dict[str, object], envelope_defs["ProgressParams"]["properties"]))
+
+        req_payload: dict[str, object] = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "demo.echo",
+            "params": {"hello": "world"},
+            "traceId": "trace-py-42",
+        }
+        _assert_matches_schema_object(self, req_payload, envelope_defs["RpcRequest"], "RpcRequest")
+
+        out = io.BytesIO()
+        stdin = io.BytesIO((json.dumps(req_payload) + "\n").encode("utf-8"))
+        srv = JsonRpcServer(stdin=stdin, stdout=out)
+
+        def _handler(params: JsonDict, ctx: RequestContext) -> JsonDict:
+            ctx.log("info", "starting")
+            ctx.progress("stage-1", 1, 2, "halfway")
+            return {"traceId": ctx.trace_id, "echo": params.get("hello")}
+
+        srv.register("demo.echo", _handler)
+        srv.serve_forever(protect_stdio=False)
+
+        frames = [cast(dict[str, object], json.loads(line)) for line in out.getvalue().decode("utf-8").splitlines()]
+        log_frame = next(f for f in frames if f.get("method") == "$/log")
+        prog_frame = next(f for f in frames if f.get("method") == "$/progress")
+        res_frame = next(f for f in frames if "result" in f)
+
+        log_params = cast(dict[str, object], log_frame["params"])
+        prog_params = cast(dict[str, object], prog_frame["params"])
+        _assert_matches_schema_object(self, log_params, envelope_defs["LogParams"], "LogParams")
+        _assert_matches_schema_object(self, prog_params, envelope_defs["ProgressParams"], "ProgressParams")
+        self.assertEqual(log_params.get("traceId"), "trace-py-42")
+        self.assertEqual(prog_params.get("traceId"), "trace-py-42")
+        self.assertEqual(cast(dict[str, object], res_frame["result"]).get("traceId"), "trace-py-42")
 
     def test_worker_servers_register_expected_rpc_methods(self) -> None:
         vision_srv = build_vision_server()

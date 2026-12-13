@@ -6,6 +6,7 @@ mod media;
 mod metadata_batch;
 mod service;
 mod store_ops;
+pub mod studio_media;
 mod thumbnails;
 
 pub mod metadata {

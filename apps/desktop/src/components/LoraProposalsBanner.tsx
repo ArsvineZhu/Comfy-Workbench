@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AgentProposal, LoraProjectItemDto } from "@comfy-workbench/protocol";
 import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
 import { hubKeys } from "@/api/hubQueries";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
-import "./LoraProposalsBanner.css";
+import "@/styles/components/LoraProposalsBanner.css";
 
 interface LoraProposalsBannerProps {
   projectName: string;
@@ -39,7 +39,7 @@ export function LoraProposalsBanner({ projectName, items, onNotify }: LoraPropos
       invalidateAll();
       onNotify(t("agent.proposalApplied"));
     },
-    onError: (err) => onNotify(formatErrorNotice(err).message, "error"),
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   const discardOneMutation = useMutation({
@@ -48,7 +48,7 @@ export function LoraProposalsBanner({ projectName, items, onNotify }: LoraPropos
       invalidateAll();
       onNotify(t("agent.proposalDiscarded"));
     },
-    onError: (err) => onNotify(formatErrorNotice(err).message, "error"),
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   const applyAllMutation = useMutation({
@@ -57,7 +57,7 @@ export function LoraProposalsBanner({ projectName, items, onNotify }: LoraPropos
       invalidateAll();
       onNotify(t("agent.loraProposalsAppliedBatch", { count: res.resolvedCount }));
     },
-    onError: (err) => onNotify(formatErrorNotice(err).message, "error"),
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   const discardAllMutation = useMutation({
@@ -66,7 +66,7 @@ export function LoraProposalsBanner({ projectName, items, onNotify }: LoraPropos
       invalidateAll();
       onNotify(t("agent.loraProposalsDiscardedBatch", { count: res.resolvedCount }));
     },
-    onError: (err) => onNotify(formatErrorNotice(err).message, "error"),
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   if (matching.length === 0) {

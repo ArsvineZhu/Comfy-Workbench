@@ -1,7 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import { GlassHandle } from "./liquidGlass/GlassHandle";
-import "./slider.css";
+import "@/styles/components/ui/slider.css";
 
 interface SliderProps {
   value: number;

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { FileSliders } from "lucide-react";
-import type { LoraBaseModelEntry, LoraPreset, LoraProjectSummary, PredictionType } from "@/api/lora";
+import type { LoraBaseModelEntry, LoraPreset, LoraProjectSummary, PredictionType } from "@comfy-workbench/protocol";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";

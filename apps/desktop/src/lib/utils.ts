@@ -1,3 +1,4 @@
+import type { LoraProjectItemDto } from "@comfy-workbench/protocol";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -61,4 +62,34 @@ export function errorMessage(err: unknown): string {
     return err;
   }
   return "Request failed";
+}
+
+export function formatEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
+    return "--";
+  }
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}h ${String(m).padStart(2, "0")}m`;
+  }
+  if (m > 0) {
+    return `${m}m ${String(s).padStart(2, "0")}s`;
+  }
+  return `${s}s`;
+}
+
+export function ensurePngDataUrl(raw: string): string {
+  return raw.startsWith("data:") ? raw : `data:image/png;base64,${raw}`;
+}
+
+export function isSupportedImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name);
+}
+
+export function loraItemLabel(item: Pick<LoraProjectItemDto, "groupFolder" | "sha256">): string {
+  const shortSha = item.sha256.slice(0, 12);
+  return item.groupFolder && item.groupFolder !== "_root" ? `${item.groupFolder}/${shortSha}` : shortSha;
 }

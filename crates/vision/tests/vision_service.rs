@@ -494,3 +494,135 @@ fn fast_nsfw_batch_preserves_authoritative_pixai_verdict() -> TestResult {
     assert!(h.assets.is_nsfw(&h.nsfw_sha)?);
     Ok(())
 }
+
+#[test]
+fn pixai_explicit_tag_above_032_marks_nsfw_without_rating_category() -> TestResult {
+    let tags = vec![
+        ("general".to_owned(), "1girl".to_owned(), 0.96),
+        ("general".to_owned(), "solo".to_owned(), 0.91),
+        ("general".to_owned(), "nipples".to_owned(), 0.36),
+    ];
+    let eval = workbench_vision::evaluate_tags_nsfw(&tags).ok_or("expected verdict")?;
+    assert!(eval.is_nsfw);
+    assert_eq!(eval.level, "explicit");
+    assert_eq!(eval.source, "pixai");
+    Ok(())
+}
+
+#[test]
+fn single_suggestive_tag_is_questionable_while_two_cooccurring_escalate() -> TestResult {
+    let single = vec![
+        ("general".to_owned(), "1girl".to_owned(), 0.95),
+        ("general".to_owned(), "underboob".to_owned(), 0.50),
+    ];
+    let eval_single = workbench_vision::evaluate_tags_nsfw(&single).ok_or("expected verdict")?;
+    assert!(!eval_single.is_nsfw);
+    assert_eq!(eval_single.level, "questionable");
+
+    let combo = vec![
+        ("general".to_owned(), "1girl".to_owned(), 0.95),
+        ("general".to_owned(), "underboob".to_owned(), 0.44),
+        ("general".to_owned(), "see-through".to_owned(), 0.41),
+    ];
+    let eval_combo = workbench_vision::evaluate_tags_nsfw(&combo).ok_or("expected verdict")?;
+    assert!(eval_combo.is_nsfw);
+    assert_eq!(eval_combo.level, "explicit");
+    Ok(())
+}
+
+#[test]
+fn safe_portrait_tags_stay_safe() -> TestResult {
+    let safe = vec![
+        ("general".to_owned(), "1girl".to_owned(), 0.98),
+        ("general".to_owned(), "school_uniform".to_owned(), 0.88),
+        ("general".to_owned(), "sunset".to_owned(), 0.72),
+    ];
+    let eval = workbench_vision::evaluate_tags_nsfw(&safe).ok_or("expected verdict")?;
+    assert!(!eval.is_nsfw);
+    assert_eq!(eval.level, "safe");
+    Ok(())
+}
+
+#[test]
+fn prompt_text_detects_explicit_and_ignores_loras() -> TestResult {
+    let safe =
+        workbench_vision::evaluate_prompt_text_nsfw("<lora:style_v1:0.8>, 1girl, blue_sky, smile");
+    assert!(safe.is_none());
+
+    let v = workbench_vision::evaluate_prompt_text_nsfw(
+        "<lora:foo:1.0>, 1girl, (nude:1.2), silver hair",
+    )
+    .ok_or("expected explicit prompt verdict")?;
+    assert!(v.is_nsfw);
+    assert_eq!(v.level, "explicit");
+    assert_eq!(v.source, "prompt_meta");
+    Ok(())
+}
+
+#[test]
+fn fast_visual_distinguishes_blue_landscape_from_skin_exposure() -> TestResult {
+    let tmp = TempDir::new()?;
+    let blue_path = tmp.path().join("blue.png");
+    let blue_img = image::ImageBuffer::from_pixel(128, 128, image::Rgb([40_u8, 120_u8, 220_u8]));
+    blue_img.save(&blue_path)?;
+    let blue_v =
+        workbench_vision::evaluate_image_fast_visual(&blue_path).ok_or("blue eval failed")?;
+    assert!(!blue_v.is_nsfw);
+    assert_eq!(blue_v.level, "safe");
+    assert_eq!(blue_v.source, "fast_visual");
+
+    let skin_path = tmp.path().join("skin.png");
+    let skin_img = image::ImageBuffer::from_pixel(128, 128, image::Rgb([238_u8, 196_u8, 174_u8]));
+    skin_img.save(&skin_path)?;
+    let skin_v =
+        workbench_vision::evaluate_image_fast_visual(&skin_path).ok_or("skin eval failed")?;
+    assert!(skin_v.is_nsfw);
+    assert_eq!(skin_v.level, "explicit");
+    assert_eq!(skin_v.source, "fast_visual");
+    Ok(())
+}
+
+#[test]
+fn png_ztxt_prompt_metadata_short_circuits_before_visual() -> TestResult {
+    use std::io::Write;
+    let tmp = TempDir::new()?;
+    let png_path = tmp.path().join("meta.png");
+    let img = image::ImageBuffer::from_pixel(64, 64, image::Rgb([30_u8, 90_u8, 200_u8]));
+    img.save(&png_path)?;
+
+    let raw = fs::read(&png_path)?;
+    let iend_offset = raw.len() - 12;
+    let prompt_json = serde_json::json!({
+        "1": {
+            "class_type": "PromptIDE",
+            "inputs": {
+                "positive": "1girl, completely nude",
+                "negative": "lowres"
+            }
+        }
+    })
+    .to_string();
+
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(prompt_json.as_bytes())?;
+    let compressed = encoder.finish()?;
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"prompt\0\0");
+    payload.extend_from_slice(&compressed);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&raw[..iend_offset]);
+    out.extend_from_slice(&u32::try_from(payload.len())?.to_be_bytes());
+    out.extend_from_slice(b"zTXt");
+    out.extend_from_slice(&payload);
+    out.extend_from_slice(&[0_u8; 4]);
+    out.extend_from_slice(&raw[iend_offset..]);
+    fs::write(&png_path, &out)?;
+
+    let verdict =
+        workbench_vision::evaluate_fast_file_nsfw(&png_path).ok_or("fast file eval failed")?;
+    assert!(verdict.is_nsfw);
+    assert_eq!(verdict.source, "prompt_meta");
+    Ok(())
+}

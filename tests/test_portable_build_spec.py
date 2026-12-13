@@ -24,7 +24,9 @@ class PortableBuildSpecTests(unittest.TestCase):
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "2.0.0"\n', encoding="utf-8")
             tauri = root / "apps" / "desktop" / "src-tauri"
             tauri.mkdir(parents=True)
-            (tauri / "Cargo.toml").write_text('[package]\nname = "comfy-studio"\nversion = "1.9.9"\n', encoding="utf-8")
+            (tauri / "Cargo.toml").write_text(
+                '[package]\nname = "comfy-workbench"\nversion = "1.9.9"\n', encoding="utf-8"
+            )
             with self.assertRaises(ValueError):
                 _ = verify_version_parity(root)
 

@@ -12,8 +12,8 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import type { LoraProjectItemDto } from "@comfy-workbench/protocol";
 import { resolveBackendUrl } from "@/api/http";
-import { loraItemLabel, type LoraProjectItemDto } from "@/api/lora";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { isExplicitRating } from "@/lib/tagGroups";
+import { loraItemLabel } from "@/lib/utils";
 import { splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
 

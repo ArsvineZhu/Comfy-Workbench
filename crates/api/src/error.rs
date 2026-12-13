@@ -9,9 +9,11 @@ use workbench_core::CoreError;
 use workbench_dictionary::DictionaryError;
 use workbench_generation::GenerationError;
 use workbench_models::ModelError;
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::files::FileError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::store::StoreError;
+use workbench_platform::telemetry::current_trace_id;
 use workbench_training::TrainingError;
 use workbench_vision::VisionError;
 use workbench_workflows::WorkflowError;
@@ -20,21 +22,21 @@ pub type ApiResult<T> = Result<T, ApiResponseError>;
 
 #[derive(Debug, Clone)]
 pub struct ApiResponseError {
-    pub error: ApiError,
+    pub error: Box<ApiError>,
     status_override: Option<StatusCode>,
 }
 
 impl ApiResponseError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
-            error: ApiError::new(code, message),
+            error: Box::new(ApiError::new(code, message)),
             status_override: None,
         }
     }
 
     pub fn with_status(status: StatusCode, code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
-            error: ApiError::new(code, message),
+            error: Box::new(ApiError::new(code, message)),
             status_override: Some(status),
         }
     }
@@ -59,33 +61,35 @@ impl ApiResponseError {
         if let Some(status) = self.status_override {
             return status;
         }
-        match self.error.code {
-            ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
-            ErrorCode::GrantRequired | ErrorCode::Forbidden => StatusCode::FORBIDDEN,
-            ErrorCode::NotFound => StatusCode::NOT_FOUND,
-            ErrorCode::Conflict | ErrorCode::Cancelled => StatusCode::CONFLICT,
-            ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
-            ErrorCode::ValidationError => StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::UpstreamError => StatusCode::BAD_GATEWAY,
-            ErrorCode::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
-        }
+        StatusCode::from_u16(self.error.code.http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 
 impl IntoResponse for ApiResponseError {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
+        if self.error.trace_id.is_none() {
+            self.error.trace_id = current_trace_id();
+        }
         (self.status_code(), Json(self.error)).into_response()
     }
 }
 
 impl From<ApiError> for ApiResponseError {
-    fn from(error: ApiError) -> Self {
+    fn from(mut error: ApiError) -> Self {
+        if error.trace_id.is_none() {
+            error.trace_id = current_trace_id();
+        }
         Self {
-            error,
+            error: Box::new(error),
             status_override: None,
         }
+    }
+}
+
+impl From<DiagnosticError> for ApiResponseError {
+    fn from(err: DiagnosticError) -> Self {
+        Self::from(err.to_api_error())
     }
 }
 

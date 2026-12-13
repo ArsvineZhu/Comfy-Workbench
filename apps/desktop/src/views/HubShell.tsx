@@ -1,5 +1,6 @@
+import { lazy, Suspense } from "react";
+import type { ComputeStatusSummary } from "@comfy-workbench/protocol";
 import { Cloud, Eye, History, Sparkles } from "lucide-react";
-import type { ComputeStatusSummary } from "@/api/compute";
 import type { VisionSource } from "@/api/vision";
 import type {
   HubTab,
@@ -10,17 +11,24 @@ import type {
 } from "@/api/system";
 import { Sidebar } from "@/components/ui/sidebar";
 import { WorkspaceLoading } from "@/components/WorkspaceLoading";
-import { useWorkspaceModule } from "@/hooks/useWorkspaceModule";
-import { I18nProvider, type MessageKey, useI18n } from "@/i18n";
-import { hubCatalog } from "@/i18n/hubCatalog";
-import { DEFAULT_COMPUTE } from "@/lib/settings";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
+import { type MessageKey, useI18n } from "@/i18n";
+import { DEFAULT_COMPUTE } from "@/lib/appearance";
 import { cn } from "@/lib/utils";
 import type { StudioInboundDraft } from "@/studio/contracts/document";
 
-const loadComputeView = () => import("./ComputeView");
-const loadLoraView = () => import("./LoraView");
-const loadRunHistoryView = () => import("./RunHistoryView");
-const loadVisionView = () => import("./VisionView");
+const ComputeView = lazy(() =>
+  import("./ComputeView").then((m) => ({ default: m.ComputeView })),
+);
+const LoraView = lazy(() =>
+  import("./LoraView").then((m) => ({ default: m.LoraView })),
+);
+const RunHistoryView = lazy(() =>
+  import("./RunHistoryView").then((m) => ({ default: m.RunHistoryView })),
+);
+const VisionView = lazy(() =>
+  import("./VisionView").then((m) => ({ default: m.VisionView })),
+);
 
 const HUB_ITEMS: Array<{ id: HubTab; labelKey: MessageKey; icon: typeof Eye }> = [
   { id: "vision", labelKey: "nav.vision", icon: Eye },
@@ -48,19 +56,10 @@ interface HubShellProps {
   onStartJob: (job: JobSummary) => void;
   onOpenConsole: () => void;
   onRefreshAll: () => Promise<void>;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
-export function HubShell(props: HubShellProps) {
-  const { locale } = useI18n();
-  return (
-    <I18nProvider locale={locale} messages={hubCatalog}>
-      <HubWorkspace {...props} />
-    </I18nProvider>
-  );
-}
-
-function HubWorkspace({
+export function HubShell({
   hubTab,
   isVisible = true,
   sidebarOpen,
@@ -82,10 +81,6 @@ function HubWorkspace({
   onNotify,
 }: HubShellProps) {
   const { t } = useI18n();
-  const VisionView = useWorkspaceModule(loadVisionView, hubTab === "vision")?.VisionView;
-  const RunHistoryView = useWorkspaceModule(loadRunHistoryView, hubTab === "history")?.RunHistoryView;
-  const LoraView = useWorkspaceModule(loadLoraView, hubTab === "lora")?.LoraView;
-  const ComputeView = useWorkspaceModule(loadComputeView, hubTab === "compute")?.ComputeView;
 
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -118,71 +113,73 @@ function HubWorkspace({
       </Sidebar>
 
       <main key={hubTab} className="motion-view flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">
-        {hubTab === "vision" && VisionView ? (
-          <VisionView
-            isActive={isVisible && hubTab === "vision"}
-            activeInstanceUrl={activeInstanceUrl}
-            inboundSha={inboundVisionSha}
-            onConsumeInboundSha={onConsumeVisionSelection}
-            onSendToVision={onSendToVision}
-            sendingToVision={sendingToVision}
-            defaultVisionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
-            onSendToStudio={(tags) =>
-              onSendDraftToStudio({
-                title: t("vision.sendDraftTitle"),
-                positive: tags,
-                negative: "",
-                source: "vision",
-              })
-            }
-            onNotify={onNotify}
-          />
-        ) : hubTab === "history" && RunHistoryView ? (
-          <RunHistoryView
-            isActive={isVisible && hubTab === "history"}
-            onSendToVision={onSendToVision}
-            sendingToVision={sendingToVision}
-            onOpenInStudio={(payload) =>
-              onSendDraftToStudio({
-                title: payload.title,
-                positive: payload.positive,
-                negative: payload.negative,
-                workflowName: payload.workflowId || null,
-                overrides: payload.overrides,
-                inputAssets: payload.inputAssets,
-                seedUsed: payload.seedUsed,
-                batchSize: payload.batchSize,
-                collectionId: payload.collectionId ?? null,
-                sceneId: payload.sceneId ?? null,
-                source: "history",
-              })
-            }
-            onNotify={onNotify}
-          />
-        ) : hubTab === "lora" && LoraView ? (
-          <LoraView
-            isActive={isVisible}
-            visionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
-            defaultGpu={systemInfo?.settings.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu}
-            activeJob={activeJob}
-            onStartJob={onStartJob}
-            onOpenConsole={onOpenConsole}
-            onNotify={onNotify}
-          />
-        ) : hubTab === "compute" && ComputeView ? (
-          <ComputeView
-            status={computeStatus}
-            settings={systemInfo?.settings ?? null}
-            activeInstanceUrl={activeInstanceUrl}
-            activeJob={activeJob}
-            onSelectInstance={onSelectInstance}
-            onRefreshStatus={onRefreshAll}
-            onUpdateSettings={onUpdateSettings}
-            onStartJob={onStartJob}
-            onOpenConsole={onOpenConsole}
-            onNotify={onNotify}
-          />
-        ) : <WorkspaceLoading />}
+        <Suspense fallback={<WorkspaceLoading />}>
+          {hubTab === "vision" ? (
+            <VisionView
+              isActive={isVisible && hubTab === "vision"}
+              activeInstanceUrl={activeInstanceUrl}
+              inboundSha={inboundVisionSha}
+              onConsumeInboundSha={onConsumeVisionSelection}
+              onSendToVision={onSendToVision}
+              sendingToVision={sendingToVision}
+              defaultVisionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
+              onSendToStudio={(tags) =>
+                onSendDraftToStudio({
+                  title: t("vision.sendDraftTitle"),
+                  positive: tags,
+                  negative: "",
+                  source: "vision",
+                })
+              }
+              onNotify={onNotify}
+            />
+          ) : hubTab === "history" ? (
+            <RunHistoryView
+              isActive={isVisible && hubTab === "history"}
+              onSendToVision={onSendToVision}
+              sendingToVision={sendingToVision}
+              onOpenInStudio={(payload) =>
+                onSendDraftToStudio({
+                  title: payload.title,
+                  positive: payload.positive,
+                  negative: payload.negative,
+                  workflowName: payload.workflowId || null,
+                  overrides: payload.overrides,
+                  inputAssets: payload.inputAssets,
+                  seedUsed: payload.seedUsed,
+                  batchSize: payload.batchSize,
+                  collectionId: payload.collectionId ?? null,
+                  sceneId: payload.sceneId ?? null,
+                  source: "history",
+                })
+              }
+              onNotify={onNotify}
+            />
+          ) : hubTab === "lora" ? (
+            <LoraView
+              isActive={isVisible}
+              visionCompute={systemInfo?.settings.visionCompute ?? DEFAULT_COMPUTE.visionCompute}
+              defaultGpu={systemInfo?.settings.defaultGpu ?? DEFAULT_COMPUTE.defaultGpu}
+              activeJob={activeJob}
+              onStartJob={onStartJob}
+              onOpenConsole={onOpenConsole}
+              onNotify={onNotify}
+            />
+          ) : (
+            <ComputeView
+              status={computeStatus}
+              settings={systemInfo?.settings ?? null}
+              activeInstanceUrl={activeInstanceUrl}
+              activeJob={activeJob}
+              onSelectInstance={onSelectInstance}
+              onRefreshStatus={onRefreshAll}
+              onUpdateSettings={onUpdateSettings}
+              onStartJob={onStartJob}
+              onOpenConsole={onOpenConsole}
+              onNotify={onNotify}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );

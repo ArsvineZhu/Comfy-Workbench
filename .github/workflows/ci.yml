@@ -66,7 +66,7 @@ jobs:
       - name: Install desktop workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Build desktop frontend bundle
-        run: pnpm --filter comfy-studio-desktop run build
+        run: pnpm --filter comfy-workbench-desktop run build
       - name: Verify Tauri v2 shell
         run: python scripts/verify_repo.py tauri
 

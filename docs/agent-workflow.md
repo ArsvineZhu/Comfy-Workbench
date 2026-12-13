@@ -1,6 +1,6 @@
 # Comfy Workbench 开发与 Agent 指南
 
-使用 [仓库索引](../INDEX.md) 定位模块，使用 [术语表](../GLOSSARY.md) 确认领域对象，架构全貌见 [v2 架构规格](architecture-v2.md)。修改业务路径时，沿着 前端 / CLI / MCP -> Rust API -> Domain Service -> SQLite / Worker 端到端核对行为。需要刷新本地代码图谱时运行 `codegraph index`。
+使用 [仓库索引](../INDEX.md) 定位模块，使用 [术语表](../GLOSSARY.md) 确认领域对象，架构设计与演进约束见 [v2 架构规格](architecture-v2.md)、[通用架构规范](architecture-principles.md) 与 [架构重构方案](architecture-refactor-plan.md)。修改业务路径时，沿着 前端 / CLI / MCP -> Rust API -> Domain Service -> SQLite / Worker 端到端核对行为。需要刷新本地代码图谱时运行 `codegraph index`。
 
 ## 准备开发环境
 
@@ -74,7 +74,7 @@ Comfy Workbench 通过受控的 MCP 协议与 `--json` CLI 暴露能力，严禁
   cargo run -p comfy-workbench-server -- --web --port 0 --data-dir /tmp/wb-smoke --spa-dir apps/desktop/dist
   ```
   使用输出的本地端口与 `#token=` 链接在无头浏览器中驱动真实前端交互，只注入合成测试图片与临时合集。
-- **前端定向测试**：运行 `pnpm --filter comfy-studio-desktop run test <测试文件>` 或 `pnpm --filter @comfy-workbench/client run test`。
+- **前端定向测试**：运行 `pnpm --filter comfy-workbench-desktop run test <测试文件>` 或 `pnpm --filter @comfy-workbench/client run test`。
 - **耗时排查**：在浏览器网络面板查看响应头中的 `Server-Timing` 与 `/api/events` SSE 推送延迟。
 
 ## 让测试保护用户目标

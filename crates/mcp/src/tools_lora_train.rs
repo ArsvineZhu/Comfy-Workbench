@@ -4,8 +4,8 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, tool, tool_router};
 use tokio_util::sync::CancellationToken;
 use workbench_contracts::{
-    AccessLevel, ColabTrainPayload, JobKind, JobPayload, JobSnapshot, JobStatus, Principal,
-    ResourceKind, ResourceRef,
+    AccessLevel, ColabTrainPayload, JobKind, JobPayload, JobSnapshot, JobStatus, ResourceKind,
+    ResourceRef,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -17,59 +17,46 @@ use crate::tools_lora_params::{
     LoraWatermarkScanParams,
 };
 
-struct LoraStageSpec<'a> {
-    principal: &'a Principal,
-    action: &'a str,
-    project_name: &'a str,
-    session: Option<String>,
-    checkpoint_name: Option<String>,
-    stage: ColabStageKind,
-    kind: JobKind,
-    label_prefix: &'a str,
-}
-
 impl WorkbenchMcpServer {
-    fn enqueue_lora_stage(&self, spec: LoraStageSpec<'_>) -> Result<CallToolResult, ErrorData> {
-        let req = self.services.build_colab_train_request(
-            spec.project_name.to_owned(),
-            ColabTrainPayload {
-                session: spec.session,
-                checkpoint_name: spec.checkpoint_name,
-                ..ColabTrainPayload::default()
-            },
-        );
-        let snap: JobSnapshot = self
-            .services
-            .training_runner
-            .enqueue_stage_job(
-                spec.principal,
-                spec.project_name,
-                spec.kind,
-                format!("{}: {}", spec.label_prefix, spec.project_name.trim()),
-                JobPayload::ColabStage {
-                    stage: spec.stage,
-                    request: req.clone(),
+    fn enqueue_lora_stage(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        action: &str,
+        params: LoraStageSessionParams,
+        stage: ColabStageKind,
+        kind: JobKind,
+        label_prefix: &str,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run_lora(ctx, action, Some(&params.project_name), |p| {
+            let req = workbench_training::build_colab_train_request(
+                params.project_name.clone(),
+                ColabTrainPayload {
+                    session: params.session,
+                    checkpoint_name: params.checkpoint_name,
+                    ..ColabTrainPayload::default()
                 },
-            )
-            .map_err(|e| {
-                self.err_lora(
-                    spec.principal,
-                    spec.action,
-                    Some(spec.project_name),
-                    &e.to_api_error(),
+                &self.services.local_overrides,
+                &self.services.manifest,
+            );
+            let snap: JobSnapshot = self
+                .services
+                .training_runner
+                .enqueue_stage_job(
+                    p,
+                    &params.project_name,
+                    kind,
+                    format!("{label_prefix}: {}", params.project_name.trim()),
+                    JobPayload::ColabStage {
+                        stage,
+                        request: req.clone(),
+                    },
                 )
-            })?;
-        if snap.status == JobStatus::Queued {
-            self.services
-                .spawn_colab_stage(snap.id.clone(), spec.stage, req);
-        }
-        self.audit_lora(
-            spec.principal,
-            spec.action,
-            Some(spec.project_name),
-            false,
-            &snap,
-        )
+                .map_err(|e| Box::new(e.to_api_error()))?;
+            if snap.status == JobStatus::Queued {
+                self.services.spawn_colab_stage(snap.id.clone(), stage, req);
+            }
+            Ok((snap, false))
+        })
     }
 }
 
@@ -85,7 +72,11 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<LoraReadinessParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let drive_root = self.services.resolve_colab_drive_root(None);
+        let drive_root = workbench_training::resolve_colab_drive_root(
+            None,
+            &self.services.local_overrides,
+            &self.services.manifest,
+        );
         let lora_root = workbench_training::remote_scripts::default_lora_root(&drive_root);
         let (report_res, preflight) = tokio::join!(
             self.services.training_runner.check_readiness(
@@ -96,7 +87,9 @@ impl WorkbenchMcpServer {
                 Some(lora_root.as_str()),
                 CancellationToken::new(),
             ),
-            self.services.build_compute_preflight(&principal),
+            self.services
+                .compute
+                .build_preflight(&principal, &self.services.data_dir),
         );
         let mut report = report_res.map_err(|e| {
             self.err_lora(
@@ -126,43 +119,31 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<LoraPlanParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let gpu_vram_mib = params
-            .vram_gb
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|gb| (gb * 1024.0).round() as u32);
-        let out_dir = self
-            .services
-            .data_dir
-            .join("lora_staging")
-            .join(params.project_name.trim())
-            .join("plan_preview");
-        let (plan, _) = self
-            .services
-            .training
-            .build_training_plan_with_overrides(
-                &principal,
-                &params.project_name,
-                params.preset,
-                params.target_steps,
-                gpu_vram_mib,
-                &out_dir,
-            )
-            .map_err(|e| {
-                self.err_lora(
-                    &principal,
-                    "lora_plan",
-                    Some(&params.project_name),
-                    &e.to_api_error(),
+        self.run_lora(&ctx, "lora_plan", Some(&params.project_name), |p| {
+            let gpu_vram_mib = params
+                .vram_gb
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|gb| (gb * 1024.0).round() as u32);
+            let out_dir = self
+                .services
+                .data_dir
+                .join("lora_staging")
+                .join(params.project_name.trim())
+                .join("plan_preview");
+            let (plan, _) = self
+                .services
+                .training
+                .build_training_plan_with_overrides(
+                    p,
+                    &params.project_name,
+                    params.preset,
+                    params.target_steps,
+                    gpu_vram_mib,
+                    &out_dir,
                 )
-            })?;
-        self.audit_lora(
-            &principal,
-            "lora_plan",
-            Some(&params.project_name),
-            false,
-            &plan,
-        )
+                .map_err(|e| Box::new(e.to_api_error()))?;
+            Ok((plan, false))
+        })
     }
 
     #[tool(
@@ -174,43 +155,38 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<LoraStartTrainingParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let req = self.services.build_colab_train_request(
-            params.project_name.clone(),
-            ColabTrainPayload {
-                session: params.session,
-                gpu: params.gpu,
-                preset: params.preset,
-                resume: params.resume.unwrap_or(false),
-                target_steps: params.target_steps,
-                auto_deploy: params.auto_deploy.unwrap_or(true),
-                drive_root: None,
-                lora_root: None,
-                allow_untagged: params.allow_untagged.unwrap_or(false),
-                checkpoint_name: None,
-            },
-        );
-        let job = self
-            .services
-            .training_runner
-            .enqueue_train_job(&principal, &req)
-            .map_err(|e| {
-                self.err_lora(
-                    &principal,
-                    "lora_start_training",
-                    Some(&params.project_name),
-                    &e.to_api_error(),
-                )
-            })?;
-        if job.status == JobStatus::Queued {
-            self.services.spawn_colab_train(job.id.clone(), req);
-        }
-        self.audit_lora(
-            &principal,
+        self.run_lora(
+            &ctx,
             "lora_start_training",
             Some(&params.project_name),
-            false,
-            &job,
+            |p| {
+                let req = workbench_training::build_colab_train_request(
+                    params.project_name.clone(),
+                    ColabTrainPayload {
+                        session: params.session,
+                        gpu: params.gpu,
+                        preset: params.preset,
+                        resume: params.resume.unwrap_or(false),
+                        target_steps: params.target_steps,
+                        auto_deploy: params.auto_deploy.unwrap_or(true),
+                        drive_root: None,
+                        lora_root: None,
+                        allow_untagged: params.allow_untagged.unwrap_or(false),
+                        checkpoint_name: None,
+                    },
+                    &self.services.local_overrides,
+                    &self.services.manifest,
+                );
+                let job = self
+                    .services
+                    .training_runner
+                    .enqueue_train_job(p, &req)
+                    .map_err(|e| Box::new(e.to_api_error()))?;
+                if job.status == JobStatus::Queued {
+                    self.services.spawn_colab_train(job.id.clone(), req);
+                }
+                Ok((job, false))
+            },
         )
     }
 
@@ -223,17 +199,14 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<LoraStageSessionParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        self.enqueue_lora_stage(LoraStageSpec {
-            principal: &principal,
-            action: "lora_attach_train",
-            project_name: &params.project_name,
-            session: params.session,
-            checkpoint_name: params.checkpoint_name,
-            stage: ColabStageKind::Attach,
-            kind: JobKind::ColabAttachTrain,
-            label_prefix: "Colab LoRA attach",
-        })
+        self.enqueue_lora_stage(
+            &ctx,
+            "lora_attach_train",
+            params,
+            ColabStageKind::Attach,
+            JobKind::ColabAttachTrain,
+            "Colab LoRA attach",
+        )
     }
 
     #[tool(
@@ -245,17 +218,14 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<LoraStageSessionParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        self.enqueue_lora_stage(LoraStageSpec {
-            principal: &principal,
-            action: "lora_deploy",
-            project_name: &params.project_name,
-            session: params.session,
-            checkpoint_name: params.checkpoint_name,
-            stage: ColabStageKind::Deploy,
-            kind: JobKind::ColabSync,
-            label_prefix: "Colab LoRA deploy",
-        })
+        self.enqueue_lora_stage(
+            &ctx,
+            "lora_deploy",
+            params,
+            ColabStageKind::Deploy,
+            JobKind::ColabSync,
+            "Colab LoRA deploy",
+        )
     }
 
     #[tool(
@@ -267,79 +237,47 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
         Parameters(params): Parameters<LoraWatermarkScanParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let principal = self.resolve_principal(&ctx)?;
-        let clean_proj = validate_safe_slug(params.project_name.trim()).map_err(|e| {
-            self.err_lora(
-                &principal,
-                "lora_watermark_scan",
-                Some(&params.project_name),
-                &e.to_api_error(),
-            )
-        })?;
-        self.services
-            .auth
-            .check_access(
-                &principal,
-                ResourceKind::LoraProject,
-                clean_proj,
-                AccessLevel::Run,
-            )
-            .map_err(|e| {
-                self.err_lora(
-                    &principal,
-                    "lora_watermark_scan",
-                    Some(clean_proj),
-                    &e.to_api_error(),
-                )
-            })?;
-        let shas = self
-            .services
-            .training
-            .active_item_shas(&Principal::Owner, clean_proj)
-            .map_err(|e| {
-                self.err_lora(
-                    &principal,
-                    "lora_watermark_scan",
-                    Some(clean_proj),
-                    &e.to_api_error(),
-                )
-            })?;
-        let snap = self
-            .services
-            .jobs
-            .enqueue(EnqueueJobRequest {
-                kind: JobKind::LoraWatermarkScan,
-                label: format!("LoRA watermark scan: {clean_proj}"),
-                origin_principal_id: principal.id().to_owned(),
-                resource_ref: Some(ResourceRef {
-                    kind: ResourceKind::LoraProject,
-                    id: clean_proj.to_owned(),
-                }),
-                payload: JobPayload::LoraWatermarkScan {
-                    project_name: clean_proj.to_owned(),
-                    shas: shas.clone(),
-                    threshold: params.threshold,
-                },
-                requires_approval: !principal.is_owner(),
-            })
-            .map_err(|e| {
-                self.err_lora(
-                    &principal,
-                    "lora_watermark_scan",
-                    Some(clean_proj),
-                    &e.to_api_error(),
-                )
-            })?;
-        if principal.is_owner() {
-            self.services
-                .spawn_watermark_scan(snap.id.clone(), shas, params.threshold);
-        }
-        self.audit_lora(
-            &principal,
+        self.run_lora(
+            &ctx,
             "lora_watermark_scan",
-            Some(clean_proj),
-            false,
-            &snap,
+            Some(&params.project_name),
+            |p| {
+                let clean_proj =
+                    validate_safe_slug(params.project_name.trim()).map_err(|e| e.to_api_error())?;
+                self.services
+                    .auth
+                    .check_access(p, ResourceKind::LoraProject, clean_proj, AccessLevel::Run)
+                    .map_err(|e| Box::new(e.to_api_error()))?;
+                let shas = self
+                    .services
+                    .training
+                    .active_item_shas(&workbench_contracts::Principal::Owner, clean_proj)
+                    .map_err(|e| Box::new(e.to_api_error()))?;
+                let snap = self
+                    .services
+                    .jobs
+                    .enqueue(EnqueueJobRequest {
+                        kind: JobKind::LoraWatermarkScan,
+                        label: format!("LoRA watermark scan: {clean_proj}"),
+                        origin_principal_id: p.id().to_owned(),
+                        resource_ref: Some(ResourceRef {
+                            kind: ResourceKind::LoraProject,
+                            id: clean_proj.to_owned(),
+                        }),
+                        payload: JobPayload::LoraWatermarkScan {
+                            project_name: clean_proj.to_owned(),
+                            shas: shas.clone(),
+                            threshold: params.threshold,
+                        },
+                        requires_approval: !p.is_owner(),
+                    })
+                    .map_err(|e| Box::new(e.to_api_error()))?;
+                if p.is_owner() {
+                    self.services
+                        .spawn_watermark_scan(snap.id.clone(), shas, params.threshold);
+                }
+                Ok((snap, false))
+            },
         )
     }
 }

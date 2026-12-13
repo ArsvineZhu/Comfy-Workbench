@@ -6,9 +6,10 @@ import {
   type QueryParams,
   type ResolvedAuthContext,
   buildRequestUrl,
+  createTraceId,
 } from "./transport";
 
-export { buildRequestUrl, type QueryParamValue, type QueryParams, type ResolvedAuthContext };
+export { buildRequestUrl, createTraceId, type QueryParamValue, type QueryParams, type ResolvedAuthContext };
 
 export interface WorkbenchClientOptions {
   baseUrl?: string | (() => string | Promise<string>);
@@ -37,6 +38,19 @@ function composeSignal(signal?: AbortSignal | null, timeoutMs?: number): AbortSi
     return AbortSignal.timeout(timeoutMs);
   }
   return signal ?? undefined;
+}
+
+function isSameOriginUrl(targetUrl: string, baseUrl: string): boolean {
+  try {
+    const originBase =
+      baseUrl ||
+      (typeof globalThis.location?.origin === "string" && globalThis.location.origin !== "null"
+        ? globalThis.location.origin
+        : "");
+    return originBase ? new URL(targetUrl, originBase).origin === new URL(originBase).origin : false;
+  } catch {
+    return false;
+  }
 }
 
 export class WorkbenchClient {
@@ -76,6 +90,8 @@ export class WorkbenchClient {
     if (ctx.token) {
       headers.set("Authorization", `Bearer ${ctx.token}`);
     }
+    const requestTraceId = headers.get("x-trace-id")?.trim() || createTraceId();
+    headers.set("x-trace-id", requestTraceId);
 
     let body: BodyInit | null | undefined = rawBody;
     if (json !== undefined) {
@@ -94,9 +110,10 @@ export class WorkbenchClient {
       signal: composeSignal(signal, timeoutMs),
     });
 
+    const responseTraceId = response.headers.get("x-trace-id")?.trim() || requestTraceId;
     const text = await response.text();
     if (!response.ok) {
-      throw parseHttpError(response.status, text);
+      throw parseHttpError(response.status, text, responseTraceId);
     }
     if (response.status === 204 || text.trim() === "") {
       return undefined as T;
@@ -109,36 +126,34 @@ export class WorkbenchClient {
         code: "UPSTREAM_ERROR",
         status: response.status,
         retryable: false,
+        traceId: responseTraceId,
       });
     }
+  }
+
+  private sendJson<T>(
+    method: "POST" | "PUT" | "PATCH",
+    path: string,
+    json?: unknown,
+    init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">,
+  ): Promise<T> {
+    return this.request<T>(path, { ...init, method, ...(json !== undefined ? { json } : {}) });
   }
 
   get<T>(path: string, init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">): Promise<T> {
     return this.request<T>(path, { ...init, method: "GET" });
   }
 
-  post<T>(
-    path: string,
-    json?: unknown,
-    init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">,
-  ): Promise<T> {
-    return this.request<T>(path, { ...init, method: "POST", ...(json !== undefined ? { json } : {}) });
+  post<T>(path: string, json?: unknown, init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">): Promise<T> {
+    return this.sendJson<T>("POST", path, json, init);
   }
 
-  put<T>(
-    path: string,
-    json?: unknown,
-    init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">,
-  ): Promise<T> {
-    return this.request<T>(path, { ...init, method: "PUT", ...(json !== undefined ? { json } : {}) });
+  put<T>(path: string, json?: unknown, init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">): Promise<T> {
+    return this.sendJson<T>("PUT", path, json, init);
   }
 
-  patch<T>(
-    path: string,
-    json?: unknown,
-    init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">,
-  ): Promise<T> {
-    return this.request<T>(path, { ...init, method: "PATCH", ...(json !== undefined ? { json } : {}) });
+  patch<T>(path: string, json?: unknown, init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">): Promise<T> {
+    return this.sendJson<T>("PATCH", path, json, init);
   }
 
   delete<T>(path: string, init?: Omit<WorkbenchRequestInit, "method" | "body" | "json">): Promise<T> {
@@ -168,6 +183,44 @@ export class WorkbenchClient {
       headers,
       body,
     });
+  }
+
+  async getBlob(urlOrPath: string, signal?: AbortSignal): Promise<Blob> {
+    const ctx = await this.resolveAuthContext();
+    const target = urlOrPath.trim();
+    if (target.startsWith("data:") || target.startsWith("blob:")) {
+      const response = await ctx.fetchImpl(target, { signal });
+      if (!response.ok) {
+        throw parseHttpError(response.status, await response.text().catch(() => ""));
+      }
+      return response.blob();
+    }
+
+    const isNetworkUrl = /^https?:\/\//i.test(target) || target.startsWith("//");
+    const url = isNetworkUrl ? target : buildRequestUrl(ctx.baseUrl, target);
+    const sameOrigin = !isNetworkUrl || isSameOriginUrl(target, ctx.baseUrl);
+    const headers = new Headers(sameOrigin ? ctx.defaultHeaders : undefined);
+    const requestTraceId = sameOrigin
+      ? (headers.get("x-trace-id")?.trim() || createTraceId())
+      : undefined;
+    if (sameOrigin) {
+      if (requestTraceId) headers.set("x-trace-id", requestTraceId);
+      if (ctx.token) headers.set("Authorization", `Bearer ${ctx.token}`);
+    } else {
+      headers.delete("Authorization");
+    }
+
+    const response = await ctx.fetchImpl(url, {
+      method: "GET",
+      headers,
+      credentials: sameOrigin ? ctx.credentials : "omit",
+      signal,
+    });
+    if (!response.ok) {
+      const responseTraceId = response.headers.get("x-trace-id")?.trim() || requestTraceId;
+      throw parseHttpError(response.status, await response.text().catch(() => ""), responseTraceId);
+    }
+    return response.blob();
   }
 
   health(signal?: AbortSignal): Promise<HealthResponse> {

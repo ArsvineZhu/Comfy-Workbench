@@ -1,9 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { useQueryClient } from "@tanstack/react-query";
+import type { DetailedControlField as WorkflowControlField } from "@comfy-workbench/protocol";
 import { ChevronRight, FolderOpen, ImageIcon, Loader2, Upload, X } from "lucide-react";
-import type { ControlValue } from "@/api/history";
-import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
+import { notifyApiError, resolveBackendUrl, workbenchApi } from "@/api/http";
 import {
   invalidateStudioMedia,
   mediaItemId,
@@ -18,8 +18,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useSignedAssetUrl } from "@/hooks/useSignedAssetUrl";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
+import type { ControlValue } from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
 import { REFERENCE_GALLERY_LIMIT, useReferenceGallery } from "@/studio/hooks/useReferenceGallery";
 import { isControlDisabled } from "@/studio/lib/workflowControls";
 import { useI18n } from "@/i18n";
@@ -60,8 +60,7 @@ function GalleryPickerPopover({
       setOpen(false);
       onNotify?.(t("studio.imageSelected", { name: item.name }));
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify?.(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     } finally {
       setStagingId(null);
     }
@@ -173,8 +172,7 @@ function ImageSlotControl({
       onChange(stagedWidgetValue(staged), staged.sha256 || null);
       onNotify?.(t("studio.uploadedToInput", { field: field.label, name: staged.name ?? file.name }));
     } catch (err) {
-      const notice = formatErrorNotice(err);
-      onNotify?.(notice.message, "error", notice.detail);
+      notifyApiError(onNotify, t, err);
     } finally {
       setUploading(false);
     }

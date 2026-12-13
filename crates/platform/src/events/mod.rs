@@ -71,6 +71,17 @@ impl EventBus {
         sensitivity: Sensitivity,
         event: DomainEvent,
     ) -> TaggedEvent {
+        let trace_id = crate::telemetry::current_trace_id();
+        self.publish_with_trace(trace_id, resource_ref, sensitivity, event)
+    }
+
+    pub fn publish_with_trace(
+        &self,
+        trace_id: Option<String>,
+        resource_ref: Option<ResourceRef>,
+        sensitivity: Sensitivity,
+        event: DomainEvent,
+    ) -> TaggedEvent {
         let mut state = match self.replay.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -80,6 +91,7 @@ impl EventBus {
         let tagged = TaggedEvent {
             id,
             timestamp_ms: Utc::now().timestamp_millis(),
+            trace_id,
             resource_ref,
             sensitivity,
             event,

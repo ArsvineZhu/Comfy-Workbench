@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use workbench_contracts::{
     AgentCapability, BatchUpsertLoraItemsPayload, BatchUpsertLoraItemsResponse,
-    CreateLoraProjectPayload, DatasetAuditReport, ErrorCode, LoraBaseModelEntry, LoraConfigPatch,
+    CreateLoraProjectPayload, DatasetAuditReport, LoraBaseModelEntry, LoraConfigPatch,
     LoraProjectDetail, LoraProjectSummary, NullablePatch, PredictionType,
     PrepareLoraProjectPayload, PrepareLoraProjectSummary, UpdateLoraProjectItemPayload,
     UpsertLoraProjectItemResponse,
@@ -250,7 +250,9 @@ async fn audit_project(
     let training = state.services.training.clone();
     let report = tokio::task::spawn_blocking(move || training.audit_project(&principal, &name))
         .await
-        .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+        .map_err(|err| {
+            workbench_platform::error::DiagnosticError::internal("training_audit", err.to_string())
+        })??;
     Ok(Json(report))
 }
 

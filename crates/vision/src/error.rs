@@ -2,8 +2,9 @@ use thiserror::Error;
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_compute::ComputeError;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::ApiError;
 use workbench_models::ModelError;
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::files::FileError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::process::{ProcessError, RpcClientError};
@@ -61,24 +62,37 @@ impl VisionError {
     }
 
     #[must_use]
-    pub fn to_api_error(&self) -> ApiError {
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(e) => e.to_api_error(),
-            Self::Asset(e) => e.to_api_error(),
-            Self::Model(e) => e.to_api_error(),
-            Self::Compute(e) => e.to_api_error(),
-            Self::Job(e) => e.to_api_error(),
+            Self::Auth(e) => e.to_diagnostic_error(),
+            Self::Asset(e) => e.to_diagnostic_error(),
+            Self::Model(e) => e.to_diagnostic_error(),
+            Self::Compute(e) => e.to_diagnostic_error(),
+            Self::Job(e) => DiagnosticError::from(e).with_context("vision"),
             Self::NotFound(msg) | Self::ModelMissing(msg) => {
-                ApiError::new(ErrorCode::NotFound, msg.clone())
+                DiagnosticError::not_found(msg.clone()).with_context("vision")
             }
-            Self::InvalidInput(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),
-            Self::File(e) => e.to_api_error(),
-            Self::Timeout(msg) => ApiError::new(ErrorCode::Timeout, msg.clone()).retryable(true),
-            Self::Cancelled => ApiError::new(ErrorCode::Cancelled, "Vision job cancelled"),
-            Self::Rpc(e) => ApiError::new(ErrorCode::UpstreamError, e.to_string()),
-            Self::Store(_) | Self::Process(_) | Self::Io(_) | Self::Json(_) | Self::Internal(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+            Self::InvalidInput(msg) => {
+                DiagnosticError::bad_request(msg.clone()).with_context("vision")
+            }
+            Self::File(e) => DiagnosticError::from(e).with_context("vision"),
+            Self::Timeout(msg) => {
+                DiagnosticError::timeout("vision", "Vision worker timed out.", msg.clone())
+            }
+            Self::Cancelled => {
+                DiagnosticError::cancelled("Vision job cancelled").with_context("vision")
+            }
+            Self::Rpc(e) => DiagnosticError::from(e).with_context("vision"),
+            Self::Store(e) => DiagnosticError::from(e).with_context("vision"),
+            Self::Process(e) => DiagnosticError::from(e).with_context("vision"),
+            Self::Io(_) | Self::Json(_) | Self::Internal(_) => {
+                DiagnosticError::internal("vision", self.to_string())
             }
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }

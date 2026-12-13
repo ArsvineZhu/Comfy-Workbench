@@ -1,7 +1,6 @@
+import type { LoraProjectSummary, SignedAssetSummary } from "@comfy-workbench/protocol";
 import { ZoomIn } from "lucide-react";
 import { resolveBackendUrl } from "@/api/http";
-import type { LoraProjectSummary } from "@/api/lora";
-import type { AssetSummary } from "@/api/vision";
 import { ZoomableMediaDialog } from "@/components/ImageViewer";
 import { SafeMediaFrame } from "@/components/SafeImage";
 import { WatermarkRegionCanvas } from "@/components/WatermarkRegionCanvas";
@@ -16,7 +15,7 @@ import { type MessageKey, useI18n } from "@/i18n";
 import type { WatermarkRegions } from "@/hooks/useWatermarkRegions";
 import { nsfwCheckForAsset } from "@/lib/nsfw";
 import { formatBytes } from "@/lib/utils";
-import "./VisionPreview.css";
+import "@/styles/components/VisionPreview.css";
 
 const PREVIEW_MODES: Array<{ id: SubjectPreviewMode; labelKey: MessageKey }> = [
   { id: "original", labelKey: "vision.mode.original" },
@@ -40,7 +39,7 @@ function VisionModeTabs({ mode, maskUrl, onModeChange }: {
 }
 
 interface VisionAssetFrameProps {
-  asset: AssetSummary;
+  asset: SignedAssetSummary;
   maskUrl: string | null;
   mode: SubjectPreviewMode;
   threshold: number;
@@ -73,7 +72,7 @@ function VisionAssetFrame({ asset, maskUrl, mode, threshold, width, regions, reg
 }
 
 interface VisionPreviewCardProps {
-  asset: AssetSummary;
+  asset: SignedAssetSummary;
   maskUrl: string | null;
   mode: SubjectPreviewMode;
   threshold: number;
@@ -118,7 +117,7 @@ export function VisionPreviewCard({
 interface VisionZoomDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  asset: AssetSummary | null;
+  asset: SignedAssetSummary | null;
   maskUrl: string | null;
   mode: SubjectPreviewMode;
   threshold: number;

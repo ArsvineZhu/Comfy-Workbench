@@ -9,9 +9,8 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
+import type { LoraProjectItemDto, QuickTagGroup, WatermarkRegionRect } from "@comfy-workbench/protocol";
 import { resolveBackendUrl } from "@/api/http";
-import { loraItemLabel, type LoraProjectItemDto, type QuickTagGroup } from "@/api/lora";
-import type { ImageRegion } from "@/api/vision";
 import { LoraCaptionTagList } from "@/components/LoraCaptionTagList";
 import { LoraQuickTagBar } from "@/components/LoraQuickTagBar";
 import { resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
@@ -27,7 +26,7 @@ import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
 import { isExplicitRating, NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { formatTagCount, splitTags } from "@/lib/tagNormalize";
-import { cn } from "@/lib/utils";
+import { cn, loraItemLabel } from "@/lib/utils";
 import type { TagCandidate } from "@/lib/dictionary";
 
 interface LoraCaptionEditorDialogProps {
@@ -40,7 +39,7 @@ interface LoraCaptionEditorDialogProps {
   onOpenChange: (open: boolean) => void;
   onNavigate: (delta: -1 | 1) => void;
   onSaveCaption: (sha256: string, captionOverride: string | null) => Promise<void>;
-  onSaveMasks: (sha256: string, maskRects: ImageRegion[]) => Promise<void>;
+  onSaveMasks: (sha256: string, maskRects: WatermarkRegionRect[]) => Promise<void>;
   onSaveQuickTagGroups: (next: QuickTagGroup[] | null) => Promise<boolean>;
   onToggleExclude: (sha256: string, excluded: boolean, label?: string) => Promise<void>;
   onDeleteItem: (item: LoraProjectItemDto) => Promise<void>;
@@ -48,7 +47,7 @@ interface LoraCaptionEditorDialogProps {
   onNotify?: (msg: string, tone?: "default" | "error") => void;
 }
 
-function masksEqual(a: ImageRegion[], b: ImageRegion[]): boolean {
+function masksEqual(a: WatermarkRegionRect[], b: WatermarkRegionRect[]): boolean {
   if (a.length !== b.length) {
     return false;
   }
@@ -84,7 +83,7 @@ export function LoraCaptionEditorDialog({
   const { locale, t } = useI18n();
   const showZh = useShowTagTranslations();
   const [draftText, setDraftText] = useState("");
-  const [draftMasks, setDraftMasks] = useState<ImageRegion[]>([]);
+  const [draftMasks, setDraftMasks] = useState<WatermarkRegionRect[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -100,7 +99,7 @@ export function LoraCaptionEditorDialog({
     [item?.effectiveCaption],
   );
   const savedCaptionKey = savedCaptionList.join(", ");
-  const latestSavedMasksRef = useRef<ImageRegion[]>(savedMasks);
+  const latestSavedMasksRef = useRef<WatermarkRegionRect[]>(savedMasks);
 
   useEffect(() => {
     latestSavedMasksRef.current = savedMasks;

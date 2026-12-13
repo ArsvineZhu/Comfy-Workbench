@@ -2,6 +2,7 @@ use thiserror::Error;
 use workbench_assets::AssetError;
 use workbench_auth::AuthError;
 use workbench_contracts::{ApiError, ApiErrorDetails, ComfyNodeErrorDetail, ErrorCode};
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::network::NetworkError;
 use workbench_platform::store::StoreError;
@@ -23,6 +24,8 @@ pub enum GenerationError {
     Network(#[from] NetworkError),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("invalid loopback ComfyUI url '{0}': {1}")]
     InvalidInstanceUrl(String, &'static str),
     #[error("ComfyUI offline or unreachable: {0}")]
@@ -45,34 +48,56 @@ pub enum GenerationError {
 }
 
 impl GenerationError {
-    pub fn to_api_error(&self) -> ApiError {
+    #[must_use]
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(err) => err.to_api_error(),
-            Self::Asset(err) => err.to_api_error(),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::Conflict(msg) => ApiError::new(ErrorCode::Conflict, msg.clone()),
-            Self::InvalidInstanceUrl(_, _) | Self::InvalidRequest(_) | Self::Workflow(_) => {
-                ApiError::new(ErrorCode::BadRequest, self.to_string())
+            Self::Auth(err) => err.to_diagnostic_error(),
+            Self::Asset(err) => err.to_diagnostic_error(),
+            Self::Workflow(err) => err.to_diagnostic_error(),
+            Self::NotFound(msg) => {
+                DiagnosticError::not_found(msg.clone()).with_context("generation")
             }
-            Self::ComfyOffline(msg) => {
-                ApiError::new(ErrorCode::UpstreamError, msg.clone()).retryable(true)
+            Self::Conflict(msg) => {
+                DiagnosticError::conflict(msg.clone()).with_context("generation")
             }
-            Self::ComfyExecution(msg) => ApiError::new(ErrorCode::UpstreamError, msg.clone()),
+            Self::InvalidInstanceUrl(_, _) | Self::InvalidRequest(_) => {
+                DiagnosticError::bad_request(self.to_string()).with_context("generation")
+            }
+            Self::ComfyOffline(_) => DiagnosticError::upstream(
+                "generation::comfy",
+                "ComfyUI instance is offline or unreachable.",
+                self.to_string(),
+            ),
+            Self::ComfyExecution(_) => DiagnosticError::upstream(
+                "generation::comfy",
+                "ComfyUI execution failed.",
+                self.to_string(),
+            )
+            .with_retryable(false),
             Self::ComfyNodeErrors {
                 message,
                 node_errors,
-            } => ApiError::new(ErrorCode::BadRequest, message.clone()).with_details(
-                ApiErrorDetails::ComfyNodeErrors {
+            } => DiagnosticError::bad_request(message.clone())
+                .with_context("generation::comfy")
+                .with_details(ApiErrorDetails::ComfyNodeErrors {
                     node_errors: node_errors.clone(),
-                },
-            ),
-            Self::Cancelled => ApiError::new(ErrorCode::Cancelled, "Generation cancelled"),
-            Self::Network(err) => ApiError::new(ErrorCode::UpstreamError, err.to_string())
-                .retryable(err.is_retryable()),
-            Self::Store(_) | Self::Job(_) | Self::Json(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+                }),
+            Self::Cancelled => {
+                DiagnosticError::cancelled("Generation cancelled").with_context("generation")
+            }
+            Self::Network(err) => DiagnosticError::from(err).with_context("generation"),
+            Self::Store(err) => DiagnosticError::from(err).with_context("generation"),
+            Self::Job(err) => DiagnosticError::from(err).with_context("generation"),
+            Self::Json(_) | Self::Io(_) => {
+                DiagnosticError::internal("generation", self.to_string())
             }
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        let _ = ErrorCode::BadRequest;
+        self.to_diagnostic_error().to_api_error()
     }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Pencil } from "lucide-react";
-import type { QuickTagGroup as LoraQuickTagGroup } from "@/api/lora";
+import type { QuickTagGroup as LoraQuickTagGroup } from "@comfy-workbench/protocol";
 import type { TagTranslationEntry } from "@/api/vision";
 import { LoraQuickTagEditor, resolveProjectQuickTagGroups } from "@/components/LoraQuickTagEditor";
 import { Button } from "@/components/ui/button";

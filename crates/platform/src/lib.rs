@@ -1,9 +1,12 @@
 pub mod config;
+pub mod error;
 pub mod events;
 pub mod files;
 pub mod jobs;
 pub mod network;
+pub mod os;
 pub mod process;
 pub mod secrets;
 pub mod store;
+pub mod telemetry;
 pub mod transfer;

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Pencil, Plus, RotateCcw, Save, Tags, Trash2, X } from "lucide-react";
-import type { QuickTagGroup as LoraQuickTagGroup } from "@/api/lora";
+import type { QuickTagGroup as LoraQuickTagGroup } from "@comfy-workbench/protocol";
 import type { Locale } from "@/api/system";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { useI18n } from "@/i18n";
 import { NSFW_TAG_PILL_CLASS } from "@/lib/tagGroups";
 import { mergeUniqueTags, splitTags } from "@/lib/tagNormalize";
 import { cn } from "@/lib/utils";
-import "./LoraTagSettings.css";
+import "@/styles/components/LoraTagSettings.css";
 
 const DEFAULT_QUICK_TAG_GROUPS_ZH: readonly LoraQuickTagGroup[] = [
   {

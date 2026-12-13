@@ -15,7 +15,7 @@ use workbench_contracts::{
 };
 use workbench_platform::files::validate_sha256;
 
-use crate::auth_ctx::{audit_and_map_err, ok_structured, record_tool_audit};
+use crate::auth_ctx::record_tool_audit;
 use crate::envelopes::AssetsEnvelope;
 use crate::server::WorkbenchMcpServer;
 
@@ -86,47 +86,35 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<AssetsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let mut items = match self
+        let e_map = |e: ApiError| {
+            self.err_res(
+                &principal,
+                "assets_list",
+                Some(ResourceKind::Asset),
+                None,
+                &e,
+            )
+        };
+        let mut items = self
             .services
             .assets
             .list_summaries(&principal, params.vision_only.unwrap_or(false))
-        {
-            Ok(list) => list,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "assets_list",
-                    Some(ResourceKind::Asset),
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
+            .map_err(|e| e_map(e.to_api_error()))?;
         if let Some(limit) = params.limit {
             items.truncate(limit.clamp(1, 500));
         }
-        let signed = match self.services.assets.sign_summaries(&principal, items) {
-            Ok(list) => list,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "assets_list",
-                    Some(ResourceKind::Asset),
-                    None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+        let assets = self
+            .services
+            .assets
+            .sign_summaries(&principal, items)
+            .map_err(|e| e_map(e.to_api_error()))?;
+        self.ok_res(
             &principal,
             "assets_list",
             Some(ResourceKind::Asset),
             None,
             false,
-            &AssetsEnvelope { assets: signed },
+            &AssetsEnvelope { assets },
         )
     }
 
@@ -140,52 +128,45 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<AssetImageReadParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let scope = match self.services.auth.check_access(
-            &principal,
-            ResourceKind::Asset,
-            &params.sha256,
-            AccessLevel::Read,
-        ) {
-            Ok(scope) => scope,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+        let scope = self
+            .services
+            .auth
+            .check_access(
+                &principal,
+                ResourceKind::Asset,
+                &params.sha256,
+                AccessLevel::Read,
+            )
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "asset_image_read",
                     Some(ResourceKind::Asset),
                     Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        let is_nsfw = match self.services.assets.is_nsfw(&params.sha256) {
-            Ok(val) => val,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "asset_image_read",
-                    Some(ResourceKind::Asset),
-                    Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        if !scope.can_read_image_bytes(is_nsfw) {
-            let api_err = ApiError::new(
-                ErrorCode::Forbidden,
-                "Media policy forbids image byte access for this asset",
-            );
-            return Err(audit_and_map_err(
-                &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        let is_nsfw = self.services.assets.is_nsfw(&params.sha256).map_err(|e| {
+            self.err_res(
                 &principal,
                 "asset_image_read",
                 Some(ResourceKind::Asset),
                 Some(&params.sha256),
-                &api_err,
+                &e.to_api_error(),
+            )
+        })?;
+        if !scope.can_read_image_bytes(is_nsfw) {
+            return Err(self.err_res(
+                &principal,
+                "asset_image_read",
+                Some(ResourceKind::Asset),
+                Some(&params.sha256),
+                &ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Media policy forbids image byte access for this asset",
+                ),
             ));
         }
-
         let max_dim = params.max_dim.unwrap_or(768).clamp(64, 1024);
         let read_res = if params.full_size.unwrap_or(false) {
             self.services
@@ -198,19 +179,15 @@ impl WorkbenchMcpServer {
                 .thumbnail_bytes_signed_async(params.sha256.clone(), scope.media_policy, max_dim)
                 .await
         };
-        let (bytes, mime) = match read_res {
-            Ok(pair) => pair,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "asset_image_read",
-                    Some(ResourceKind::Asset),
-                    Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
+        let (bytes, mime) = read_res.map_err(|e| {
+            self.err_res(
+                &principal,
+                "asset_image_read",
+                Some(ResourceKind::Asset),
+                Some(&params.sha256),
+                &e.to_api_error(),
+            )
+        })?;
         let meta = json!({
             "sha256": params.sha256,
             "mimeType": mime,
@@ -252,58 +229,50 @@ impl WorkbenchMcpServer {
             if !seen.insert(valid.to_owned()) {
                 continue;
             }
-            if !principal.is_owner()
-                && let Err(err) = self.services.auth.check_access(
-                    &principal,
-                    ResourceKind::Asset,
-                    valid,
-                    AccessLevel::Read,
-                )
-            {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "vision_nsfw_check",
-                    Some(ResourceKind::Asset),
-                    Some(valid),
-                    &err.to_api_error(),
-                ));
+            if !principal.is_owner() {
+                self.services
+                    .auth
+                    .check_access(&principal, ResourceKind::Asset, valid, AccessLevel::Read)
+                    .map_err(|e| {
+                        self.err_res(
+                            &principal,
+                            "vision_nsfw_check",
+                            Some(ResourceKind::Asset),
+                            Some(valid),
+                            &e.to_api_error(),
+                        )
+                    })?;
             }
             authorized.push(valid.to_owned());
         }
         let vision = self.services.vision.clone();
         let results =
-            match tokio::task::spawn_blocking(move || vision.evaluate_fast_nsfw_batch(&authorized))
+            tokio::task::spawn_blocking(move || vision.evaluate_fast_nsfw_batch(&authorized))
                 .await
-            {
-                Ok(Ok(map)) => map,
-                Ok(Err(err)) => {
-                    return Err(audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "vision_nsfw_check",
-                        Some(ResourceKind::Asset),
-                        None,
-                        &err.to_api_error(),
-                    ));
-                }
-                Err(err) => {
-                    let api_err = ApiError::new(
-                        ErrorCode::InternalError,
+                .map_err(|err| {
+                    let api_err = workbench_platform::error::DiagnosticError::internal(
+                        "mcp_vision_nsfw_check",
                         format!("fast NSFW evaluation task panicked: {err}"),
-                    );
-                    return Err(audit_and_map_err(
-                        &self.services,
+                    )
+                    .to_api_error();
+                    self.err_res(
                         &principal,
                         "vision_nsfw_check",
                         Some(ResourceKind::Asset),
                         None,
                         &api_err,
-                    ));
-                }
-            };
-        ok_structured(
-            &self.services,
+                    )
+                })?
+                .map_err(|e| {
+                    self.err_res(
+                        &principal,
+                        "vision_nsfw_check",
+                        Some(ResourceKind::Asset),
+                        None,
+                        &e.to_api_error(),
+                    )
+                })?;
+        self.ok_res(
             &principal,
             "vision_nsfw_check",
             Some(ResourceKind::Asset),
@@ -323,21 +292,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<AssetShaParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let detail = match self.services.assets.get_detail(&principal, &params.sha256) {
-            Ok(asset) => asset,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+        let detail = self
+            .services
+            .assets
+            .get_detail(&principal, &params.sha256)
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "asset_get",
                     Some(ResourceKind::Asset),
                     Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "asset_get",
             Some(ResourceKind::Asset),
@@ -357,25 +325,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<AssetShaParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let effective = match self
+        let effective = self
             .services
             .vision
             .effective_tags(&principal, &params.sha256)
-        {
-            Ok(tags) => tags,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "asset_effective_tags",
                     Some(ResourceKind::Asset),
                     Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "asset_effective_tags",
             Some(ResourceKind::Asset),
@@ -406,26 +369,21 @@ impl WorkbenchMcpServer {
             color_count: params.color_count,
             watermark_threshold: params.watermark_threshold,
         };
-        let result = match self
+        let result = self
             .services
             .vision
             .analyze_asset(&principal, &params.sha256, &req, ctx.ct)
             .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "vision_analyze",
                     Some(ResourceKind::Asset),
                     Some(&params.sha256),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "vision_analyze",
             Some(ResourceKind::Asset),

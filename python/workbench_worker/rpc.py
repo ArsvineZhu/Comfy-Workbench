@@ -133,6 +133,7 @@ class RequestContext:
     cancelled: threading.Event
     _emit: Callable[[str, JsonDict], None]
     _prompts: _PromptRegistry
+    trace_id: str | None = None
     _prompt_seq: int = field(default=0, init=False)
 
     def check_cancelled(self) -> None:
@@ -140,26 +141,26 @@ class RequestContext:
             raise WorkerRpcError("Request cancelled.", error_code="CANCELLED")
 
     def progress(self, stage: str, current: int, total: int, message: str = "") -> None:
-        self._emit(
-            "$/progress",
-            {
-                "requestId": self.request_id,
-                "stage": stage,
-                "current": int(current),
-                "total": int(total),
-                "message": message,
-            },
-        )
+        payload: JsonDict = {
+            "requestId": self.request_id,
+            "stage": stage,
+            "current": int(current),
+            "total": int(total),
+            "message": message,
+        }
+        if self.trace_id is not None:
+            payload["traceId"] = self.trace_id
+        self._emit("$/progress", payload)
 
     def log(self, level: LogLevel, message: str) -> None:
-        self._emit(
-            "$/log",
-            {
-                "requestId": self.request_id,
-                "level": level,
-                "message": message,
-            },
-        )
+        payload: JsonDict = {
+            "requestId": self.request_id,
+            "level": level,
+            "message": message,
+        }
+        if self.trace_id is not None:
+            payload["traceId"] = self.trace_id
+        self._emit("$/log", payload)
 
     def prompt(
         self,
@@ -278,7 +279,14 @@ class JsonRpcServer:
                 cancelled = bool(params.get("cancelled", False))
                 self._prompts.resolve(raw_pid, PromptReply(reply=reply_text, cancelled=cancelled))
 
-    def _execute_request(self, req_id: RpcId, method: str, params: JsonDict, cancel_event: threading.Event) -> None:
+    def _execute_request(
+        self,
+        req_id: RpcId,
+        method: str,
+        params: JsonDict,
+        cancel_event: threading.Event,
+        trace_id: str | None = None,
+    ) -> None:
         try:
             handler = self._handlers.get(method)
             if handler is None:
@@ -296,6 +304,7 @@ class JsonRpcServer:
                 cancelled=cancel_event,
                 _emit=self.emit_notification,
                 _prompts=self._prompts,
+                trace_id=trace_id,
             )
             if self._single_flight:
                 with self._flight_lock:
@@ -390,13 +399,15 @@ class JsonRpcServer:
             return
 
         req_id = cast(RpcId, raw_id)
+        raw_trace = msg.get("traceId")
+        trace_id = raw_trace.strip() if isinstance(raw_trace, str) and raw_trace.strip() else None
         cancel_event = threading.Event()
         with self._active_lock:
             self._active[req_id] = cancel_event
 
         def _runner() -> None:
             try:
-                self._execute_request(req_id, method, params, cancel_event)
+                self._execute_request(req_id, method, params, cancel_event, trace_id)
             finally:
                 with self._threads_lock:
                     self._threads.discard(threading.current_thread())

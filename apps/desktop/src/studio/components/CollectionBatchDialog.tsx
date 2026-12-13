@@ -1,23 +1,26 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  BatchItemSummary,
+  BatchSummary,
+  DetailedControlField as WorkflowControlField,
+  WorkflowSummary,
+} from "@comfy-workbench/protocol";
 import { Layers, Loader2, RefreshCw } from "lucide-react";
-import { formatErrorNotice, workbenchApi } from "@/api/http";
+import { notifyApiError, workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn, formatTime } from "@/lib/utils";
-import { updateBatchStatus } from "@/studio/api";
+import type { PromptBasePreset, PromptCollection, PromptScene } from "@/studio/contracts/document";
+import { createUuid } from "@/studio/document/model";
 import {
   type BatchItemStatus,
-  type BatchItemSummary,
-  type BatchSummary,
+  buildBatchScenes,
   isBatchItemCancellable,
   STOPPED_BATCH_STATUSES,
-} from "@/studio/contracts/batch";
-import type { PromptBasePreset, PromptCollection, PromptScene } from "@/studio/contracts/document";
-import type { WorkflowControlField, WorkflowSummary } from "@/studio/contracts/workflow";
-import { createUuid } from "@/studio/document/model";
-import { buildBatchScenes } from "@/studio/lib/workflowRun";
+  updateBatchStatus,
+} from "@/studio/lib/workflowRun";
 import { studioQueries } from "@/studio/queries";
 
 const STATUS_LABELS: Record<BatchItemStatus, MessageKey> = {
@@ -196,10 +199,7 @@ export function CollectionBatchDialog({ collection, preset, instanceUrl, ready, 
     ]);
     void queryClient.invalidateQueries({ queryKey: options.queryKey });
   };
-  const showError = (error: unknown) => {
-    const notice = formatErrorNotice(error);
-    onNotify(notice.message, "error", notice.detail);
-  };
+  const showError = (error: unknown) => notifyApiError(onNotify, t, error);
 
   const create = useMutation({
     mutationFn: async ({ targetCollection, scenes }: { targetCollection: PromptCollection; scenes: PromptScene[] }) => {

@@ -7,15 +7,19 @@ use workbench_compute::{
     ColabProvider, ColabRuntimeContext, ColabWorkerConfig, ComputeService, ExternalComfyProvider,
     LocalComfyConfig, LocalProvider, SshTunnelManager,
 };
+use workbench_contracts::{ENV_DATA_DIR, ENV_PYTHON};
 use workbench_dictionary::{
     DictionaryIndex, DictionarySnapshot, SNAPSHOT_FORMAT_VERSION, load_custom_tags,
     load_snapshot_file,
 };
 use workbench_models::ModelService;
-use workbench_platform::config::{LocalOverrides, Manifest, find_repo_root, resolve_data_dir};
+use workbench_platform::config::{
+    ConfigRegistry, LocalOverrides, Manifest, find_repo_root, resolve_data_dir,
+};
 use workbench_platform::events::EventBus;
 use workbench_platform::jobs::JobScheduler;
 use workbench_platform::network::NetworkHub;
+use workbench_platform::os::shorten_windows_junction;
 use workbench_platform::process::{ProcessOwnership, SpawnConfig};
 use workbench_platform::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 use workbench_platform::store::StudioStore;
@@ -219,74 +223,69 @@ fn find_bundled_or_venv_python(repo_root: Option<&Path>) -> Option<PathBuf> {
         .map(shorten_windows_junction)
 }
 
-/// Resolve Python interpreter for local ComfyUI (`local.python_exe` takes precedence over repo venv).
+fn resolve_python_exe_inner(
+    config: &CoreBootstrapConfig,
+    overrides: &LocalOverrides,
+    repo_root: Option<&Path>,
+    env_python: Option<&str>,
+    prefer_local_override: bool,
+) -> PathBuf {
+    if let Some(exe) = &config.python_executable {
+        return exe.clone();
+    }
+    if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(raw);
+    }
+    if prefer_local_override {
+        configured_local_python(overrides).or_else(|| find_bundled_or_venv_python(repo_root))
+    } else {
+        find_bundled_or_venv_python(repo_root).or_else(|| configured_local_python(overrides))
+    }
+    .unwrap_or_else(|| PathBuf::from("python"))
+}
+
 pub(crate) fn resolve_comfy_python_exe(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
 ) -> PathBuf {
-    let env_python = std::env::var("COMFY_WORKBENCH_PYTHON").ok();
-    resolve_comfy_python_exe_with(config, overrides, repo_root, env_python.as_deref())
+    resolve_comfy_python_exe_with(
+        config,
+        overrides,
+        repo_root,
+        std::env::var(ENV_PYTHON).ok().as_deref(),
+    )
 }
 
-pub(crate) fn resolve_comfy_python_exe_with(
+pub fn resolve_comfy_python_exe_with(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
     env_python: Option<&str>,
 ) -> PathBuf {
-    if let Some(exe) = &config.python_executable {
-        return exe.clone();
-    }
-    if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
-        return PathBuf::from(raw);
-    }
-    configured_local_python(overrides)
-        .or_else(|| find_bundled_or_venv_python(repo_root))
-        .unwrap_or_else(|| PathBuf::from("python"))
+    resolve_python_exe_inner(config, overrides, repo_root, env_python, true)
 }
 
-/// Resolve Python interpreter for Workbench workers (`vision_worker`, `cv_worker`, `colab_worker`),
-/// preferring the workbench's bundled/repo `.venv` ahead of ComfyUI's `[local].python_exe`.
 pub(crate) fn resolve_worker_python_exe(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
 ) -> PathBuf {
-    let env_python = std::env::var("COMFY_WORKBENCH_PYTHON").ok();
-    resolve_worker_python_exe_with(config, overrides, repo_root, env_python.as_deref())
+    resolve_worker_python_exe_with(
+        config,
+        overrides,
+        repo_root,
+        std::env::var(ENV_PYTHON).ok().as_deref(),
+    )
 }
 
-pub(crate) fn resolve_worker_python_exe_with(
+pub fn resolve_worker_python_exe_with(
     config: &CoreBootstrapConfig,
     overrides: &LocalOverrides,
     repo_root: Option<&Path>,
     env_python: Option<&str>,
 ) -> PathBuf {
-    if let Some(exe) = &config.python_executable {
-        return exe.clone();
-    }
-    if let Some(raw) = env_python.map(str::trim).filter(|s| !s.is_empty()) {
-        return PathBuf::from(raw);
-    }
-    find_bundled_or_venv_python(repo_root)
-        .or_else(|| configured_local_python(overrides))
-        .unwrap_or_else(|| PathBuf::from("python"))
-}
-
-fn shorten_windows_junction(candidate: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    if let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name())
-        && let Ok(canon_parent) = fs::canonicalize(parent)
-    {
-        let raw = canon_parent.to_string_lossy();
-        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        let cleaned = PathBuf::from(stripped).join(name);
-        if cleaned.as_os_str().len() <= candidate.as_os_str().len() {
-            return cleaned;
-        }
-    }
-    candidate
+    resolve_python_exe_inner(config, overrides, repo_root, env_python, false)
 }
 
 fn merge_python_path(repo_root: Option<&Path>) -> Option<PathBuf> {
@@ -387,7 +386,7 @@ fn resolve_effective_data_dir(
     if !config.data_dir.as_os_str().is_empty() {
         return config.data_dir.clone();
     }
-    let env_dir = std::env::var("COMFY_STUDIO_DATA_DIR").ok();
+    let env_dir = std::env::var(ENV_DATA_DIR).ok();
     let local_pair = local_toml_path.map(|path| (local_overrides, path));
     resolve_data_dir(None, env_dir.as_deref(), local_pair, repo_root)
 }
@@ -398,17 +397,15 @@ fn build_local_provider(
     python_exe: &Path,
     network: NetworkHub,
 ) -> LocalProvider {
-    let raw_listen = overrides
-        .local
-        .listen
-        .as_deref()
-        .unwrap_or(&manifest.local_defaults.listen);
-    let host = if raw_listen == "0.0.0.0" || raw_listen.trim().is_empty() {
-        "127.0.0.1".to_owned()
-    } else {
-        raw_listen.to_owned()
-    };
-    let port = overrides.local.port.unwrap_or(manifest.local_defaults.port);
+    let (host, port) = ConfigRegistry::embedded().map_or_else(
+        |_| {
+            (
+                workbench_compute::colab_requests::default_local_comfy_host(),
+                overrides.local.port.unwrap_or(manifest.local_defaults.port),
+            )
+        },
+        |reg| reg.resolve_local_comfy_endpoint(manifest, overrides, None),
+    );
 
     let launch_config = overrides
         .local
@@ -472,7 +469,3 @@ fn load_dictionary_snapshot(repo_root: Option<&Path>) -> Result<DictionarySnapsh
         entries: Vec::new(),
     })
 }
-
-#[cfg(test)]
-#[path = "builders_tests.rs"]
-mod tests;

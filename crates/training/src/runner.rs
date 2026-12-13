@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,10 +10,11 @@ pub use workbench_contracts::ColabTrainJobPayload as ColabTrainRequest;
 pub use workbench_contracts::ColabTrainOutcome;
 use workbench_contracts::{
     AccessLevel, ColabDriveParams, ColabExecParams, ColabKernelStartBgParams,
-    ColabSessionCreateParams, ColabUploadChunkedParams, JobId, JobKind, JobPayload,
-    JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, ResourceKind, ResourceRef,
+    ColabSessionCreateParams, ColabTrainPayload, ColabUploadChunkedParams, JobId, JobKind,
+    JobPayload, JobProgressSnapshot, JobResultPayload, JobSnapshot, Principal, ResourceKind,
+    ResourceRef,
 };
-use workbench_platform::config::Manifest;
+use workbench_platform::config::{LocalOverrides, Manifest};
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::{EnqueueJobRequest, JobScheduler};
 use workbench_platform::secrets::SecretStore;
@@ -27,7 +27,7 @@ use crate::remote_scripts::{
     build_extract_dataset_script, build_kernel_train_code, build_probe_script,
     build_setup_train_env_script, default_lora_root, parse_marker_json,
 };
-use crate::runner_poll::poll_detached_training;
+use crate::runner_stages::poll_detached_training;
 use crate::train_plan::BuiltTrainPlan;
 
 #[derive(Debug, Default, Clone)]
@@ -58,6 +58,107 @@ pub(crate) fn resolve_roots(drive_root: Option<&str>, lora_root: Option<&str>) -
         .filter(|s| !s.is_empty())
         .map_or_else(|| default_lora_root(&drv), ToOwned::to_owned);
     (drv, lr)
+}
+
+#[must_use]
+pub fn resolve_colab_drive_root(
+    explicit: Option<String>,
+    local_overrides: &LocalOverrides,
+    manifest: &Manifest,
+) -> String {
+    explicit
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            local_overrides
+                .colab
+                .drive_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| manifest.colab_defaults.drive_root.clone())
+}
+
+#[must_use]
+pub fn build_colab_train_request(
+    name: String,
+    body: ColabTrainPayload,
+    local_overrides: &LocalOverrides,
+    manifest: &Manifest,
+) -> ColabTrainRequest {
+    let gpu = body
+        .gpu
+        .or_else(|| local_overrides.colab.gpu.clone())
+        .unwrap_or_else(|| manifest.colab_defaults.gpu.clone());
+    let drive_root = resolve_colab_drive_root(body.drive_root, local_overrides, manifest);
+    let lora_root = body
+        .lora_root
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_lora_root(&drive_root));
+    ColabTrainRequest {
+        project_name: name,
+        session: body.session,
+        gpu,
+        preset: body.preset,
+        resume: body.resume,
+        target_steps: body.target_steps,
+        auto_deploy: body.auto_deploy,
+        drive_root: Some(drive_root),
+        lora_root: Some(lora_root),
+        allow_untagged: body.allow_untagged,
+        checkpoint_name: body.checkpoint_name,
+    }
+}
+
+pub(crate) async fn exec_simple(
+    colab: &Arc<dyn ColabRemoteOps>,
+    session: &str,
+    script: String,
+    timeout_s: f64,
+    max_retries: u32,
+    stream: bool,
+    opts: ColabCallOptions,
+) -> Result<workbench_contracts::ColabExecResult, TrainingError> {
+    Ok(colab
+        .exec_script(
+            ColabExecParams {
+                session: session.to_owned(),
+                script,
+                timeout_s: Some(timeout_s),
+                env: None,
+                max_retries: Some(max_retries),
+                stream: Some(stream),
+            },
+            opts,
+        )
+        .await?)
+}
+
+pub(crate) async fn run_setup_train_env(
+    colab: &Arc<dyn ColabRemoteOps>,
+    session: &str,
+    opts: ColabCallOptions,
+) -> Result<(), TrainingError> {
+    let res = exec_simple(
+        colab,
+        session,
+        build_setup_train_env_script(),
+        600.0,
+        1,
+        true,
+        opts,
+    )
+    .await?;
+    if res.exit_code != 0 {
+        return Err(TrainingError::Internal(format!(
+            "Training environment setup failed (exit {}): {}",
+            res.exit_code, res.output
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) struct StageCtx<'a> {
@@ -233,25 +334,16 @@ impl ColabTrainingRunner {
     ) -> Result<RuntimeProbeInfo, TrainingError> {
         self.report_stage(ctx.job_id, "runtime_probe", Some(ctx.session), None);
         let row = self.training.load_project_row(ctx.project)?;
-        let probe_res = self
-            .colab
-            .exec_script(
-                ColabExecParams {
-                    session: ctx.session.to_owned(),
-                    script: build_probe_script(
-                        ctx.project,
-                        &row.base_model,
-                        ctx.drive_root,
-                        ctx.lora_root,
-                    ),
-                    timeout_s: Some(30.0),
-                    env: None,
-                    max_retries: Some(2),
-                    stream: Some(false),
-                },
-                ctx.opts.clone(),
-            )
-            .await?;
+        let probe_res = exec_simple(
+            &self.colab,
+            ctx.session,
+            build_probe_script(ctx.project, &row.base_model, ctx.drive_root, ctx.lora_root),
+            30.0,
+            2,
+            false,
+            ctx.opts.clone(),
+        )
+        .await?;
         let probe = parse_marker_json(
             &probe_res.output,
             "LORA_PROBE_BEGIN",
@@ -381,24 +473,16 @@ impl ColabTrainingRunner {
                 ctx.opts.clone(),
             )
             .await?;
-        let extract_res = self
-            .colab
-            .exec_script(
-                ColabExecParams {
-                    session: ctx.session.to_owned(),
-                    script: build_extract_dataset_script(
-                        &remote_tar,
-                        &upload_res.part_paths,
-                        &remote_proj_dir,
-                    ),
-                    timeout_s: Some(60.0),
-                    env: None,
-                    max_retries: Some(2),
-                    stream: Some(false),
-                },
-                ctx.opts.clone(),
-            )
-            .await?;
+        let extract_res = exec_simple(
+            &self.colab,
+            ctx.session,
+            build_extract_dataset_script(&remote_tar, &upload_res.part_paths, &remote_proj_dir),
+            60.0,
+            2,
+            false,
+            ctx.opts.clone(),
+        )
+        .await?;
         if extract_res.exit_code != 0 {
             return Err(TrainingError::Internal(format!(
                 "Dataset extraction failed (exit {}): {}",
@@ -423,24 +507,6 @@ impl ColabTrainingRunner {
         (Some(url), sha)
     }
 
-    fn resolve_hf_env(&self) -> Option<BTreeMap<String, String>> {
-        let secret_tok = self
-            .secrets
-            .as_ref()
-            .and_then(|s| s.get("hf_token").ok().flatten())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let env_tok = std::env::var("HF_TOKEN")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        secret_tok.or(env_tok).map(|token| {
-            let mut env = BTreeMap::new();
-            env.insert("HF_TOKEN".to_owned(), token);
-            env
-        })
-    }
-
     async fn setup_and_launch(
         &self,
         ctx: &StageCtx<'_>,
@@ -449,26 +515,7 @@ impl ColabTrainingRunner {
     ) -> Result<(), TrainingError> {
         if !(probe.venv_ready && probe.sd_scripts_ready) {
             self.report_stage(ctx.job_id, "setup_train_env", Some(ctx.session), None);
-            let setup_res = self
-                .colab
-                .exec_script(
-                    ColabExecParams {
-                        session: ctx.session.to_owned(),
-                        script: build_setup_train_env_script(),
-                        timeout_s: Some(600.0),
-                        env: None,
-                        max_retries: Some(1),
-                        stream: Some(true),
-                    },
-                    ctx.opts.clone(),
-                )
-                .await?;
-            if setup_res.exit_code != 0 {
-                return Err(TrainingError::Internal(format!(
-                    "Training environment setup failed (exit {}): {}",
-                    setup_res.exit_code, setup_res.output
-                )));
-            }
+            run_setup_train_env(&self.colab, ctx.session, ctx.opts.clone()).await?;
         }
 
         self.report_stage(ctx.job_id, "start_bg_kernel", Some(ctx.session), None);
@@ -494,7 +541,7 @@ impl ColabTrainingRunner {
                     code: kernel_code,
                     ready_marker: "LORA_DETACHED_PID".to_owned(),
                     ready_timeout_s: Some(45.0),
-                    env: self.resolve_hf_env(),
+                    env: workbench_compute::colab_ops::resolve_hf_env(self.secrets.as_ref()),
                 },
                 ctx.cancel.clone(),
             )
@@ -507,29 +554,25 @@ impl ColabTrainingRunner {
             return Ok(None);
         }
         self.report_stage(ctx.job_id, "deploy_lora", Some(ctx.session), None);
-        let dep_res = self
-            .colab
-            .exec_script(
-                ColabExecParams {
-                    session: ctx.session.to_owned(),
-                    script: build_deploy_lora_script(
-                        ctx.project,
-                        ctx.drive_root,
-                        ctx.lora_root,
-                        ctx.req
-                            .checkpoint_name
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty()),
-                    ),
-                    timeout_s: Some(60.0),
-                    env: None,
-                    max_retries: Some(2),
-                    stream: Some(false),
-                },
-                ctx.opts.clone(),
-            )
-            .await?;
+        let dep_res = exec_simple(
+            &self.colab,
+            ctx.session,
+            build_deploy_lora_script(
+                ctx.project,
+                ctx.drive_root,
+                ctx.lora_root,
+                ctx.req
+                    .checkpoint_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ),
+            60.0,
+            2,
+            false,
+            ctx.opts.clone(),
+        )
+        .await?;
         Ok(parse_marker_json(
             &dep_res.output,
             "LORA_DEPLOY_BEGIN",

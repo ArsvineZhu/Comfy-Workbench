@@ -247,6 +247,9 @@ pub struct JobSnapshot {
     pub label: String,
     pub status: JobStatus,
     pub origin_principal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trace_id: Option<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -277,4 +280,7 @@ pub struct JobLogEntry {
     pub timestamp: DateTime<Utc>,
     pub level: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trace_id: Option<String>,
 }

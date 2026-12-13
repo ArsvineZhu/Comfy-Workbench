@@ -1,12 +1,13 @@
 //! Pure-Rust LiteGraph workflow compiler, declarative mode pruning, sanitizer, and Studio documents.
 
+pub mod catalog;
 pub mod compiler;
 pub mod controls;
 pub mod documents;
 pub mod error;
 pub mod graph;
+pub mod intelligence;
 pub mod modes;
-pub mod modes_eval;
 pub mod prompt_compile;
 pub mod run_trace;
 pub mod sanitizer;
@@ -14,10 +15,9 @@ pub mod schema;
 pub mod spec;
 pub mod stages;
 pub mod store;
-pub mod store_bundle;
-pub mod store_presets;
 pub mod store_proposals;
 
+pub use catalog::WorkflowCatalog;
 pub use compiler::{CompileOptions, CompiledWorkflow, compile_workflow};
 pub use controls::{DetailedControlField, extract_controls, extract_detailed_controls};
 pub use documents::{
@@ -28,6 +28,7 @@ pub use documents::{
 };
 pub use error::WorkflowError;
 pub use graph::{extract_subgraphs, normalize_workflow_state, trace_binding_map};
+pub use intelligence::LlmIntelligenceService;
 pub use modes::{
     ModeValues, compute_modes, evaluate_workflow_modes, evaluate_workflow_modes_with_targets,
 };
@@ -46,8 +47,9 @@ pub use schema::{
 };
 pub use spec::{NodeSpecs, WorkflowModesSpec, node_specs, workflow_modes_spec};
 pub use stages::{list_output_stages, output_stage};
-pub use store::WorkflowDocumentStore;
-pub use store_bundle::{ImportBundleResult, ImportCollisionStrategy, ImportedItem, SkippedItem};
+pub use store::{
+    ImportBundleResult, ImportCollisionStrategy, ImportedItem, SkippedItem, WorkflowDocumentStore,
+};
 pub use workbench_contracts::{
     CollectionSceneSummary, CollectionSummary, OutputStageInfo, WorkflowControlField,
     WorkflowSummary,

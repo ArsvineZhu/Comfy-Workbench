@@ -3,9 +3,8 @@ use axum::extract::{Path, State};
 use workbench_contracts::{
     AccessLevel, BatchTagsPayload, BatchTagsResponse, CalibrateLoraProjectPayload,
     CalibrationOverridePayload, ColorCalibrationWorkspace, DeleteLoraItemsPayload,
-    DeleteLoraItemsResponse, ErrorCode, JobKind, JobPayload, JobSnapshot, PlanLoraProjectPayload,
-    Principal, ResourceKind, ResourceRef, TagProjectPayload, TrainingPlanConfig,
-    WatermarkScanPayload,
+    DeleteLoraItemsResponse, JobKind, JobPayload, JobSnapshot, PlanLoraProjectPayload, Principal,
+    ResourceKind, ResourceRef, TagProjectPayload, TrainingPlanConfig, WatermarkScanPayload,
 };
 use workbench_platform::files::validate_safe_slug;
 use workbench_platform::jobs::EnqueueJobRequest;
@@ -186,7 +185,7 @@ pub(super) async fn calibrate_project(
         return Ok(Json(saved));
     }
     let training = state.services.training.clone();
-    let export_dirs = state.services.calibration_export_dirs();
+    let export_dirs = state.services.workflow_catalog.calibration_export_dirs();
     let force = body.force;
     let workspace = tokio::task::spawn_blocking(move || {
         training.calibrate_project(
@@ -201,7 +200,9 @@ pub(super) async fn calibrate_project(
         )
     })
     .await
-    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+    .map_err(|err| {
+        workbench_platform::error::DiagnosticError::internal("training_calibrate", err.to_string())
+    })??;
     Ok(Json(workspace))
 }
 
@@ -234,7 +235,7 @@ pub(super) async fn override_calibration(
         ));
     }
     let training = state.services.training.clone();
-    let export_dirs = state.services.calibration_export_dirs();
+    let export_dirs = state.services.workflow_catalog.calibration_export_dirs();
     let workspace = tokio::task::spawn_blocking(move || {
         training.override_calibration_batch(
             &principal,
@@ -246,6 +247,8 @@ pub(super) async fn override_calibration(
         )
     })
     .await
-    .map_err(|err| ApiResponseError::new(ErrorCode::InternalError, err.to_string()))??;
+    .map_err(|err| {
+        workbench_platform::error::DiagnosticError::internal("training_calibrate", err.to_string())
+    })??;
     Ok(Json(workspace))
 }

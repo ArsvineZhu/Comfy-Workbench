@@ -1,6 +1,7 @@
 use thiserror::Error;
 use workbench_auth::AuthError;
-use workbench_contracts::{ApiError, ErrorCode, MediaPolicy};
+use workbench_contracts::{ApiError, MediaPolicy};
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::files::FileError;
 use workbench_platform::store::StoreError;
 
@@ -20,6 +21,8 @@ pub enum AssetError {
     Image(String),
     #[error("unsupported image format")]
     UnsupportedFormat,
+    #[error("invalid media path: {0}")]
+    InvalidMediaPath(String),
     #[error("asset not found: {0}")]
     NotFound(String),
     #[error("media bytes redacted for {sha256} under policy {policy:?} (is_nsfw={is_nsfw})")]
@@ -31,17 +34,30 @@ pub enum AssetError {
 }
 
 impl AssetError {
-    pub fn to_api_error(&self) -> ApiError {
+    #[must_use]
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(err) => err.to_api_error(),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::MediaRedacted { .. } => ApiError::new(ErrorCode::Forbidden, self.to_string()),
-            Self::UnsupportedFormat | Self::Image(_) | Self::File(_) => {
-                ApiError::new(ErrorCode::BadRequest, self.to_string())
+            Self::Auth(err) => err.to_diagnostic_error(),
+            Self::NotFound(msg) => DiagnosticError::not_found(msg.clone()).with_context("assets"),
+            Self::MediaRedacted { .. } => {
+                DiagnosticError::forbidden("Media asset is redacted under active media policy.")
+                    .with_context("assets")
             }
-            Self::Store(_) | Self::Io(_) | Self::Json(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
+            Self::UnsupportedFormat | Self::Image(_) => {
+                DiagnosticError::bad_request("Invalid or unsupported image format.")
+                    .with_context("assets")
             }
+            Self::InvalidMediaPath(_) => {
+                DiagnosticError::bad_request("Invalid media path.").with_context("assets")
+            }
+            Self::File(err) => DiagnosticError::from(err).with_context("assets"),
+            Self::Store(err) => DiagnosticError::from(err).with_context("assets"),
+            Self::Io(_) | Self::Json(_) => DiagnosticError::internal("assets", self.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }

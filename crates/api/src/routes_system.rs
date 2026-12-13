@@ -8,7 +8,8 @@ use workbench_contracts::{
     AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, HealthResponse, Principal,
     SettingsMap, SettingsSchema, SystemFontsResponse, SystemInfoResponse,
 };
-use workbench_core::AppServices;
+use workbench_platform::error::DiagnosticError;
+use workbench_platform::os::installed_fonts_cached;
 
 use crate::error::{ApiResponseError, ApiResult};
 use crate::middleware::{
@@ -106,22 +107,26 @@ async fn system_fonts(
     AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<SystemFontsResponse>> {
     require_meta_read(&principal)?;
-    let fonts = AppServices::installed_fonts_async().await?;
+    let fonts = tokio::task::spawn_blocking(|| installed_fonts_cached().to_vec())
+        .await
+        .map_err(|err| DiagnosticError::internal("api::system::fonts", err.to_string()))?;
     Ok(Json(SystemFontsResponse { fonts }))
 }
 
 async fn settings_schema(
     State(state): State<ApiState>,
-    AuthPrincipal(_principal): AuthPrincipal,
-) -> Json<SettingsSchema> {
-    Json(state.services.settings.schema())
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<SettingsSchema>> {
+    require_meta_read(&principal)?;
+    Ok(Json(state.services.settings.schema_for(&principal)))
 }
 
 async fn get_settings(
     State(state): State<ApiState>,
-    AuthPrincipal(_principal): AuthPrincipal,
+    AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<SettingsMap>> {
-    Ok(Json(state.services.settings.get_all()?))
+    require_meta_read(&principal)?;
+    Ok(Json(state.services.settings.get_all_for(&principal)?))
 }
 
 async fn put_settings(

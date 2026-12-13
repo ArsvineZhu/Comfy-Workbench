@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import type {
+  BatchItemSummary,
+  DetailedControlField as WorkflowControlField,
+  RunOutputDto,
+  RunParamsSnapshot,
+} from "@comfy-workbench/protocol";
 import { Activity, Eye, ImageIcon, Maximize2, Play, SlidersHorizontal, Square } from "lucide-react";
-import type { ControlValue, RunOutputDto, RunParamsSnapshot } from "@/api/history";
 import type { VisionSource } from "@/api/vision";
 import { RunParamsCard, formatCompactParamsSummary } from "@/components/RunParamsCard";
 import { ImageViewer, type ViewerImage } from "@/components/ImageViewer";
@@ -10,16 +15,22 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
 import { copyText } from "@/lib/platform";
-import { normalizeOutputStage, outputDimensions, outputImageUrl, outputProtection, outputThumbUrl } from "@/lib/runOutputs";
+import {
+  type ControlValue,
+  normalizeOutputStage,
+  outputDimensions,
+  outputImageUrl,
+  outputProtection,
+  outputThumbUrl,
+} from "@/lib/runOutputs";
 import { cn } from "@/lib/utils";
-import type { WorkflowControlField } from "@/studio/contracts/workflow";
-import { type BatchItemSummary, isBatchItemCancellable } from "@/studio/contracts/batch";
 import type { RunTraceState } from "@/studio/hooks/useWorkflowRunner";
 import { createPreviewColorContext, samplePreviewPalette, type PreviewPalette } from "@/studio/lib/previewColors";
 import { BATCH_SIZES, findWorkflowControl } from "@/studio/lib/workflowControls";
+import { isBatchItemCancellable } from "@/studio/lib/workflowRun";
 import { OpticalRevealCanvas } from "./OpticalRevealCanvas";
 import { WorkflowImageInputDock } from "./WorkflowImageInputCard";
-import "./PreviewStage.css";
+import "@/styles/studio/PreviewStage.css";
 
 const PALETTE_INTERVAL_MS = 160;
 

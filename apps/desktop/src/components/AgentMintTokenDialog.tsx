@@ -3,11 +3,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AgentCapability } from "@comfy-workbench/protocol";
 import { Check, Copy, KeyRound } from "lucide-react";
 import { agentKeys } from "@/api/agentQueries";
-import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
+import { notifyApiError, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { useI18n } from "@/i18n";
 import {
   AGENT_CAPABILITY_GROUPS,
@@ -17,12 +18,12 @@ import {
   capabilityLabel,
 } from "@/lib/agentLabels";
 import { copyText } from "@/lib/platform";
-import "./AgentMintTokenDialog.css";
+import "@/styles/components/AgentMintTokenDialog.css";
 
 interface AgentMintTokenDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onNotify: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 const DEFAULT_PRESET: AgentRolePresetId = "collaborator";
@@ -63,10 +64,7 @@ export function AgentMintTokenDialog({
       setMintedSecret(res.token);
       void queryClient.invalidateQueries({ queryKey: agentKeys.tokens });
     },
-    onError: (err) => {
-      const notice = formatErrorNotice(err);
-      onNotify(notice.message, "error", notice.detail);
-    },
+    onError: (err) => notifyApiError(onNotify, t, err),
   });
 
   const selectPreset = (id: AgentRolePresetId) => {
@@ -111,59 +109,29 @@ export function AgentMintTokenDialog({
 
         {mintedSecret ? (
           <div className="agent-mint-dialog__minted">
-            <div className="agent-mint-dialog__secret-box">
-              <span className="agent-mint-dialog__secret-hint">{t("agent.prefs.copyOnceHint")}</span>
-              <div className="agent-mint-dialog__code-row">
-                <code className="agent-mint-dialog__code">{mintedSecret}</code>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t("common.copy")}
-                  onClick={() => {
-                    void copyText(mintedSecret);
-                    onNotify(t("common.copied"));
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                </Button>
+            {[
+              { boxClass: "agent-mint-dialog__secret-box", labelClass: "agent-mint-dialog__secret-hint", label: t("agent.prefs.copyOnceHint"), value: mintedSecret },
+              { boxClass: "agent-mint-dialog__field", labelClass: "agent-mint-dialog__label", label: t("agent.prefs.stdioCmd"), value: mcpStdioCmd },
+              { boxClass: "agent-mint-dialog__field", labelClass: "agent-mint-dialog__label", label: t("agent.prefs.httpUrl"), value: mcpHttpUrl },
+            ].map((item) => (
+              <div key={item.label} className={item.boxClass}>
+                <span className={item.labelClass}>{item.label}</span>
+                <div className="ui-code-row">
+                  <code className="ui-code-box agent-mint-dialog__code">{item.value}</code>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("common.copy")}
+                    onClick={() => {
+                      void copyText(item.value);
+                      onNotify(t("common.copied"));
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
-            </div>
-
-            <div className="agent-mint-dialog__field">
-              <span className="agent-mint-dialog__label">{t("agent.prefs.stdioCmd")}</span>
-              <div className="agent-mint-dialog__code-row">
-                <code className="agent-mint-dialog__code">{mcpStdioCmd}</code>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t("common.copy")}
-                  onClick={() => {
-                    void copyText(mcpStdioCmd);
-                    onNotify(t("common.copied"));
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-
-            <div className="agent-mint-dialog__field">
-              <span className="agent-mint-dialog__label">{t("agent.prefs.httpUrl")}</span>
-              <div className="agent-mint-dialog__code-row">
-                <code className="agent-mint-dialog__code">{mcpHttpUrl}</code>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t("common.copy")}
-                  onClick={() => {
-                    void copyText(mcpHttpUrl);
-                    onNotify(t("common.copied"));
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
+            ))}
 
             <div className="agent-mint-dialog__footer">
               <Button

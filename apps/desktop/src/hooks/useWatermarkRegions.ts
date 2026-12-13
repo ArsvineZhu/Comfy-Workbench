@@ -1,26 +1,26 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { WatermarkCandidateDto, WatermarkRegionRect } from "@comfy-workbench/protocol";
 import { workbenchApi } from "@/api/http";
 import { hubKeys, hubQueries } from "@/api/hubQueries";
-import type { ImageRegion, WatermarkCandidate } from "@/api/vision";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/utils";
 
-function overlaps(a: ImageRegion, b: ImageRegion): boolean {
+function overlaps(a: WatermarkRegionRect, b: WatermarkRegionRect): boolean {
   const area = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
   return area / (a.w * a.h + b.w * b.h - area) >= 0.45;
 }
 
-function uncoveredCandidates(candidates: WatermarkCandidate[], rects: ImageRegion[], minConfidence: number) {
+function uncoveredCandidates(candidates: WatermarkCandidateDto[], rects: WatermarkRegionRect[], minConfidence: number) {
   return candidates.filter((candidate) => candidate.confidence >= minConfidence &&
     !rects.some((region) => overlaps(candidate, region)));
 }
 
 export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0.25, enabled = true }: {
   sha256: string;
-  draft?: ImageRegion[];
-  onChange: (next: ImageRegion[]) => void;
+  draft?: WatermarkRegionRect[];
+  onChange: (next: WatermarkRegionRect[]) => void;
   minConfidence?: number;
   enabled?: boolean;
 }) {
@@ -33,9 +33,9 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
   const confidenceRef = useRef(minConfidence);
   rectsRef.current = rects;
   confidenceRef.current = minConfidence;
-  const [override, setOverride] = useState<{ sha: string; candidates: WatermarkCandidate[] } | null>(null);
+  const [override, setOverride] = useState<{ sha: string; candidates: WatermarkCandidateDto[] } | null>(null);
   const [detectingShas, setDetectingShas] = useState<Set<string>>(() => new Set());
-  const pending = useRef(new Map<string, Promise<WatermarkCandidate[]>>());
+  const pending = useRef(new Map<string, Promise<WatermarkCandidateDto[]>>());
   const [status, setStatus] = useState<{ sha: string; text: string } | null>(null);
   const allCandidates = override?.sha === sha256 ? override.candidates : cached.data?.candidates ?? [];
   const candidates = uncoveredCandidates(allCandidates, rects, minConfidence);
@@ -70,7 +70,7 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
     }
   };
 
-  const accept = (selected: WatermarkCandidate[]) => {
+  const accept = (selected: WatermarkCandidateDto[]) => {
     const accepted = selected.slice(0, Math.max(0, 32 - rects.length));
     const additions = accepted.map(({ x, y, w, h }) => ({ x, y, w, h }));
     if (additions.length) onChange([...rects, ...additions]);
@@ -89,7 +89,7 @@ export function useWatermarkRegions({ sha256, draft, onChange, minConfidence = 0
 
   return { cached, rects, candidates, detecting: detectingShas.has(sha256), status: status?.sha === sha256 ? status.text : "",
     detect, accept, dismiss, onChange,
-    uncovered: (items: WatermarkCandidate[]) => uncoveredCandidates(items, rectsRef.current, confidenceRef.current) };
+    uncovered: (items: WatermarkCandidateDto[]) => uncoveredCandidates(items, rectsRef.current, confidenceRef.current) };
 }
 
 export type WatermarkRegions = ReturnType<typeof useWatermarkRegions>;

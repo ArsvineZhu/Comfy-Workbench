@@ -1,5 +1,6 @@
 pub mod runtime_state;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,7 +12,9 @@ pub use rusqlite::{
     params, params_from_iter,
 };
 use thiserror::Error;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::ApiError;
+
+use crate::error::DiagnosticError;
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
 const READ_POOL_SIZE: usize = 4;
@@ -31,7 +34,7 @@ pub enum StoreError {
 impl StoreError {
     #[must_use]
     pub fn to_api_error(&self) -> ApiError {
-        ApiError::new(ErrorCode::InternalError, self.to_string())
+        DiagnosticError::from(self).to_api_error()
     }
 }
 
@@ -196,6 +199,33 @@ impl StudioStore {
         tokio::task::spawn_blocking(move || store.with_write(f))
             .await
             .map_err(|_| StoreError::Poisoned)?
+    }
+
+    pub fn load_settings_map(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows.into_iter().collect())
+        })
+    }
+
+    pub fn upsert_settings(
+        &self,
+        entries: &[(&str, &str)],
+        updated_at: &str,
+    ) -> Result<(), StoreError> {
+        self.with_write(|tx| {
+            for (key, val) in entries {
+                tx.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    params![key, val, updated_at],
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 

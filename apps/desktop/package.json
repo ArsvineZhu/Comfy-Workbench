@@ -1,10 +1,10 @@
 {
-  "name": "comfy-studio-desktop",
+  "name": "comfy-workbench-desktop",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5175",
-    "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src",
+    "lint": "oxlint -c ../../.oxlintrc.json --deny-warnings src tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "deadcode": "knip --production",

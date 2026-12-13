@@ -54,7 +54,11 @@ async fn compute_preflight(
 ) -> ApiResult<Json<ComputePreflightResponse>> {
     require_compute_read(&principal)?;
     Ok(Json(
-        state.services.build_compute_preflight(&principal).await,
+        state
+            .services
+            .compute
+            .build_preflight(&principal, &state.services.data_dir)
+            .await,
     ))
 }
 
@@ -62,7 +66,13 @@ async fn create_ssh_key(
     State(state): State<ApiState>,
     AuthPrincipal(principal): AuthPrincipal,
 ) -> ApiResult<Json<CreateSshKeyResponse>> {
-    Ok(Json(state.services.create_ssh_key(&principal).await?))
+    Ok(Json(
+        state
+            .services
+            .compute
+            .create_ssh_key(&principal, &state.services.data_dir)
+            .await?,
+    ))
 }
 
 async fn local_sync(
@@ -111,8 +121,11 @@ async fn colab_sync(
     payload: Option<Json<ColabSyncPayload>>,
 ) -> ApiResult<Json<JobSnapshot>> {
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let session = state.services.resolve_colab_session(body.session);
-    let key_path = state.services.resolve_ssh_key_path();
+    let session = state.services.compute.resolve_colab_session(body.session);
+    let key_path = state
+        .services
+        .compute
+        .resolve_ssh_key_path(&state.services.data_dir);
     let req = ColabSyncRequest {
         session,
         ssh_key_path: key_path.is_file().then_some(key_path),
@@ -138,7 +151,7 @@ async fn colab_share(
 ) -> ApiResult<Json<ColabShareResponse>> {
     require_compute_control(&principal)?;
     let body = payload.map(|Json(p)| p).unwrap_or_default();
-    let session = state.services.resolve_colab_session(body.session);
+    let session = state.services.compute.resolve_colab_session(body.session);
     let remote_port = body
         .remote_port
         .or(state.services.local_overrides.colab.remote_port)

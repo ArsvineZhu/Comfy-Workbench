@@ -256,20 +256,10 @@ fn fetch_batch_summary_in(
     let Some(raw) = row else {
         return Ok(None);
     };
-    let items = fetch_batch_item_summaries_in(conn, &raw.0)?;
-    let job_cancelling: bool = conn
-        .query_row(
-            "SELECT EXISTS( \
-                SELECT 1 FROM jobs \
-                WHERE kind = 'studioBatch' \
-                  AND json_extract(payload_json, '$.batchId') = ?1 \
-                  AND status IN ('cancelling', 'cancelled') \
-             )",
-            params![&raw.0],
-            |r| Ok(r.get::<_, i64>(0)? != 0),
-        )
-        .unwrap_or(false);
-    let summary = build_batch_summary(raw, items, job_cancelling)?;
+    let mut summaries = hydrate_batch_rows_in(conn, vec![raw])?;
+    let Some(summary) = summaries.pop() else {
+        return Ok(None);
+    };
     let target = ComfyTarget {
         kind: summary.instance_kind.clone(),
         name: summary.instance_name.clone(),
@@ -439,26 +429,6 @@ fn hydrate_batch_rows_in(
         out.push(build_batch_summary(raw, items, job_cancelling)?);
     }
     Ok(out)
-}
-
-fn fetch_batch_item_summaries_in(
-    conn: &Connection,
-    batch_id: &str,
-) -> Result<Vec<BatchItemSummary>, GenerationError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT bi.id, bi.batch_id, bi.position, bi.scene_id, bi.title, bi.workflow_name, \
-                    bi.status, bi.seed, bi.error, bi.archived, bi.attempts, bi.request_json, \
-                    (SELECT COUNT(*) FROM run_outputs ro WHERE ro.run_id = bi.id AND ro.asset_sha256 IS NOT NULL) \
-             FROM batch_items bi WHERE bi.batch_id = ?1 ORDER BY bi.position ASC",
-        )
-        .map_err(StoreError::from)?;
-    let rows = stmt
-        .query_map(params![batch_id], map_batch_item_summary)
-        .map_err(StoreError::from)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StoreError::from)?;
-    Ok(rows)
 }
 
 fn map_raw_batch_row(r: &Row<'_>) -> Result<RawBatchRow, SqliteError> {

@@ -1,8 +1,8 @@
 import type { CSSProperties, RefObject } from 'react';
 import { Material } from './vendor/adapted/Material';
 import { useGlassMotion } from './useGlassMotion';
-import './vendor/leonard/liquid-glass.css';
-import styles from './GlassSurface.module.css';
+import '@/styles/components/ui/liquidGlass/vendor/leonard/liquid-glass.css';
+import styles from '@/styles/components/ui/liquidGlass/GlassSurface.module.css';
 import { glassOptics } from './optics';
 
 interface Props {

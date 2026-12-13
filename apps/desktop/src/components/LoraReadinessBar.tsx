@@ -1,9 +1,9 @@
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, TerminalSquare } from "lucide-react";
-import type { ColabReadinessReport } from "@/api/lora";
+import type { ColabReadinessReport } from "@comfy-workbench/protocol";
 import { Button } from "@/components/ui/button";
 import { ActionTip } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
-import { formatEta } from "@/lib/trainProgress";
+import { formatEta } from "@/lib/utils";
 
 interface LoraReadinessBarProps {
   readiness: ColabReadinessReport | null;

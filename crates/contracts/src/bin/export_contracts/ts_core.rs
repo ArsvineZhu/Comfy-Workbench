@@ -8,7 +8,8 @@ use workbench_contracts::{
     AuthSessionLogoutResponse, AuthSessionRequest, AuthSessionResponse, AuthWhoamiResponse,
     BatchCreateProposalsPayload, BatchCreateProposalsResponse, BatchJobResponse,
     BatchResolveProposalsPayload, BatchResolveProposalsResponse, CancelBatchResponse,
-    ComfyNodeErrorDetail, CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse,
+    ComfyNodeErrorDetail, ConfigAudience, ConfigDescriptor, ConfigMutability, ConfigSource,
+    ConfigValueKind, CreateGrantPayload, CreateProposalPayload, DeleteMediaFileResponse,
     DeleteResourceResponse, DictionaryLintRequest, DictionaryLookupRequest, DomainEvent, ErrorCode,
     GrantRequiredDetails, HealthResponse, JobApprovePayload, JobId, JobInputPayload,
     JobInputPrompt, JobKind, JobLogEntry, JobProgressSnapshot, JobResultPayload, JobSnapshot,
@@ -16,7 +17,7 @@ use workbench_contracts::{
     MintTokenRequest, MintTokenResponse, OkResponse, Principal, ProposalTagSection,
     PurgeCountResponse, ResourceKind, ResourceRef, RevokeAllTokensResponse, RevokeResourceResponse,
     RuntimeFileInfo, RuntimeMode, SceneToTagsGroup, SceneToTagsMatch, SceneToTagsPayload,
-    SceneToTagsResponse, Sensitivity, SettingsChoiceSpec, SettingsMap, SettingsSchema,
+    SceneToTagsResponse, Sensitivity, SettingEntry, SettingsMap, SettingsSchema,
     StageOutputPayload, StageOutputResponse, StudioMediaItem, StudioMediaListResponse,
     StudioMediaMetadataResponse, StudioMediaModelsResponse, StudioModelOption, SyncMediaPayload,
     SyncMediaResponse, SystemFontsResponse, SystemInfoResponse, TaggedEvent,
@@ -59,7 +60,12 @@ pub(crate) fn export_core_ts(cfg: &Config) -> Result<(), Box<dyn Error>> {
     export_ts_type::<RuntimeMode>(cfg)?;
     export_ts_type::<HealthResponse>(cfg)?;
     export_ts_type::<RuntimeFileInfo>(cfg)?;
-    export_ts_type::<SettingsChoiceSpec>(cfg)?;
+    export_ts_type::<ConfigValueKind>(cfg)?;
+    export_ts_type::<ConfigAudience>(cfg)?;
+    export_ts_type::<ConfigMutability>(cfg)?;
+    export_ts_type::<ConfigSource>(cfg)?;
+    export_ts_type::<ConfigDescriptor>(cfg)?;
+    export_ts_type::<SettingEntry>(cfg)?;
     export_ts_type::<SettingsSchema>(cfg)?;
     export_ts_type::<SettingsMap>(cfg)?;
     export_ts_type::<MintTokenRequest>(cfg)?;

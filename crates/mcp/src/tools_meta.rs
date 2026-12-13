@@ -12,7 +12,6 @@ use workbench_dictionary::{
     SearchOptions, TagCategory, default_lint_rules, lint_prompt, load_lint_rules,
 };
 
-use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::{HealthEnvelope, LintDiagnosticsEnvelope, WorkflowsEnvelope};
 use crate::server::WorkbenchMcpServer;
 
@@ -81,6 +80,9 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
+        let e_map = |e: workbench_auth::AuthError| {
+            self.err_meta(&principal, "agent_whoami", &e.to_api_error())
+        };
         let (token_name, grants, pending_count) = match &principal {
             Principal::Owner => (
                 None,
@@ -88,59 +90,23 @@ impl WorkbenchMcpServer {
                 self.services
                     .auth
                     .list_proposals(Some(AgentProposalStatus::Pending))
-                    .map_err(|e| {
-                        audit_and_map_err(
-                            &self.services,
-                            &principal,
-                            "agent_whoami",
-                            None,
-                            None,
-                            &e.to_api_error(),
-                        )
-                    })?
+                    .map_err(e_map)?
                     .len(),
             ),
             Principal::Agent { token_id, .. } => (
-                self.services.auth.get_token_name(token_id).map_err(|e| {
-                    audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "agent_whoami",
-                        None,
-                        None,
-                        &e.to_api_error(),
-                    )
-                })?,
+                self.services.auth.get_token_name(token_id).map_err(e_map)?,
                 self.services
                     .auth
                     .list_grants(Some(token_id))
-                    .map_err(|e| {
-                        audit_and_map_err(
-                            &self.services,
-                            &principal,
-                            "agent_whoami",
-                            None,
-                            None,
-                            &e.to_api_error(),
-                        )
-                    })?,
+                    .map_err(e_map)?,
                 self.services
                     .auth
                     .list_proposals_for(&principal, Some(AgentProposalStatus::Pending))
-                    .map_err(|e| {
-                        audit_and_map_err(
-                            &self.services,
-                            &principal,
-                            "agent_whoami",
-                            None,
-                            None,
-                            &e.to_api_error(),
-                        )
-                    })?
+                    .map_err(e_map)?
                     .len(),
             ),
         };
-        let payload = AuthWhoamiResponse {
+        self.ok_meta(&principal, "agent_whoami", &AuthWhoamiResponse {
             principal: principal.clone(),
             token_name,
             grants,
@@ -149,16 +115,7 @@ impl WorkbenchMcpServer {
                 "MCP: agent_whoami, dictionary_*, workflows_list, workflow_schema, collections_*, scene_compile_prompt, proposal_*, runs_*, run_get, generation_submit, assets_list, asset_get, asset_image_read, asset_effective_tags, vision_*, lora_*, compute_*, jobs_list, job_get, job_logs, job_cancel".to_owned(),
                 "CLI: workbench agent|collections|assets|vision|lora|compute|jobs|runs|workflows|dict|models".to_owned(),
             ],
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "agent_whoami",
-            None,
-            None,
-            false,
-            &payload,
-        )
+        })
     }
 
     #[tool(
@@ -170,35 +127,24 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "workbench_health",
-                None,
-                None,
-                &err,
-            ));
-        }
-
-        let (dict_revision, dict_entries) = self.services.dictionary_stats();
-        let workflow_count = self.services.discover_workflow_files().len();
-
-        let payload = HealthEnvelope {
-            status: "ok",
-            version: env!("CARGO_PKG_VERSION"),
-            dictionary_entries: dict_entries,
-            dictionary_revision: dict_revision,
-            workflow_count,
-        };
-        ok_structured(
-            &self.services,
+        require_meta_read(&principal)
+            .map_err(|e| self.err_meta(&principal, "workbench_health", &e))?;
+        let (dictionary_revision, dictionary_entries) = self.services.dictionary_stats();
+        let workflow_count = self
+            .services
+            .workflow_catalog
+            .discover_workflow_files()
+            .len();
+        self.ok_meta(
             &principal,
             "workbench_health",
-            None,
-            None,
-            false,
-            &payload,
+            &HealthEnvelope {
+                status: "ok",
+                version: env!("CARGO_PKG_VERSION"),
+                dictionary_entries,
+                dictionary_revision,
+                workflow_count,
+            },
         )
     }
 
@@ -212,17 +158,8 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<DictionarySearchParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "dictionary_search",
-                None,
-                None,
-                &err,
-            ));
-        }
-
+        require_meta_read(&principal)
+            .map_err(|e| self.err_meta(&principal, "dictionary_search", &e))?;
         let categories = params
             .category
             .as_deref()
@@ -236,27 +173,17 @@ impl WorkbenchMcpServer {
             limit: params.limit.unwrap_or(20).clamp(1, 100),
             categories,
         };
-        let result = if let Ok(dict) = self.services.dictionary.read() {
-            dict.search_with_options(&params.q, &opts)
-        } else {
-            let err = ApiError::new(ErrorCode::InternalError, "Dictionary lock poisoned");
-            return Err(audit_and_map_err(
-                &self.services,
+        let dict = self.services.dictionary.read().map_err(|_| {
+            self.err_meta(
                 &principal,
                 "dictionary_search",
-                None,
-                None,
-                &err,
-            ));
-        };
-        ok_structured(
-            &self.services,
+                &ApiError::new(ErrorCode::InternalError, "Dictionary lock poisoned"),
+            )
+        })?;
+        self.ok_meta(
             &principal,
             "dictionary_search",
-            None,
-            None,
-            false,
-            &result,
+            &dict.search_with_options(&params.q, &opts),
         )
     }
 
@@ -270,39 +197,16 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<DictionaryLookupParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
+        require_meta_read(&principal)
+            .map_err(|e| self.err_meta(&principal, "dictionary_lookup", &e))?;
+        let dict = self.services.dictionary.read().map_err(|_| {
+            self.err_meta(
                 &principal,
                 "dictionary_lookup",
-                None,
-                None,
-                &err,
-            ));
-        }
-
-        let result = if let Ok(dict) = self.services.dictionary.read() {
-            dict.lookup(&params.tags)
-        } else {
-            let err = ApiError::new(ErrorCode::InternalError, "Dictionary lock poisoned");
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "dictionary_lookup",
-                None,
-                None,
-                &err,
-            ));
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "dictionary_lookup",
-            None,
-            None,
-            false,
-            &result,
-        )
+                &ApiError::new(ErrorCode::InternalError, "Dictionary lock poisoned"),
+            )
+        })?;
+        self.ok_meta(&principal, "dictionary_lookup", &dict.lookup(&params.tags))
     }
 
     #[tool(
@@ -315,17 +219,8 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<DictionaryLintParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "dictionary_lint",
-                None,
-                None,
-                &err,
-            ));
-        }
-
+        require_meta_read(&principal)
+            .map_err(|e| self.err_meta(&principal, "dictionary_lint", &e))?;
         let mut positive = params.positive_tags.unwrap_or_default();
         if let Some(raw) = params.positive.as_deref().or(params.prompt.as_deref()) {
             positive.extend(split_prompt_tags(raw));
@@ -334,24 +229,18 @@ impl WorkbenchMcpServer {
         if let Some(raw) = params.negative.as_deref() {
             negative.extend(split_prompt_tags(raw));
         }
-
         let rules = load_lint_rules(&self.services.store).unwrap_or_else(|_| default_lint_rules());
         let diagnostics = match self.services.dictionary.read() {
             Ok(dict) => lint_prompt(&positive, &negative, &rules, Some(&dict)),
             Err(_) => lint_prompt(&positive, &negative, &rules, None),
         };
-        let payload = LintDiagnosticsEnvelope {
-            count: diagnostics.len(),
-            diagnostics,
-        };
-        ok_structured(
-            &self.services,
+        self.ok_meta(
             &principal,
             "dictionary_lint",
-            None,
-            None,
-            false,
-            &payload,
+            &LintDiagnosticsEnvelope {
+                count: diagnostics.len(),
+                diagnostics,
+            },
         )
     }
 
@@ -364,30 +253,15 @@ impl WorkbenchMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let summaries = match self.services.list_workflow_summaries(&principal) {
-            Ok(list) => list,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "workflows_list",
-                    None,
-                    None,
-                    &err,
-                ));
-            }
-        };
-        let payload = WorkflowsEnvelope {
-            workflows: summaries,
-        };
-        ok_structured(
-            &self.services,
+        let workflows = self
+            .services
+            .workflow_catalog
+            .list_summaries(&principal)
+            .map_err(|e| self.err_meta(&principal, "workflows_list", &e.to_api_error()))?;
+        self.ok_meta(
             &principal,
             "workflows_list",
-            None,
-            None,
-            false,
-            &payload,
+            &WorkflowsEnvelope { workflows },
         )
     }
 
@@ -401,26 +275,15 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<WorkflowSchemaParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let schema = match self
+        let schema = self
             .services
             .workflow_schema(&principal, &params.name, None, false)
             .await
-        {
-            Ok(s) => s,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "workflow_schema",
-                    None,
-                    Some(&params.name),
-                    &err,
-                ));
-            }
-        };
+            .map_err(|e| {
+                self.err_res(&principal, "workflow_schema", None, Some(&params.name), &e)
+            })?;
         let canonical = schema.summary.name.clone();
-        ok_structured(
-            &self.services,
+        self.ok_res(
             &principal,
             "workflow_schema",
             None,
@@ -440,44 +303,14 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<ModelsInventoryParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        if let Err(err) = require_meta_read(&principal) {
-            return Err(audit_and_map_err(
-                &self.services,
-                &principal,
-                "models_inventory",
-                None,
-                None,
-                &err,
-            ));
-        }
-
-        let inventory = match self
+        require_meta_read(&principal)
+            .map_err(|e| self.err_meta(&principal, "models_inventory", &e))?;
+        let inventory = self
             .services
             .models
             .inventory_async(params.group, params.full_sha256.unwrap_or(false))
             .await
-        {
-            Ok(inv) => inv,
-            Err(err) => {
-                let api_err = err.to_api_error();
-                return Err(audit_and_map_err(
-                    &self.services,
-                    &principal,
-                    "models_inventory",
-                    None,
-                    None,
-                    &api_err,
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
-            &principal,
-            "models_inventory",
-            None,
-            None,
-            false,
-            &inventory,
-        )
+            .map_err(|e| self.err_meta(&principal, "models_inventory", &e.to_api_error()))?;
+        self.ok_meta(&principal, "models_inventory", &inventory)
     }
 }

@@ -8,6 +8,7 @@ use workbench_platform::process::{
     ProcessOwnership, ProcessSupervisor, SpawnConfig, SupervisedChild,
 };
 
+use crate::colab_requests::{default_local_comfy_host, default_local_comfy_port};
 use crate::provider::{
     BoxFuture, ComputeError, ComputeProvider, probe_loopback_model_counts,
     probe_loopback_system_stats,
@@ -26,8 +27,8 @@ pub struct LocalComfyConfig {
 impl Default for LocalComfyConfig {
     fn default() -> Self {
         Self {
-            host: "127.0.0.1".to_owned(),
-            port: 8188,
+            host: default_local_comfy_host(),
+            port: default_local_comfy_port(),
             name: "Local ComfyUI".to_owned(),
             launch_config: None,
         }

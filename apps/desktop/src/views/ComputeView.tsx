@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ComputeStatusSummary, InstanceDescriptor } from "@comfy-workbench/protocol";
 import { Cloud, Download, ExternalLink, KeyRound, Plus, RefreshCw, Server, ShieldAlert } from "lucide-react";
-import type { ComputeStatusSummary, InstanceDescriptor } from "@/api/compute";
 import { workbenchApi } from "@/api/http";
-import { hubQueries } from "@/api/hubQueries";
+import { hubQueries, runtimeKeys } from "@/api/hubQueries";
 import {
   type ComputeTarget,
   type GpuPreset,
@@ -24,13 +24,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Disclosure } from "@/components/ui/disclosure";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { type MessageKey, useI18n } from "@/i18n";
+import { DEFAULT_COMPUTE } from "@/lib/appearance";
 import { getCachedBackendConfigSync, openExternalUrl } from "@/lib/platform";
-import { DEFAULT_COMPUTE } from "@/lib/settings";
 import { errorMessage } from "@/lib/utils";
 import { HubPageHeader } from "./HubPageHeader";
-import "./ComputeView.css";
+import "@/styles/views/ComputeView.css";
 
 interface ComputeViewProps {
   status: ComputeStatusSummary | null;
@@ -75,6 +74,7 @@ export function ComputeView({
   onNotify,
 }: ComputeViewProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [profile, setProfile] = useState(
     settings?.defaultStageProfile ?? DEFAULT_COMPUTE.defaultStageProfile,
   );
@@ -95,7 +95,18 @@ export function ComputeView({
 
   const preflightQuery = useQuery(hubQueries.preflight());
   const preflight = preflightQuery.data ?? null;
-  const { busyKey: busy, isBusy, run } = useAsyncAction((msg) => onNotify(msg, "error"));
+  const [busy, setBusy] = useState<string | null>(null);
+  const isBusy = busy !== null;
+  const run = useCallback(async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    try {
+      await fn();
+    } catch (err) {
+      onNotify(errorMessage(err), "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [onNotify]);
 
   useEffect(() => {
     if (settings) {
@@ -158,6 +169,10 @@ export function ComputeView({
       hardware: [],
     };
   }, [status?.instances, status?.localConfig, status?.localManagedRunning, t]);
+
+  const patchLocalCache = useCallback((updater: (prev: ComputeStatusSummary) => ComputeStatusSummary) => {
+    queryClient.setQueryData<ComputeStatusSummary>(runtimeKeys.instances, (prev) => (prev ? updater(prev) : prev));
+  }, [queryClient]);
 
   const runAction = (key: string, fn: () => Promise<void>) =>
     run(key, async () => {
@@ -377,19 +392,35 @@ export function ComputeView({
                 onSetActive={handleSetActive}
                 onOpenUrl={(url) => void openUrl(url)}
                 onStartLocal={() =>
-                  void runAction("local-start", async () => {
+                  void run("local-start", async () => {
                     const res = await workbenchApi.compute.startLocal();
-                    onNotify(
-                      res.online
-                        ? t("compute.localStarted", { url: res.url })
-                        : t("compute.localRunning", { url: res.url }),
-                    );
+                    patchLocalCache((prev) => ({
+                      ...prev,
+                      localManagedRunning: res.managed,
+                      instances: prev.instances.some((i) => i.kind === "local")
+                        ? prev.instances.map((i) => (i.kind === "local" ? res : i))
+                        : [...prev.instances, res],
+                      active: prev.active?.kind === "local" || !prev.active?.online ? res : prev.active,
+                    }));
+                    onNotify(res.online ? t("compute.localStarted", { url: res.url }) : t("compute.localRunning", { url: res.url }));
+                    void onRefreshStatus();
+                    void preflightQuery.refetch();
                   })
                 }
                 onStopLocal={() =>
-                  void runAction("local-stop", async () => {
-                    await workbenchApi.compute.stopLocal();
+                  void run("local-stop", async () => {
+                    const res = await workbenchApi.compute.stopLocal();
+                    if (res.stopped) {
+                      patchLocalCache((prev) => ({
+                        ...prev,
+                        localManagedRunning: false,
+                        instances: prev.instances.map((i) => (i.kind === "local" ? { ...i, online: false, managed: false } : i)),
+                        active: prev.active?.kind === "local" ? { ...prev.active, online: false, managed: false } : prev.active,
+                      }));
+                    }
                     onNotify(t("compute.localStopped"));
+                    void onRefreshStatus();
+                    void preflightQuery.refetch();
                   })
                 }
                 onSyncLocal={() =>

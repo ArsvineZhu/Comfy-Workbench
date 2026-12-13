@@ -1,7 +1,24 @@
-import type { RunOutputDto, RunOutputStage } from "@/api/history";
+import type { JsonValue, RunOutputDto } from "@comfy-workbench/protocol";
 import { resolveBackendUrl } from "@/api/http";
 import { nsfwCheckForAsset, nsfwCheckForAssetPixels } from "@/lib/nsfw";
 import { formatBytes } from "@/lib/utils";
+
+export type ControlValue = string | number | boolean;
+
+export type RunOutputStage = "final" | "base" | "saved" | "pose" | "wash" | "refined" | "preview";
+
+export function extractControlOverrides(
+  raw: Record<string, JsonValue> | undefined,
+): Record<string, ControlValue> {
+  if (!raw) return {};
+  const out: Record<string, ControlValue> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
 const OUTPUT_ORDER: Record<RunOutputStage, number> = {
   final: 0,

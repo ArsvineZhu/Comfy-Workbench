@@ -1,13 +1,14 @@
+import { QueryClient } from "@tanstack/react-query";
 import {
   GrantRequiredError,
   WorkbenchClient,
   WorkbenchHttpError,
   createWorkbenchApi,
   formatErrorNotice as formatClientErrorNotice,
-  statusToErrorCode,
   type ErrorNotice as ClientErrorNotice,
 } from "@comfy-workbench/client";
 import type { ApiErrorDetails, ComfyNodeErrorDetail } from "@comfy-workbench/protocol";
+import { defaultTranslate, isMessageKey, type Translate } from "@/i18n";
 import { getBackendConfig, getCachedBackendConfigSync, isTauriRuntime, readBrowserBootstrapToken } from "@/lib/platform";
 
 export { WorkbenchHttpError };
@@ -15,6 +16,18 @@ export { WorkbenchHttpError };
 export interface ErrorNotice extends ClientErrorNotice {
   message: string;
   detail?: string;
+}
+
+export function createWorkbenchQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 15_000,
+        refetchOnWindowFocus: false,
+        retry: false,
+      },
+    },
+  });
 }
 
 export const workbenchClient = new WorkbenchClient({
@@ -44,10 +57,9 @@ export async function establishBrowserAuthSession(): Promise<void> {
   }
 }
 
-function formatNodeErrorEntry(entry: ComfyNodeErrorDetail): string {
-  const header = entry.classType
-    ? `节点 ${entry.nodeId} (${entry.classType})`
-    : `节点 ${entry.nodeId}`;
+function formatNodeErrorEntry(entry: ComfyNodeErrorDetail, t: Translate): string {
+  const nodeLabel = t("error.nodeLabel", { nodeId: entry.nodeId });
+  const header = entry.classType ? `${nodeLabel} (${entry.classType})` : nodeLabel;
   const bodyParts: string[] = [];
   if (entry.message.trim()) bodyParts.push(entry.message.trim());
   if (entry.details?.trim() && entry.details.trim() !== entry.message.trim()) {
@@ -57,24 +69,24 @@ function formatNodeErrorEntry(entry: ComfyNodeErrorDetail): string {
   return body ? `${header}: ${body}` : header;
 }
 
-function formatRichDetails(message: string, details?: ApiErrorDetails): ErrorNotice {
+function formatRichDetails(message: string, details: ApiErrorDetails | undefined, t: Translate): ErrorNotice {
   const sections: string[] = [];
   if (details) {
     switch (details.kind) {
       case "comfyNodeErrors": {
-        const lines = details.nodeErrors.map(formatNodeErrorEntry).filter(Boolean);
+        const lines = details.nodeErrors.map((entry) => formatNodeErrorEntry(entry, t)).filter(Boolean);
         if (lines.length > 0) sections.push(lines.join("\n"));
         break;
       }
       case "workflowModeError": {
         const parts = [details.modeErrorCode];
-        if (details.field) parts.push(`field: ${details.field}`);
+        if (details.field) parts.push(`${t("error.fieldLabel")}: ${details.field}`);
         sections.push(parts.join(" — "));
         break;
       }
       case "grantRequired": {
         sections.push(
-          `${details.resourceKind}:${details.resourceId} (${details.suggestedAccess})`,
+          `${t("error.resourceLabel")}: ${details.resourceKind}:${details.resourceId} (${details.suggestedAccess})`,
         );
         break;
       }
@@ -84,17 +96,51 @@ function formatRichDetails(message: string, details?: ApiErrorDetails): ErrorNot
   return { message, ...(detail ? { detail } : {}) };
 }
 
-export function formatErrorNotice(err: unknown): ErrorNotice {
+function resolveLocalizedHttpMessage(err: WorkbenchHttpError, t: Translate): string {
+  if (err.messageKey && isMessageKey(err.messageKey)) {
+    return t(err.messageKey);
+  }
+  const trimmed = err.message.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  return t(`error.code.${err.code}` as const);
+}
+
+export function formatErrorNotice(err: unknown, t: Translate = defaultTranslate): ErrorNotice {
   if (err instanceof GrantRequiredError) {
-    return formatClientErrorNotice(err);
+    const base = formatClientErrorNotice(err);
+    return {
+      ...base,
+      message: resolveLocalizedHttpMessage(err, t),
+    };
   }
   if (err instanceof WorkbenchHttpError) {
+    const localizedMessage = resolveLocalizedHttpMessage(err, t);
+    const meta = {
+      code: err.code,
+      ...(err.messageKey ? { messageKey: err.messageKey } : {}),
+      ...(err.traceId ? { traceId: err.traceId } : {}),
+      ...(err.retryable ? { retryable: true } : {}),
+    };
     if (err.details) {
-      return { ...formatRichDetails(err.message, err.details), code: err.code };
+      return { ...formatRichDetails(localizedMessage, err.details, t), ...meta };
     }
-    return formatClientErrorNotice(err);
+    return { ...formatClientErrorNotice(err), message: localizedMessage };
   }
   return formatClientErrorNotice(err);
+}
+
+export function notifyApiError(
+  onNotify:
+    | ((msg: string, tone?: "default" | "error", detail?: string, meta?: Omit<ErrorNotice, "message" | "detail">) => void)
+    | undefined,
+  t: Translate,
+  err: unknown,
+): void {
+  if (!onNotify) return;
+  const notice = formatErrorNotice(err, t);
+  onNotify(notice.message, "error", notice.detail, notice);
 }
 
 /** Prepend the Tauri backend origin for relative `/api/...` paths. Never appends `?token=`. */
@@ -104,7 +150,8 @@ export function resolveBackendUrl(path: string): string {
     path.startsWith("http://") ||
     path.startsWith("https://") ||
     path.startsWith("data:") ||
-    path.startsWith("blob:")
+    path.startsWith("blob:") ||
+    path.startsWith("//")
   ) {
     return path;
   }
@@ -112,16 +159,8 @@ export function resolveBackendUrl(path: string): string {
   return path.startsWith("/") && cfg?.baseUrl ? `${cfg.baseUrl}${path}` : path;
 }
 
-export async function fetchBlob(url: string, init?: RequestInit): Promise<Blob> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    throw new WorkbenchHttpError(`HTTP ${response.status}: ${url}`, {
-      code: statusToErrorCode(response.status),
-      status: response.status,
-      retryable: response.status >= 500 || response.status === 429,
-    });
-  }
-  return response.blob();
+export function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  return workbenchClient.getBlob(url, signal);
 }
 
 export function pingBackend(signal?: AbortSignal): Promise<boolean> {

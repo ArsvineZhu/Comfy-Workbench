@@ -1,7 +1,12 @@
 import { createContext, useCallback, useContext, useMemo } from "react";
-import type { Locale } from "@/api/system";
-import { defaultTranslate, translateMessage, type LocalizedMessages, type Translate } from "./catalog";
-export type { MessageKey, Translate } from "./catalog";
+import {
+  defaultTranslate,
+  translateMessage,
+  type Locale,
+  type LocalizedMessages,
+  type Translate,
+} from "./catalog";
+export { defaultTranslate, isMessageKey, type Locale, type MessageKey, type Translate } from "./catalog";
 
 interface I18nContextValue {
   locale: Locale;

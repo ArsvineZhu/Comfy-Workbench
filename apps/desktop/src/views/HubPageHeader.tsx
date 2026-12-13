@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { InfoTip } from "@/components/ui/tooltip";
-import "./HubPageHeader.css";
+import "@/styles/views/HubPageHeader.css";
 
 export function HubPageHeader({ icon: Icon, title, tip, badge, context, children }: {
   icon: LucideIcon;

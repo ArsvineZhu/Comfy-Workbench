@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { ChevronRight, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
-import type { LoraConfigPatch, LoraPreset, LoraProjectConfig } from "@/api/lora";
+import type { LoraConfigPatch, LoraPreset, LoraProjectConfig } from "@comfy-workbench/protocol";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import "./LoraCapacityBar.css";
+import "@/styles/components/LoraCapacityBar.css";
 
 interface LoraCapacityBarProps {
   config: LoraProjectConfig;

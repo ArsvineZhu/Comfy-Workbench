@@ -9,8 +9,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use thiserror::Error;
-use workbench_contracts::{ApiError, ErrorCode};
+use workbench_contracts::ApiError;
 
+use crate::error::DiagnosticError;
+pub use crate::os::fs_path;
 pub use fingerprint::{FileFingerprint, file_fingerprint};
 pub use lru::{LruEvictionReport, evict_lru_cache_dir};
 
@@ -36,7 +38,7 @@ pub enum FileError {
 impl FileError {
     #[must_use]
     pub fn to_api_error(&self) -> ApiError {
-        ApiError::new(ErrorCode::BadRequest, self.to_string())
+        DiagnosticError::from(self).to_api_error()
     }
 }
 
@@ -70,26 +72,6 @@ pub fn sha256_file(path: impl AsRef<Path>) -> Result<String, io::Error> {
         hasher.update(&buffer[..read]);
     }
     Ok(hex::encode(hasher.finalize()))
-}
-
-/// Normalize long Windows filesystem paths (`>= 240` chars) with the verbatim `\\?\` prefix
-/// so content-addressed 64-char SHA-256 paths never fail with `ERROR_PATH_NOT_FOUND` (`MAX_PATH`).
-#[must_use]
-pub fn fs_path(path: impl AsRef<Path>) -> PathBuf {
-    let path_ref = path.as_ref();
-    #[cfg(windows)]
-    {
-        let abs = std::path::absolute(path_ref).unwrap_or_else(|_| path_ref.to_path_buf());
-        let raw = abs.to_string_lossy();
-        if !raw.starts_with(r"\\?\") && raw.len() >= 240 {
-            let normalized = raw.replace('/', "\\");
-            if let Some(unc) = normalized.strip_prefix(r"\\") {
-                return PathBuf::from(format!(r"\\?\UNC\{unc}"));
-            }
-            return PathBuf::from(format!(r"\\?\{normalized}"));
-        }
-    }
-    path_ref.to_path_buf()
 }
 
 /// Content-addressed blob path: `<data_dir>/assets/blobs/<sha[0..2]>/<sha>`.
@@ -266,36 +248,5 @@ pub fn atomic_replace_file(
     source: impl AsRef<Path>,
     target: impl AsRef<Path>,
 ) -> Result<(), io::Error> {
-    let src = fs_path(source);
-    let dst = fs_path(target);
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(fs_path(parent))?;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        };
-
-        let src_wide: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-        let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-        // SAFETY: Both `src_wide` and `dst_wide` are valid NUL-terminated UTF-16 paths
-        // living for the entire duration of the `MoveFileExW` call.
-        let ok = unsafe {
-            MoveFileExW(
-                src_wide.as_ptr(),
-                dst_wide.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(src, dst)
-    }
+    crate::os::replace_file_atomic(source.as_ref(), target.as_ref())
 }

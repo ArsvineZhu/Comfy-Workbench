@@ -14,6 +14,7 @@ use crate::auth::{
     AccessLevel, AgentCapability, AgentGrant, AgentProposal, AgentProposalPatch, AgentTokenSummary,
     MediaPolicy, Principal, ResourceKind,
 };
+use crate::system::ConfigDescriptor;
 use crate::workflows::StoredCollection;
 
 pub use intelligence::{
@@ -31,19 +32,10 @@ pub use responses::{
     RevokeAllTokensResponse, RevokeResourceResponse,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsChoiceSpec {
-    pub default: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub choices: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSchema {
-    pub categories: BTreeMap<String, BTreeMap<String, SettingsChoiceSpec>>,
+    pub categories: BTreeMap<String, BTreeMap<String, ConfigDescriptor>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

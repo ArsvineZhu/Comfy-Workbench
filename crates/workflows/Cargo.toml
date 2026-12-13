@@ -19,4 +19,5 @@ thiserror.workspace = true
 uuid.workspace = true
 workbench-auth.workspace = true
 workbench-contracts.workspace = true
+workbench-dictionary.workspace = true
 workbench-platform.workspace = true

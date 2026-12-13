@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use fs4::{FileExt, TryLockError};
 use thiserror::Error;
 use workbench_contracts::RuntimeFileInfo;
+pub use workbench_contracts::{
+    LOCK_FILENAME as LOCK_FILE_NAME, RUNTIME_FILENAME as RUNTIME_FILE_NAME,
+};
 
 use crate::files::atomic_write_json;
-
-pub const LOCK_FILE_NAME: &str = ".workbench.lock";
-pub const RUNTIME_FILE_NAME: &str = ".workbench.runtime.json";
 
 #[derive(Debug, Error)]
 pub enum LockError {

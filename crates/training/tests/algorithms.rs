@@ -394,3 +394,50 @@ fn kohya_resume_progress_parser_avoids_epoch_and_step_drift()
     assert_eq!(resumed_continued.cumulative_step, 2326);
     Ok(())
 }
+
+#[test]
+fn formats_already_completed_exit_code_2_clearly() {
+    let lines = vec![
+        "[run_train] Already completed step 2295/2000 (epoch 85/200) in FemmeSoule_LoCon_locon-000085-state.".to_owned(),
+    ];
+    let msg = workbench_training::runner_stages::format_remote_exit_error(2, &lines);
+    assert!(msg.contains("Already completed step 2295/2000 (epoch 85/200)"));
+    assert!(msg.contains("续训已达目标步数"));
+    assert_eq!(
+        workbench_training::runner_stages::format_remote_exit_error(1, &lines),
+        "Remote training exited with code 1"
+    );
+}
+
+#[test]
+fn folds_carriage_returns_coalesces_tqdm_and_dedups_epoch_wraps() {
+    let mut norm = workbench_training::runner_stages::PollLogNormalizer::default();
+    let chunk1 = concat!(
+        "\rsteps:  39%|████| 2107/5400 [1:13:45<1:55:16, 2.10s/it, avr_loss=0.0527]",
+        "\rsteps:  39%|████| 2108/5400 [1:13:47<1:55:14, 2.10s/it, avr_loss=0.0536]\n",
+        "2026-12-10 11:04:14 INFO     epoch is incremented. current_epoch: dataset.py:551\n",
+        "                               79, epoch: 80\n",
+        "2026-12-10 11:04:14 INFO     epoch is incremented. current_epoch: dataset.py:551\n",
+        "                               79, epoch: 80\n",
+        "steps:  40%|████| 2134/5400 [1:14:40<1:54:17, 2.10s/it, avr_loss=0.0510]\r",
+        "steps:  40%|████| 2137/5400 [1:14:46<1:54:10, 2.10s/it, avr_loss=0.0530]",
+    );
+    let out1 = norm.push_chunk(chunk1, false);
+    assert_eq!(out1.len(), 3);
+    assert!(out1[0].contains("2108/5400"));
+    assert!(!out1[0].contains("2107/5400"));
+    assert_eq!(
+        out1[1],
+        "2026-12-10 11:04:14 INFO     epoch is incremented. current_epoch: dataset.py:551 (79, epoch: 80)"
+    );
+    assert!(out1[2].contains("2137/5400"));
+
+    let out2 = norm.push_chunk("steps:  40%|██", false);
+    assert!(out2.is_empty());
+    let out3 = norm.push_chunk(
+        "██| 2140/5400 [1:14:50<1:54:00, 2.10s/it, avr_loss=0.0501]",
+        false,
+    );
+    assert_eq!(out3.len(), 1);
+    assert!(out3[0].contains("2140/5400"));
+}

@@ -6,7 +6,10 @@ use tempfile::tempdir;
 use workbench_contracts::{
     AgentCapability, DomainEvent, ErrorCode, JobKind, JobPayload, JobStatus, Principal, SettingsMap,
 };
-use workbench_core::{AppServices, CoreBootstrapConfig};
+use workbench_core::{
+    AppServices, CoreBootstrapConfig, LocalOverrides, resolve_comfy_python_exe_with,
+    resolve_worker_python_exe_with,
+};
 use workbench_platform::events::DefaultEventGrantChecker;
 use workbench_platform::jobs::EnqueueJobRequest;
 
@@ -134,4 +137,184 @@ fn dictionary_reload_picks_up_user_whitelist_csv() {
         .unwrap()
         .lookup_one("custom_core_tag");
     assert!(lookup.found);
+}
+
+#[test]
+fn settings_audience_filtering_internal_rejection_and_loopback_client() {
+    let (_dir, services) = boot_isolated();
+    let owner_schema = services.settings.schema_for(&Principal::Owner);
+    assert!(owner_schema.categories["runtime"].contains_key("localComfyPort"));
+    assert!(!owner_schema.categories["runtime"].contains_key("comfyConnectTimeoutSecs"));
+
+    let agent = Principal::Agent {
+        token_id: "ag-settings".to_owned(),
+        capabilities: vec![AgentCapability::MetaRead],
+        expires_at: None,
+    };
+    let agent_schema = services.settings.schema_for(&agent);
+    let agent_keys: Vec<&String> = agent_schema
+        .categories
+        .values()
+        .flat_map(|cat| cat.keys())
+        .collect();
+    assert!(agent_keys.iter().any(|k| *k == "locale"));
+    assert!(!agent_keys.iter().any(|k| *k == "palette"));
+    assert!(!agent_keys.iter().any(|k| *k == "localComfyPort"));
+
+    let agent_vals = services.settings.get_all_for(&agent).unwrap();
+    assert!(agent_vals.contains_key("locale"));
+    assert!(!agent_vals.contains_key("palette"));
+
+    let mut internal_patch = std::collections::BTreeMap::new();
+    internal_patch.insert("comfyConnectTimeoutSecs".to_owned(), "15".to_owned());
+    let err = services
+        .settings
+        .update(&Principal::Owner, &SettingsMap::from(internal_patch))
+        .unwrap_err();
+    let api_err = err.to_api_error();
+    assert_ne!(api_err.code, ErrorCode::InternalError);
+
+    assert!(workbench_core::loopback_http_client().is_ok());
+}
+
+fn write_dummy_python(path: &std::path::Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"").unwrap();
+}
+
+#[test]
+fn python_exe_precedence_discovers_portable_and_venv() {
+    let root = tempdir().unwrap();
+    let worker_venv = if cfg!(windows) {
+        root.path()
+            .join("python")
+            .join(".venv")
+            .join("Scripts")
+            .join("python.exe")
+    } else {
+        root.path()
+            .join("python")
+            .join(".venv")
+            .join("bin")
+            .join("python")
+    };
+    write_dummy_python(&worker_venv);
+
+    let empty_cfg = CoreBootstrapConfig::default();
+    let empty_ov = LocalOverrides::default();
+    assert_eq!(
+        resolve_comfy_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        worker_venv
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        worker_venv
+    );
+
+    let repo_venv = if cfg!(windows) {
+        root.path().join(".venv").join("Scripts").join("python.exe")
+    } else {
+        root.path().join(".venv").join("bin").join("python")
+    };
+    write_dummy_python(&repo_venv);
+    assert_eq!(
+        resolve_comfy_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        repo_venv
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        repo_venv
+    );
+
+    let portable = if cfg!(windows) {
+        root.path()
+            .join("runtime")
+            .join("python")
+            .join("python.exe")
+    } else {
+        root.path()
+            .join("runtime")
+            .join("python")
+            .join("bin")
+            .join("python")
+    };
+    write_dummy_python(&portable);
+    assert_eq!(
+        resolve_comfy_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        portable
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(&empty_cfg, &empty_ov, Some(root.path()), None),
+        portable
+    );
+}
+
+#[test]
+fn worker_and_comfy_python_precedence_differ_on_local_override() {
+    let root = tempdir().unwrap();
+    let portable = if cfg!(windows) {
+        root.path()
+            .join("runtime")
+            .join("python")
+            .join("python.exe")
+    } else {
+        root.path()
+            .join("runtime")
+            .join("python")
+            .join("bin")
+            .join("python")
+    };
+    write_dummy_python(&portable);
+
+    let empty_cfg = CoreBootstrapConfig::default();
+    let mut local_ov = LocalOverrides::default();
+    local_ov.local.python_exe = Some("custom-local-python".to_owned());
+    assert_eq!(
+        resolve_comfy_python_exe_with(&empty_cfg, &local_ov, Some(root.path()), None),
+        std::path::PathBuf::from("custom-local-python")
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(&empty_cfg, &local_ov, Some(root.path()), None),
+        portable
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(&empty_cfg, &local_ov, None, None),
+        std::path::PathBuf::from("custom-local-python")
+    );
+    assert_eq!(
+        resolve_comfy_python_exe_with(&empty_cfg, &local_ov, Some(root.path()), Some("env-python")),
+        std::path::PathBuf::from("env-python")
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(
+            &empty_cfg,
+            &local_ov,
+            Some(root.path()),
+            Some("env-python")
+        ),
+        std::path::PathBuf::from("env-python")
+    );
+
+    let explicit_cfg = CoreBootstrapConfig {
+        python_executable: Some(std::path::PathBuf::from("explicit-python")),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_comfy_python_exe_with(
+            &explicit_cfg,
+            &local_ov,
+            Some(root.path()),
+            Some("env-python")
+        ),
+        std::path::PathBuf::from("explicit-python")
+    );
+    assert_eq!(
+        resolve_worker_python_exe_with(
+            &explicit_cfg,
+            &local_ov,
+            Some(root.path()),
+            Some("env-python")
+        ),
+        std::path::PathBuf::from("explicit-python")
+    );
 }

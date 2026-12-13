@@ -12,10 +12,10 @@ use workbench_compute::{
     ComputeError, ComputeProvider, ExternalComfyEndpoint, ExternalComfyProvider, LocalComfyConfig,
     LocalProvider, glob_matches, install_bundled_nodes,
 };
-use workbench_contracts::InstanceKind;
+use workbench_contracts::{ErrorCode, InstanceKind, RpcError, RpcErrorData, WorkerErrorCode};
 use workbench_platform::config::Manifest;
 use workbench_platform::network::NetworkHub;
-use workbench_platform::process::{ProcessOwnership, SpawnConfig};
+use workbench_platform::process::{ProcessOwnership, RpcClientError, SpawnConfig};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -192,4 +192,43 @@ fn bundled_sync_excludes_color_profiles_and_preserves_target_profiles() {
     assert!(node_dst.join("__init__.py").is_file());
     assert!(!stale_file.exists());
     assert!(preserved_profile.is_file());
+}
+
+#[test]
+fn rpc_invalid_input_maps_to_non_retryable_bad_request() {
+    let err = ComputeError::Rpc(RpcClientError::Remote {
+        code: -32602,
+        message: "Unknown session id".to_owned(),
+        error: RpcError {
+            code: -32602,
+            message: "Unknown session id".to_owned(),
+            data: Some(RpcErrorData {
+                error_code: WorkerErrorCode::InvalidInput,
+                details: None,
+            }),
+        },
+    });
+    let api_err = err.to_api_error();
+    assert_eq!(api_err.code, ErrorCode::BadRequest);
+    assert!(!api_err.retryable);
+    assert!(api_err.message.contains("Unknown session id"));
+}
+
+#[test]
+fn rpc_transient_network_remains_retryable_upstream_error() {
+    let err = ComputeError::Rpc(RpcClientError::Remote {
+        code: -32000,
+        message: "Colab proxy reset".to_owned(),
+        error: RpcError {
+            code: -32000,
+            message: "Colab proxy reset".to_owned(),
+            data: Some(RpcErrorData {
+                error_code: WorkerErrorCode::TransientNetwork,
+                details: None,
+            }),
+        },
+    });
+    let api_err = err.to_api_error();
+    assert_eq!(api_err.code, ErrorCode::UpstreamError);
+    assert!(api_err.retryable);
 }

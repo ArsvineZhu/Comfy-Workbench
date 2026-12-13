@@ -13,7 +13,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n";
 import { assetNsfwKey } from "@/lib/nsfw";
-import "./VisionInspector.css";
+import "@/styles/components/VisionInspector.css";
 
 interface VisionInspectorProps {
   selectedSha: string | null;
@@ -226,9 +226,13 @@ export function VisionInspector({
       </div>
 
       <div className="vision-inspector__footer shrink-0 space-y-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-        {analysisError ? <button type="button" className="vision-inspector__error" onClick={onShowAnalysisError}>
-          {t("vision.inspector.analysisError")}
-        </button> : null}
+        {analysisError ? (
+          <div role="alert">
+            <button type="button" className="vision-inspector__error" onClick={onShowAnalysisError}>
+              {t("vision.inspector.analysisError")}
+            </button>
+          </div>
+        ) : null}
         <Button
           variant="primary"
           className="w-full"

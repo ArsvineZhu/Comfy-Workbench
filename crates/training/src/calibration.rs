@@ -11,12 +11,13 @@ use workbench_contracts::{
 };
 use workbench_platform::files::atomic_write_json;
 
-pub use crate::calibration_kmeans::{ImageColorFeatures, extract_image_color_features};
-use crate::calibration_kmeans::{QUANTILE_MIDS, RegimePartition, classify_cluster_regimes};
 pub use crate::calibration_math::{
-    lab_to_linear_rgb, lch_to_srgb_hex, linear_to_srgb, srgb_to_linear, srgb_u8_to_lab,
+    ImageColorFeatures, extract_image_color_features, lab_to_linear_rgb, lch_to_srgb_hex,
+    linear_to_srgb, srgb_to_linear, srgb_u8_to_lab,
 };
-use crate::calibration_math::{median_of, round3, round4};
+use crate::calibration_math::{
+    QUANTILE_MIDS, RegimePartition, classify_cluster_regimes, median_of, round3, round4,
+};
 use crate::error::TrainingError;
 
 pub const SEMANTIC_REGIMES: &[(&str, &str)] = &[

@@ -1,0 +1,36 @@
+@layer components {
+  .compute-instance-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    transition: border-color 140ms ease;
+  }
+  .compute-instance-card[data-active="true"] { border-color: color-mix(in srgb, var(--geist-green) 42%, var(--border-hairline)); }
+
+  .compute-instance-card__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .compute-instance-card__title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
+  .compute-instance-card__dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--fg-quaternary); flex-shrink: 0; }
+  .compute-instance-card__dot--online { background: var(--geist-green); }
+  .compute-instance-card__name { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-primary); }
+  .compute-instance-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
+  .compute-instance-card__hw { color: var(--fg-secondary); font-weight: 500; }
+  .compute-instance-card__url { font-family: var(--font-mono); font-size: 10px; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .compute-instance-card__local-path { font-family: var(--font-mono); font-size: 10px; color: var(--fg-muted); word-break: break-all; }
+
+  .compute-instance-card__share {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--geist-blue) 35%, transparent);
+    background: color-mix(in srgb, var(--geist-blue) 9%, var(--bg-app));
+    font-size: 11px;
+  }
+  .compute-instance-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding-top: 8px; border-top: 1px solid var(--border-hairline); }
+}

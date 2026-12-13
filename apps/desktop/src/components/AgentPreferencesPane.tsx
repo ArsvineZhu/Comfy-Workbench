@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, History, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { agentKeys, agentQueries } from "@/api/agentQueries";
-import { formatErrorNotice, resolveBackendUrl, workbenchApi } from "@/api/http";
+import { notifyApiError, resolveBackendUrl, workbenchApi } from "@/api/http";
 import { AgentMintTokenDialog } from "@/components/AgentMintTokenDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Disclosure } from "@/components/ui/disclosure";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { NotifyErrorMeta } from "@/hooks/useBackendRuntime";
 import { useI18n } from "@/i18n";
 import {
   auditDecisionLabel,
@@ -19,10 +20,10 @@ import {
   transportLabel,
 } from "@/lib/agentLabels";
 import { copyText } from "@/lib/platform";
-import "./AgentPreferencesPane.css";
+import "@/styles/components/AgentPreferencesPane.css";
 
 interface AgentPreferencesPaneProps {
-  onNotify?: (msg: string, tone?: "default" | "error", detail?: string) => void;
+  onNotify?: (msg: string, tone?: "default" | "error", detail?: string, meta?: NotifyErrorMeta) => void;
 }
 
 type AgentPrefsTab = "active" | "audit" | "history";
@@ -54,14 +55,11 @@ export function AgentPreferencesPane({ onNotify }: AgentPreferencesPaneProps) {
     return raw.filter((entry) => entry.tokenId === auditTokenFilter);
   }, [auditQuery.data, auditTokenFilter]);
 
-  const notify = (msg: string, tone: "default" | "error" = "default", detail?: string) => {
-    onNotify?.(msg, tone, detail);
+  const notify = (msg: string, tone: "default" | "error" = "default", detail?: string, meta?: NotifyErrorMeta) => {
+    onNotify?.(msg, tone, detail, meta);
   };
 
-  const showError = (err: unknown) => {
-    const notice = formatErrorNotice(err);
-    notify(notice.message, "error", notice.detail);
-  };
+  const showError = (err: unknown) => notifyApiError(onNotify, t, err);
 
   const revokeMutation = useMutation({
     mutationFn: (tokenId: string) => workbenchApi.auth.revokeToken(tokenId),
@@ -183,40 +181,28 @@ export function AgentPreferencesPane({ onNotify }: AgentPreferencesPaneProps) {
 
           <Disclosure defaultOpen={false} title={t("agent.prefs.connectTitle")} className="agent-prefs__connect">
             <div className="agent-prefs__connect-body">
-              <div className="agent-prefs__field">
-                <span className="agent-prefs__field-label">{t("agent.prefs.stdioCmd")}</span>
-                <div className="agent-prefs__code-row">
-                  <code className="agent-prefs__code">{mcpStdioCmd}</code>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("common.copy")}
-                    onClick={() => {
-                      void copyText(mcpStdioCmd);
-                      notify(t("common.copied"));
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </Button>
+              {[
+                { label: t("agent.prefs.stdioCmd"), value: mcpStdioCmd },
+                { label: t("agent.prefs.httpUrl"), value: mcpHttpUrl },
+              ].map((item) => (
+                <div key={item.label} className="agent-prefs__field">
+                  <span className="agent-prefs__field-label">{item.label}</span>
+                  <div className="ui-code-row">
+                    <code className="ui-code-box">{item.value}</code>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={t("common.copy")}
+                      onClick={() => {
+                        void copyText(item.value);
+                        notify(t("common.copied"));
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
-              </div>
-              <div className="agent-prefs__field">
-                <span className="agent-prefs__field-label">{t("agent.prefs.httpUrl")}</span>
-                <div className="agent-prefs__code-row">
-                  <code className="agent-prefs__code">{mcpHttpUrl}</code>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("common.copy")}
-                    onClick={() => {
-                      void copyText(mcpHttpUrl);
-                      notify(t("common.copied"));
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
+              ))}
             </div>
           </Disclosure>
         </div>

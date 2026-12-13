@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, Copy, Eye, EyeOff, Filter, Loader2, Palette, RotateCcw, Search, Sparkles, X } from "lucide-react";
-import type { AssetDetail, AssetTag } from "@/api/vision";
+import type { HydratedAssetDetail, HydratedAssetTag } from "@/api/vision";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +9,7 @@ import { InfoTip } from "@/components/ui/tooltip";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import "./VisionResultsPanel.css";
+import "@/styles/components/VisionResultsPanel.css";
 
 const CATEGORY_ORDER = ["character", "copyright", "artist", "style", "general", "meta", "rating"];
 const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
@@ -24,7 +24,7 @@ const CATEGORY_KEY_MAP: Record<string, MessageKey> = {
 };
 
 interface VisionResultsPanelProps {
-  detail: AssetDetail | null;
+  detail: HydratedAssetDetail | null;
   hasAsset: boolean;
   tagThreshold: number;
   analyzing: boolean;
@@ -90,7 +90,7 @@ export function VisionResultsPanel({
     ];
   }, [detail]);
 
-  const filteredTags = useMemo<AssetTag[]>(() => {
+  const filteredTags = useMemo<HydratedAssetTag[]>(() => {
     const query = tagQuery.trim().toLowerCase();
     const omitted = new Set(omittedTags);
     return (detail?.tags ?? [])

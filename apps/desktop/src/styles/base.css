@@ -104,25 +104,20 @@ pre {
 }
 
 .checkerboard-bg {
+  --checker-fg: #d4d4d8;
   background-color: #e4e4e7;
   background-image:
-    linear-gradient(45deg, #d4d4d8 25%, transparent 25%),
-    linear-gradient(-45deg, #d4d4d8 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #d4d4d8 75%),
-    linear-gradient(-45deg, transparent 75%, #d4d4d8 75%);
+    linear-gradient(45deg, var(--checker-fg) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--checker-fg) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--checker-fg) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--checker-fg) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
 .dark .checkerboard-bg {
+  --checker-fg: #202025;
   background-color: #161619;
-  background-image:
-    linear-gradient(45deg, #202025 25%, transparent 25%),
-    linear-gradient(-45deg, #202025 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #202025 75%),
-    linear-gradient(-45deg, transparent 75%, #202025 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
 .scroll-x-hidden {
@@ -152,5 +147,22 @@ pre {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@layer components {
+  .ui-code-row { display: flex; align-items: center; gap: 6px; }
+  .ui-code-box {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-app);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-primary);
+    overflow-x: auto;
+    white-space: nowrap;
   }
 }

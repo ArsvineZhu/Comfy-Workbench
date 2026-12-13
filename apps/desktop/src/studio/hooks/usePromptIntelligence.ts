@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { LintRulesDocument, UpdateLlmSettingsPayload } from "@comfy-workbench/protocol";
 import { workbenchApi } from "@/api/http";
 import { useShowTagTranslations } from "@/hooks/useTagTranslations";
 import { useI18n } from "@/i18n";
+import {
+  invalidateDictionaryCaches,
+  lookupAndCheckTags,
+  type SpellcheckHit,
+  type TagCategory,
+} from "@/lib/dictionary";
 import { toCanonicalTagKey } from "@/lib/tagNormalize";
 import { errorMessage } from "@/lib/utils";
-import type {
-  LintRulesDocument,
-  TagCategory,
-  UpdateLlmSettingsPayload,
-} from "@/studio/contracts/intelligence";
 import type { CompiledSceneOutput } from "@/studio/document/compile";
 import type { PromptDiagnosticItem } from "@/studio/document/conflicts";
 import { lintCompiledPrompt } from "@/studio/document/lint";
 import { normalizeTokenKey, stripWeightFromRaw } from "@/studio/document/raw";
-import { invalidateDictionaryCaches, lookupAndCheckTags, type SpellcheckHit } from "@/lib/dictionary";
 import { studioQueries } from "@/studio/queries";
 
 const EMPTY_TRANSLATIONS: ReadonlyMap<string, string | null> = new Map();

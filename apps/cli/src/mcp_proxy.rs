@@ -3,6 +3,7 @@ use std::time::Duration;
 use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use workbench_core::loopback_http_client;
 
 use crate::error::CliError;
 
@@ -10,15 +11,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MCP_HTTP_TIMEOUT: Duration = Duration::from_mins(5);
 
 pub async fn probe_daemon(base_url: &str) -> bool {
-    let Ok(http) = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(PROBE_TIMEOUT)
-        .build()
-    else {
+    let Ok(http) = loopback_http_client() else {
         return false;
     };
     let url = format!("{}/health", base_url.trim_end_matches('/'));
-    let Ok(resp) = http.get(url).send().await else {
+    let Ok(resp) = http.get(url).timeout(PROBE_TIMEOUT).send().await else {
         return false;
     };
     if !resp.status().is_success() {
@@ -47,10 +44,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(MCP_HTTP_TIMEOUT)
-        .build()?;
+    let http = loopback_http_client()?;
     let mcp_url = format!("{}/mcp", base_url.trim_end_matches('/'));
     let mut lines = reader.lines();
     let mut session_id: Option<String> = None;
@@ -65,10 +59,13 @@ where
             .and_then(|v| v.get("id").cloned())
             .filter(|id| !id.is_null());
 
+        let trace_id = crate::client::next_cli_trace_id();
         let mut req = http
             .post(&mcp_url)
+            .timeout(MCP_HTTP_TIMEOUT)
             .header(CONTENT_TYPE, "application/json")
             .header("Accept", "application/json, text/event-stream")
+            .header("x-trace-id", &trace_id)
             .body(trimmed.to_owned());
         if let Some(tok) = bearer_token {
             req = req.bearer_auth(tok);

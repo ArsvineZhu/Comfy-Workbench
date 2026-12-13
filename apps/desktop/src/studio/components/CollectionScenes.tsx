@@ -25,7 +25,7 @@ interface CollectionScenesProps {
 
 type Editor = { kind: "folder"; folder?: SceneFolder } | { kind: "scene"; id: string };
 const UNFILED = "__unfiled__";
-const SCENE_DRAG_TYPE = "application/x-comfy-studio-scene";
+const SCENE_DRAG_TYPE = "application/x-comfy-workbench-scene";
 
 export function CollectionScenes({
   collection, onChange, onSelectScene, onAddScene, onDuplicateScene, onDeleteScene,

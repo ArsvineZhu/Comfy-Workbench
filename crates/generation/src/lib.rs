@@ -8,6 +8,7 @@ mod runner;
 mod service;
 mod store_batches;
 mod store_runs;
+pub mod studio_media;
 mod ws_bridge;
 
 pub use comfy_client::{
@@ -16,6 +17,7 @@ pub use comfy_client::{
 };
 pub use error::GenerationError;
 pub use service::{GenerationService, SubmissionMeta};
+pub use studio_media::ListStudioMediaParams;
 pub use ws_bridge::{
     ComfyWsBridge, ComfyWsEvent, RunWatchGuard, decode_binary_preview, decode_text_ws_message,
 };

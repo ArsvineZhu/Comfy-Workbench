@@ -84,10 +84,11 @@ pub(crate) fn ok_structured<T: Serialize>(
     payload: &T,
 ) -> Result<CallToolResult, ErrorData> {
     let value = serde_json::to_value(payload).map_err(|err| {
-        let api_err = ApiError::new(
-            ErrorCode::InternalError,
+        let api_err = workbench_platform::error::DiagnosticError::internal(
+            "mcp_serialize",
             format!("Failed to serialize tool output: {err}"),
-        );
+        )
+        .to_api_error();
         audit_and_map_err(
             services,
             principal,
@@ -115,4 +116,55 @@ pub(crate) fn ok_structured<T: Serialize>(
         decision,
     );
     Ok(CallToolResult::structured(object_value))
+}
+
+impl crate::server::WorkbenchMcpServer {
+    pub(crate) fn ok_res<T: Serialize>(
+        &self,
+        principal: &Principal,
+        action: &str,
+        kind: Option<ResourceKind>,
+        id: Option<&str>,
+        redacted: bool,
+        payload: &T,
+    ) -> Result<CallToolResult, ErrorData> {
+        ok_structured(
+            &self.services,
+            principal,
+            action,
+            kind,
+            id,
+            redacted,
+            payload,
+        )
+    }
+
+    pub(crate) fn ok_meta<T: Serialize>(
+        &self,
+        principal: &Principal,
+        action: &str,
+        payload: &T,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.ok_res(principal, action, None, None, false, payload)
+    }
+
+    pub(crate) fn err_res(
+        &self,
+        principal: &Principal,
+        action: &str,
+        kind: Option<ResourceKind>,
+        id: Option<&str>,
+        err: &ApiError,
+    ) -> ErrorData {
+        audit_and_map_err(&self.services, principal, action, kind, id, err)
+    }
+
+    pub(crate) fn err_meta(
+        &self,
+        principal: &Principal,
+        action: &str,
+        err: &ApiError,
+    ) -> ErrorData {
+        self.err_res(principal, action, None, None, err)
+    }
 }

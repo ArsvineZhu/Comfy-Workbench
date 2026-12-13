@@ -1,5 +1,5 @@
 import { Copy, ImageIcon, Pin, RotateCcw, Sparkles } from "lucide-react";
-import type { RunParamsSnapshot } from "@/api/history";
+import type { RunParamsSnapshot } from "@comfy-workbench/protocol";
 import { SafeImage } from "@/components/SafeImage";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";

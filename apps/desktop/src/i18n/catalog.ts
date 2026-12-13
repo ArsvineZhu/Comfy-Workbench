@@ -1,35 +1,52 @@
-import type { Locale } from "@/api/system";
-import type { HubMessageKey } from "./hubCatalog";
 import { agentEn, agentZh } from "./messages/agent";
 import { commonEn, commonZh } from "./messages/common";
+import { computeEn, computeZh } from "./messages/compute";
 import { environmentEn, environmentZh } from "./messages/environment";
+import { loraEn, loraZh } from "./messages/lora";
+import { loraColabEn, loraColabZh } from "./messages/loraColab";
 import { promptsEn, promptsZh } from "./messages/prompts";
 import { studioEn, studioZh } from "./messages/studio";
+import { visionEn, visionZh } from "./messages/vision";
+
+export type Locale = "zh-CN" | "en-US";
 
 const zhCatalog = {
   ...agentZh,
   ...commonZh,
+  ...computeZh,
   ...environmentZh,
+  ...loraZh,
+  ...loraColabZh,
   ...promptsZh,
   ...studioZh,
+  ...visionZh,
 } as const;
 
-type BaseMessageKey = keyof typeof zhCatalog;
-export type MessageKey = BaseMessageKey | HubMessageKey;
+export type MessageKey = keyof typeof zhCatalog;
 export type LocalizedMessages = Record<Locale, Partial<Record<MessageKey, string>>>;
 
-const enCatalog: Record<BaseMessageKey, string> = {
+const enCatalog: Record<MessageKey, string> = {
   ...agentEn,
   ...commonEn,
+  ...computeEn,
   ...environmentEn,
+  ...loraEn,
+  ...loraColabEn,
   ...promptsEn,
   ...studioEn,
+  ...visionEn,
 };
 
 const CATALOGS: LocalizedMessages = {
   "zh-CN": zhCatalog,
   "en-US": enCatalog,
 };
+
+const MESSAGE_KEY_SET: ReadonlySet<string> = new Set(Object.keys(zhCatalog));
+
+export function isMessageKey(value: string): value is MessageKey {
+  return MESSAGE_KEY_SET.has(value);
+}
 
 function formatMessage(template: string, vars?: Record<string, string | number>): string {
   if (!vars) {

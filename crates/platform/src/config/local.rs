@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::manifest::ModelProfileSpec;
+use crate::os::{home_dir, platform_default_data_dir};
 
 #[derive(Debug, Error)]
 pub enum LocalConfigError {
@@ -96,7 +97,7 @@ impl LocalOverrides {
 }
 
 pub fn find_repo_root(start: Option<&Path>) -> Option<PathBuf> {
-    let env_home = env::var("COMFY_WORKBENCH_HOME").ok();
+    let env_home = env::var(workbench_contracts::ENV_HOME).ok();
     let cwd = env::current_dir().ok();
     let exe = env::current_exe().ok();
     find_repo_root_with(start, env_home.as_deref(), cwd.as_deref(), exe.as_deref())
@@ -143,7 +144,7 @@ fn find_manifest_ancestor(anchor: &Path) -> Option<PathBuf> {
 }
 
 /// Resolve `data_dir` with strict precedence:
-/// `--data-dir` > `COMFY_STUDIO_DATA_DIR` > `local.toml [studio].data_dir` > repo/platform default.
+/// `--data-dir` > `COMFY_WORKBENCH_DATA_DIR` > `local.toml [studio].data_dir` > repo/platform default.
 pub fn resolve_data_dir(
     cli_data_dir: Option<&Path>,
     env_data_dir: Option<&str>,
@@ -180,40 +181,14 @@ pub fn resolve_data_dir(
     platform_default_data_dir()
 }
 
-fn platform_default_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local_app_data)
-            .join("Comfy Workbench")
-            .join("studio_data");
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = home_dir() {
-        return home
-            .join("Library")
-            .join("Application Support")
-            .join("Comfy Workbench")
-            .join("studio_data");
-    }
-    if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(xdg)
-            .join("comfy-workbench")
-            .join("studio_data");
-    }
-    if let Some(home) = home_dir() {
-        return home
-            .join(".local")
-            .join("share")
-            .join("comfy-workbench")
-            .join("studio_data");
-    }
-    PathBuf::from("studio_data")
-}
-
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+/// Resolve `data_dir` reading `COMFY_WORKBENCH_DATA_DIR` from the process environment.
+pub fn resolve_data_dir_from_env(
+    cli_data_dir: Option<&Path>,
+    local_overrides: Option<(&LocalOverrides, &Path)>,
+    repo_root: Option<&Path>,
+) -> PathBuf {
+    let env_dir = env::var(workbench_contracts::ENV_DATA_DIR).ok();
+    resolve_data_dir(cli_data_dir, env_dir.as_deref(), local_overrides, repo_root)
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {

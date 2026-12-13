@@ -1,6 +1,7 @@
 use thiserror::Error;
 use workbench_auth::AuthError;
 use workbench_contracts::{ApiError, ErrorCode};
+use workbench_platform::error::DiagnosticError;
 use workbench_platform::jobs::JobError;
 use workbench_platform::secrets::SecretError;
 use workbench_platform::store::StoreError;
@@ -31,21 +32,30 @@ pub enum ModelError {
 }
 
 impl ModelError {
-    pub fn to_api_error(&self) -> ApiError {
+    #[must_use]
+    pub fn to_diagnostic_error(&self) -> DiagnosticError {
         match self {
-            Self::Auth(err) => err.to_api_error(),
-            Self::NotFound(msg) => ApiError::new(ErrorCode::NotFound, msg.clone()),
-            Self::InvalidRequest(msg) => ApiError::new(ErrorCode::BadRequest, msg.clone()),
-            Self::MissingSecret(_) => ApiError::new(ErrorCode::Unauthorized, self.to_string()),
-            Self::Transfer(TransferError::Cancelled) => {
-                ApiError::new(ErrorCode::Cancelled, "Model download cancelled")
+            Self::Auth(err) => err.to_diagnostic_error(),
+            Self::NotFound(msg) => DiagnosticError::not_found(msg.clone()).with_context("models"),
+            Self::InvalidRequest(msg) => {
+                DiagnosticError::bad_request(msg.clone()).with_context("models")
             }
-            Self::Transfer(err) => {
-                ApiError::new(ErrorCode::UpstreamError, err.to_string()).retryable(true)
-            }
-            Self::Job(_) | Self::Store(_) | Self::Secret(_) | Self::Io(_) | Self::Json(_) => {
-                ApiError::new(ErrorCode::InternalError, self.to_string())
-            }
+            Self::MissingSecret(key) => DiagnosticError::new(
+                ErrorCode::Unauthorized,
+                format!("Required credential '{key}' is not configured."),
+                self.to_string(),
+            )
+            .with_context("models"),
+            Self::Transfer(err) => DiagnosticError::from(err).with_context("models"),
+            Self::Job(err) => DiagnosticError::from(err).with_context("models"),
+            Self::Store(err) => DiagnosticError::from(err).with_context("models"),
+            Self::Secret(err) => DiagnosticError::from(err).with_context("models"),
+            Self::Io(_) | Self::Json(_) => DiagnosticError::internal("models", self.to_string()),
         }
+    }
+
+    #[must_use]
+    pub fn to_api_error(&self) -> ApiError {
+        self.to_diagnostic_error().to_api_error()
     }
 }

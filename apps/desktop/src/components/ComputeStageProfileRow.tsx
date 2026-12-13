@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Lock, Plus, X } from "lucide-react";
-import type { StageCatalog, StageModelOption, StageProfileOption } from "@/api/compute";
+import type { StageCatalog, StageModelOption, StageProfileOption } from "@comfy-workbench/protocol";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n";
-import "./ComputeStageProfileRow.css";
+import "@/styles/components/ComputeStageProfileRow.css";
 
 interface ComputeStageProfileRowProps {
   catalog: StageCatalog | undefined;

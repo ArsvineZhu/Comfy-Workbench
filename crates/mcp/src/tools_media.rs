@@ -9,7 +9,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use workbench_contracts::{BatchJobResponse, JobStatus, ResourceKind, SubmitGenerationRequest};
 
-use crate::auth_ctx::{audit_and_map_err, ok_structured};
 use crate::envelopes::RunsEnvelope;
 use crate::server::WorkbenchMcpServer;
 
@@ -65,25 +64,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<RunsListParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let runs = match self
+        let runs = self
             .services
             .generation
             .list_runs(&principal, params.limit.unwrap_or(50).clamp(1, 200))
-        {
-            Ok(list) => list,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "runs_list",
                     Some(ResourceKind::Run),
                     None,
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "runs_list",
             Some(ResourceKind::Run),
@@ -103,25 +97,20 @@ impl WorkbenchMcpServer {
         Parameters(params): Parameters<RunGetParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let principal = self.resolve_principal(&ctx)?;
-        let detail = match self
+        let detail = self
             .services
             .generation
             .get_run(&principal, &params.submission_id)
-        {
-            Ok(run) => run,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "run_get",
                     Some(ResourceKind::Run),
                     Some(&params.submission_id),
-                    &err.to_api_error(),
-                ));
-            }
-        };
-        ok_structured(
-            &self.services,
+                    &e.to_api_error(),
+                )
+            })?;
+        self.ok_res(
             &principal,
             "run_get",
             Some(ResourceKind::Run),
@@ -146,40 +135,32 @@ impl WorkbenchMcpServer {
             .as_ref()
             .map_or(ResourceKind::Run, |_| ResourceKind::Collection);
         let res_id = params.collection_id.clone();
-
-        let (canonical_wf, workflow_json) =
-            match self.services.load_workflow_json(&params.workflow_name) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    return Err(audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "generation_submit",
-                        Some(res_kind),
-                        res_id.as_deref(),
-                        &err,
-                    ));
-                }
-            };
-
-        let target = match self
+        let (canonical_wf, workflow_json) = self
             .services
-            .resolve_agent_scoped_target(&principal, None)
-            .await
-        {
-            Ok(target) => target,
-            Err(err) => {
-                return Err(audit_and_map_err(
-                    &self.services,
+            .workflow_catalog
+            .load_workflow_json(&params.workflow_name)
+            .map_err(|e| {
+                self.err_res(
                     &principal,
                     "generation_submit",
                     Some(res_kind),
                     res_id.as_deref(),
-                    &err,
-                ));
-            }
-        };
-
+                    &e.to_api_error(),
+                )
+            })?;
+        let target = self
+            .services
+            .resolve_agent_scoped_target(&principal, None)
+            .await
+            .map_err(|e| {
+                self.err_res(
+                    &principal,
+                    "generation_submit",
+                    Some(res_kind),
+                    res_id.as_deref(),
+                    &e,
+                )
+            })?;
         let req = SubmitGenerationRequest {
             workflow_name: canonical_wf,
             positive: params.positive,
@@ -195,39 +176,31 @@ impl WorkbenchMcpServer {
             request_id: params.request_id,
             instance_url: Some(target.url.clone()),
         };
-
-        let (batch, job) =
-            match self
-                .services
-                .generation
-                .submit_single(&principal, target, workflow_json, req)
-            {
-                Ok(pair) => pair,
-                Err(err) => {
-                    return Err(audit_and_map_err(
-                        &self.services,
-                        &principal,
-                        "generation_submit",
-                        Some(res_kind),
-                        res_id.as_deref(),
-                        &err.to_api_error(),
-                    ));
-                }
-            };
+        let (batch, job) = self
+            .services
+            .generation
+            .submit_single(&principal, target, workflow_json, req)
+            .map_err(|e| {
+                self.err_res(
+                    &principal,
+                    "generation_submit",
+                    Some(res_kind),
+                    res_id.as_deref(),
+                    &e.to_api_error(),
+                )
+            })?;
         if job.status == JobStatus::Queued {
             self.services
                 .spawn_studio_batch(job.id.clone(), batch.id.clone());
         }
         let batch_id = batch.id.clone();
-        let payload = BatchJobResponse { batch, job };
-        ok_structured(
-            &self.services,
+        self.ok_res(
             &principal,
             "generation_submit",
             Some(ResourceKind::Run),
             Some(&batch_id),
             false,
-            &payload,
+            &BatchJobResponse { batch, job },
         )
     }
 }
