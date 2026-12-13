@@ -1,6 +1,6 @@
 # Comfy Workbench 仓库索引
 
-Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker + React 19 / Tauri v2 桌面与 Web 双端界面 + 无头 ComfyUI 节点包** 架构，工作台界面分为 **Studio**（创作编排）与 **Hub**（视觉分析、历史回溯、LoRA 训练与算力运维）。详细架构见 [docs/architecture-v2.md](docs/architecture-v2.md)。
+Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker + React 19 / Tauri v2 桌面与 Web 双端界面 + 无头 ComfyUI 节点包** 架构，工作台界面分为 **Studio**（创作编排）与 **Hub**（视觉分析、历史回溯、LoRA 训练与算力运维）。详细架构见 [docs/architecture.md](docs/architecture.md)。
 
 ## 顶层配置与入口脚本
 
@@ -30,7 +30,7 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 - [crates/training/](crates/training/) — `TrainingService`，管理 SDXL LoRA / LoCon 工程、数据集审计、CIELAB 色彩校准、预处理与 Colab 训练编排。
 - [crates/core/](crates/core/) — 组合根 `AppServices` 与 `SettingsService`，统一装配全部领域服务和后台生命周期。
 - [crates/mcp/](crates/mcp/) — `WorkbenchMcpServer`（官方 MCP 协议服务端，支持 Stdio 与 Streamable HTTP，复用 `AuthService` 权限与媒体脱敏策略）。
-- [crates/api/](crates/api/) — Axum HTTP v2 路由、Cookie/Bearer 鉴权中间件、HMAC 签名媒体端点、统一 `/api/events` SSE 推送、`/mcp` 挂载与 SPA 静态托管。
+- [crates/api/](crates/api/) — Axum HTTP 路由、Cookie/Bearer 鉴权中间件、HMAC 签名媒体端点、统一 `/api/events` SSE 推送、`/mcp` 挂载与 SPA 静态托管。
 
 ## 可执行应用与共享包（`apps/` & `packages/`）
 
@@ -47,9 +47,10 @@ Comfy Workbench 采用 **Modular Monolith Rust Core + 崩溃隔离 Python Worker
 
 ## 文档、脚本、端到端与治理（`docs/`、`scripts/`、`tests/`、`e2e/`）
 
-- [docs/architecture-v2.md](docs/architecture-v2.md) — v2 模块化单体架构、Agent 安全模型与协议设计规格。
-- [docs/architecture-principles.md](docs/architecture-principles.md) — 与具体技术栈无关的通用架构规范、十六项基础能力正交边界与 AI 协作防腐原则。
-- [docs/architecture-refactor-plan.md](docs/architecture-refactor-plan.md) — Comfy-Workbench 代码实证诊断、深模块收口与基础能力重构方案。
+- [docs/architecture.md](docs/architecture.md) — 当前模块化单体架构、Agent 安全模型与协议设计规格。
+- [docs/architecture-principles.md](docs/architecture-principles.md) — 与具体技术栈无关的通用架构规范：单态演进与数据、重构验收、唯一命令行、授权模型、五组横切机制、界面与体验、门禁与验证、AI 协作防腐。
+- [docs/architecture-refactor-plan.md](docs/architecture-refactor-plan.md) — 代码实证审计、目标架构决策、命令行与授权设计、配置清单与实施次序。
+- [docs/superpowers/plans/2026-12-13-roadmap.md](docs/superpowers/plans/2026-12-13-roadmap.md) — 七份实施计划的总索引；计划落地后删除。
 - [docs/agent-workflow.md](docs/agent-workflow.md) — 开发者与外部 Agent 的环境准备、校验范围、MCP 接入与合成数据调试指南。
 - [scripts/launch.py](scripts/launch.py) — `bootstrap`、`start` 与 `studio` 统一跨平台启动与环境准备入口。
 - [scripts/verify_repo.py](scripts/verify_repo.py) — 全仓库分层增量验收入口（`rust`、`contracts`、`dictionary`、`py-worker`、`desktop`、`tauri`、`prompt-ide`、`scripts`、`hygiene`、`length`、`e2e`，支持 `--changed` 与 `--json`）。

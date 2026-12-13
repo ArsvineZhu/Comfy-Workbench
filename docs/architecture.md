@@ -1,6 +1,6 @@
-# Comfy Workbench v2 Architecture Specification
+# Comfy Workbench Architecture Specification
 
-Architecture of Comfy Workbench v2: a **Rust Modular Monolith Control Plane** (`crates/*`, `apps/server`, `apps/cli`), **Tauri v2 Desktop Shell** (`apps/desktop/src-tauri`), **React 19 + TypeScript UI** (`apps/desktop/src`, `packages/{protocol,client}`), **Crash-Isolated Python Compute Workers** (`python/workbench_worker`), and **Headless ComfyUI Nodes** (`custom_nodes/ComfyUI-Prompt-IDE`).
+Current architecture of Comfy Workbench: a **Rust Modular Monolith Control Plane** (`crates/*`, `apps/server`, `apps/cli`), **Tauri v2 Desktop Shell** (`apps/desktop/src-tauri`), **React 19 + TypeScript UI** (`apps/desktop/src`, `packages/{protocol,client}`), **Crash-Isolated Python Compute Workers** (`python/workbench_worker`), and **Headless ComfyUI Nodes** (`custom_nodes/ComfyUI-Prompt-IDE`).
 
 ---
 
@@ -27,7 +27,7 @@ Comfy-Workbench/
 │   ├── training/               # LoRA/LoCon projects, dataset audit/prepare, calibration & detached training state machine
 │   ├── compute/                # Provider trait + Local, Colab, External ComfyUI providers & SSH tunnel lifecycle
 │   ├── core/                   # Composition root wiring platform + domains into AppServices
-│   ├── api/                    # Axum HTTP + SSE + SPA host (transport only; calls AppServices + Principal)
+│   ├── api/                    # Axum HTTP + SSE + SPA host (currently depends on every domain crate; target: catalog projection only)
 │   └── mcp/                    # Official Rust MCP SDK (rmcp): stdio + Streamable HTTP /mcp
 ├── apps/
 │   ├── server/                 # Standalone `comfy-workbench-server` daemon (single-instance lock + attach-or-spawn)
@@ -47,6 +47,7 @@ Comfy-Workbench/
 - Top-level binaries (`apps/{server,cli}`, Tauri) depend on `crates/{core,api,mcp}` — never directly on SQLite or raw vendor HTTP clients.
 - Domain crates depend on `crates/{contracts,platform,auth}` and explicit public APIs of sibling domains; circular crate dependencies are forbidden by Cargo.
 - No compatibility layers, versioned fallback tables, or runtime SQLite schema migrations (`ALTER TABLE` / `PRAGMA table_info`).
+- Known divergences from the target architecture (all domain tables defined in `crates/platform`, no schema fingerprint, authorization checks spread across adapters and domains, three hand-written entry surfaces) are tracked in [the remediation plan](architecture-refactor-plan.md).
 - Legacy v1 sources and the one-time `import-v1` offline migration tool are archived under Git tags `archive/v1-legacy` and `archive/v1-importer`.
 
 ---

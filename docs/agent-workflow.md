@@ -1,6 +1,6 @@
 # Comfy Workbench 开发与 Agent 指南
 
-使用 [仓库索引](../INDEX.md) 定位模块，使用 [术语表](../GLOSSARY.md) 确认领域对象，架构设计与演进约束见 [v2 架构规格](architecture-v2.md)、[通用架构规范](architecture-principles.md) 与 [架构重构方案](architecture-refactor-plan.md)。修改业务路径时，沿着 前端 / CLI / MCP -> Rust API -> Domain Service -> SQLite / Worker 端到端核对行为。需要刷新本地代码图谱时运行 `codegraph index`。
+使用 [仓库索引](../INDEX.md) 定位模块，使用 [术语表](../GLOSSARY.md) 确认领域对象，架构设计与演进约束见 [架构规格](architecture.md)、[通用架构规范](architecture-principles.md) 与 [架构审计与整改方案](architecture-refactor-plan.md)。修改业务路径时，沿着 前端 / CLI / MCP -> Rust API -> Domain Service -> SQLite / Worker 端到端核对行为。需要刷新本地代码图谱时运行 `codegraph index`。
 
 ## 准备开发环境
 
@@ -76,6 +76,12 @@ Comfy Workbench 通过受控的 MCP 协议与 `--json` CLI 暴露能力，严禁
   使用输出的本地端口与 `#token=` 链接在无头浏览器中驱动真实前端交互，只注入合成测试图片与临时合集。
 - **前端定向测试**：运行 `pnpm --filter comfy-workbench-desktop run test <测试文件>` 或 `pnpm --filter @comfy-workbench/client run test`。
 - **耗时排查**：在浏览器网络面板查看响应头中的 `Server-Timing` 与 `/api/events` SSE 推送延迟。
+
+## 交付完成的定义
+
+- 交付物在用户的真实使用形态中可用才算完成：改动涉及启动链路、持久化结构、Worker 依赖或打包时，必须从构建产物启动一次，并用上一版本生成的数据目录验证升级结果（正常启动或结构化拒绝）。
+- 汇报只陈述实际执行过的验证及其覆盖范围；门禁全绿而用户报告失败时，先补一道会失败的门禁，再修代码。
+- 修改表结构时同时登记数据等级；涉及用户数据的结构变化随版本附带一次性迁移工具，交付后从主干删除。
 
 ## 让测试保护用户目标
 
