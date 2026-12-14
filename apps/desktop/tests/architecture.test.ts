@@ -86,6 +86,15 @@ describe("frontend single-topology architecture gates", () => {
     };
     for (const node of graph.keys()) if (!visited.has(node)) dfs(node, [node]); expect(cycles).toEqual([]);
   });
+  it("imports global Tailwind stylesheet before application components in main.tsx", () => {
+    const main = prodEntries.find((e) => e.rel === "main.tsx");
+    expect(main).toBeDefined();
+    const specs = extractImports(main!.content);
+    const cssIdx = specs.indexOf("./styles/index.css");
+    const appIdx = specs.indexOf("./app/App");
+    expect(cssIdx).toBeGreaterThanOrEqual(0);
+    expect(appIdx).toBeGreaterThan(cssIdx);
+  });
   it("enforces pragmatic state fan-out and effect discipline across production files (F-06)", () => {
     const violations: string[] = [];
     for (const entry of prodEntries) {

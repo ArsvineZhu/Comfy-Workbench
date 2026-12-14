@@ -78,6 +78,13 @@ def _verify_staged_dist(stage_dir: Path) -> list[str]:
                 v.append(
                     f"Initial entry JS asset exceeds 650 KiB budget ({sz} > {MAX_INITIAL_ENTRY_JS_BYTES} bytes): {rel}"
                 )
+        for css_path in sorted(assets_dir.glob("index-*.css")):
+            css_text = css_path.read_text(encoding="utf-8", errors="ignore")
+            base_pos, comp_pos = css_text.find("@layer base"), css_text.find("@layer components")
+            has_order = bool(re.search(r"@layer\s+[^;{}]*\bbase\b[^;{}]*\bcomponents\b[^;{}]*;", css_text))
+            if not has_order and base_pos >= 0 and comp_pos >= 0 and comp_pos < base_pos:
+                rel = css_path.relative_to(stage_dir).as_posix()
+                v.append(f"CSS cascade inversion: @layer components precedes @layer base in {rel}")
     return v
 
 
