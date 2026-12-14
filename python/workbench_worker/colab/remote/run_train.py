@@ -1,5 +1,3 @@
-"""Self-contained remote SDXL LoCon/LoRA trainer for Colab VMs (VRAM handoff, resume, Drive sync)."""
-
 from __future__ import annotations
 
 import argparse
@@ -86,9 +84,11 @@ def resolve_model(
         raise FileNotFoundError(f"Base checkpoint '{clean_name}' not found under {nvme_dir} or {drive_dir}")
     drive_target = drive_dir / clean_name
     drive_target.parent.mkdir(parents=True, exist_ok=True)
-    part = drive_target.with_name(f"{drive_target.name}.part")
-    headers = {"User-Agent": _GOOGLE_AGENT_UA}
-    parsed_url = urllib.parse.urlsplit(model_url)
+    part, headers, parsed_url = (
+        drive_target.with_name(f"{drive_target.name}.part"),
+        {"User-Agent": _GOOGLE_AGENT_UA},
+        urllib.parse.urlsplit(model_url),
+    )
     if (
         (tok := os.environ.get("HF_TOKEN", "").strip())
         and parsed_url.scheme == "https"
@@ -128,8 +128,7 @@ def _read_scheduler_step(scheduler_path: pathlib.Path) -> int:
 
 def read_resume_progress(state_dir: pathlib.Path, *, steps_per_epoch: int) -> tuple[int, int]:
     match = re.search(r"-(\d+)-state$", state_dir.name)
-    name_epoch = int(match.group(1)) if match else 0
-    json_epoch = json_step = 0
+    name_epoch, json_epoch, json_step = (int(match.group(1)) if match else 0), 0, 0
     if (state_file := state_dir / "train_state.json").is_file():
         try:
             raw: object = json.loads(state_file.read_text(encoding="utf-8"))
@@ -148,15 +147,13 @@ def read_resume_progress(state_dir: pathlib.Path, *, steps_per_epoch: int) -> tu
 def find_latest_resume_state(
     checkpoints_dir: pathlib.Path, state_dir: pathlib.Path, *, steps_per_epoch: int
 ) -> pathlib.Path | None:
-    cands = [
-        *(
-            p
-            for p in (checkpoints_dir.iterdir() if checkpoints_dir.is_dir() else ())
-            if p.is_dir() and p.name.endswith("-state")
-        ),
-        *(p for p in (state_dir.iterdir() if state_dir.is_dir() else ()) if p.is_dir()),
+    ck = [
+        p
+        for p in (checkpoints_dir.iterdir() if checkpoints_dir.is_dir() else ())
+        if p.is_dir() and p.name.endswith("-state")
     ]
-    if not cands:
+    st = [p for p in (state_dir.iterdir() if state_dir.is_dir() else ()) if p.is_dir()]
+    if not (cands := [*ck, *st]):
         return None
     complete = [
         p for p in cands if all((p / n).is_file() for n in ("model.safetensors", "optimizer.bin", "scheduler.bin"))
@@ -178,30 +175,29 @@ def clear_resume_states(checkpoints_dir: pathlib.Path, state_dir: pathlib.Path) 
 
 
 def _pos_toml_int(sec: dict[str, object], key: str) -> int | None:
-    val = sec.get(key)
-    return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else None
+    return val if isinstance(val := sec.get(key), int) and not isinstance(val, bool) and val > 0 else None
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--project-dir", required=True, type=pathlib.Path)
-    p.add_argument("--drive-root", required=True, type=pathlib.Path)
-    p.add_argument("--train-config", required=True, type=pathlib.Path)
-    p.add_argument("--base-model", required=True)
-    p.add_argument("--work-dir", type=pathlib.Path, default=None)
-    p.add_argument("--tuning-config", type=pathlib.Path, default=None)
-    p.add_argument("--min-free-vram-mib", type=int, default=None)
-    p.add_argument("--high-vram-mib", type=int, default=None)
-    p.add_argument("--ultra-vram-mib", type=int, default=None)
-    p.add_argument("--sync-interval-s", type=float, default=None)
-    p.add_argument("--steps-per-epoch", type=int, default=None)
-    p.add_argument("--max-train-epochs", type=int, default=None)
-    p.add_argument("--total-steps", type=int, default=None)
-    p.add_argument("--model-url", default=None)
-    p.add_argument("--model-sha256", default=None)
+    for f in ("--project-dir", "--drive-root", "--train-config"):
+        p.add_argument(f, required=True, type=pathlib.Path)
+    for f in ("--work-dir", "--tuning-config"):
+        p.add_argument(f, type=pathlib.Path)
+    for f in (
+        "--min-free-vram-mib",
+        "--high-vram-mib",
+        "--ultra-vram-mib",
+        "--steps-per-epoch",
+        "--max-train-epochs",
+        "--total-steps",
+    ):
+        p.add_argument(f, type=int)
+    for f in ("--base-model", "--model-url", "--model-sha256"):
+        p.add_argument(f, required=(f == "--base-model"))
+    p.add_argument("--sync-interval-s", type=float)
     p.add_argument("--resume", action="store_true")
     args = p.parse_args()
-
     tuning = load_remote_tuning(args.tuning_config)
     min_free_vram_mib = resolve_tuning_int(
         tuning, "min_free_vram_mib", "minFreeVramMib", explicit=args.min_free_vram_mib
@@ -216,7 +212,6 @@ def main() -> None:
         args.sync_interval_s
         or cast("int | float", tuning.get("sync_interval_s") or tuning.get("syncIntervalS") or 60.0)
     )
-
     proj_dir, train_cfg_path = args.project_dir.resolve(), args.train_config.resolve()
     drive_subset, drive_out = proj_dir / "02_dataset" / "1_subject", proj_dir / "04_output"
     drive_ckpts, drive_state = drive_out / "checkpoints", drive_out / "state"
@@ -224,16 +219,14 @@ def main() -> None:
         "dict[str, object]", tomllib.loads(train_cfg_path.read_text(encoding="utf-8")).get("training_arguments", {})
     )
     mixed_prec = str(train_sec.get("mixed_precision", "bf16")).strip() or "bf16"
-
     model_path = resolve_model(args.drive_root.resolve(), args.base_model, args.model_url, args.model_sha256)
     saved_comfy = ensure_vram_handoff(min_free_vram_mib=min_free_vram_mib)
     try:
         gpu_name, gpu_mib = query_gpu_info()
         tier = vram_tier(gpu_mib or None, high_vram_mib=high_vram, ultra_vram_mib=ultra_vram)
+        pt = probe_venv_torch(VENV_DIR / "bin/python")
         print(
-            f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_mib} tier={tier} "
-            f"model={model_path} {probe_venv_torch(VENV_DIR / 'bin' / 'python')}",
-            flush=True,
+            f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_mib} tier={tier} model={model_path} {pt}", flush=True
         )
         resume_target: tuple[pathlib.Path, int, int, int, int] | None = None
         if args.resume:
@@ -251,7 +244,6 @@ def main() -> None:
                     )
                     raise SystemExit(2)
                 resume_target = (latest, c_ep, c_st, max_ep, tot_st)
-
         work_root = (args.work_dir or pathlib.Path("/content/lora_work")) / proj_dir.name
         local_subset, local_out = work_root / "dataset" / "1_subject", work_root / "output"
         for sub in ("checkpoints", "logs", "state"):
@@ -261,9 +253,8 @@ def main() -> None:
         shutil.copytree(drive_subset, local_subset)
         if train_cfg_path != (local_cfg := (local_out / "train_config.toml").resolve()):
             shutil.copy2(train_cfg_path, local_cfg)
-
         cmd = [
-            str(VENV_DIR / "bin" / "accelerate"),
+            str(VENV_DIR / "bin/accelerate"),
             "launch",
             "--num_cpu_threads_per_process",
             "2",
@@ -277,8 +268,7 @@ def main() -> None:
         ]
         if resume_target is not None:
             latest, c_ep, c_st, max_ep, tot_st = resume_target
-            local_res = work_root / "resume_state" / latest.name
-            if local_res.exists():
+            if (local_res := work_root / "resume_state" / latest.name).exists():
                 shutil.rmtree(local_res)
             shutil.copytree(latest, local_res)
             (local_res / "train_state.json").write_text(

@@ -7,16 +7,9 @@ import (
 )
 
 func hostTokenReq() auth.CreateTokenReq {
-	return auth.CreateTokenReq{
-		Name:  "cli-test-owner",
-		Grant: contract.GrantSpec{OwnerLevel: true},
-	}
+	return auth.CreateTokenReq{Name: "cli-test-owner", Grant: contract.GrantSpec{OwnerLevel: true}}
 }
 
 func hostAwaitingJobReq() work.EnqueueReq {
-	return work.EnqueueReq{
-		Kind:            "catalog.protected",
-		Label:           "awaiting-test",
-		RequireApproval: true,
-	}
+	return work.EnqueueReq{Kind: "catalog.protected", Label: "awaiting-test", RequireApproval: true}
 }

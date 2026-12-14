@@ -7,7 +7,6 @@ import type {
 } from "@comfy-workbench/protocol";
 import { I18nProvider } from "../../src/infra/i18n";
 import { StudioWorkspaceView } from "../../src/domains/studio";
-
 (globalThis as Record<string, unknown>)["IS_REACT_ACT_ENVIRONMENT"] = true;
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class ResizeObserver {
@@ -17,10 +16,8 @@ if (typeof globalThis.ResizeObserver === "undefined") {
   };
 }
 Element.prototype.scrollIntoView ??= () => {};
-
 const listeners = new Set<(ev: TaggedEvent) => void>();
 const callOpMock = vi.fn();
-
 vi.mock("../../src/infra/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/infra/ipc")>();
   return {
@@ -28,13 +25,10 @@ vi.mock("../../src/infra/ipc", async (importOriginal) => {
     callOp: <N extends OperationName>(name: N, input: OperationInput<N>) => callOpMock(name, input),
     subscribeEvents: (fn: (ev: TaggedEvent) => void) => {
       listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
+      return () => { listeners.delete(fn); };
     },
   };
 });
-
 const BASE_PRESET: PromptBasePreset = {
   kind: "prompt-ide.preset",
   id: "prs_1",
@@ -42,7 +36,6 @@ const BASE_PRESET: PromptBasePreset = {
   styleTokens: [{ id: "tok_preset_quality", raw: "masterpiece", enabled: true }],
   negativeTokens: [{ id: "tok_preset_neg", raw: "lowres", enabled: true }],
 };
-
 const SAMPLE_COLLECTION: PromptCollection = {
   kind: "prompt-ide.collection",
   id: "col_1",
@@ -64,31 +57,16 @@ const SAMPLE_COLLECTION: PromptCollection = {
     {
       id: "scn_1",
       title: "Sunset Scene",
-      sections: [
-        {
-          id: "sec_pose",
-          title: "Action & Pose",
-          tokens: [
-            { id: "tok_scene_typo", raw: "pleeted skirt", enabled: true },
-            { id: "tok_scene_custom", raw: "custom_trigger_x", enabled: true },
-          ],
-        },
-      ],
+      sections: [{ id: "sec_pose", title: "Action & Pose", tokens: [ { id: "tok_scene_typo", raw: "pleeted skirt", enabled: true }, { id: "tok_scene_custom", raw: "custom_trigger_x", enabled: true }, ], }],
       override: { wardrobeMode: "inherit", wardrobeTokens: [], suppressedTokenIds: [] },
       negative: [],
       workflow: { overrides: {}, inputAssets: {} },
     },
   ],
 };
-
 function buildCompileResult(col: PromptCollection): PreviewCompileOutput {
-  const sc = col.scenes[0]!;
-  const suppressed = new Set(sc.override.suppressedTokenIds);
-  const typoTok = sc.sections[0]!.tokens[0]!;
-  const customTok = sc.sections[0]!.tokens[1]!;
-  const stepsVal = sc.workflow.overrides?.["3:steps"] ?? col.workflowDefault.overrides?.["3:steps"] ?? 24;
-  const stepsProv = sc.workflow.overrides?.["3:steps"] !== undefined ? "scene" : "collection";
-
+  const sc = col.scenes[0]!; const suppressed = new Set(sc.override.suppressedTokenIds); const typoTok = sc.sections[0]!.tokens[0]!; const customTok = sc.sections[0]!.tokens[1]!;
+  const stepsVal = sc.workflow.overrides?.["3:steps"] ?? col.workflowDefault.overrides?.["3:steps"] ?? 24; const stepsProv = sc.workflow.overrides?.["3:steps"] !== undefined ? "scene" : "collection";
   return {
     positive: `masterpiece, 1girl, ${typoTok.raw}, ${customTok.raw}`,
     negative: "lowres",
@@ -100,9 +78,7 @@ function buildCompileResult(col: PromptCollection): PreviewCompileOutput {
       { token: typoTok, layer: "scene", polarity: "positive", sourceLabel: "Action & Pose", suppressed: false },
       { token: customTok, layer: "scene", polarity: "positive", sourceLabel: "Action & Pose", suppressed: false },
     ],
-    negativeTokens: [
-      { token: BASE_PRESET.negativeTokens[0]!, layer: "preset", polarity: "negative", sourceLabel: BASE_PRESET.title, suppressed: false },
-    ],
+    negativeTokens: [{ token: BASE_PRESET.negativeTokens[0]!, layer: "preset", polarity: "negative", sourceLabel: BASE_PRESET.title, suppressed: false }],
     effectiveControls: { "1:ckpt_name": "noobai_vpred_10.safetensors", "3:steps": stepsVal },
     controlProvenance: { "1:ckpt_name": "collection", "3:steps": stepsProv },
     diagnostics: [
@@ -112,26 +88,11 @@ function buildCompileResult(col: PromptCollection): PreviewCompileOutput {
     ],
   };
 }
-
-async function flushAsync(ms = 0): Promise<void> {
-  await act(async () => {
-    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
-    else await Promise.resolve();
-  });
-}
-
+async function flushAsync(ms = 0): Promise<void> { await act(async () => { if (ms > 0) await new Promise((r) => setTimeout(r, ms)); else await Promise.resolve(); }); }
 describe("StudioWorkspaceView behavioral integration", () => {
-  let container: HTMLDivElement;
-  let root: Root;
-  let savedCollection: PromptCollection;
-
+  let container: HTMLDivElement; let root: Root; let savedCollection: PromptCollection;
   beforeEach(() => {
-    listeners.clear();
-    savedCollection = structuredClone(SAMPLE_COLLECTION);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-
+    listeners.clear(); savedCollection = structuredClone(SAMPLE_COLLECTION); container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
     callOpMock.mockImplementation(async (name: OperationName, input: unknown): Promise<OperationOutput<OperationName>> => {
       switch (name) {
         case "presets.list":
@@ -140,10 +101,7 @@ describe("StudioWorkspaceView behavioral integration", () => {
           return { collections: [{ id: savedCollection.id, title: savedCollection.title, workflowName: savedCollection.workflowName, sceneCount: 1, revision: "rev_c1", updatedAt: "2026-12-14T00:00:00Z" }] };
         case "collections.get":
           return { collection: savedCollection, revision: "rev_c1", updatedAt: "2026-12-14T00:00:00Z" };
-        case "collections.save": {
-          savedCollection = (input as OperationInput<"collections.save">).collection;
-          return { collection: savedCollection, revision: "rev_c2", updatedAt: "2026-12-14T00:01:00Z" };
-        }
+        case "collections.save": { savedCollection = (input as OperationInput<"collections.save">).collection; return { collection: savedCollection, revision: "rev_c2", updatedAt: "2026-12-14T00:01:00Z" }; }
         case "scene.previewCompile":
           return buildCompileResult((input as OperationInput<"scene.previewCompile">).collection ?? savedCollection);
         case "dictionary.lintRules.get":
@@ -180,105 +138,44 @@ describe("StudioWorkspaceView behavioral integration", () => {
       }
     });
   });
-
   afterEach(async () => {
     await act(async () => {
       root.unmount();
-    });
-    container.remove();
-    vi.clearAllMocks();
+    }); container.remove(); vi.clearAllMocks();
   });
-
   it("renders Go previewCompile provenance, applies lint quick-fixes, switches wardrobe mode, and binds workflow controls", async () => {
     await act(async () => {
       root.render(<I18nProvider locale="en-US"><StudioWorkspaceView /></I18nProvider>);
-    });
-    await flushAsync(20);
-
+    }); await flushAsync(20);
     const inheritedToggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Inherited tags"),
-    );
-    expect(inheritedToggle).toBeTruthy();
-    await act(async () => inheritedToggle!.click());
-    expect(container.textContent).toContain("masterpiece");
-    expect(container.textContent).toContain("蓝瞳");
-
-    const diagBtn = container.querySelector<HTMLButtonElement>("button[data-diagnostics-count='3']");
-    expect(diagBtn).toBeTruthy();
-    await act(async () => diagBtn!.click());
-    await flushAsync(10);
-
+    ); expect(inheritedToggle).toBeTruthy(); await act(async () => inheritedToggle!.click()); expect(container.textContent).toContain("masterpiece"); expect(container.textContent).toContain("蓝瞳"); const diagBtn = container.querySelector<HTMLButtonElement>("button[data-diagnostics-count='3']");
+    expect(diagBtn).toBeTruthy(); await act(async () => diagBtn!.click()); await flushAsync(10);
     const suggestBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Replace with pleated skirt"),
-    );
-    expect(suggestBtn).toBeTruthy();
-    await act(async () => suggestBtn!.click());
-    await flushAsync(110);
-
-    const compileCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
-    const latestCompileArg = compileCalls[compileCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">;
-    expect(latestCompileArg.scene?.sections[0]?.tokens[0]?.raw).toBe("pleated skirt");
-
+    ); expect(suggestBtn).toBeTruthy(); await act(async () => suggestBtn!.click()); await flushAsync(110); const compileCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
+    const latestCompileArg = compileCalls[compileCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">; expect(latestCompileArg.scene?.sections[0]?.tokens[0]?.raw).toBe("pleated skirt");
     const allowlistBtns = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).filter((b) =>
       b.textContent?.includes("Add to allowlist"),
-    );
-    expect(allowlistBtns.length).toBeGreaterThan(0);
-    await act(async () => allowlistBtns[allowlistBtns.length - 1]!.click());
-    await flushAsync(20);
-    expect(callOpMock).toHaveBeenCalledWith("dictionary.whitelistTag", { tag: "custom_trigger_x" });
-
+    ); expect(allowlistBtns.length).toBeGreaterThan(0); await act(async () => allowlistBtns[allowlistBtns.length - 1]!.click()); await flushAsync(20); expect(callOpMock).toHaveBeenCalledWith("dictionary.whitelistTag", { tag: "custom_trigger_x" });
     const muteBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.getAttribute("aria-label")?.includes("Mute this inherited tag"),
-    );
-    expect(muteBtn).toBeTruthy();
-    await act(async () => muteBtn!.click());
-    await flushAsync(110);
-
+    ); expect(muteBtn).toBeTruthy(); await act(async () => muteBtn!.click()); await flushAsync(110);
     const replaceWardrobeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Replace for scene"),
-    );
-    expect(replaceWardrobeBtn).toBeTruthy();
-    await act(async () => replaceWardrobeBtn!.click());
-    await flushAsync(110);
-
-    const afterWardrobeCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
-    const wardrobeReq = afterWardrobeCalls[afterWardrobeCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">;
-    expect(wardrobeReq.scene?.override.wardrobeMode).toBe("replace");
-    expect(wardrobeReq.scene?.override.suppressedTokenIds).toContain("tok_shared_eyes");
-
-    const stepsInput = container.querySelector<HTMLInputElement>("input[type='number'][aria-label='KSampler · steps']");
-    expect(stepsInput?.value).toBe("24");
+    ); expect(replaceWardrobeBtn).toBeTruthy(); await act(async () => replaceWardrobeBtn!.click()); await flushAsync(110); const afterWardrobeCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile"); const wardrobeReq = afterWardrobeCalls[afterWardrobeCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">;
+    expect(wardrobeReq.scene?.override.wardrobeMode).toBe("replace"); expect(wardrobeReq.scene?.override.suppressedTokenIds).toContain("tok_shared_eyes"); const stepsInput = container.querySelector<HTMLInputElement>("input[type='number'][aria-label='KSampler · steps']"); expect(stepsInput?.value).toBe("24");
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(stepsInput, "32");
-      stepsInput!.dispatchEvent(new Event("input", { bubbles: true }));
-      stepsInput!.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await flushAsync(110);
-
-    const afterStepsCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
-    const stepsReq = afterStepsCalls[afterStepsCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">;
-    expect(stepsReq.scene?.workflow.overrides?.["3:steps"]).toBe(32);
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set; setter?.call(stepsInput, "32"); stepsInput!.dispatchEvent(new Event("input", { bubbles: true })); stepsInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    }); await flushAsync(110); const afterStepsCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile"); const stepsReq = afterStepsCalls[afterStepsCalls.length - 1]?.[1] as OperationInput<"scene.previewCompile">; expect(stepsReq.scene?.workflow.overrides?.["3:steps"]).toBe(32);
   });
-
   it("submits single run and updates live sampling previewSha and nodeError banner from subscribeEvents", async () => {
     await act(async () => {
       root.render(<I18nProvider locale="en-US"><StudioWorkspaceView /></I18nProvider>);
-    });
-    await flushAsync(25);
-
+    }); await flushAsync(25);
     const genBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Generate"),
-    );
-    expect(genBtn).toBeTruthy();
-    await act(async () => genBtn!.click());
-    await flushAsync(15);
-
-    expect(callOpMock).toHaveBeenCalledWith(
-      "runs.submit",
-      expect.objectContaining({ workflowName: "illustrious_hires.json", collectionId: "col_1", sceneId: "scn_1" }),
-    );
-
+    ); expect(genBtn).toBeTruthy(); await act(async () => genBtn!.click()); await flushAsync(15); expect(callOpMock).toHaveBeenCalledWith("runs.submit", expect.objectContaining({ workflowName: "illustrious_hires.json", collectionId: "col_1", sceneId: "scn_1" }));
     await act(async () => {
       for (const fn of listeners) {
         fn({
@@ -305,10 +202,7 @@ describe("StudioWorkspaceView behavioral integration", () => {
           },
         });
       }
-    });
-    const liveImg = container.querySelector<HTMLImageElement>("img.studio-stage__image");
-    expect(liveImg?.getAttribute("src")).toBe("/_wb/media/blob/sha_preview_step12");
-
+    }); const liveImg = container.querySelector<HTMLImageElement>("img.studio-stage__image"); expect(liveImg?.getAttribute("src")).toBe("/_wb/media/blob/sha_preview_step12");
     await act(async () => {
       for (const fn of listeners) {
         fn({
@@ -335,25 +229,12 @@ describe("StudioWorkspaceView behavioral integration", () => {
                 message: "KSampler failed",
                 retryable: false,
                 traceId: "tr_node_7",
-                params: {
-                  nodeError: {
-                    nodeId: "7",
-                    nodeType: "KSampler",
-                    exceptionType: "OutOfMemoryError",
-                    exceptionMessage: "CUDA out of memory while sampling",
-                  },
-                },
+                params: { nodeError: { nodeId: "7", nodeType: "KSampler", exceptionType: "OutOfMemoryError", exceptionMessage: "CUDA out of memory while sampling", } },
               },
             },
           },
         });
       }
-    });
-    await flushAsync(15);
-
-    const errBanner = container.querySelector("[data-testid='studio-node-error-banner']");
-    expect(errBanner?.textContent).toContain("OutOfMemoryError");
-    expect(errBanner?.textContent).toContain("Node #7 (KSampler)");
-    expect(errBanner?.textContent).toContain("CUDA out of memory while sampling");
+    }); await flushAsync(15); const errBanner = container.querySelector("[data-testid='studio-node-error-banner']"); expect(errBanner?.textContent).toContain("OutOfMemoryError"); expect(errBanner?.textContent).toContain("Node #7 (KSampler)"); expect(errBanner?.textContent).toContain("CUDA out of memory while sampling");
   });
 });

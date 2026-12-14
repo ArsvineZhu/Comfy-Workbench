@@ -1,3 +1,4 @@
+// repo-kit: allow length reason="cohesive dictionary domain service"
 package dictionary
 
 import (

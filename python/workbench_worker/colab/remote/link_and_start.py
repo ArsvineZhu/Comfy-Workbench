@@ -1,5 +1,3 @@
-"""Remote script: ensure per-file model skeleton, launch background stager, and start ComfyUI."""
-
 from __future__ import annotations
 
 import base64
@@ -14,10 +12,7 @@ import urllib.request
 from typing import cast
 
 _fcntl = None if sys.platform == "win32" else __import__("fcntl")
-
 _CFG_B64 = ""
-# __INJECT_CFG__
-
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 
@@ -66,9 +61,9 @@ def _format_stager_status(work_dir: pathlib.Path) -> str | None:
         st = cast("dict[object, object]", raw)
         ready, total = int(cast("int", st.get("bytes_ready", 0))), int(cast("int", st.get("bytes_total", 0)))
         pct = int(ready * 100 / total) if total > 0 else 100
+        gib_r, gib_t = ready / (1024**3), total / (1024**3)
         return (
-            f"[stager] state={st.get('state')} profile={st.get('profile')} "
-            f"{ready / (1024**3):.2f}/{total / (1024**3):.2f} GiB ({pct}%) "
+            f"[stager] state={st.get('state')} profile={st.get('profile')} {gib_r:.2f}/{gib_t:.2f} GiB ({pct}%) "
             f"| hf={st.get('promoted_hf', 0)} drive={st.get('promoted_drive', 0)} cached={st.get('cached_files', 0)}"
         )
     except (OSError, ValueError, TypeError):
@@ -96,10 +91,10 @@ def _ensure_models_and_stager(
 ) -> pathlib.Path:
     work_dir = nvme_models_dir.parent
     work_dir.mkdir(parents=True, exist_ok=True)
-    if isinstance(tuning_raw := cfg.get("tuning"), dict):
+    if isinstance(tr := cfg.get("tuning"), dict):
         tmp_t = work_dir / f".workbench_tuning.json.tmp.{os.getpid()}"
         tmp_t.write_text(
-            json.dumps({str(k): v for k, v in cast("dict[object, object]", tuning_raw).items()}, ensure_ascii=False),
+            json.dumps({str(k): v for k, v in cast("dict[object, object]", tr).items()}, ensure_ascii=False),
             encoding="utf-8",
         )
         os.replace(tmp_t, work_dir / "workbench_tuning.json")
@@ -120,7 +115,7 @@ def _ensure_models_and_stager(
             "stage_drive_loras": bool(cfg.get("stage_drive_loras", False)),
             "stage_source": str(cfg.get("stage_source", "auto")),
             "stage_models": cfg.get("stage_models", []),
-            **({"tuning": tuning_raw} if isinstance(tuning_raw, dict) else {}),
+            **({"tuning": tr} if isinstance(tr, dict) else {}),
         }
         cfg_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     elif stager_py.is_file() and cfg_json.is_file():
@@ -130,7 +125,6 @@ def _ensure_models_and_stager(
         )
     else:
         return drive_root / "models"
-
     subprocess.run([sys.executable, str(stager_py), "--skeleton-only", str(cfg_json)], check=True)
     if (
         bool(payload.get("stage_models"))
@@ -156,10 +150,10 @@ def check_stats(port: int) -> dict[str, object] | None:
     with urllib.request.urlopen(req, timeout=3) as resp:
         if (
             getattr(resp, "status", 200) == 200
-            and isinstance(raw_bytes := resp.read(), bytes | bytearray)
-            and isinstance(decoded := json.loads(bytes(raw_bytes).decode("utf-8")), dict)
+            and isinstance(rb := resp.read(), bytes | bytearray)
+            and isinstance(dec := json.loads(bytes(rb).decode("utf-8")), dict)
         ):
-            return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
+            return {str(k): v for k, v in cast("dict[object, object]", dec).items()}
     return None
 
 
@@ -177,7 +171,7 @@ def main() -> int:
     cfg = _load_cfg()
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     comfy_root = pathlib.Path(_as_str(cfg["remote_comfy_root"], "remote_comfy_root"))
-    nvme_models_dir = pathlib.Path(_as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
+    nvme_dir = pathlib.Path(_as_str(cfg["remote_nvme_models"], "remote_nvme_models"))
     log_path, remote_port = comfy_root.parent / "comfyui.log", _port(cfg["remote_port"])
     startup_timeout_s = float(cast("int | float", cfg.get("startup_timeout_s", 120.0)))
     if not drive_root.exists():
@@ -186,12 +180,10 @@ def main() -> int:
     if not (comfy_root / "main.py").exists():
         print(f"ComfyUI not found at {comfy_root} — run setup first", file=sys.stderr)
         return 1
-
     local_cfg, drive_cfg = comfy_root / "models/configs", drive_root / "models/configs"
     if local_cfg.is_dir() and not (comfy_root / "models").is_symlink() and not drive_cfg.exists():
         shutil.copytree(local_cfg, drive_cfg)
-
-    link_dir(_ensure_models_and_stager(cfg, drive_root, nvme_models_dir), comfy_root / "models")
+    link_dir(_ensure_models_and_stager(cfg, drive_root, nvme_dir), comfy_root / "models")
     link_dir(drive_root / "input", comfy_root / "input")
     (comfy_root / "user/default").mkdir(parents=True, exist_ok=True)
     link_dir(drive_root / "workflows", comfy_root / "user/default/workflows")
@@ -199,7 +191,6 @@ def main() -> int:
         ensure_local_dir(comfy_root / "output")
     else:
         link_dir(drive_root / "output", comfy_root / "output")
-
     if bool(cfg.get("restart_comfyui", False)):
         stop_existing_comfy(remote_port)
     else:
@@ -209,7 +200,6 @@ def main() -> int:
                 return 0
         except (OSError, ValueError):
             pass
-
     cmd = [
         sys.executable,
         "main.py",
@@ -229,7 +219,6 @@ def main() -> int:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-
     deadline = time.time() + startup_timeout_s
     while time.time() < deadline:
         if (rc := proc.poll()) is not None:

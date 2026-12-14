@@ -33,28 +33,20 @@ type directTCPIPReq struct {
 func startInProcessSSHServer(t *testing.T) (string, func()) {
 	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 	sshCfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) {
 			return &ssh.Permissions{}, nil
 		},
 	}
 	sshCfg.AddHostKey(hostSigner)
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 	var wg sync.WaitGroup
 	var connsMu sync.Mutex
 	activeConns := map[io.Closer]struct{}{}
-
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -125,7 +117,6 @@ func startInProcessSSHServer(t *testing.T) (string, func()) {
 			}(rawConn)
 		}
 	}()
-
 	stop := func() {
 		_ = ln.Close()
 		connsMu.Lock()
@@ -149,101 +140,52 @@ func TestColabInteractivePromptNativeSSHTunnel429RecoveryAndLocalComfy(t *testin
 	}))
 	defer comfySrv.Close()
 	parsedComfy, err := url.Parse(comfySrv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 	_, comfyPortStr, _ := net.SplitHostPort(parsedComfy.Host)
 	comfyPort, _ := strconv.Atoi(comfyPortStr)
-
 	sshAddr, stopSSH := startInProcessSSHServer(t)
 	defer stopSSH()
-
 	st := newIntegratedStack(t, DefaultVWOpts(), sshAddr)
 	defer st.cleanup()
 	ctx := context.Background()
-
-	// 1. OAuth flow + Preflight (DriverRelease field, zero version tokens).
 	authStart, err := st.computeSvc.ColabAuthStart(ctx, auth.Access{})
-	if err != nil || authStart.FlowID == "" {
-		t.Fatalf("ColabAuthStart: %+v err=%v", authStart, err)
-	}
+	failIf(t, err != nil || authStart.FlowID == "", "ColabAuthStart: %+v err=%v", authStart, err)
 	sessState, err := st.computeSvc.ColabAuthComplete(ctx, auth.Access{}, contract.ComputeColabAuthCompleteInput{FlowID: authStart.FlowID, Code: "oauth-ok"})
-	if err != nil || !sessState.Authenticated {
-		t.Fatalf("ColabAuthComplete: %+v err=%v", sessState, err)
-	}
+	failIf(t, err != nil || !sessState.Authenticated, "ColabAuthComplete: %+v err=%v", sessState, err)
 	pf, err := st.computeSvc.Preflight(ctx, auth.Access{})
-	if err != nil || !pf.PythonReady || !pf.ColabAuthed {
-		t.Fatalf("Preflight failed: %+v err=%v", pf, err)
-	}
-
-	// 2. compute.colab.up with MountDrive: true triggers $/prompt_request -> JobWaitingInput -> SubmitInput -> JobSucceeded.
-	upJob, err := st.computeSvc.ColabUp(ctx, auth.Access{}, contract.ComputeColabUpInput{
-		SessionName: "sim-a100", GPU: "A100", StageProfile: "none", MountDrive: true,
-	})
-	if err != nil {
-		t.Fatalf("ColabUp: %v", err)
-	}
+	failIf(t, err != nil || !pf.PythonReady || !pf.ColabAuthed, "Preflight failed: %+v err=%v", pf, err)
+	upJob, err := st.computeSvc.ColabUp(ctx, auth.Access{}, contract.ComputeColabUpInput{SessionName: "sim-a100", GPU: "A100", StageProfile: "none", MountDrive: true})
+	mustOKf(t, err, "ColabUp: %v", err)
 	waitingView := waitJobStatus(t, st.eng, upJob.ID, contract.JobWaitingInput)
-	if waitingView.PendingPrompt == nil || !waitingView.PendingPrompt.Secret {
-		t.Fatalf("expected secret PendingPrompt on waitingInput job, got %+v", waitingView)
-	}
-	if err := st.eng.SubmitInput(ctx, upJob.ID, waitingView.PendingPrompt.PromptID, "4/0AeanS0-drive-verification"); err != nil {
-		t.Fatalf("SubmitInput: %v", err)
-	}
+	failIf(t, waitingView.PendingPrompt == nil || !waitingView.PendingPrompt.Secret, "expected secret PendingPrompt on waitingInput job, got %+v", waitingView)
+	mustDoFmt(t, st.eng.SubmitInput(ctx, upJob.ID, waitingView.PendingPrompt.PromptID, "4/0AeanS0-drive-verification"), "SubmitInput: %v")
 	waitJobStatus(t, st.eng, upJob.ID, contract.JobSucceeded)
-
-	// 3. Pure-Go Ed25519 SSH keypair generation (0600 permissions) + HTTP 429 automatic recovery + live tunnel HTTP probe.
 	keyView, err := st.computeSvc.CreateSSHKey(ctx, auth.Access{}, contract.ComputeSshKeyInput{Overwrite: true})
-	if err != nil || keyView.Fingerprint == "" {
-		t.Fatalf("CreateSSHKey: %+v err=%v", keyView, err)
-	}
+	failIf(t, err != nil || keyView.Fingerprint == "", "CreateSSHKey: %+v err=%v", keyView, err)
 	keyInfo, err := os.Stat(keyView.PrivateKeyPath)
-	if err != nil || keyInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 ssh private key permissions, got %v err=%v", keyInfo.Mode().Perm(), err)
-	}
-
+	failIf(t, err != nil || keyInfo.Mode().Perm() != 0o600, "expected 0600 ssh private key permissions, got %v err=%v", keyInfo.Mode().Perm(), err)
 	marker429 := filepath.Join(st.simDir, "simulate_429_once")
-	if err := os.WriteFile(marker429, []byte("1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tunView, err := st.computeSvc.ColabTunnel(ctx, auth.Access{}, contract.ComputeColabTunnelInput{
-		SessionName: "sim-a100", RemoteAddr: parsedComfy.Host, SshKeyPath: keyView.PrivateKeyPath,
-	})
-	if err != nil {
-		t.Fatalf("ColabTunnel failed: %v", err)
-	}
-	if tunView.Recoveries != 1 || tunView.LocalPort <= 0 {
-		t.Fatalf("expected 1 HTTP 429 recovery and bound loopback port, got %+v", tunView)
-	}
+	mustDo(t, os.WriteFile(marker429, []byte("1"), 0o600))
+	tunView, err := st.computeSvc.ColabTunnel(ctx, auth.Access{}, contract.ComputeColabTunnelInput{SessionName: "sim-a100", RemoteAddr: parsedComfy.Host, SshKeyPath: keyView.PrivateKeyPath})
+	mustOKf(t, err, "ColabTunnel failed: %v", err)
+	failIf(t, tunView.Recoveries != 1 || tunView.LocalPort <= 0, "expected 1 HTTP 429 recovery and bound loopback port, got %+v", tunView)
 	if _, statErr := os.Stat(marker429); !os.IsNotExist(statErr) {
 		t.Fatal("expected colab.clear_ssh_sessions to clear simulate_429_once marker")
 	}
-
 	compSt, err := st.computeSvc.Status(ctx, auth.Access{})
-	if err != nil {
-		t.Fatalf("Status: %v", err)
-	}
+	mustOKf(t, err, "Status: %v", err)
 	var foundColab bool
 	for _, inst := range compSt.Instances {
 		if inst.ID == "colab" {
 			foundColab = true
-			if !inst.Online || inst.GpuName != "NVIDIA A100-SXM4-40GB" || inst.TunnelState != "connected" || inst.VramTotalMiB != 40960 {
-				t.Fatalf("unexpected tunneled colab status: %+v", inst)
-			}
+			failIf(t, !inst.Online || inst.GpuName != "NVIDIA A100-SXM4-40GB" || inst.TunnelState != "connected" || inst.VramTotalMiB != 40960, "unexpected tunneled colab status: %+v", inst)
 		}
 	}
-	if !foundColab {
-		t.Fatalf("colab instance missing from status: %+v", compSt)
-	}
-
-	// 4. Supervised local ComfyUI start/stop via fake_local_comfy.py and clean Colab stop.
+	failIf(t, !foundColab, "colab instance missing from status: %+v", compSt)
 	freeLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 	localPort := freeLn.Addr().(*net.TCPAddr).Port
 	_ = freeLn.Close()
-
 	fakeComfy := filepath.Join(st.repoRoot, "tests", "sim", "fake_local_comfy.py")
 	if _, err := st.computeSvc.LocalStart(ctx, auth.Access{}, contract.ComputeLocalStartInput{
 		PythonPath: "python3", MainPath: fakeComfy, Host: "127.0.0.1", Port: localPort,
@@ -260,9 +202,7 @@ func TestColabInteractivePromptNativeSSHTunnel429RecoveryAndLocalComfy(t *testin
 		time.Sleep(30 * time.Millisecond)
 	}
 	target, err := st.computeSvc.ActiveTarget(ctx)
-	if err != nil || !target.Online {
-		t.Fatalf("expected local ComfyUI online, got %+v err=%v", target, err)
-	}
+	failIf(t, err != nil || !target.Online, "expected local ComfyUI online, got %+v err=%v", target, err)
 	if _, err := st.computeSvc.LocalStop(ctx, auth.Access{}); err != nil {
 		t.Fatalf("LocalStop: %v", err)
 	}

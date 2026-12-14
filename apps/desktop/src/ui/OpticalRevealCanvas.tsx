@@ -165,7 +165,12 @@ export function OpticalRevealCanvas({
     };
   }, [drawStaticFrame, syncUpload]);
 
+  const didMountRef = useRef(false);
   useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
     if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       drawStaticFrame();
     }

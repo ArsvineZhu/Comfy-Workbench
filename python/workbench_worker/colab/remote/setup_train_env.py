@@ -1,5 +1,3 @@
-"""Install isolated kohya-ss/sd-scripts + lycoris-lora environment on a Colab VM."""
-
 from __future__ import annotations
 
 import argparse
@@ -13,7 +11,10 @@ from dataclasses import dataclass
 from typing import cast
 
 DEFAULT_TUNING_PATH = pathlib.Path("/content/workbench_tuning.json")
-_GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+_GOOGLE_AGENT_UA = (
+    "Mozilla/5.0 (compatible; Google-Agent; "
+    "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+)
 _BASE_TRAIN_PACKAGES: tuple[str, ...] = (
     "accelerate",
     "transformers",
@@ -51,21 +52,17 @@ class TrainEnvConfig:
 
 def resolve_train_env_config(argv: list[str] | None = None) -> TrainEnvConfig:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--tuning-config", type=pathlib.Path, default=None)
-    p.add_argument("--venv-dir", type=pathlib.Path, default=None)
-    p.add_argument("--sd-scripts-dir", type=pathlib.Path, default=None)
+    for flag in ("--tuning-config", "--venv-dir", "--sd-scripts-dir"):
+        p.add_argument(flag, type=pathlib.Path, default=None)
     p.add_argument("--sd-scripts-repo", default=None)
     p.add_argument("--sd-scripts-commit", default=None)
     args = p.parse_args(argv)
-
     t_path = args.tuning_config or pathlib.Path(os.environ.get("WORKBENCH_TUNING_PATH", str(DEFAULT_TUNING_PATH)))
     tuning: dict[str, object] = {}
     if t_path.is_file():
-        loaded: object = json.loads(t_path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
+        if not isinstance(loaded := json.loads(t_path.read_text(encoding="utf-8")), dict):
             raise ValueError(f"Expected JSON object in {t_path}")
         tuning = {str(k): v for k, v in cast("dict[object, object]", loaded).items()}
-
     venv_raw = args.venv_dir or tuning.get("train_venv_dir") or tuning.get("trainVenvDir") or "/content/lora_train_venv"
     scripts_raw = (
         args.sd_scripts_dir or tuning.get("sd_scripts_dir") or tuning.get("sdScriptsDir") or "/content/sd-scripts"
@@ -83,13 +80,8 @@ def resolve_train_env_config(argv: list[str] | None = None) -> TrainEnvConfig:
         if isinstance(pkgs_raw, list) and pkgs_raw
         else _BASE_TRAIN_PACKAGES
     )
-    return TrainEnvConfig(
-        venv_dir=pathlib.Path(str(venv_raw)),
-        sd_scripts_dir=pathlib.Path(str(scripts_raw)),
-        sd_scripts_repo=str(repo_raw),
-        sd_scripts_commit=str(commit_raw).strip() if isinstance(commit_raw, str) and commit_raw.strip() else None,
-        packages=packages,
-    )
+    commit = str(commit_raw).strip() if isinstance(commit_raw, str) and commit_raw.strip() else None
+    return TrainEnvConfig(pathlib.Path(str(venv_raw)), pathlib.Path(str(scripts_raw)), str(repo_raw), commit, packages)
 
 
 def _run(cmd: list[str], *, cwd: pathlib.Path | None = None) -> None:
@@ -116,38 +108,14 @@ def _run(cmd: list[str], *, cwd: pathlib.Path | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     cfg = resolve_train_env_config(argv)
+    git_ua = ["-c", f"http.userAgent={_GOOGLE_AGENT_UA}"]
     if not (cfg.sd_scripts_dir / ".git").is_dir():
         if cfg.sd_scripts_dir.exists():
             shutil.rmtree(cfg.sd_scripts_dir)
-        _run(
-            [
-                "git",
-                "-c",
-                f"http.userAgent={_GOOGLE_AGENT_UA}",
-                "clone",
-                "--depth",
-                "1",
-                cfg.sd_scripts_repo,
-                str(cfg.sd_scripts_dir),
-            ]
-        )
+        _run(["git", *git_ua, "clone", "--depth", "1", cfg.sd_scripts_repo, str(cfg.sd_scripts_dir)])
     if cfg.sd_scripts_commit:
-        _run(
-            [
-                "git",
-                "-C",
-                str(cfg.sd_scripts_dir),
-                "-c",
-                f"http.userAgent={_GOOGLE_AGENT_UA}",
-                "fetch",
-                "--depth",
-                "1",
-                "origin",
-                cfg.sd_scripts_commit,
-            ]
-        )
+        _run(["git", "-C", str(cfg.sd_scripts_dir), *git_ua, "fetch", "--depth", "1", "origin", cfg.sd_scripts_commit])
         _run(["git", "-C", str(cfg.sd_scripts_dir), "checkout", "-q", cfg.sd_scripts_commit])
-
     uv, venv_py = shutil.which("uv"), cfg.venv_dir / "bin" / "python"
     if not venv_py.exists():
         _run(
@@ -161,14 +129,11 @@ def main(argv: list[str] | None = None) -> None:
     else:
         _run([str(venv_py), "-m", "pip", "install", "-U", *cfg.packages])
         _run([str(venv_py), "-m", "pip", "install", "--no-deps", "-e", str(cfg.sd_scripts_dir)])
-    _run(
-        [
-            str(venv_py),
-            "-c",
-            "import torch, numpy, accelerate, transformers, diffusers, ftfy, safetensors, bitsandbytes, lycoris.kohya; "
-            "print('OK torch=', torch.__version__, 'numpy=', numpy.__version__, 'cuda=', torch.cuda.is_available())",
-        ]
+    probe = (
+        "import torch, numpy, accelerate, transformers, diffusers, ftfy, safetensors, bitsandbytes, lycoris.kohya; "
+        "print('OK torch=', torch.__version__, 'numpy=', numpy.__version__, 'cuda=', torch.cuda.is_available())"
     )
+    _run([str(venv_py), "-c", probe])
     _run([str(venv_py), str(cfg.sd_scripts_dir / "sdxl_train_network.py"), "--help"])
     print("LORA_SETUP_OK", flush=True)
 

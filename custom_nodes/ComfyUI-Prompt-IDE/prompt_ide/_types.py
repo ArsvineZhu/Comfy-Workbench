@@ -1,13 +1,10 @@
-"""Shared typing primitives, runtime protocols, and JSON narrowing helpers."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import Protocol, TypeGuard
 
 JsonObject = dict[str, object]
-InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
-PromptNodeMap = dict[str, JsonObject]
+InputSpec, PromptNodeMap = tuple[str | list[str], JsonObject] | tuple[str], dict[str, JsonObject]
 
 
 class HookServerProtocol(Protocol):

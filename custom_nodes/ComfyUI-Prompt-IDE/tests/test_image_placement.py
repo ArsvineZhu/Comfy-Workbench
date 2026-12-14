@@ -31,10 +31,7 @@ class ImagePlacementTests(unittest.TestCase):
 
     def setUp(self) -> None:
         comfy_utils_mod = types.SimpleNamespace(repeat_to_batch_size=_repeat_to_batch_size)
-        fake_modules = {
-            "comfy": types.SimpleNamespace(utils=comfy_utils_mod),
-            "comfy.utils": comfy_utils_mod,
-        }
+        fake_modules = {"comfy": types.SimpleNamespace(utils=comfy_utils_mod), "comfy.utils": comfy_utils_mod}
         patcher = patch.dict(sys.modules, fake_modules)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -44,8 +41,7 @@ class ImagePlacementTests(unittest.TestCase):
 
     def test_center_and_batch_repeat(self) -> None:
         (output,) = self.placement.place(self.background, self.sample, 1, 1)
-        self.assertEqual(output.shape, self.background.shape)
-        self.assertEqual(output.dtype, self.background.dtype)
+        self.assertEqual((output.shape, output.dtype), (self.background.shape, self.background.dtype))
         for index in range(2):
             self.assertTrue(torch.equal(output[index, 1:, 1:], self.sample[0].float()))
         self.assertFalse(self.background.any())
@@ -54,8 +50,7 @@ class ImagePlacementTests(unittest.TestCase):
         (output,) = self.placement.place(self.background, self.sample, -2, -1)
         self.assertTrue(torch.equal(output[0, :2, :2], self.sample[0, 1:, 2:].float()))
         self.assertEqual(output.shape, self.background.shape)
-        self.assertFalse(output[:, 2:].any())
-        self.assertFalse(output[:, :, 2:].any())
+        self.assertTrue((not (output[:, 2:].any())) and (not (output[:, :, 2:].any())))
 
     def test_outside_canvas_remains_background(self) -> None:
         for x, y in [(8, 0), (-4, 0), (0, -3), (0, 4)]:

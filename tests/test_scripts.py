@@ -1,5 +1,3 @@
-"""Behavioral unit tests for scripts/{gen_architecture_map,launch,smoke_desktop_cdp}.py."""
-
 from __future__ import annotations
 
 import contextlib
@@ -21,15 +19,12 @@ class ScriptsBehavioralTests(unittest.TestCase):
     def test_architecture_map_determinism_counts_and_drift_check(self) -> None:
         ops = gen_architecture_map.collect_catalog_operations(ROOT)
         tables = gen_architecture_map.collect_sqlite_tables(ROOT)
-        self.assertEqual(len(ops), 144)
-        self.assertEqual(len(tables), 28)
-
+        self.assertEqual((len(ops), len(tables)), (144, 28))
         rendered_a = gen_architecture_map.render_architecture_map(ROOT)
         rendered_b = gen_architecture_map.render_architecture_map(ROOT)
         self.assertEqual(rendered_a, rendered_b)
         self.assertIn(f"- **Catalog Operations**: {len(ops)}", rendered_a)
         self.assertIn("- **SQLite Tables**: 28", rendered_a)
-
         with tempfile.TemporaryDirectory() as tmp:
             out_md = Path(tmp) / "ARCHITECTURE_MAP.md"
             with contextlib.redirect_stdout(io.StringIO()):
@@ -72,24 +67,19 @@ class ScriptsBehavioralTests(unittest.TestCase):
                 run=fake_run,
                 spawn_detached=lambda args, _cwd: detached.append(list(args)),
             )
-
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(launch.main(["bootstrap", "--build", "status"], runtime=rt), 0)
             self.assertTrue(any("sync" in cmd for cmd in recorded))
             self.assertTrue((repo / "bin" / "workbench.exe").is_file())
             self.assertTrue((repo / "bin" / "comfy-workbench.exe").is_file())
             self.assertEqual(recorded[-1], [str(repo / "bin" / "workbench.exe"), "status"])
-
             recorded.clear()
             self.assertEqual(launch.main(["start", "--port", "8188"], runtime=rt), 0)
             self.assertEqual(
-                recorded[-1],
-                [str(repo / "bin" / "workbench.exe"), "compute", "local", "start", "--port", "8188"],
+                recorded[-1], [str(repo / "bin" / "workbench.exe"), "compute", "local", "start", "--port", "8188"]
             )
-
             self.assertEqual(launch.main(["studio"], runtime=rt), 0)
             self.assertEqual(detached[-1], [str(repo / "bin" / "comfy-workbench.exe")])
-
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(launch.main(["studio", "--web"], runtime=rt), 1)
 
@@ -115,8 +105,7 @@ class ScriptsBehavioralTests(unittest.TestCase):
         thread.start()
         try:
             ws_url = smoke_desktop_cdp.discover_cdp_page_ws_url(
-                f"http://127.0.0.1:{server.server_address[1]}",
-                timeout_sec=3.0,
+                f"http://127.0.0.1:{server.server_address[1]}", timeout_sec=3.0
             )
             self.assertEqual(ws_url, "ws://127.0.0.1:9333/devtools/page/main")
             self.assertEqual(seen_ua, [smoke_desktop_cdp.DEFAULT_USER_AGENT])

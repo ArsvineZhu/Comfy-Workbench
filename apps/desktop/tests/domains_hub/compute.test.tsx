@@ -3,7 +3,6 @@ import type { JobView, ModelSpec } from "@comfy-workbench/protocol";
 import * as ipc from "../../src/infra/ipc";
 import { ComputeWorkspaceView } from "../../src/domains/compute";
 import { mountDomainView } from "./testHarness";
-
 const PROTECTED_JOB: JobView = {
   id: "job-colab-up-1", kind: "compute.colab.up", domain: "remoteSession", label: "Provision Colab L4",
   status: "awaitingApproval", callerId: "tok_agent", traceId: "tr_colab_1",
@@ -14,10 +13,8 @@ const MODEL_SPEC: ModelSpec = {
   source: "hf", group: "checkpoints", tier: "required", bytes: 6_938_000_000,
   sha256: "b".repeat(64), installed: true, verified: false,
 };
-
 describe("ComputeWorkspaceView behavioral integration", () => {
   afterEach(() => vi.restoreAllMocks());
-
   it("renders preflight diagnostics, supervises local ComfyUI, handles RiskProtected Colab jobs, and verifies models", async () => {
     const callSpy = vi.spyOn(ipc, "callOp").mockImplementation(async (name) => {
       switch (name) {
@@ -42,27 +39,11 @@ describe("ComputeWorkspaceView behavioral integration", () => {
         default:
           throw new Error(`Unexpected op ${name}`);
       }
-    });
-
-    const view = await mountDomainView(<ComputeWorkspaceView />);
+    }); const view = await mountDomainView(<ComputeWorkspaceView />);
     try {
-      expect(view.container.textContent).toContain("572.16");
-      await view.clickText("Start Local ComfyUI");
-      expect(callSpy).toHaveBeenCalledWith("compute.local.start", { host: "127.0.0.1", port: 8188 });
-
-      await view.clickText("Colab & SSH Tunnel");
-      await view.clickText("Launch & Connect");
-      expect(callSpy).toHaveBeenCalledWith("compute.colab.up", expect.objectContaining({ gpu: "L4", stageProfile: "wai" }));
-      expect(view.container.textContent).toContain("RiskProtected");
-
-      await view.clickText("Approve");
-      expect(callSpy).toHaveBeenCalledWith("job.approve", { id: "job-colab-up-1" });
-
-      await view.clickText("Models & Stage Profiles");
-      await view.clickText("Verify");
-      expect(callSpy).toHaveBeenCalledWith("models.verify", { id: "noobai_vpred_10" });
-    } finally {
-      await view.unmount();
-    }
+      expect(view.container.textContent).toContain("572.16"); await view.clickText("Start Local ComfyUI"); expect(callSpy).toHaveBeenCalledWith("compute.local.start", { host: "127.0.0.1", port: 8188 }); await view.clickText("Colab & SSH Tunnel"); await view.clickText("Launch & Connect");
+      expect(callSpy).toHaveBeenCalledWith("compute.colab.up", expect.objectContaining({ gpu: "L4", stageProfile: "wai" })); expect(view.container.textContent).toContain("RiskProtected"); await view.clickText("Approve");
+      expect(callSpy).toHaveBeenCalledWith("job.approve", { id: "job-colab-up-1" }); await view.clickText("Models & Stage Profiles"); await view.clickText("Verify"); expect(callSpy).toHaveBeenCalledWith("models.verify", { id: "noobai_vpred_10" });
+    } finally { await view.unmount(); }
   });
 });

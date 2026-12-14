@@ -31,13 +31,11 @@ func TestMain(m *testing.M) {
 		binName = "workbench.exe"
 	}
 	workbenchBin = filepath.Join(tmpDir, binName)
-
 	modRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "abs root: %v\n", err)
 		os.Exit(1)
 	}
-
 	buildCmd := exec.Command("go", "build", "-ldflags", "-X comfy-workbench/internal/contract.Build=20261213.2030+e2etest", "-o", workbenchBin, "./cmd/workbench")
 	buildCmd.Dir = modRoot
 	if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -45,7 +43,6 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(tmpDir)
 		os.Exit(1)
 	}
-
 	code := m.Run()
 	_ = os.RemoveAll(tmpDir)
 	os.Exit(code)
@@ -83,35 +80,14 @@ func startHostSubprocess(t *testing.T, dataDir string) *hostProcess {
 	t.Helper()
 	cmd := exec.Command(workbenchBin, "host", "--data-dir", dataDir, "--ephemeral-secrets")
 	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("StdinPipe: %v", err)
-	}
+	mustOKf(t, err, "StdinPipe: %v", err)
 	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe: %v", err)
-	}
-	outBuf := &syncBuffer{}
-	errBuf := &syncBuffer{}
+	mustOKf(t, err, "StdoutPipe: %v", err)
+	outBuf, errBuf := &syncBuffer{}, &syncBuffer{}
 	cmd.Stderr = errBuf
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start workbench host: %v", err)
-	}
-
-	hp := &hostProcess{
-		cmd:      cmd,
-		stdin:    stdinPipe,
-		stdout:   outBuf,
-		stderr:   errBuf,
-		lines:    make(chan string, 64),
-		done:     make(chan error, 1),
-		readDone: make(chan struct{}),
-	}
-
-	t.Cleanup(func() {
-		hp.killQuiet()
-	})
-
+	mustDoFmt(t, cmd.Start(), "start workbench host: %v")
+	hp := &hostProcess{cmd: cmd, stdin: stdinPipe, stdout: outBuf, stderr: errBuf, lines: make(chan string, 64), done: make(chan error, 1), readDone: make(chan struct{})}
+	t.Cleanup(func() { hp.killQuiet() })
 	go func() {
 		defer close(hp.readDone)
 		r := bufio.NewReader(stdoutPipe)
@@ -137,11 +113,9 @@ func startHostSubprocess(t *testing.T, dataDir string) *hostProcess {
 			}
 		}
 	}()
-
 	go func() {
 		hp.done <- cmd.Wait()
 	}()
-
 	deadline := time.After(8 * time.Second)
 	for {
 		if strings.Contains(hp.stdout.String(), "Comfy Workbench host ready") {
@@ -175,12 +149,8 @@ func (hp *hostProcess) stop(t *testing.T) {
 		}
 		<-hp.readDone
 	})
-	if timedOut {
-		t.Fatal("timed out waiting for host graceful shutdown")
-	}
-	if waitErr != nil {
-		t.Fatalf("host shutdown returned non-zero: %v\nstderr: %s", waitErr, hp.stderr.String())
-	}
+	failIfMsg(t, timedOut, "timed out waiting for host graceful shutdown")
+	failIf(t, waitErr != nil, "host shutdown returned non-zero: %v\nstderr: %s", waitErr, hp.stderr.String())
 }
 
 func (hp *hostProcess) killQuiet() {
@@ -200,8 +170,7 @@ func execWorkbench(ctx context.Context, dataDir string, args ...string) (int, st
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err := cmd.Run()
-	code := 0
+	err, code := cmd.Run(), 0
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

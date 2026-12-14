@@ -63,9 +63,8 @@
   }
 
   .workspace-panel[hidden] { display: none; opacity: 0; }
+  .motion-presence[hidden] { display: none; opacity: 0; }
 }
-
-.motion-presence[hidden] { display: none; opacity: 0; }
 
 @media (prefers-reduced-motion: no-preference) {
   .motion-surface[data-state="open"],

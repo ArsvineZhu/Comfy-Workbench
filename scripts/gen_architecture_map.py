@@ -1,5 +1,3 @@
-"""Deterministically generate or check ARCHITECTURE_MAP.md from live Go, TS, and Python sources."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,56 +15,55 @@ TS_EXPORT_RE = re.compile(r"export\s+\{\s*([^}]+)\s*\}")
 def collect_go_packages(root: Path) -> list[tuple[str, str, int]]:
     rows: list[tuple[str, str, int]] = []
     for top in ("cmd", "internal", "tools"):
-        if not (base := root / top).is_dir():
-            continue
-        for pkg_dir in sorted({f.parent for f in base.rglob("*.go") if not f.name.endswith("_test.go")}):
-            rel = pkg_dir.relative_to(root).as_posix()
-            parts = rel.split("/")
-            layer = (
-                "entrypoint"
-                if parts[0] == "cmd"
-                else "tool"
-                if parts[0] == "tools"
-                else parts[1]
-                if len(parts) >= 3 and parts[1] in {"domain", "adapter"}
-                else "kernel"
-            )
-            rows.append((layer, rel, sum(1 for f in pkg_dir.glob("*.go") if not f.name.endswith("_test.go"))))
-    return sorted(rows, key=lambda item: item[1])
+        if (base := root / top).is_dir():
+            for pkg_dir in sorted({f.parent for f in base.rglob("*.go") if not f.name.endswith("_test.go")}):
+                rel = pkg_dir.relative_to(root).as_posix()
+                p = rel.split("/")
+                layer = (
+                    "entrypoint"
+                    if p[0] == "cmd"
+                    else (
+                        "tool"
+                        if p[0] == "tools"
+                        else (p[1] if len(p) >= 3 and p[1] in {"domain", "adapter"} else "kernel")
+                    )
+                )
+                rows.append((layer, rel, sum(1 for f in pkg_dir.glob("*.go") if not f.name.endswith("_test.go"))))
+    return sorted(rows, key=lambda it: it[1])
 
 
 def collect_catalog_operations(root: Path) -> list[str]:
-    ops_file = root / "packages" / "protocol" / "src" / "generated" / "operations.ts"
-    if not ops_file.is_file():
+    if not (ops_file := root / "packages/protocol/src/generated/operations.ts").is_file():
         return []
     text = ops_file.read_text(encoding="utf-8")
-    idx = text.find("export interface OperationMap")
-    return sorted(set(OP_SPEC_RE.findall(text[idx:] if idx >= 0 else text)))
+    return sorted(
+        set(OP_SPEC_RE.findall(text[idx:] if (idx := text.find("export interface OperationMap")) >= 0 else text))
+    )
 
 
 def collect_sqlite_tables(root: Path) -> list[tuple[str, str, str]]:
     if not (internal_dir := root / "internal").is_dir():
         return []
-    rows: list[tuple[str, str, str]] = []
-    for go_file in sorted(internal_dir.rglob("*.go")):
-        text = go_file.read_text(encoding="utf-8")
-        if "store.Fragment{" in text and (om := OWNER_RE.search(text)) and (tm := TABLES_MAP_RE.search(text)):
-            rows.extend((t, om.group(1), c.removeprefix("Class")) for t, c in TABLE_ENTRY_RE.findall(tm.group(1)))
-    return sorted(rows, key=lambda item: (item[1], item[0]))
+    rows = [
+        (t, om.group(1), c.removeprefix("Class"))
+        for f in sorted(internal_dir.rglob("*.go"))
+        if "store.Fragment{" in (txt := f.read_text(encoding="utf-8"))
+        and (om := OWNER_RE.search(txt))
+        and (tm := TABLES_MAP_RE.search(txt))
+        for t, c in TABLE_ENTRY_RE.findall(tm.group(1))
+    ]
+    return sorted(rows, key=lambda it: (it[1], it[0]))
 
 
 def collect_frontend_domains(root: Path) -> list[tuple[str, int, str]]:
-    if not (domains_dir := root / "apps" / "desktop" / "src" / "domains").is_dir():
+    if not (domains_dir := root / "apps/desktop/src/domains").is_dir():
         return []
     rows: list[tuple[str, int, str]] = []
     for child in sorted(p for p in domains_dir.iterdir() if p.is_dir()):
-        exports: list[str] = []
-        if (index_ts := child / "index.ts").is_file():
-            for group in TS_EXPORT_RE.findall(index_ts.read_text(encoding="utf-8")):
-                exports.extend(s.strip().split()[-1] for s in group.split(",") if s.strip())
-        rows.append(
-            (child.name, sum(1 for f in child.rglob("*") if f.is_file()), ", ".join(sorted(exports)) or "(none)")
-        )
+        idx_f = child / "index.ts"
+        groups = TS_EXPORT_RE.findall(idx_f.read_text(encoding="utf-8")) if idx_f.is_file() else []
+        exps = [s.strip().split()[-1] for g in groups for s in g.split(",") if s.strip()]
+        rows.append((child.name, sum(1 for f in child.rglob("*") if f.is_file()), ", ".join(sorted(exps)) or "(none)"))
     return rows
 
 
@@ -77,7 +74,7 @@ def render_architecture_map(root: Path = ROOT) -> str:
         collect_sqlite_tables(root),
         collect_frontend_domains(root),
     )
-    w_dir = root / "python" / "workbench_worker"
+    w_dir = root / "python/workbench_worker"
     py_workers = sorted(f.relative_to(root).as_posix() for f in w_dir.glob("*_worker.py")) if w_dir.is_dir() else []
     py_schemas = (
         sorted(f.relative_to(root).as_posix() for f in (w_dir / "schemas").glob("*.schema.json"))
@@ -88,55 +85,52 @@ def render_architecture_map(root: Path = ROOT) -> str:
     for op in ops:
         ns = op.split(".", 1)[0]
         ops_by_ns[ns] = ops_by_ns.get(ns, 0) + 1
-
-    return "\n".join(
-        [
-            "# Comfy Workbench Architecture Map",
-            "",
-            "> Generated by `scripts/gen_architecture_map.py` (zero timestamps, zero version fields).",
-            "",
-            "## Summary Metrics",
-            f"- **Go Packages**: {len(go_pkgs)}",
-            f"- **Catalog Operations**: {len(ops)}",
-            f"- **SQLite Tables**: {len(tables)}",
-            f"- **Frontend Domains**: {len(fe_domains)}",
-            f"- **Python Workers**: {len(py_workers)}",
-            "",
-            "## Go Package Topology",
-            "| Package | Layer | Go Files |",
-            "| --- | --- | ---: |",
-            *(f"| `{pkg}` | `{layer}` | {count} |" for layer, pkg, count in go_pkgs),
-            "",
-            f"## Catalog Capability Summary ({len(ops)} Operations)",
-            "| Namespace | Operations |",
-            "| --- | ---: |",
-            *(f"| `{ns}` | {cnt} |" for ns, cnt in sorted(ops_by_ns.items())),
-            "",
-            f"## SQLite Table Ownership ({len(tables)} Tables)",
-            "| Owner | Table | Data Class |",
-            "| --- | --- | --- |",
-            *(f"| `{owner}` | `{tbl}` | `{cls}` |" for tbl, owner, cls in tables),
-            "",
-            "## Frontend Domains (`apps/desktop/src/domains`)",
-            "| Domain | Files | Public Exports |",
-            "| --- | ---: | --- |",
-            *(f"| `{name}` | {fcount} | `{exps}` |" for name, fcount, exps in fe_domains),
-            "",
-            "## Stateless Python Workers & RPC Schemas",
-            *(f"- Worker: `{w}`" for w in py_workers),
-            *(f"- Schema: `{s}`" for s in py_schemas),
-            "",
-        ]
-    )
+    out = [
+        "# Comfy Workbench Architecture Map",
+        "",
+        "> Generated by `scripts/gen_architecture_map.py` (zero timestamps, zero version fields).",
+        "",
+        "## Summary Metrics",
+        f"- **Go Packages**: {len(go_pkgs)}",
+        f"- **Catalog Operations**: {len(ops)}",
+        f"- **SQLite Tables**: {len(tables)}",
+        f"- **Frontend Domains**: {len(fe_domains)}",
+        f"- **Python Workers**: {len(py_workers)}",
+        "",
+        "## Go Package Topology",
+        "| Package | Layer | Go Files |",
+        "| --- | --- | ---: |",
+        *(f"| `{pkg}` | `{layer}` | {cnt} |" for layer, pkg, cnt in go_pkgs),
+        "",
+        f"## Catalog Capability Summary ({len(ops)} Operations)",
+        "| Namespace | Operations |",
+        "| --- | ---: |",
+        *(f"| `{ns}` | {cnt} |" for ns, cnt in sorted(ops_by_ns.items())),
+        "",
+        f"## SQLite Table Ownership ({len(tables)} Tables)",
+        "| Owner | Table | Data Class |",
+        "| --- | --- | --- |",
+        *(f"| `{owner}` | `{tbl}` | `{cls}` |" for tbl, owner, cls in tables),
+        "",
+        "## Frontend Domains (`apps/desktop/src/domains`)",
+        "| Domain | Files | Public Exports |",
+        "| --- | ---: | --- |",
+        *(f"| `{name}` | {fc} | `{exps}` |" for name, fc, exps in fe_domains),
+        "",
+        "## Stateless Python Workers & RPC Schemas",
+        *(f"- Worker: `{w}`" for w in py_workers),
+        *(f"- Schema: `{s}`" for s in py_schemas),
+        "",
+    ]
+    return "\n".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--output", type=Path, default=None)
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args(argv)
-
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", type=Path, default=ROOT)
+    p.add_argument("--output", type=Path, default=None)
+    p.add_argument("--check", action="store_true")
+    args = p.parse_args(argv)
     root = args.root.resolve()
     out_path = args.output.resolve() if args.output is not None else (root / "ARCHITECTURE_MAP.md")
     rendered = render_architecture_map(root)

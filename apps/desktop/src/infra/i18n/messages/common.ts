@@ -38,7 +38,7 @@ export const commonMessages = {
   "common.saving": ["保存中…", "Saving…"],
   "error.code.BAD_REQUEST": ["请求格式无效，请检查参数。", "The request could not be processed as formatted."],
   "error.code.CANCELLED": ["操作已取消。", "The operation was cancelled."],
-  "error.code.CONFLICT": ["数据版本冲突，请刷新后重试。", "A version conflict occurred. Refresh and try again."],
+  "error.code.CONFLICT": ["数据修订冲突，请刷新后重试。", "A revision conflict occurred. Refresh and try again."],
   "error.code.FORBIDDEN": ["当前主体没有执行此操作的权限。", "You do not have permission to perform this action."],
   "error.code.GRANT_REQUIRED": ["需要对应资源的显式访问授权。", "Explicit access grant is required for this resource."],
   "error.code.INTERNAL_ERROR": ["服务内部发生异常，请携带追踪 ID 排查诊断日志。", "An internal service error occurred. Use the Trace ID to inspect diagnostic logs."],

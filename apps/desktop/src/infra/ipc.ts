@@ -46,6 +46,7 @@ function isRecord(val: unknown): val is Record<string, unknown> {
 }
 
 function coerceAPIError(candidate: unknown): APIError | null {
+  if (Array.isArray(candidate) && candidate.length === 1) return coerceAPIError(candidate[0]);
   if (typeof candidate === "string") {
     const t = candidate.trim();
     if (t.startsWith("{") && t.endsWith("}")) {

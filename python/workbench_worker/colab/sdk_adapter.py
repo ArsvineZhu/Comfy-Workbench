@@ -1,5 +1,3 @@
-"""Sole lazy integration adapter over `google-colab-cli` internals."""
-
 from __future__ import annotations
 
 import codecs
@@ -21,8 +19,6 @@ from workbench_worker.rpc import WorkerErrorCode
 
 
 class ColabCliError(RuntimeError):
-    """Raised when a `colab` CLI or SDK operation fails unexpectedly."""
-
     error_code: WorkerErrorCode = "INTERNAL"
 
 
@@ -89,16 +85,13 @@ def _auth_module() -> _ColabAuthModule:
 
 
 def _load_oauth_client_config() -> dict[str, Any]:
-    explicit = pathlib.Path.home() / ".colab-cli-oauth-config.json"
-    if explicit.is_file():
-        loaded: object = json.loads(explicit.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
+    cands = (
+        pathlib.Path.home() / ".colab-cli-oauth-config.json",
+        resources.files("colab_cli").joinpath("oauth_config.json"),
+    )
+    for src in cands:
+        if src.is_file() and isinstance(loaded := json.loads(src.read_text(encoding="utf-8")), dict):
             return cast(dict[str, Any], loaded)
-    config_res = resources.files("colab_cli").joinpath("oauth_config.json")
-    if config_res.is_file():
-        loaded_res: object = json.loads(config_res.read_text(encoding="utf-8"))
-        if isinstance(loaded_res, dict):
-            return cast(dict[str, Any], loaded_res)
     raise FileNotFoundError("Google Colab OAuth client config not found.")
 
 
@@ -109,30 +102,26 @@ def get_oauth_status() -> dict[str, object]:
         return {"authenticated": False, "error": "google-colab-cli is not installed."}
     try:
         token_raw = cast(Callable[[], str | None], attrgetter("_get_token_from_keyring")(auth))()
-    except Exception as exc:  # noqa: BLE001 - OS keyring backend raises backend-specific errors
+    except Exception as exc:  # noqa: BLE001
         return {"authenticated": False, "error": str(exc)}
     if token_raw:
         with contextlib.suppress(ValueError):
-            data: object = json.loads(token_raw)
-            if isinstance(data, dict):
-                mapping = cast(dict[str, object], data)
-                if mapping.get("refresh_token") or mapping.get("token"):
-                    out: dict[str, object] = {"authenticated": True, "credentialsPath": "keyring"}
-                    if isinstance(account := mapping.get("account"), str) and account:
-                        out["account"] = account
-                    return out
-    legacy_path = pathlib.Path(str(auth.LEGACY_TOKEN_PATH))
-    if legacy_path.is_file():
+            if isinstance(data := json.loads(token_raw), dict):
+                m = cast(dict[str, object], data)
+                if m.get("refresh_token") or m.get("token"):
+                    acc = m.get("account")
+                    extra = {"account": acc} if isinstance(acc, str) and acc else {}
+                    return {"authenticated": True, "credentialsPath": "keyring", **extra}
+    if (legacy_path := pathlib.Path(str(auth.LEGACY_TOKEN_PATH))).is_file():
         return {"authenticated": True, "credentialsPath": str(legacy_path)}
     return {"authenticated": False}
 
 
 def start_oauth_flow() -> tuple[Any, str]:
-    auth = _auth_module()
-    oauthlib_flow = import_module("google_auth_oauthlib.flow")
-    flow = oauthlib_flow.InstalledAppFlow.from_client_config(_load_oauth_client_config(), auth.PUBLIC_SCOPES)
+    auth, oauthlib = _auth_module(), import_module("google_auth_oauthlib.flow")
+    flow = oauthlib.InstalledAppFlow.from_client_config(_load_oauth_client_config(), auth.PUBLIC_SCOPES)
     flow.redirect_uri = auth.REMOTE_REDIRECT_URI
-    auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")  # noqa: S106 - OAuth parameter
+    auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")  # noqa: S106
     return flow, str(auth_url)
 
 
@@ -144,44 +133,29 @@ def complete_oauth_flow(flow: Any, code: str) -> None:
 
 
 def clear_oauth_state() -> None:
-    auth = _auth_module()
     with contextlib.suppress(Exception):
-        auth.clear_oauth_token()
-    cfg_sessions = pathlib.Path.home() / ".config" / "colab-cli" / "sessions.json"
-    if cfg_sessions.is_file():
-        cfg_sessions.unlink(missing_ok=True)
-
-
-def _build_colab_client() -> tuple[_ColabClient, _ColabClientModule]:
-    try:
-        auth = _auth_module()
-        module = cast(_ColabClientModule, import_module("colab_cli.client"))
-    except ImportError as exc:
-        raise ColabCliError("Stopping a session by endpoint requires the colab extra (`google-colab-cli`).") from exc
-    config_path = pathlib.Path.home() / ".colab-cli-oauth-config.json"
-    return module.Client(module.Prod(), auth.get_credentials(str(config_path))), module
+        _auth_module().clear_oauth_token()
+    (pathlib.Path.home() / ".config/colab-cli/sessions.json").unlink(missing_ok=True)
 
 
 def unassign_endpoint(endpoint: str) -> None:
-    """Terminate a Colab assignment server-side by endpoint, handling proxy HTTP 411."""
-    client, module = _build_colab_client()
+    try:
+        auth, mod = _auth_module(), cast(_ColabClientModule, import_module("colab_cli.client"))
+    except ImportError as exc:
+        raise ColabCliError("Stopping a session by endpoint requires the colab extra (`google-colab-cli`).") from exc
+    client = mod.Client(mod.Prod(), auth.get_credentials(str(pathlib.Path.home() / ".colab-cli-oauth-config.json")))
     try:
         client.unassign(endpoint)
         return
     except Exception as exc:
         if "Length Required" not in str(exc):
             raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
-
-    # Some proxies reject empty-body POSTs with HTTP 411; repeat with an explicit empty JSON body.
     try:
-        url = urljoin(client.colab_domain, f"{module.TUN_ENDPOINT}/unassign/{endpoint}")
-        issue_request = cast(_ColabIssueRequest, attrgetter("_issue_request")(client))
-        response = issue_request(url, schema=module.GetUnassignRequest)
-        token = getattr(response, "token", None)
-        if not isinstance(token, str):
+        url = urljoin(client.colab_domain, f"{mod.TUN_ENDPOINT}/unassign/{endpoint}")
+        issue = cast(_ColabIssueRequest, attrgetter("_issue_request")(client))
+        if not isinstance(tok := getattr(issue(url, schema=mod.GetUnassignRequest), "token", None), str):
             raise ColabCliError("Colab did not return an unassign token.")
-        headers = {module.COLAB_XSRF_TOKEN_HEADER["key"]: token}
-        issue_request(url, method="POST", headers=headers, data=b"{}")
+        issue(url, method="POST", headers={mod.COLAB_XSRF_TOKEN_HEADER["key"]: tok}, data=b"{}")
     except Exception as exc:
         raise ColabCliError(f"Failed to unassign endpoint {endpoint}: {exc}") from exc
 
@@ -201,7 +175,6 @@ def run_drivemount_interactive(
     on_output: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> int:
-    """Run `colab drivemount` with unbuffered reads and forward interactive confirmation replies."""
     if cancel_event is not None and cancel_event.is_set():
         raise _cancelled_error("Interactive drivemount cancelled.")
     proc = subprocess.Popen(
@@ -216,23 +189,18 @@ def run_drivemount_interactive(
     if proc.stdout is None or proc.stdin is None:
         stop_child(proc)
         raise ColabCliError("Failed to open pipes for interactive drivemount.")
-
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    tail = ""
-    last_url: str | None = None
-    fd = proc.stdout.fileno()
-    done_event = threading.Event()
+    tail, last_url, fd, done_ev = "", cast("str | None", None), proc.stdout.fileno(), threading.Event()
     if cancel_event is not None:
 
-        def _watch_cancel(src: threading.Event = cancel_event, done: threading.Event = done_event) -> None:
+        def _watch(src: threading.Event = cancel_event, done: threading.Event = done_ev) -> None:
             while not done.is_set():
                 if src.is_set():
                     stop_child(proc)
                     return
                 done.wait(0.05)
 
-        threading.Thread(target=_watch_cancel, name="drivemount-cancel", daemon=True).start()
-
+        threading.Thread(target=_watch, name="drivemount-cancel", daemon=True).start()
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -248,33 +216,27 @@ def run_drivemount_interactive(
                 if cancel_event is not None and cancel_event.is_set():
                     raise _cancelled_error("Interactive drivemount cancelled.")
                 break
-            text = decoder.decode(chunk, final=False)
-            if text:
+            if text := decoder.decode(chunk, final=False):
                 if on_output is not None:
                     on_output(text)
                 tail = (tail + text)[-4096:]
-                urls = _URL_RE.findall(tail)
-                if urls:
+                if urls := _URL_RE.findall(tail):
                     last_url = urls[-1]
                 if "Press Enter" in tail:
-                    tail = ""
-                    reply = handler("Google Drive access confirmation needed.", last_url)
-                    payload = (reply.rstrip("\r\n") + "\n").encode("utf-8")
-                    proc.stdin.write(payload)
+                    tail, reply = "", handler("Google Drive access confirmation needed.", last_url)
+                    proc.stdin.write((reply.rstrip("\r\n") + "\n").encode("utf-8"))
                     proc.stdin.flush()
-        rem = decoder.decode(b"", final=True)
-        if rem and on_output is not None:
+        if (rem := decoder.decode(b"", final=True)) and on_output is not None:
             on_output(rem)
         return proc.wait(timeout=30.0)
     except Exception:
         stop_child(proc)
         raise
     finally:
-        done_event.set()
-        with contextlib.suppress(OSError):
-            proc.stdin.close()
-        with contextlib.suppress(OSError):
-            proc.stdout.close()
+        done_ev.set()
+        for pipe in (proc.stdin, proc.stdout):
+            with contextlib.suppress(OSError):
+                pipe.close()
 
 
 def resolve_session(session_name: str) -> ColabSessionRecord:
@@ -282,16 +244,15 @@ def resolve_session(session_name: str) -> ColabSessionRecord:
         state = cast(_ColabRuntimeState, import_module("colab_cli.common").state)
     except ImportError as exc:
         raise ColabCliError("Active Colab kernel operations require the colab extra.") from exc
-    record = state.get_session(session_name, ignore_missing_session=True)
-    if record is None:
+    if (rec := state.get_session(session_name, ignore_missing_session=True)) is None:
         raise ColabCliError(f"Colab session '{session_name}' is not active or tracked.")
-    return record
+    return rec
 
 
 def create_remote_runtime(session_name: str) -> _ColabRuntimeObj:
-    record = resolve_session(session_name)
+    rec = resolve_session(session_name)
     try:
-        runtime_cls = cast(Callable[..., _ColabRuntimeObj], import_module("colab_cli.runtime").ColabRuntime)
+        rt_cls = cast(Callable[..., _ColabRuntimeObj], import_module("colab_cli.runtime").ColabRuntime)
     except (ImportError, AttributeError) as exc:
         raise ColabCliError("Active Colab kernel execution requires the colab extra.") from exc
-    return runtime_cls(record.url, record.token, kernel_id=None, session_id=None)
+    return rt_cls(rec.url, rec.token, kernel_id=None, session_id=None)

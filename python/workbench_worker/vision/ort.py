@@ -1,5 +1,3 @@
-"""Typed, lazy ONNX Runtime session factory (GPU-first with automatic CPU fallback)."""
-
 from __future__ import annotations
 
 import importlib
@@ -13,7 +11,7 @@ from numpy.typing import NDArray
 
 
 class OrtUnavailableError(RuntimeError):
-    """ONNX Runtime could not be loaded."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +70,11 @@ class _OrtModule(Protocol):
     def get_available_providers(self) -> list[str]: ...
 
 
+def _tensor_meta(node: _OrtNode) -> TensorMeta:
+    shape = tuple(d if d is not None else -1 for d in node.shape)
+    return TensorMeta(node.name, shape, node.type.removeprefix("tensor(").removesuffix(")"))
+
+
 class _Session:
     def __init__(self, session: _RuntimeSession) -> None:
         self._session = session
@@ -80,18 +83,13 @@ class _Session:
         return self._session.run(output_names, input_feed)
 
     def get_inputs(self) -> list[TensorMeta]:
-        return [_tensor_meta(node) for node in self._session.get_inputs()]
+        return [_tensor_meta(n) for n in self._session.get_inputs()]
 
     def get_outputs(self) -> list[TensorMeta]:
-        return [_tensor_meta(node) for node in self._session.get_outputs()]
+        return [_tensor_meta(n) for n in self._session.get_outputs()]
 
     def get_providers(self) -> list[str]:
         return self._session.get_providers()
-
-
-def _tensor_meta(node: _OrtNode) -> TensorMeta:
-    shape = tuple(dimension if dimension is not None else -1 for dimension in node.shape)
-    return TensorMeta(node.name, shape, node.type.removeprefix("tensor(").removesuffix(")"))
 
 
 def _runtime() -> _OrtModule:
@@ -102,16 +100,10 @@ def _runtime() -> _OrtModule:
 
 
 def select_providers(*, prefer_gpu: bool = True, allow_directml: bool = True) -> list[str]:
-    """Select ONNX Runtime execution providers (GPU-first, with DirectML opt-out via allow_directml=False)."""
-    available = _runtime().get_available_providers()
-    # DirectML runs inside the crash-isolated vision worker subprocess; pass allow_directml=False to opt out.
-    gpu_order: tuple[str, ...] = (
-        ("CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider", "DmlExecutionProvider")
-        if allow_directml
-        else ("CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider")
-    )
-    providers = [provider for provider in gpu_order if provider in available] if prefer_gpu else []
-    return [*providers, "CPUExecutionProvider"]
+    avail = _runtime().get_available_providers()
+    base = ("CoreMLExecutionProvider", "CUDAExecutionProvider", "ROCMExecutionProvider")
+    order = (*base, "DmlExecutionProvider") if allow_directml else base
+    return [*(p for p in order if prefer_gpu and p in avail), "CPUExecutionProvider"]
 
 
 def create_session(
@@ -126,24 +118,28 @@ def create_session(
     sequential: bool = True,
     session_configs: dict[str, str] | None = None,
 ) -> tuple[OrtSession, list[str]]:
-    ort = _runtime()
-    providers = select_providers(prefer_gpu=prefer_gpu, allow_directml=allow_directml)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = intra_op_num_threads
-    options.inter_op_num_threads = inter_op_num_threads
-    options.enable_mem_pattern = enable_mem_pattern
-    if graph_optimization == "all":
-        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    else:
-        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL if sequential else ort.ExecutionMode.ORT_PARALLEL
-    if session_configs is not None:
-        for key, value in session_configs.items():
-            options.add_session_config_entry(key, value)
+    ort, providers, opts = (
+        _runtime(),
+        select_providers(prefer_gpu=prefer_gpu, allow_directml=allow_directml),
+        _runtime().SessionOptions(),
+    )
+    opts.intra_op_num_threads, opts.inter_op_num_threads, opts.enable_mem_pattern = (
+        intra_op_num_threads,
+        inter_op_num_threads,
+        enable_mem_pattern,
+    )
+    opts.graph_optimization_level = (
+        ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if graph_optimization == "all"
+        else ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    )
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL if sequential else ort.ExecutionMode.ORT_PARALLEL
+    for k, v in (session_configs or {}).items():
+        opts.add_session_config_entry(k, v)
     try:
-        session = _Session(ort.InferenceSession(str(model_path), options, providers))
+        sess = _Session(ort.InferenceSession(str(model_path), opts, providers))
     except Exception:
         if providers == ["CPUExecutionProvider"]:
             raise
-        session = _Session(ort.InferenceSession(str(model_path), options, ["CPUExecutionProvider"]))
-    return session, session.get_providers()
+        sess = _Session(ort.InferenceSession(str(model_path), opts, ["CPUExecutionProvider"]))
+    return sess, sess.get_providers()

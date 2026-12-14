@@ -1,5 +1,3 @@
-"""Test package bootstrap ensuring `src/` is importable even under embedded Python `_pth`."""
-
 from __future__ import annotations
 
 import pathlib

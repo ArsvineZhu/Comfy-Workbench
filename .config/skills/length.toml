@@ -23,6 +23,7 @@ exclude = [
   "**/.tmp/**",
   "**/src-tauri/gen/**",
   "**/packages/protocol/src/generated/**",
+  "**/internal/config/generated.go",
   "**/python/workbench_worker/schemas/**",
   "**/.codegraph/**",
   "uv.lock",

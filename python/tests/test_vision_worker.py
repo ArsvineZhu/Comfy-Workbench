@@ -1,5 +1,3 @@
-"""Offline tests for vision_worker (PixAI, U2Net, YOLO11 watermark, Oklab, unload, DirectML guard)."""
-
 from __future__ import annotations
 
 import json
@@ -76,8 +74,7 @@ class _FakeWatermarkSession:
         return ["CPUExecutionProvider"]
 
     def run(self, output_names: list[str], input_feed: dict[str, NDArray[np.float32]]) -> list[NDArray[np.float32]]:
-        _ = output_names
-        batch = input_feed["images"].shape[0]
+        _, batch = output_names, input_feed["images"].shape[0]
         out = np.zeros((batch, 5, 1), dtype=np.float32)
         out[0, :, 0] = np.array([320.0, 320.0, 128.0, 64.0, 0.82], dtype=np.float32)
         return [out]
@@ -85,29 +82,29 @@ class _FakeWatermarkSession:
 
 class VisionWorkerTests(unittest.TestCase):
     def test_select_providers_includes_directml_by_default(self) -> None:
-        fake_ort = mock.Mock()
-        fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
-        with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
+        with self.subTest("test_select_providers_includes_directml_by_default"):
+            fake_ort = mock.Mock()
+            fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
+            with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
+                self.assertEqual(
+                    ort_mod.select_providers(prefer_gpu=True), ["DmlExecutionProvider", "CPUExecutionProvider"]
+                )
+                self.assertEqual(
+                    ort_mod.select_providers(prefer_gpu=True, allow_directml=False), ["CPUExecutionProvider"]
+                )
+                self.assertEqual(ort_mod.select_providers(prefer_gpu=False), ["CPUExecutionProvider"])
+        with self.subTest("test_create_session_falls_back_to_cpu_when_gpu_init_fails"):
+            fake_session, fake_ort = _FakePixaiSession(), mock.Mock()
+            fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
+            fake_ort.InferenceSession.side_effect = [RuntimeError("D3D12 init failed"), fake_session]
+            with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
+                session, providers = ort_mod.create_session(Path("dummy.onnx"), prefer_gpu=True, allow_directml=True)
+            self.assertEqual((providers, fake_ort.InferenceSession.call_count), (["CPUExecutionProvider"], 2))
             self.assertEqual(
-                ort_mod.select_providers(prefer_gpu=True), ["DmlExecutionProvider", "CPUExecutionProvider"]
+                fake_ort.InferenceSession.call_args_list[0].args[2], ["DmlExecutionProvider", "CPUExecutionProvider"]
             )
-            self.assertEqual(ort_mod.select_providers(prefer_gpu=True, allow_directml=False), ["CPUExecutionProvider"])
-            self.assertEqual(ort_mod.select_providers(prefer_gpu=False), ["CPUExecutionProvider"])
-
-    def test_create_session_falls_back_to_cpu_when_gpu_init_fails(self) -> None:
-        fake_session = _FakePixaiSession()
-        fake_ort = mock.Mock()
-        fake_ort.get_available_providers.return_value = ["DmlExecutionProvider", "CPUExecutionProvider"]
-        fake_ort.InferenceSession.side_effect = [RuntimeError("D3D12 init failed"), fake_session]
-        with mock.patch.object(ort_mod, "_runtime", return_value=fake_ort):
-            session, providers = ort_mod.create_session(Path("dummy.onnx"), prefer_gpu=True, allow_directml=True)
-        self.assertEqual(providers, ["CPUExecutionProvider"])
-        self.assertEqual(fake_ort.InferenceSession.call_count, 2)
-        self.assertEqual(
-            fake_ort.InferenceSession.call_args_list[0].args[2], ["DmlExecutionProvider", "CPUExecutionProvider"]
-        )
-        self.assertEqual(fake_ort.InferenceSession.call_args_list[1].args[2], ["CPUExecutionProvider"])
-        _ = session
+            self.assertEqual(fake_ort.InferenceSession.call_args_list[1].args[2], ["CPUExecutionProvider"])
+            _ = session
 
     def test_vision_worker_rpc_dispatch_and_warm_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,17 +129,11 @@ class VisionWorkerTests(unittest.TestCase):
                 encoding="utf-8",
             )
             mask_out = root / "masks" / "sample_mask.png"
-
             pixai_loads = 0
             fake_pixai_session = _FakePixaiSession()
 
             def make_tagger(
-                mp: Path,
-                cp: Path,
-                input_side: int | None,
-                num_classes: int | None,
-                prefer_gpu: bool,
-                allow_dml: bool,
+                mp: Path, cp: Path, input_side: int | None, num_classes: int | None, prefer_gpu: bool, allow_dml: bool
             ) -> PixaiOnnxTagger:
                 nonlocal pixai_loads
                 pixai_loads += 1
@@ -163,7 +154,6 @@ class VisionWorkerTests(unittest.TestCase):
                     mp, prefer_gpu=pg, allow_directml=ad, session=_FakeWatermarkSession()
                 ),
             )
-
             in_r, in_w = os.pipe()
             out_r, out_w = os.pipe()
             s_in, c_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
@@ -200,7 +190,6 @@ class VisionWorkerTests(unittest.TestCase):
                 self.assertNotIn("low_conf_general", cats["general"])
                 self.assertIn("rating:general", cats["rating"])
                 self.assertEqual(cast("dict[str, object]", r2["result"])["providersUsed"], ["CPUExecutionProvider"])
-
                 rm = call(
                     3,
                     "vision.subject_mask",
@@ -213,21 +202,14 @@ class VisionWorkerTests(unittest.TestCase):
                 )
                 self.assertTrue(mask_out.is_file())
                 self.assertEqual(cast("dict[str, object]", rm["result"])["width"], 320)
-
                 ro = call(
                     4,
                     "vision.oklab",
-                    {
-                        "imagePath": str(img_path),
-                        "maskPath": str(mask_out),
-                        "threshold": 0.5,
-                        "colorCount": 3,
-                    },
+                    {"imagePath": str(img_path), "maskPath": str(mask_out), "threshold": 0.5, "colorCount": 3},
                 )
                 oklab_res = cast("dict[str, object]", ro["result"])
                 self.assertTrue(oklab_res["isSubject"])
                 self.assertGreater(len(cast("list[object]", oklab_res["swatches"])), 0)
-
                 rw = call(
                     5,
                     "vision.detect_watermarks",
@@ -243,7 +225,6 @@ class VisionWorkerTests(unittest.TestCase):
                 boxes = cast("list[dict[str, float]]", cast("dict[str, object]", rw["result"])["boxes"])
                 self.assertEqual(len(boxes), 1)
                 self.assertGreaterEqual(boxes[0]["confidence"], 0.8)
-
                 ru = call(6, "vision.unload", {"modelKind": "all"})
                 unloaded = cast("list[str]", cast("dict[str, object]", ru["result"])["unloaded"])
                 self.assertEqual(sorted(unloaded), ["pixai", "u2net", "watermark"])

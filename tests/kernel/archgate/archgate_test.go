@@ -38,9 +38,7 @@ func getArchgateBinary(t *testing.T) string {
 			errBuildBin = &buildError{msg: string(out), err: buildErr}
 		}
 	})
-	if errBuildBin != nil {
-		t.Fatalf("build tools/archgate failed: %v", errBuildBin)
-	}
+	failIf(t, errBuildBin != nil, "build tools/archgate failed: %v", errBuildBin)
 	return archgateBin
 }
 
@@ -56,18 +54,14 @@ func (e *buildError) Error() string {
 func locateRepoRoot(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
+	mustOKf(t, err, "Getwd: %v", err)
 	curr := wd
 	for {
 		if _, statErr := os.Stat(filepath.Join(curr, "go.mod")); statErr == nil {
 			return curr
 		}
 		parent := filepath.Dir(curr)
-		if parent == curr {
-			t.Fatalf("could not locate go.mod above %s", wd)
-		}
+		failIf(t, parent == curr, "could not locate go.mod above %s", wd)
 		curr = parent
 	}
 }
@@ -92,9 +86,7 @@ func runArchgate(t *testing.T, rootDir string) (int, string) {
 
 func writeFixtureWorkspace(t *testing.T, extraFiles map[string]string) string {
 	t.Helper()
-	root := t.TempDir()
-
-	base := map[string]string{
+	root, base := t.TempDir(), map[string]string{
 		"go.mod": "module example.com/cwfixture\n\ngo 1.26.0\n",
 		"tools/archgate/allow.toml": `
 magic_constant_files = ["internal/adapter/comfy/protocol.go"]
@@ -219,19 +211,13 @@ func main() {
 }
 `,
 	}
-
 	for rel, content := range extraFiles {
 		base[rel] = content
 	}
-
 	for rel, content := range base {
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", full, err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatalf("write %s: %v", full, err)
-		}
+		mustDoArg(t, os.MkdirAll(filepath.Dir(full), 0o755), "mkdir %s: %v", full)
+		mustDoArg(t, os.WriteFile(full, []byte(content), 0o644), "write %s: %v", full)
 	}
 	return root
 }
@@ -239,150 +225,141 @@ func main() {
 func TestLiveRepositoryPassesArchgate(t *testing.T) {
 	repoRoot := locateRepoRoot(t)
 	code, out := runArchgate(t, repoRoot)
-	if code != 0 {
-		t.Fatalf("archgate failed on live repository (exit=%d):\n%s", code, out)
-	}
-}
-
-func TestCleanSyntheticArchitecturePasses(t *testing.T) {
-	root := writeFixtureWorkspace(t, map[string]string{
-		"internal/domain/lora/parse.go": "package lora\nimport \"strconv\"\nfunc ParseStep(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }\n",
-	})
-	code, out := runArchgate(t, root)
-	if code != 0 {
-		t.Fatalf("clean synthetic fixture failed archgate (exit=%d):\n%s", code, out)
-	}
-}
-
-func TestArchgateRulesRejectAllNineViolations(t *testing.T) {
-	cases := []struct {
-		name     string
-		wantRule string
-		files    map[string]string
-	}{
-		{
-			name:     "AG-01 reverse DAG import diag -> store",
-			wantRule: "[AG-01]",
-			files: map[string]string{
-				"internal/diag/bad.go": `package diag
+	failIf(t, code != 0, "archgate failed on live repository (exit=%d):\n%s", code, out)
+	func() {
+		root := writeFixtureWorkspace(t, map[string]string{"internal/domain/lora/parse.go": "package lora\nimport \"strconv\"\nfunc ParseStep(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }\n"})
+		code, out := runArchgate(t, root)
+		failIf(t, code != 0, "clean synthetic fixture failed archgate (exit=%d):\n%s", code, out)
+	}()
+	func() {
+		cases := []struct {
+			name     string
+			wantRule string
+			files    map[string]string
+		}{
+			{
+				name:     "AG-01 reverse DAG import diag -> store",
+				wantRule: "[AG-01]",
+				files: map[string]string{
+					"internal/diag/bad.go": `package diag
 import "example.com/cwfixture/internal/store"
 var _ *store.DB
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-01 sibling domain import studio -> lora",
-			wantRule: "[AG-01]",
-			files: map[string]string{
-				"internal/domain/studio/sibling.go": `package studio
+			{
+				name:     "AG-01 sibling domain import studio -> lora",
+				wantRule: "[AG-01]",
+				files: map[string]string{
+					"internal/domain/studio/sibling.go": `package studio
 import "example.com/cwfixture/internal/domain/lora"
 var _ lora.Project
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-01 adapter importing store",
-			wantRule: "[AG-01]",
-			files: map[string]string{
-				"internal/adapter/comfy/bad_store.go": `package comfy
+			{
+				name:     "AG-01 adapter importing store",
+				wantRule: "[AG-01]",
+				files: map[string]string{
+					"internal/adapter/comfy/bad_store.go": `package comfy
 import "example.com/cwfixture/internal/store"
 var _ *store.DB
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-01 domain importing non-dedicated adapter",
-			wantRule: "[AG-01]",
-			files: map[string]string{
-				"internal/domain/studio/wrong_adapter.go": `package studio
+			{
+				name:     "AG-01 domain importing non-dedicated adapter",
+				wantRule: "[AG-01]",
+				files: map[string]string{
+					"internal/domain/studio/wrong_adapter.go": `package studio
 import "example.com/cwfixture/internal/adapter/colab"
 var _ colab.Runtime
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-02 domain referencing auth.Caller",
-			wantRule: "[AG-02]",
-			files: map[string]string{
-				"internal/domain/lora/bad_caller.go": `package lora
+			{
+				name:     "AG-02 domain referencing auth.Caller",
+				wantRule: "[AG-02]",
+				files: map[string]string{
+					"internal/domain/lora/bad_caller.go": `package lora
 import "example.com/cwfixture/internal/auth"
 type Bad struct { C auth.Caller }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-02 domain referencing auth.Token and auth.Service",
-			wantRule: "[AG-02]",
-			files: map[string]string{
-				"internal/domain/lora/bad_service.go": `package lora
+			{
+				name:     "AG-02 domain referencing auth.Token and auth.Service",
+				wantRule: "[AG-02]",
+				files: map[string]string{
+					"internal/domain/lora/bad_service.go": `package lora
 import "example.com/cwfixture/internal/auth"
 func Leak(_ *auth.Service, _ auth.Token) {
 	_ = auth.CurrentCaller()
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-03 WritePool referenced inside domain",
-			wantRule: "[AG-03]",
-			files: map[string]string{
-				"internal/domain/lora/bad_wp.go": `package lora
+			{
+				name:     "AG-03 WritePool referenced inside domain",
+				wantRule: "[AG-03]",
+				files: map[string]string{
+					"internal/domain/lora/bad_wp.go": `package lora
 import "example.com/cwfixture/internal/store"
 func StealWriter() {
 	_, wp := store.Open()
 	_ = wp
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-04 goroutine spawned inside domain",
-			wantRule: "[AG-04]",
-			files: map[string]string{
-				"internal/domain/lora/bad_go.go": `package lora
+			{
+				name:     "AG-04 goroutine spawned inside domain",
+				wantRule: "[AG-04]",
+				files: map[string]string{
+					"internal/domain/lora/bad_go.go": `package lora
 func SpawnIllegal() {
 	go func() {}()
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-05 net.Listen outside internal/external pipe or tunnel",
-			wantRule: "[AG-05]",
-			files: map[string]string{
-				"internal/external/http_client.go": `package external
+			{
+				name:     "AG-05 net.Listen outside internal/external pipe or tunnel",
+				wantRule: "[AG-05]",
+				files: map[string]string{
+					"internal/external/http_client.go": `package external
 import "net"
 func BadHTTPListen() { _, _ = net.Listen("tcp", "127.0.0.1:0") }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-05 tunnel TCP listener binding 0.0.0.0",
-			wantRule: "[AG-05]",
-			files: map[string]string{
-				"internal/external/tunnel.go": `package external
+			{
+				name:     "AG-05 tunnel TCP listener binding 0.0.0.0",
+				wantRule: "[AG-05]",
+				files: map[string]string{
+					"internal/external/tunnel.go": `package external
 import "net"
 func ExposedTunnel() (net.Listener, error) {
 	return net.Listen("tcp", "0.0.0.0:9000")
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-06 fmt.Println in domain",
-			wantRule: "[AG-06]",
-			files: map[string]string{
-				"internal/domain/lora/bad_print.go": `package lora
+			{
+				name:     "AG-06 fmt.Println in domain",
+				wantRule: "[AG-06]",
+				files: map[string]string{
+					"internal/domain/lora/bad_print.go": `package lora
 import "fmt"
 func DebugPrint() { fmt.Println("oops") }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-06 slog.Error and Stream.LogFailure in adapter",
-			wantRule: "[AG-06]",
-			files: map[string]string{
-				"internal/adapter/comfy/bad_log.go": `package comfy
+			{
+				name:     "AG-06 slog.Error and Stream.LogFailure in adapter",
+				wantRule: "[AG-06]",
+				files: map[string]string{
+					"internal/adapter/comfy/bad_log.go": `package comfy
 import (
 	"log/slog"
 	"example.com/cwfixture/internal/contract"
@@ -393,88 +370,97 @@ func FailLog(s *diag.Stream) {
 	s.LogFailure("op", contract.ErrorCode("ERR"))
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-07 struct field SchemaVersion and JSON api_version tag",
-			wantRule: "[AG-07]",
-			files: map[string]string{
-				"internal/domain/lora/bad_version.go": `package lora
+			{
+				name:     "AG-07 struct field SchemaVersion and JSON api_version tag",
+				wantRule: "[AG-07]",
+				files: map[string]string{
+					"internal/domain/lora/bad_version.go": `package lora
 type VersionedPayload struct {
 	SchemaVersion int    ` + "`json:\"rev\"`" + `
 	Spec          string ` + "`json:\"api_version\"`" + `
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-07 SQL DDL column schema_version",
-			wantRule: "[AG-07]",
-			files: map[string]string{
-				"internal/domain/lora/bad_ddl.go": `package lora
+			{
+				name:     "AG-07 SQL DDL column schema_version",
+				wantRule: "[AG-07]",
+				files: map[string]string{
+					"internal/domain/lora/bad_ddl.go": `package lora
 const BadDDL = "CREATE TABLE lora_runs (id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL);"
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-07 forbidden *_helpers.go filename",
-			wantRule: "[AG-07]",
-			files: map[string]string{
-				"internal/domain/lora/tag_helpers.go": `package lora
+			{
+				name:     "AG-07 forbidden *_helpers.go filename",
+				wantRule: "[AG-07]",
+				files: map[string]string{
+					"internal/domain/lora/tag_helpers.go": `package lora
 func Trim() {}
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-07 forbidden internal/common package",
-			wantRule: "[AG-07]",
-			files: map[string]string{
-				"internal/common/stuff.go": `package common
+			{
+				name:     "AG-07 forbidden internal/common package",
+				wantRule: "[AG-07]",
+				files: map[string]string{
+					"internal/common/stuff.go": `package common
 type Bag struct{}
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-08 unregistered magic number in domain",
-			wantRule: "[AG-08]",
-			files: map[string]string{
-				"internal/domain/lora/bad_magic.go": `package lora
+			{
+				name:     "AG-08 unregistered magic number in domain",
+				wantRule: "[AG-08]",
+				files: map[string]string{
+					"internal/domain/lora/bad_magic.go": `package lora
 const UnregisteredRetries = 7
 func ComputeThreshold() float64 {
 	return 0.42
 }
 `,
+				},
 			},
-		},
-		{
-			name:     "AG-03 sql.DB.BeginTx inside domain",
-			wantRule: "[AG-03]",
-			files: map[string]string{
-				"internal/domain/lora/bad_tx.go": "package lora\nimport (\"context\"; \"database/sql\")\nfunc OpenTx(d *sql.DB) { _, _ = d.BeginTx(context.Background(), nil) }\n",
-			},
-		},
-		{
-			name:     "AG-09 *_test.go inside internal/",
-			wantRule: "[AG-09]",
-			files: map[string]string{
-				"internal/diag/inline_test.go": `package diag
+			{name: "AG-03 sql.DB.BeginTx inside domain", wantRule: "[AG-03]", files: map[string]string{"internal/domain/lora/bad_tx.go": "package lora\nimport (\"context\"; \"database/sql\")\nfunc OpenTx(d *sql.DB) { _, _ = d.BeginTx(context.Background(), nil) }\n"}},
+			{
+				name:     "AG-09 *_test.go inside internal/",
+				wantRule: "[AG-09]",
+				files: map[string]string{
+					"internal/diag/inline_test.go": `package diag
 import "testing"
 func TestIllegalPlacement(t *testing.T) {}
 `,
+				},
 			},
-		},
-	}
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				root := writeFixtureWorkspace(t, tc.files)
+				code, out := runArchgate(t, root)
+				failIf(t, code == 0, "expected archgate to fail with %s, but exited 0", tc.wantRule)
+				failIf(t, !strings.Contains(out, tc.wantRule), "archgate output missing %s:\n%s", tc.wantRule, out)
+			})
+		}
+	}()
+}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			root := writeFixtureWorkspace(t, tc.files)
-			code, out := runArchgate(t, root)
-			if code == 0 {
-				t.Fatalf("expected archgate to fail with %s, but exited 0", tc.wantRule)
-			}
-			if !strings.Contains(out, tc.wantRule) {
-				t.Fatalf("archgate output missing %s:\n%s", tc.wantRule, out)
-			}
-		})
+func mustOKf(t testing.TB, err error, format string, args ...any) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf(format, args...)
+	}
+}
+func mustDoArg(t testing.TB, err error, format string, arg any) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf(format, arg, err)
+	}
+}
+func failIf(t testing.TB, cond bool, format string, args ...any) {
+	t.Helper()
+	if cond {
+		t.Fatalf(format, args...)
 	}
 }

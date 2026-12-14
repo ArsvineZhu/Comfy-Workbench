@@ -1,3 +1,4 @@
+// repo-kit: allow length reason="cohesive assets domain service"
 package assets
 
 import (

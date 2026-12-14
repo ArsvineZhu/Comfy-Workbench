@@ -1,5 +1,3 @@
-"""Behavioral parity tests between Go workflow_modes.json SSOT and Prompt-IDE Python evaluator."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -22,8 +20,7 @@ GOLDEN_PATH = ROOT / "tests" / "fixtures" / "workflow_modes_golden.json"
 
 class _PromptIdeModesModule(Protocol):
     normalize_production_prompt: Callable[
-        [dict[str, dict[str, object]], list[str] | None],
-        dict[str, dict[str, object]],
+        [dict[str, dict[str, object]], list[str] | None], dict[str, dict[str, object]]
     ]
 
 
@@ -31,11 +28,9 @@ def _load_prompt_ide_modes() -> _PromptIdeModesModule:
     pkg_name = "_v3_parity_prompt_ide"
     if f"{pkg_name}.workflow_modes" in sys.modules:
         return cast("_PromptIdeModesModule", sys.modules[f"{pkg_name}.workflow_modes"])
-
     pkg = types.ModuleType(pkg_name)
     pkg.__path__ = [str(PROMPT_IDE_PKG_DIR)]
     sys.modules[pkg_name] = pkg
-
     for mod_name in ("_types", "workflow_modes"):
         spec = importlib.util.spec_from_file_location(f"{pkg_name}.{mod_name}", PROMPT_IDE_PKG_DIR / f"{mod_name}.py")
         assert spec is not None and spec.loader is not None
@@ -47,48 +42,47 @@ def _load_prompt_ide_modes() -> _PromptIdeModesModule:
 
 class WorkflowModesParityTests(unittest.TestCase):
     def test_workflow_modes_spec_is_versionless_and_matches_go_ssot_when_present(self) -> None:
-        self.assertTrue(PROMPT_IDE_SPEC_PATH.is_file(), f"Missing Prompt-IDE spec: {PROMPT_IDE_SPEC_PATH}")
-        prompt_ide_raw: object = json.loads(PROMPT_IDE_SPEC_PATH.read_text(encoding="utf-8"))
-        self.assertIsInstance(prompt_ide_raw, dict)
-        prompt_ide_doc = cast("dict[str, object]", prompt_ide_raw)
-        self.assertNotIn("schemaVersion", prompt_ide_doc, "workflow_modes.json must not contain legacy schemaVersion")
-
-        if GO_SPEC_PATH.is_file():
-            go_raw: object = json.loads(GO_SPEC_PATH.read_text(encoding="utf-8"))
-            self.assertIsInstance(go_raw, dict)
-            self.assertNotIn("schemaVersion", cast("dict[str, object]", go_raw))
-            self.assertEqual(
-                PROMPT_IDE_SPEC_PATH.read_bytes(),
-                GO_SPEC_PATH.read_bytes(),
-                "prompt_ide/workflow_modes.json diverged from internal/domain/workflows/spec/workflow_modes.json",
+        with self.subTest("test_workflow_modes_spec_is_versionless_and_matches_go_ssot_when_present"):
+            self.assertTrue(PROMPT_IDE_SPEC_PATH.is_file(), f"Missing Prompt-IDE spec: {PROMPT_IDE_SPEC_PATH}")
+            prompt_ide_raw: object = json.loads(PROMPT_IDE_SPEC_PATH.read_text(encoding="utf-8"))
+            self.assertIsInstance(prompt_ide_raw, dict)
+            prompt_ide_doc = cast("dict[str, object]", prompt_ide_raw)
+            self.assertNotIn(
+                "schemaVersion", prompt_ide_doc, "workflow_modes.json must not contain legacy schemaVersion"
             )
-
-    def test_prompt_ide_matches_all_golden_corpus_cases(self) -> None:
-        raw: object = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
-        self.assertIsInstance(raw, dict)
-        doc = cast("dict[str, object]", raw)
-        cases = cast("list[dict[str, object]]", doc["cases"])
-        self.assertGreater(len(cases), 0)
-
-        modes_mod = _load_prompt_ide_modes()
-        output_node_cls = type("_OutputNode", (), {"OUTPUT_NODE": True})
-        regular_node_cls = type("_RegularNode", (), {"OUTPUT_NODE": False})
-        output_classes = {"PreviewImage", "SaveImage"}
-        for case in cases:
-            name = cast("str", case["name"])
-            prompt = deepcopy(cast("dict[str, dict[str, object]]", case["prompt"]))
-            targets = cast("list[str] | None", case.get("targets"))
-            expected = cast("dict[str, dict[str, object]]", case["expected"])
-            fake_nodes = types.ModuleType("nodes")
-            mappings: dict[str, type] = {}
-            for node in prompt.values():
-                cls_name = node.get("class_type")
-                if isinstance(cls_name, str):
-                    mappings[cls_name] = output_node_cls if cls_name in output_classes else regular_node_cls
-            fake_nodes.__dict__["NODE_CLASS_MAPPINGS"] = mappings
-            with self.subTest(case=name), patch.dict(sys.modules, {"nodes": fake_nodes}):
-                actual = modes_mod.normalize_production_prompt(prompt, targets)
-                self.assertEqual(actual, expected)
+            if GO_SPEC_PATH.is_file():
+                go_raw: object = json.loads(GO_SPEC_PATH.read_text(encoding="utf-8"))
+                self.assertIsInstance(go_raw, dict)
+                self.assertNotIn("schemaVersion", cast("dict[str, object]", go_raw))
+                self.assertEqual(
+                    PROMPT_IDE_SPEC_PATH.read_bytes(),
+                    GO_SPEC_PATH.read_bytes(),
+                    "prompt_ide/workflow_modes.json diverged from internal/domain/workflows/spec/workflow_modes.json",
+                )
+        with self.subTest("test_prompt_ide_matches_all_golden_corpus_cases"):
+            raw: object = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+            self.assertIsInstance(raw, dict)
+            doc = cast("dict[str, object]", raw)
+            cases = cast("list[dict[str, object]]", doc["cases"])
+            self.assertGreater(len(cases), 0)
+            modes_mod, output_node_cls = _load_prompt_ide_modes(), type("_OutputNode", (), {"OUTPUT_NODE": True})
+            regular_node_cls = type("_RegularNode", (), {"OUTPUT_NODE": False})
+            output_classes = {"PreviewImage", "SaveImage"}
+            for case in cases:
+                name = cast("str", case["name"])
+                prompt = deepcopy(cast("dict[str, dict[str, object]]", case["prompt"]))
+                targets = cast("list[str] | None", case.get("targets"))
+                expected = cast("dict[str, dict[str, object]]", case["expected"])
+                fake_nodes = types.ModuleType("nodes")
+                mappings: dict[str, type] = {}
+                for node in prompt.values():
+                    cls_name = node.get("class_type")
+                    if isinstance(cls_name, str):
+                        mappings[cls_name] = output_node_cls if cls_name in output_classes else regular_node_cls
+                fake_nodes.__dict__["NODE_CLASS_MAPPINGS"] = mappings
+                with self.subTest(case=name), patch.dict(sys.modules, {"nodes": fake_nodes}):
+                    actual = modes_mod.normalize_production_prompt(prompt, targets)
+                    self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

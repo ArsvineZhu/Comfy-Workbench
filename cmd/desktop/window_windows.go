@@ -4,6 +4,7 @@ package main
 
 import (
 	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/host"
 	"context"
 	"slices"
 	"sync/atomic"
@@ -12,7 +13,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-func runPlatformShell(ctx context.Context, cfg DesktopConfig, bridge *DesktopBridge) error {
+func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *DesktopBridge) error {
 	var quitting atomic.Bool
 	var mainWin *application.WebviewWindow
 	showWin := func() {
@@ -23,26 +24,26 @@ func runPlatformShell(ctx context.Context, cfg DesktopConfig, bridge *DesktopBri
 	}
 	app := application.New(application.Options{
 		Name: "Comfy Workbench", Description: "Comfy Workbench Desktop Host",
-		Services:     []application.Service{application.NewServiceWithOptions(bridge, application.ServiceOptions{MarshalError: bridge.MarshalError})},
-		MarshalError: bridge.MarshalError,
-		Assets:       application.AssetOptions{Handler: NewAssetHandler(resolveStaticFS(cfg), bridge)},
+		Services:     []application.Service{application.NewServiceWithOptions(bridge, application.ServiceOptions{MarshalError: bridge.core.MarshalError})},
+		MarshalError: bridge.core.MarshalError,
+		Assets:       application.AssetOptions{Handler: host.NewAssetHandler(host.ResolveStaticFS(cfg), bridge.core)},
 		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: bridge.SingleInstanceID(),
+			UniqueID: bridge.core.SingleInstanceID(),
 			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
 				if !slices.Contains(d.Args, "--background") {
 					showWin()
 				}
 			},
 		},
-		OnShutdown: bridge.Close,
+		OnShutdown: bridge.core.Close,
 	})
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Comfy Workbench", Width: 1440, Height: 920, MinWidth: 960, MinHeight: 640,
 		Hidden: cfg.Background, EnableFileDrop: true, ZoomControlEnabled: true, URL: "/",
 	})
 	mainWin.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
-		if !quitting.Load() && bridge.HasActiveJobs() {
+		if !quitting.Load() && bridge.core.HasActiveJobs() {
 			ev.Cancel()
 			mainWin.Hide()
 			return
@@ -50,7 +51,7 @@ func runPlatformShell(ctx context.Context, cfg DesktopConfig, bridge *DesktopBri
 		quitting.Store(true)
 		app.Quit()
 	})
-	bridge.BindDialogs(
+	bridge.core.BindDialogs(
 		func(opts contract.FileDialogOpts) ([]string, error) {
 			dlg := app.Dialog.OpenFile().CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(mainWin)
 			if opts.Title != "" {
@@ -83,7 +84,7 @@ func runPlatformShell(ctx context.Context, cfg DesktopConfig, bridge *DesktopBri
 	trayMenu.Add("Quit").OnClick(func(_ *application.Context) { quitting.Store(true); app.Quit() })
 	tray.SetMenu(trayMenu)
 	tray.OnClick(showWin)
-	bridge.StartEventPump(ctx, func(name string, payload any) { app.Event.Emit(name, payload) })
+	bridge.core.StartEventPump(ctx, func(name string, payload any) { app.Event.Emit(name, payload) })
 	if cfg.SelfCheck {
 		return nil
 	}

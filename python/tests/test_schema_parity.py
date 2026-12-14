@@ -1,5 +1,3 @@
-"""Contract parity tests validating Python worker RPC shapes against exported JSON Schemas."""
-
 from __future__ import annotations
 
 import io
@@ -28,10 +26,7 @@ def _load_defs(filename: str) -> dict[str, dict[str, object]]:
 
 
 def _assert_matches_schema_object(
-    tc: unittest.TestCase,
-    payload: dict[str, object],
-    schema_def: dict[str, object],
-    label: str,
+    tc: unittest.TestCase, payload: dict[str, object], schema_def: dict[str, object], label: str
 ) -> None:
     props = cast("dict[str, object]", schema_def.get("properties") or {})
     required = [str(x) for x in cast("list[object]", schema_def.get("required") or [])]
@@ -44,11 +39,8 @@ def _assert_matches_schema_object(
 
 class SchemaParityTests(unittest.TestCase):
     def test_exported_schemas_exist_and_cover_worker_methods(self) -> None:
-        vision_defs = _load_defs("vision_rpc.schema.json")
-        cv_defs = _load_defs("cv_rpc.schema.json")
-        colab_defs = _load_defs("colab_rpc.schema.json")
-        envelope_defs = _load_defs("rpc_envelope.schema.json")
-
+        vision_defs, cv_defs = _load_defs("vision_rpc.schema.json"), _load_defs("cv_rpc.schema.json")
+        colab_defs, envelope_defs = _load_defs("colab_rpc.schema.json"), _load_defs("rpc_envelope.schema.json")
         for name in (
             "VisionTagParams",
             "VisionTagResult",
@@ -62,10 +54,8 @@ class SchemaParityTests(unittest.TestCase):
             "VisionUnloadResult",
         ):
             self.assertIn(name, vision_defs)
-
         self.assertIn("CvExtractCharacterColorsParams", cv_defs)
         self.assertIn("CvExtractCharacterColorsResult", cv_defs)
-
         for name in (
             "ColabAuthStatusResult",
             "ColabAuthStartResult",
@@ -95,7 +85,6 @@ class SchemaParityTests(unittest.TestCase):
             "ColabClearSshResult",
         ):
             self.assertIn(name, colab_defs)
-
         err_payload = WorkerRpcError("GPU busy", error_code="GPU_UNAVAILABLE", details={"gpu": "L4"}).to_payload()
         _assert_matches_schema_object(self, err_payload, envelope_defs["RpcError"], "WorkerRpcError")
         err_data = cast("dict[str, object]", err_payload["data"])
@@ -113,18 +102,11 @@ class SchemaParityTests(unittest.TestCase):
             "CancelParams",
         ):
             self.assertIn(def_name, envelope_defs)
-
-        req_payload: dict[str, object] = {
-            "jsonrpc": "2.0",
-            "id": 42,
-            "method": "demo.echo",
-            "params": {"hello": "world"},
-            "traceId": "trace-py-42",
-        }
+        req_payload: dict[str, object] = json.loads(
+            '{"jsonrpc":"2.0","id":42,"method":"demo.echo","params":{"hello":"world"},"traceId":"trace-py-42"}'
+        )
         _assert_matches_schema_object(self, req_payload, envelope_defs["RpcRequest"], "RpcRequest")
-
-        out = io.BytesIO()
-        stdin = io.BytesIO((json.dumps(req_payload) + "\n").encode("utf-8"))
+        out, stdin = io.BytesIO(), io.BytesIO((json.dumps(req_payload) + "\n").encode("utf-8"))
         srv = JsonRpcServer(stdin=stdin, stdout=out)
 
         def _handler(params: JsonDict, ctx: RequestContext) -> JsonDict:
@@ -135,32 +117,26 @@ class SchemaParityTests(unittest.TestCase):
 
         srv.register("demo.echo", _handler)
         srv.serve_forever(protect_stdio=False)
-
         frames = [cast("dict[str, object]", json.loads(line)) for line in out.getvalue().decode("utf-8").splitlines()]
         log_frame = next(f for f in frames if f.get("method") == "$/log")
         out_frame = next(f for f in frames if f.get("method") == "$/output")
         prog_frame = next(f for f in frames if f.get("method") == "$/progress")
         res_frame = next(f for f in frames if "result" in f)
-
         log_params = cast("dict[str, object]", log_frame["params"])
         out_params = cast("dict[str, object]", out_frame["params"])
         prog_params = cast("dict[str, object]", prog_frame["params"])
         _assert_matches_schema_object(self, log_params, envelope_defs["LogParams"], "LogParams")
         _assert_matches_schema_object(self, out_params, envelope_defs["OutputParams"], "OutputParams")
         _assert_matches_schema_object(self, prog_params, envelope_defs["ProgressParams"], "ProgressParams")
-        self.assertEqual(log_params.get("traceId"), "trace-py-42")
-        self.assertEqual(log_params.get("name"), "demo.start")
+        self.assertEqual((log_params.get("traceId"), log_params.get("name")), ("trace-py-42", "demo.start"))
         self.assertEqual(log_params.get("fields"), {"step": 1})
         self.assertEqual(out_params, {"id": 42, "stream": "stdout", "line": "building runtime..."})
-        self.assertEqual(prog_params.get("id"), 42)
-        self.assertEqual(prog_params.get("phase"), "stage-1")
+        self.assertEqual((prog_params.get("id"), prog_params.get("phase")), (42, "stage-1"))
         self.assertEqual(cast("dict[str, object]", res_frame["result"]).get("traceId"), "trace-py-42")
 
     def test_worker_servers_register_expected_rpc_methods(self) -> None:
-        vision_srv = build_vision_server()
-        cv_srv = build_cv_server()
+        vision_srv, cv_srv = build_vision_server(), build_cv_server()
         colab_srv = build_colab_server()
-
         self.assertEqual(
             set(vision_srv.registered_methods()),
             {"vision.tag", "vision.subject_mask", "vision.detect_watermarks", "vision.oklab", "vision.unload"},

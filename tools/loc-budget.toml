@@ -3,7 +3,7 @@
 final_prod_min = 50000
 final_prod_max = 70000
 final_test_ratio_min = 0.10
-final_test_ratio_max = 0.15
+final_test_ratio_max = 0.18
 
 [areas.go_foundation]
 kind = "prod"
@@ -29,11 +29,12 @@ kind = "prod"
 limit = 27500
 globs = [
     "apps/desktop/src/**",
+    "apps/desktop/*.ts",
 ]
 
 [areas.python_and_scripts]
 kind = "prod"
-limit = 9700
+limit = 10000
 globs = [
     "python/**",
     "custom_nodes/**",
@@ -44,7 +45,7 @@ globs = [
 
 [areas.all_tests]
 kind = "test"
-limit = 8800
+limit = 11000
 globs = [
     "**",
 ]

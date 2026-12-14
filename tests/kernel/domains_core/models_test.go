@@ -38,7 +38,6 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 	payload := bytes.Repeat([]byte("SAFE_TENSORS_WEIGHT_BLOCK_"), 4096)
 	sum := sha256.Sum256(payload)
 	goodSHA := hex.EncodeToString(sum[:])
-
 	var sawHFAuth, sawRange atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer hf_unit_test_token" {
@@ -63,11 +62,8 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 		_, _ = w.Write(data)
 	}))
 	defer srv.Close()
-
 	srvURL, _ := url.Parse(srv.URL)
-	env := newTestEnv(t, &http.Client{Transport: &hfRewriteTransport{target: srvURL, base: srv.Client().Transport}, Timeout: 10 * time.Second})
-	owner := auth.OwnerCaller()
-
+	env, owner := newTestEnv(t, &http.Client{Transport: &hfRewriteTransport{target: srvURL, base: srv.Client().Transport}, Timeout: 10 * time.Second}), auth.OwnerCaller()
 	profs := callOp[models.StageProfilesOutput](t, env.cat, owner, "models.stageProfiles", nil)
 	for _, req := range []string{"minimal", "standard", "full", "noobai-vpred"} {
 		if !slices.ContainsFunc(profs.Profiles, func(p contract.StageProfileView) bool { return p.Name == req }) {
@@ -80,7 +76,6 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 			t.Fatalf("missing vision spec %q", req)
 		}
 	}
-
 	_ = callOp[contract.ModelEntry](t, env.cat, owner, "models.upsert", models.UpsertModelInput{
 		Spec: contract.ModelSpec{
 			ID: "hf_test_lora", Dest: "models/loras", SaveAs: "hf_test_lora.safetensors", Source: "hf",
@@ -91,16 +86,12 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 	dstPath := filepath.Join(env.dir, "comfyui", "models", "loras", "hf_test_lora.safetensors")
 	must(t, os.MkdirAll(filepath.Dir(dstPath), 0o700))
 	must(t, os.WriteFile(dstPath+".part", payload[:1024], 0o600))
-
 	dlJob := callOp[contract.JobView](t, env.cat, owner, "models.download", contract.ModelDownloadPayload{ID: "hf_test_lora"})
 	if finalJob := waitForJobTerminal(t, env, dlJob.ID); finalJob.Status != contract.JobSucceeded || !sawHFAuth.Load() || !sawRange.Load() {
 		t.Fatalf("download failed: status=%s hfAuth=%v range=%v err=%+v", finalJob.Status, sawHFAuth.Load(), sawRange.Load(), finalJob.Error)
 	}
 	verified := callOp[contract.ModelEntry](t, env.cat, owner, "models.verify", models.VerifyModelInput{ID: "hf_test_lora"})
-	if !verified.Spec.Installed || !verified.Spec.Verified || verified.Spec.SHA256 != goodSHA {
-		t.Fatalf("expected installed & verified model entry, got %+v", verified)
-	}
-
+	failIf(t, !verified.Spec.Installed || !verified.Spec.Verified || verified.Spec.SHA256 != goodSHA, "expected installed & verified model entry, got %+v", verified)
 	_ = callOp[contract.ModelEntry](t, env.cat, owner, "models.upsert", models.UpsertModelInput{
 		Spec: contract.ModelSpec{
 			ID: "hf_corrupt_lora", Dest: "models/loras", SaveAs: "corrupt.safetensors", Source: "hf",
@@ -121,9 +112,7 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 	}
 	badEntry, err := env.models.GetModel(context.Background(), "hf_corrupt_lora")
 	must(t, err)
-	if badEntry.Spec.Installed || badEntry.Spec.Verified {
-		t.Fatalf("corrupt model entry must not be marked installed or verified: %+v", badEntry)
-	}
+	failIf(t, badEntry.Spec.Installed || badEntry.Spec.Verified, "corrupt model entry must not be marked installed or verified: %+v", badEntry)
 }
 
 func waitForJobTerminal(t *testing.T, env *testEnv, id contract.JobID) contract.JobView {

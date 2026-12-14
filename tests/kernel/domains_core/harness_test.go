@@ -74,9 +74,7 @@ func (s *stubSafetyEvaluator) MediaPolicyBlocked(_ context.Context, sha string) 
 
 func must(t *testing.T, err error) {
 	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err, err)
 }
 
 func newTestEnv(t *testing.T, httpClient *http.Client) *testEnv {
@@ -98,13 +96,10 @@ func newTestEnv(t *testing.T, httpClient *http.Client) *testEnv {
 	authSvc := auth.New(db, eng, stream, cfg)
 	cat := catalog.New(dir, eng, authSvc, cfg, stream)
 	cat.RegisterSysOps()
-
 	if httpClient == nil {
 		httpClient = external.NewHTTP(external.PolicyExternal, external.HTTPOptions{RequestTimeout: 10 * time.Second})
 	}
-	secrets := map[string]string{"huggingface.token": "hf_unit_test_token"}
-	safety := &stubSafetyEvaluator{views: map[string]contract.SafetyView{}, blocked: map[string]bool{}}
-
+	secrets, safety := map[string]string{"huggingface.token": "hf_unit_test_token"}, &stubSafetyEvaluator{views: map[string]contract.SafetyView{}, blocked: map[string]bool{}}
 	dictSvc, err := dictionary.New(db, eng, cfg, dir, repoRoot)
 	must(t, err)
 	modelsSvc, err := models.New(db, eng, cfg, httpClient, models.SecretReaderFunc(func(k string) (string, error) {
@@ -117,7 +112,6 @@ func newTestEnv(t *testing.T, httpClient *http.Client) *testEnv {
 	must(t, dictSvc.Register(cat))
 	must(t, modelsSvc.Register(cat))
 	must(t, assetsSvc.Register(cat))
-
 	t.Cleanup(func() {
 		authSvc.Close()
 		_ = eng.Shutdown(context.Background())

@@ -1,3 +1,4 @@
+@layer components {
 .settings-dialog { display: flex; flex-direction: column; width: min(56rem, 94vw); max-width: 56rem; height: min(40rem, 86dvh); padding: 0; overflow: hidden; }
 .settings-dialog__header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.875rem 2.5rem 0.875rem 1.25rem; border-bottom: 1px solid var(--border-hairline); }
 .settings-dialog__body { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
@@ -11,3 +12,4 @@
 .settings-row:last-child { border-bottom: 0; }
 .settings-row__meta { flex: 1; min-width: 12rem; }
 .settings-row__control { display: flex; align-items: center; gap: 0.5rem; min-width: 11rem; justify-content: flex-end; }
+}

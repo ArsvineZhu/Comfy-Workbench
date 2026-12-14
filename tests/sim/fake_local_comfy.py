@@ -1,5 +1,3 @@
-"""Thin TCP/HTTP/WS forwarder acting as local ComfyUI `main.py`, proxying to MockComfyServer."""
-
 from __future__ import annotations
 
 import argparse
@@ -13,10 +11,7 @@ from typing import cast
 
 
 def _proxy_pair(
-    client: socket.socket,
-    upstream: socket.socket,
-    active_sockets: set[socket.socket],
-    sockets_lock: threading.Lock,
+    client: socket.socket, upstream: socket.socket, active_sockets: set[socket.socket], sockets_lock: threading.Lock
 ) -> None:
     with sockets_lock:
         active_sockets.add(client)
@@ -65,13 +60,11 @@ def main() -> int:
     parser.add_argument("--listen", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8188)
     args, _ = parser.parse_known_args()
-
     target_port_raw = os.environ.get("E2E_MOCK_COMFY_PORT", "").strip()
     if not target_port_raw.isdigit():
         sys.stderr.write("fake_local_comfy requires E2E_MOCK_COMFY_PORT to forward to MockComfyServer.\n")
         return 2
     target_port = int(target_port_raw)
-
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.settimeout(0.25)
@@ -91,9 +84,7 @@ def main() -> int:
                 client.close()
                 continue
             threading.Thread(
-                target=_proxy_pair,
-                args=(client, upstream, active_sockets, sockets_lock),
-                daemon=True,
+                target=_proxy_pair, args=(client, upstream, active_sockets, sockets_lock), daemon=True
             ).start()
     except KeyboardInterrupt:
         return 0

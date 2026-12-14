@@ -1,3 +1,4 @@
+@layer components {
 .agent-popover { width: min(26rem, 92vw); max-height: min(34rem, 84dvh); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .agent-popover__header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-hairline); }
 .agent-popover__body { flex: 1; min-height: 0; overflow-y: auto; padding: 0.75rem 1rem; display: flex; flex-direction: column; gap: 0.875rem; }
@@ -5,3 +6,4 @@
 .agent-proposals-grid { display: grid; grid-template-columns: 16rem minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
 @media (max-width: 44rem) { .agent-proposals-grid { grid-template-columns: minmax(0, 1fr); } }
 .agent-diff-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; padding: 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border-hairline); background: var(--bg-app); font-family: var(--font-mono); font-size: 11px; }
+}

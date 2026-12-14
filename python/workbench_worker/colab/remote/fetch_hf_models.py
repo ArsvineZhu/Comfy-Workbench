@@ -1,5 +1,3 @@
-"""Remote script: download public HuggingFace models into Google Drive with SHA256 verification."""
-
 from __future__ import annotations
 
 import base64
@@ -15,41 +13,27 @@ from typing import IO, cast
 from urllib.parse import urlparse
 
 _CFG_B64 = ""
-# __INJECT_CFG__
-
 _DEFAULT_DRIVE_SUBDIRS = ("input", "output", "workflows", "local_custom_nodes")
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 
 class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Strip Authorization when redirected across hosts (e.g. HF Hub -> signed CDN)."""
-
     def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
     ) -> urllib.request.Request | None:
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is None:
-            return None
-        old_u, new_u = urlparse(req.full_url), urlparse(newurl)
-        if (old_u.scheme.lower(), old_u.netloc.lower()) != (new_u.scheme.lower(), new_u.netloc.lower()):
-            for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
-                for key in list(hdr_dict.keys()):
-                    if key.lower() == "authorization":
-                        hdr_dict.pop(key, None)
+        ou, nu = urlparse(req.full_url), urlparse(newurl)
+        if new_req is not None and (ou.scheme.lower(), ou.netloc.lower()) != (nu.scheme.lower(), nu.netloc.lower()):
+            for d in (new_req.headers, new_req.unredirected_hdrs):
+                for key in [k for k in d if k.lower() == "authorization"]:
+                    d.pop(key, None)
         return new_req
 
 
 def _load_cfg() -> dict[str, object]:
     if not _CFG_B64:
         raise RuntimeError("Missing injected _CFG_B64")
-    decoded: object = json.loads(base64.b64decode(_CFG_B64).decode("utf-8"))
-    if not isinstance(decoded, dict):
+    if not isinstance(decoded := json.loads(base64.b64decode(_CFG_B64).decode("utf-8")), dict):
         raise TypeError("Expected mapping payload")
     return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
 
@@ -79,16 +63,6 @@ def _as_str_list(val: object) -> list[str]:
     return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
 
 
-def _as_models(val: object) -> list[dict[str, object]]:
-    if not isinstance(val, list):
-        return []
-    return [
-        {str(k): v for k, v in cast("dict[object, object]", item).items()}
-        for item in cast("list[object]", val)
-        if isinstance(item, dict)
-    ]
-
-
 def sha256_file(path: pathlib.Path) -> str:
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest().lower()
@@ -98,116 +72,83 @@ def main() -> int:
     cfg = _load_cfg()
     drive_root = pathlib.Path(_as_str(cfg["drive_root"], "drive_root"))
     tmp_dir = pathlib.Path(_as_str(cfg.get("tmp_dir", "/content/_hf_tmp"), "tmp_dir"))
-    verify_existing = (
-        bool(cfg.get("verify_existing_sha256", False)) or os.environ.get("VERIFY_EXISTING_SHA256", "0") == "1"
+    verify_sha = bool(cfg.get("verify_existing_sha256", False)) or os.environ.get("VERIFY_EXISTING_SHA256", "0") == "1"
+    raw_m = cfg.get("hf_models")
+    hf_models = (
+        [
+            {str(k): v for k, v in cast("dict[object, object]", it).items()}
+            for it in cast("list[object]", raw_m)
+            if isinstance(it, dict)
+        ]
+        if isinstance(raw_m, list)
+        else []
     )
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    hf_models = _as_models(cfg.get("hf_models"))
-
     if not drive_root.exists():
         print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
         return 1
-
-    drive_subdirs = _as_str_list(cfg.get("drive_subdirs")) or list(
+    subdirs = _as_str_list(cfg.get("drive_subdirs")) or list(
         dict.fromkeys([*(_as_str(m["dest"], "dest") for m in hf_models), *_DEFAULT_DRIVE_SUBDIRS])
     )
-    for sub in drive_subdirs:
+    for sub in subdirs:
         (drive_root / _safe_rel(sub, "drive_subdir")).mkdir(parents=True, exist_ok=True)
-
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    headers: dict[str, str] = {"User-Agent": _GOOGLE_AGENT_UA}
-    if hf_token:
-        headers["Authorization"] = f"Bearer {hf_token}"
+    tok = os.environ.get("HF_TOKEN", "").strip()
+    headers = {"User-Agent": _GOOGLE_AGENT_UA, **({"Authorization": f"Bearer {tok}"} if tok else {})}
     opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
-
-    for item in hf_models:
-        item_id = _as_str(item["id"], "id")
-        dest_rel = _safe_rel(_as_str(item["dest"], "dest"), "dest")
-        save_as = _safe_rel(_as_str(item["save_as"], "save_as"), "save_as", single_segment=True)
-        url = _as_str(item["url"], "url")
-        expected_bytes = _as_int(item["bytes"], "bytes")
-        expected_sha = _as_str(item["sha256"], "sha256").lower()
-
-        dest_path = drive_root / dest_rel / save_as
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if dest_path.exists() and dest_path.stat().st_size == expected_bytes:
-            if not verify_existing:
-                print(f"[SKIP] {dest_rel}/{save_as} ({expected_bytes / (1024**2):.2f} MB)", flush=True)
+    for it in hf_models:
+        iid, dest_rel = _as_str(it["id"], "id"), _safe_rel(_as_str(it["dest"], "dest"), "dest")
+        save_as = _safe_rel(_as_str(it["save_as"], "save_as"), "save_as", single_segment=True)
+        url, exp_b = _as_str(it["url"], "url"), _as_int(it["bytes"], "bytes")
+        exp_sha, dest_p = _as_str(it["sha256"], "sha256").lower(), drive_root / dest_rel / save_as
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        if dest_p.exists() and dest_p.stat().st_size == exp_b:
+            if not verify_sha:
+                print(f"[SKIP] {dest_rel}/{save_as} ({exp_b / (1024**2):.2f} MB)", flush=True)
                 continue
-            actual_sha = sha256_file(dest_path)
-            if actual_sha == expected_sha:
+            if (act_sha := sha256_file(dest_p)) == exp_sha:
                 print(f"[OK]   {dest_rel}/{save_as} (SHA256 verified)", flush=True)
                 continue
-            print(f"[REDO] {save_as} SHA256 mismatch: {actual_sha} != {expected_sha}", flush=True)
-
-        part_path = tmp_dir / (save_as + ".part")
-        tmp_drive = dest_path.with_name(dest_path.name + ".part")
-        if part_path.exists():
-            part_path.unlink()
-
-        print(f"[DOWN] {save_as} ({expected_bytes / (1024**2):.2f} MB) <- {url}", flush=True)
-        h = hashlib.sha256()
-        written = 0
-        next_pct = 10
-        req = urllib.request.Request(url, headers=headers)
+            print(f"[REDO] {save_as} SHA256 mismatch: {act_sha} != {exp_sha}", flush=True)
+        part_p, tmp_d = tmp_dir / f"{save_as}.part", dest_p.with_name(f"{dest_p.name}.part")
+        part_p.unlink(missing_ok=True)
+        print(f"[DOWN] {save_as} ({exp_b / (1024**2):.2f} MB) <- {url}", flush=True)
+        h, written, next_pct = hashlib.sha256(), 0, 10
         try:
-            with opener.open(req, timeout=60) as resp:
-                raw_cl = resp.headers.get("Content-Length")
-                total = int(raw_cl) if raw_cl else expected_bytes
-                with open(part_path, "wb") as f:
-                    while chunk := resp.read(1024 * 1024):
-                        if not isinstance(chunk, (bytes, bytearray)):
-                            continue
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=60) as resp, open(part_p, "wb") as f:
+                total = int(cl) if (cl := resp.headers.get("Content-Length")) else exp_b
+                while chunk := resp.read(1024 * 1024):
+                    if isinstance(chunk, bytes | bytearray):
                         f.write(chunk)
                         h.update(chunk)
                         written += len(chunk)
-                        pct = int(written * 100 / max(total, 1))
-                        while pct >= next_pct and next_pct <= 100:
-                            print(
-                                f"  [{item_id}] {next_pct:3d}% ({written / (1024**2):.1f}/{total / (1024**2):.1f} MB)",
-                                flush=True,
-                            )
+                        while int(written * 100 / max(total, 1)) >= next_pct and next_pct <= 100:
+                            mb_w, mb_t = written / (1024**2), total / (1024**2)
+                            print(f"  [{iid}] {next_pct:3d}% ({mb_w:.1f}/{mb_t:.1f} MB)", flush=True)
                             next_pct += 10
-
-            actual_sha = h.hexdigest().lower()
-            if written != expected_bytes:
-                raise RuntimeError(f"Size mismatch for {save_as}: {written} != {expected_bytes}")
-            if actual_sha != expected_sha:
-                raise RuntimeError(f"SHA256 mismatch for {save_as}: {actual_sha} != {expected_sha}")
-
-            shutil.move(str(part_path), str(tmp_drive))
-            os.replace(str(tmp_drive), str(dest_path))
-            print(f"[SAVED] {dest_path} (SHA256 OK)", flush=True)
+            if written != exp_b or h.hexdigest().lower() != exp_sha:
+                raise RuntimeError(f"Integrity mismatch for {save_as}: bytes={written}/{exp_b}")
+            shutil.move(str(part_p), str(tmp_d))
+            os.replace(str(tmp_d), str(dest_p))
+            print(f"[SAVED] {dest_p} (SHA256 OK)", flush=True)
         except BaseException:
-            for p in (part_path, tmp_drive):
-                if p.exists():
-                    p.unlink()
+            part_p.unlink(missing_ok=True)
+            tmp_d.unlink(missing_ok=True)
             raise
-
     shutil.rmtree(tmp_dir, ignore_errors=True)
-    required_paths = _as_str_list(cfg.get("required_check_paths")) or [
+    req_paths = _as_str_list(cfg.get("required_check_paths")) or [
         f"{_safe_rel(_as_str(m['dest']), 'dest')}/{_safe_rel(_as_str(m['save_as']), 'save_as', single_segment=True)}"
         for m in hf_models
     ]
-    missing_count = 0
-    for rel in required_paths:
-        clean_rel = _safe_rel(rel, "required_check_paths")
-        p = drive_root / clean_rel
-        ok = p.exists()
-        if not ok:
-            missing_count += 1
-        size_str = f"({p.stat().st_size / (1024**2):.2f} MB)" if ok else "(MISSING)"
-        print(f"  {'OK  ' if ok else 'MISS'} {clean_rel} {size_str}", flush=True)
-
-    if missing_count == 0:
-        print("\nALL_ASSETS_READY", flush=True)
-        return 0
-    print(f"\nWARNING: {missing_count} item(s) missing in Drive.", flush=True)
-    return 2
+    missing = 0
+    for rel in req_paths:
+        ok = (p := drive_root / (cr := _safe_rel(rel, "required_check_paths"))).exists()
+        missing += 0 if ok else 1
+        sz = f"({p.stat().st_size / (1024**2):.2f} MB)" if ok else "(MISSING)"
+        print(f"  {'OK  ' if ok else 'MISS'} {cr} {sz}", flush=True)
+    print("\nALL_ASSETS_READY" if missing == 0 else f"\nWARNING: {missing} item(s) missing in Drive.", flush=True)
+    return 0 if missing == 0 else 2
 
 
 if __name__ == "__main__":
-    rc = main()
-    if rc != 0:
+    if (rc := main()) != 0:
         sys.exit(rc)

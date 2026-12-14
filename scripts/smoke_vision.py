@@ -1,5 +1,3 @@
-"""End-to-end local ONNX vision worker smoke test (`vision.tag`, `subject_mask`, `detect_watermarks`, `unload`)."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,8 +20,7 @@ from typing import IO, cast
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST = ROOT / "manifest.toml"
-DEFAULT_REGISTRY = ROOT / "config" / "registry.toml"
+DEFAULT_MANIFEST, DEFAULT_REGISTRY = ROOT / "manifest.toml", ROOT / "config" / "registry.toml"
 DEFAULT_CACHE_DIR = ROOT / ".cache" / "smoke-data" / "vision_models"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 SYNTHETIC_SIDE = 768
@@ -64,47 +61,37 @@ def load_manifest_vision_models(manifest_path: Path) -> dict[str, VisionModelAss
     doc = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(section := doc.get("vision_models"), dict):
         raise ValueError(f"{manifest_path}: missing [vision_models] table")
-    section_map = cast("dict[str, object]", section)
-    assets: dict[str, VisionModelAsset] = {}
+    section_map, assets = cast("dict[str, object]", section), dict[str, VisionModelAsset]()
     for key in REQUIRED_MODEL_KEYS:
         if not isinstance(raw_entry := section_map.get(key), dict):
             raise ValueError(f"{manifest_path}: missing [vision_models.{key}]")
-        entry = cast("dict[str, object]", raw_entry)
-        name, rel_path, url, raw_sha = entry.get("name"), entry.get("path"), entry.get("url"), entry.get("sha256")
+        e = cast("dict[str, object]", raw_entry)
+        name, rel, url, sha = e.get("name"), e.get("path"), e.get("url"), e.get("sha256")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{manifest_path}: [vision_models.{key}].name invalid")
-        if not isinstance(rel_path, str) or not rel_path.strip() or rel_path.startswith("/") or ".." in rel_path:
-            raise ValueError(f"{manifest_path}: [vision_models.{key}].path invalid: {rel_path!r}")
+        if not isinstance(rel, str) or not rel.strip() or rel.startswith("/") or ".." in rel:
+            raise ValueError(f"{manifest_path}: [vision_models.{key}].path invalid: {rel!r}")
         if not isinstance(url, str) or not url.startswith(("https://", "http://")):
             raise ValueError(f"{manifest_path}: [vision_models.{key}].url invalid: {url!r}")
-        if raw_sha is not None and (not isinstance(raw_sha, str) or len(raw_sha.strip()) != 64):
+        if sha is not None and (not isinstance(sha, str) or len(sha.strip()) != 64):
             raise ValueError(f"{manifest_path}: [vision_models.{key}].sha256 must be 64-char hex")
-        assets[key] = VisionModelAsset(
-            key,
-            name.strip(),
-            rel_path.strip(),
-            url.strip(),
-            raw_sha.strip().lower() if isinstance(raw_sha, str) else None,
-            _opt_pos_int(entry, "size_bytes"),
-            _opt_pos_int(entry, "input_side"),
-            _opt_pos_int(entry, "num_classes"),
-            _opt_pos_int(entry, "full_side"),
-            _opt_pos_int(entry, "crop_side"),
-        )
+        opt = [_opt_pos_int(e, k) for k in ("size_bytes", "input_side", "num_classes", "full_side", "crop_side")]
+        clean_sha = sha.strip().lower() if isinstance(sha, str) else None
+        assets[key] = VisionModelAsset(key, name.strip(), rel.strip(), url.strip(), clean_sha, *opt)
     return assets
 
 
 def _collect_registry_defaults(node: object, out: dict[str, object]) -> None:
     if isinstance(node, dict):
-        mapping = cast("dict[str, object]", node)
-        if isinstance(key_val := mapping.get("key"), str) and "default" in mapping:
-            out[key_val] = mapping["default"]
-        for k, v in mapping.items():
+        m = cast("dict[str, object]", node)
+        if isinstance(kv := m.get("key"), str) and "default" in m:
+            out[kv] = m["default"]
+        for k, v in m.items():
             if isinstance(v, dict):
-                v_map = cast("dict[str, object]", v)
-                if "default" in v_map:
-                    out.setdefault(k, v_map["default"])
-                _collect_registry_defaults(v_map, out)
+                vm = cast("dict[str, object]", v)
+                if "default" in vm:
+                    out.setdefault(k, vm["default"])
+                _collect_registry_defaults(vm, out)
             elif isinstance(v, list):
                 _collect_registry_defaults(cast("list[object]", v), out)
             elif isinstance(v, int | float | str) and not isinstance(v, bool):
@@ -116,8 +103,7 @@ def _collect_registry_defaults(node: object, out: dict[str, object]) -> None:
 
 def _lookup_num(values: Mapping[str, object], keys: tuple[str, ...], fallback: float) -> float:
     for name in keys:
-        raw = values.get(name)
-        if (isinstance(raw, int | float) and not isinstance(raw, bool)) or isinstance(raw, str):
+        if (isinstance(raw := values.get(name), int | float) and not isinstance(raw, bool)) or isinstance(raw, str):
             return float(raw)
     return fallback
 
@@ -134,16 +120,14 @@ def resolve_thresholds(
     if registry_path is not None and registry_path.is_file():
         _collect_registry_defaults(tomllib.loads(registry_path.read_text(encoding="utf-8")), found)
     raw_t = _lookup_num(found, ("rawThreshold", "pixaiRawThreshold", "tagRawThreshold", "raw_threshold"), 0.10)
-    gen_t = _lookup_num(
-        found, ("generalThreshold", "pixaiGeneralThreshold", "tagGeneralThreshold", "general_threshold"), 0.35
-    )
+    gen_t = _lookup_num(found, ("generalThreshold", "pixaiGeneralThreshold", "general_threshold"), 0.35)
     wm_c = _lookup_num(found, ("confidenceMin", "watermarkConfidenceMin", "confidence_min"), 0.25)
     wm_m = int(_lookup_num(found, ("maxRegions", "watermarkMaxRegions", "max_regions"), 32.0))
     return SmokeThresholds(
-        cli_tag_raw if cli_tag_raw is not None else raw_t,
-        cli_tag_general if cli_tag_general is not None else gen_t,
-        cli_wm_conf if cli_wm_conf is not None else wm_c,
-        cli_wm_max if cli_wm_max is not None else wm_m,
+        raw_t if cli_tag_raw is None else cli_tag_raw,
+        gen_t if cli_tag_general is None else cli_tag_general,
+        wm_c if cli_wm_conf is None else cli_wm_conf,
+        wm_m if cli_wm_max is None else cli_wm_max,
     )
 
 
@@ -160,8 +144,8 @@ def ensure_cached_asset(
         raise ValueError(f"Refusing path outside cache directory: {asset.rel_path}")
     if (
         dest.is_file()
-        and dest.stat().st_size > 0
-        and (asset.size_bytes is None or dest.stat().st_size == asset.size_bytes)
+        and (sz := dest.stat().st_size) > 0
+        and (asset.size_bytes is None or sz == asset.size_bytes)
         and (asset.sha256 is None or sha256_file(dest) == asset.sha256)
     ):
         return dest
@@ -171,7 +155,7 @@ def ensure_cached_asset(
     if asset.size_bytes is not None and offset > asset.size_bytes:
         part.unlink(missing_ok=True)
         offset = 0
-    if not (asset.size_bytes is not None and offset == asset.size_bytes):
+    if asset.size_bytes is None or offset != asset.size_bytes:
         headers = {"User-Agent": user_agent, **({"Range": f"bytes={offset}-"} if offset > 0 else {})}
         try:
             with urllib.request.urlopen(urllib.request.Request(asset.url, headers=headers), timeout=timeout_secs) as r:
@@ -197,12 +181,12 @@ def ensure_cached_asset(
 
 def generate_synthetic_png(path: Path, *, side: int = SYNTHETIC_SIDE) -> Path:
     image = Image.new("RGB", (side, side), (232, 238, 248))
-    draw, band, cx, cy = ImageDraw.Draw(image), max(1, side // 16), side // 2, side // 2
+    draw, band, c = ImageDraw.Draw(image), max(1, side // 16), side // 2
     for idx in range(16):
         s = 235 - idx * 4
         draw.rectangle((0, idx * band, side - 1, side if idx == 15 else (idx + 1) * band), fill=(s, s + 8, 246))
-    draw.ellipse((cx - 170, cy - 110, cx + 170, cy + 280), fill=(52, 68, 112), outline=(24, 30, 52), width=5)
-    draw.ellipse((cx - 95, cy - 235, cx + 95, cy - 45), fill=(246, 212, 194), outline=(36, 28, 32), width=4)
+    draw.ellipse((c - 170, c - 110, c + 170, c + 280), fill=(52, 68, 112), outline=(24, 30, 52), width=5)
+    draw.ellipse((c - 95, c - 235, c + 95, c - 45), fill=(246, 212, 194), outline=(36, 28, 32), width=4)
     draw.rectangle((side - 188, side - 68, side - 24, side - 22), fill=(250, 250, 250), outline=(40, 40, 40), width=2)
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path, format="PNG")
@@ -264,8 +248,7 @@ def _assert_smoke_outputs(
     boxes, wm_prov = wm_res.get("boxes"), wm_res.get("providersUsed")
     if not isinstance(boxes, list) or not isinstance(wm_prov, list) or not wm_prov:
         raise AssertionError(f"Invalid detect_watermarks response: {wm_res!r}")
-    box_list = cast("list[object]", boxes)
-    if len(box_list) > thresholds.watermark_max_boxes:
+    if len(box_list := cast("list[object]", boxes)) > thresholds.watermark_max_boxes:
         raise AssertionError("Watermark count exceeded maxRegions")
     for raw_box in box_list:
         box = cast("dict[str, object]", raw_box) if isinstance(raw_box, dict) else {}
@@ -292,8 +275,7 @@ def run_vision_worker_smoke(
     side: int = SYNTHETIC_SIDE,
     extra_pythonpath: Path | None = None,
 ) -> dict[str, object]:
-    env = dict(os.environ)
-    py_root = str((extra_pythonpath or (ROOT / "python")).resolve())
+    env, py_root = dict(os.environ), str((extra_pythonpath or (ROOT / "python")).resolve())
     env["PYTHONPATH"] = f"{py_root}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else py_root
     with tempfile.TemporaryDirectory(prefix="wb-smoke-vision-") as tmp:
         tmp_dir = Path(tmp)
@@ -317,53 +299,45 @@ def run_vision_worker_smoke(
         err_t.start()
         try:
             pixai, u2, wm = assets["pixai_onnx"], assets["u2net"], assets["watermark_detector"]
-            tag_res = _rpc_call(
-                p_in,
-                p_out,
-                1,
-                "vision.tag",
-                {
-                    "imagePath": str(img_p),
-                    "modelPath": str(model_paths["pixai_onnx"]),
-                    "configPath": str(model_paths["pixai_config"]),
-                    "rawThreshold": thresholds.tag_raw,
-                    "generalThreshold": thresholds.tag_general,
-                    "preferGpu": prefer_gpu,
-                    **({"inputSide": pixai.input_side} if pixai.input_side else {}),
-                    **({"numClasses": pixai.num_classes} if pixai.num_classes else {}),
-                },
-            )
-            mask_res = _rpc_call(
-                p_in,
-                p_out,
-                2,
-                "vision.subject_mask",
-                {
-                    "imagePath": str(img_p),
-                    "modelPath": str(model_paths["u2net"]),
-                    "outputMaskPath": str(mask_p),
-                    **({"inputSide": u2.input_side} if u2.input_side else {}),
-                },
-            )
-            wm_res = _rpc_call(
-                p_in,
-                p_out,
-                3,
-                "vision.detect_watermarks",
-                {
-                    "imagePath": str(img_p),
-                    "modelPath": str(model_paths["watermark_detector"]),
-                    "confidenceMin": thresholds.watermark_conf_min,
-                    "maxRegions": thresholds.watermark_max_boxes,
-                    "preferGpu": prefer_gpu,
-                    **({"fullSide": wm.full_side} if wm.full_side else {}),
-                    **({"cropSide": wm.crop_side} if wm.crop_side else {}),
-                },
-            )
+            tag_p: dict[str, object] = {
+                "imagePath": str(img_p),
+                "modelPath": str(model_paths["pixai_onnx"]),
+                "configPath": str(model_paths["pixai_config"]),
+                "rawThreshold": thresholds.tag_raw,
+                "generalThreshold": thresholds.tag_general,
+                "preferGpu": prefer_gpu,
+            }
+            if pixai.input_side:
+                tag_p["inputSide"] = pixai.input_side
+            if pixai.num_classes:
+                tag_p["numClasses"] = pixai.num_classes
+            mask_p_req: dict[str, object] = {
+                "imagePath": str(img_p),
+                "modelPath": str(model_paths["u2net"]),
+                "outputMaskPath": str(mask_p),
+                **({"inputSide": u2.input_side} if u2.input_side else {}),
+            }
+            wm_p: dict[str, object] = {
+                "imagePath": str(img_p),
+                "modelPath": str(model_paths["watermark_detector"]),
+                "confidenceMin": thresholds.watermark_conf_min,
+                "maxRegions": thresholds.watermark_max_boxes,
+                "preferGpu": prefer_gpu,
+            }
+            if wm.full_side:
+                wm_p["fullSide"] = wm.full_side
+            if wm.crop_side:
+                wm_p["cropSide"] = wm.crop_side
+            tag_res = _rpc_call(p_in, p_out, 1, "vision.tag", tag_p)
+            mask_res = _rpc_call(p_in, p_out, 2, "vision.subject_mask", mask_p_req)
+            wm_res = _rpc_call(p_in, p_out, 3, "vision.detect_watermarks", wm_p)
             tag_count, box_count = _assert_smoke_outputs(tag_res, mask_res, wm_res, mask_p, side, thresholds)
             unload_res = _rpc_call(p_in, p_out, 4, "vision.unload", {"modelKind": "all"})
-            unloaded = unload_res.get("unloaded")
-            if not isinstance(unloaded, list) or set(cast("list[object]", unloaded)) != {"pixai", "u2net", "watermark"}:
+            if not isinstance(unloaded := unload_res.get("unloaded"), list) or set(cast("list[object]", unloaded)) != {
+                "pixai",
+                "u2net",
+                "watermark",
+            }:
                 raise AssertionError(f"Unexpected vision.unload result: {unload_res!r}")
             p_in.close()
             exit_code = proc.wait(timeout=30.0)
@@ -390,22 +364,24 @@ def run_vision_worker_smoke(
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    p.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
-    p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
+    for flag, default in (
+        ("--manifest", DEFAULT_MANIFEST),
+        ("--registry", DEFAULT_REGISTRY),
+        ("--cache-dir", DEFAULT_CACHE_DIR),
+    ):
+        p.add_argument(flag, type=Path, default=default)
     p.add_argument("--python", default=sys.executable)
     p.add_argument("--worker-module", default="workbench_worker.vision_worker")
     p.add_argument("--user-agent", default=os.environ.get("WORKBENCH_HTTP_USER_AGENT", DEFAULT_USER_AGENT))
     p.add_argument("--download-timeout", type=float, default=300.0)
-    p.add_argument("--raw-threshold", type=float, default=None)
-    p.add_argument("--general-threshold", type=float, default=None)
-    p.add_argument("--confidence-min", type=float, default=None)
+    for flag in ("--raw-threshold", "--general-threshold", "--confidence-min"):
+        p.add_argument(flag, type=float, default=None)
     p.add_argument("--max-regions", type=int, default=None)
-    p.add_argument("--cpu-only", action="store_true")
-    p.add_argument("--json", action="store_true")
+    for flag in ("--cpu-only", "--json"):
+        p.add_argument(flag, action="store_true")
     args = p.parse_args(argv)
     assets = load_manifest_vision_models(args.manifest)
-    thresholds = resolve_thresholds(
+    th = resolve_thresholds(
         args.registry,
         cli_tag_raw=args.raw_threshold,
         cli_tag_general=args.general_threshold,
@@ -423,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         worker_module=str(args.worker_module),
         model_paths=cached,
         assets=assets,
-        thresholds=thresholds,
+        thresholds=th,
         prefer_gpu=not bool(args.cpu_only),
     )
     print(json.dumps(summary, indent=2) if args.json else f"[smoke_vision] OK {summary}")

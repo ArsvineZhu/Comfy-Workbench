@@ -198,15 +198,15 @@ type AssetDetail struct {
 }
 
 type NsfwEvaluationReport struct {
-	TotalSamples    int     `json:"totalSamples"`
-	TruePositives   int     `json:"truePositives"`
-	FalsePositives  int     `json:"falsePositives"`
-	TrueNegatives   int     `json:"trueNegatives"`
-	FalseNegatives  int     `json:"falseNegatives"`
-	Precision       float64 `json:"precision"`
-	Recall          float64 `json:"recall"`
-	ExplicitThresh  float64 `json:"explicitThreshold"`
-	MissingImages   int     `json:"missingImages"`
+	TotalSamples   int     `json:"totalSamples"`
+	TruePositives  int     `json:"truePositives"`
+	FalsePositives int     `json:"falsePositives"`
+	TrueNegatives  int     `json:"trueNegatives"`
+	FalseNegatives int     `json:"falseNegatives"`
+	Precision      float64 `json:"precision"`
+	Recall         float64 `json:"recall"`
+	ExplicitThresh float64 `json:"explicitThreshold"`
+	MissingImages  int     `json:"missingImages"`
 }
 
 // --- Workflows, Collections & Single-Side Prompt Compilation Contracts ---
@@ -465,22 +465,22 @@ type QuickTagGroup struct {
 }
 
 type LoraProjectConfig struct {
-	TargetSteps            int             `json:"targetSteps"`
-	EffectiveBatch         int             `json:"effectiveBatch"`
-	NetworkDim             *int            `json:"networkDim,omitempty"`
-	NetworkAlpha           *int            `json:"networkAlpha,omitempty"`
-	ConvDim                *int            `json:"convDim,omitempty"`
-	ConvAlpha              *int            `json:"convAlpha,omitempty"`
-	UnetLR                 *float64        `json:"unetLr,omitempty"`
-	MaxTrainStepsOverride  *int            `json:"maxTrainStepsOverride,omitempty"`
-	ExtraBlacklist         []string        `json:"extraBlacklist,omitempty"`
-	KeepTags               []string        `json:"keepTags,omitempty"`
-	QuickTagGroups         []QuickTagGroup `json:"quickTagGroups,omitempty"`
+	TargetSteps           int             `json:"targetSteps"`
+	EffectiveBatch        int             `json:"effectiveBatch"`
+	NetworkDim            *int            `json:"networkDim,omitempty"`
+	NetworkAlpha          *int            `json:"networkAlpha,omitempty"`
+	ConvDim               *int            `json:"convDim,omitempty"`
+	ConvAlpha             *int            `json:"convAlpha,omitempty"`
+	UnetLR                *float64        `json:"unetLr,omitempty"`
+	MaxTrainStepsOverride *int            `json:"maxTrainStepsOverride,omitempty"`
+	ExtraBlacklist        []string        `json:"extraBlacklist,omitempty"`
+	KeepTags              []string        `json:"keepTags,omitempty"`
+	QuickTagGroups        []QuickTagGroup `json:"quickTagGroups,omitempty"`
 }
 
 type LoraProjectSummary struct {
 	Name           string    `json:"name"`
-	Preset         string    `json:"preset"`         // "lora" | "locon"
+	Preset         string    `json:"preset"` // "lora" | "locon"
 	BaseModel      string    `json:"baseModel"`
 	PredictionType string    `json:"predictionType"` // "eps" | "vpred"
 	TriggerWord    string    `json:"triggerWord"`
@@ -519,51 +519,51 @@ type AuditFinding struct {
 }
 
 type DatasetAuditReport struct {
-	ProjectName    string           `json:"projectName"`
-	ActiveItems    int              `json:"activeItems"`
-	ExcludedItems  int              `json:"excludedItems"`
-	MaskedItems    int              `json:"maskedItems"`
-	TopTags        []AssetTagScore  `json:"topTags"`
-	BucketCounts   map[string]int   `json:"bucketCounts"`
-	Findings       []AuditFinding   `json:"findings"`
+	ProjectName   string          `json:"projectName"`
+	ActiveItems   int             `json:"activeItems"`
+	ExcludedItems int             `json:"excludedItems"`
+	MaskedItems   int             `json:"maskedItems"`
+	TopTags       []AssetTagScore `json:"topTags"`
+	BucketCounts  map[string]int  `json:"bucketCounts"`
+	Findings      []AuditFinding  `json:"findings"`
 }
 
 type ColorCalibrationReport struct {
-	ProjectName string         `json:"projectName"`
-	MeanL       float64        `json:"meanL"`
-	MeanA       float64        `json:"meanA"`
-	MeanB       float64        `json:"meanB"`
+	ProjectName  string         `json:"projectName"`
+	MeanL        float64        `json:"meanL"`
+	MeanA        float64        `json:"meanA"`
+	MeanB        float64        `json:"meanB"`
 	RegimeCounts map[string]int `json:"regimeCounts"`
-	Override    map[string]any `json:"override,omitempty"`
-	Findings    []AuditFinding `json:"findings"`
+	Override     map[string]any `json:"override,omitempty"`
+	Findings     []AuditFinding `json:"findings"`
 }
 
 type TrainingPlanView struct {
-	ProjectName                   string  `json:"projectName"`
-	Preset                        string  `json:"preset"`
-	BaseModel                     string  `json:"baseModel"`
-	PredictionType                string  `json:"predictionType"`
-	VramTier                      string  `json:"vramTier"`
-	ImageCount                    int     `json:"imageCount"`
-	BatchSize                     int     `json:"batchSize"`
-	GradAccum                     int     `json:"gradAccum"`
-	StepsPerEpoch                 int     `json:"stepsPerEpoch"`
-	Epochs                        int     `json:"epochs"`
-	TotalSteps                    int     `json:"totalSteps"`
-	LrWarmupSteps                 int     `json:"lrWarmupSteps"`
-	SaveEveryNEpochs              int     `json:"saveEveryNEpochs"`
-	NetworkDim                    int     `json:"networkDim"`
-	NetworkAlpha                  int     `json:"networkAlpha"`
-	ConvDim                       *int    `json:"convDim,omitempty"`
-	ConvAlpha                     *int    `json:"convAlpha,omitempty"`
-	UnetLR                        float64 `json:"unetLr"`
-	TextEncoderLR                 float64 `json:"textEncoderLr"`
-	Optimizer                     string  `json:"optimizer"`
-	GradientCheckpointing         bool    `json:"gradientCheckpointing"`
-	MaskedLoss                    bool    `json:"maskedLoss"`
-	VParameterization             bool    `json:"vParameterization"`
-	ZeroTerminalSNR               bool    `json:"zeroTerminalSnr"`
-	ScaleVPredLossLikeNoisePred   bool    `json:"scaleVPredLossLikeNoisePred"`
+	ProjectName                 string  `json:"projectName"`
+	Preset                      string  `json:"preset"`
+	BaseModel                   string  `json:"baseModel"`
+	PredictionType              string  `json:"predictionType"`
+	VramTier                    string  `json:"vramTier"`
+	ImageCount                  int     `json:"imageCount"`
+	BatchSize                   int     `json:"batchSize"`
+	GradAccum                   int     `json:"gradAccum"`
+	StepsPerEpoch               int     `json:"stepsPerEpoch"`
+	Epochs                      int     `json:"epochs"`
+	TotalSteps                  int     `json:"totalSteps"`
+	LrWarmupSteps               int     `json:"lrWarmupSteps"`
+	SaveEveryNEpochs            int     `json:"saveEveryNEpochs"`
+	NetworkDim                  int     `json:"networkDim"`
+	NetworkAlpha                int     `json:"networkAlpha"`
+	ConvDim                     *int    `json:"convDim,omitempty"`
+	ConvAlpha                   *int    `json:"convAlpha,omitempty"`
+	UnetLR                      float64 `json:"unetLr"`
+	TextEncoderLR               float64 `json:"textEncoderLr"`
+	Optimizer                   string  `json:"optimizer"`
+	GradientCheckpointing       bool    `json:"gradientCheckpointing"`
+	MaskedLoss                  bool    `json:"maskedLoss"`
+	VParameterization           bool    `json:"vParameterization"`
+	ZeroTerminalSNR             bool    `json:"zeroTerminalSnr"`
+	ScaleVPredLossLikeNoisePred bool    `json:"scaleVPredLossLikeNoisePred"`
 }
 
 type ColabReadinessView struct {

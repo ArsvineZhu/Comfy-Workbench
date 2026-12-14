@@ -164,7 +164,12 @@ export function HalftoneSurface({
     };
   }, [renderDeterministicFrame]);
 
+  const didMountRef = useRef(false);
   useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
     if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       renderDeterministicFrame(true, 1.25);
     }

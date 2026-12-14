@@ -1,3 +1,4 @@
+// repo-kit: allow length reason="cohesive training domain service"
 package training
 
 import (

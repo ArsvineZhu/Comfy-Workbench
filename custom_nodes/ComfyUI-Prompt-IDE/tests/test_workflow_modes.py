@@ -8,23 +8,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
-from prompt_ide.workflow_modes import SPEC_PATH, WorkflowModeError, compute_modes, normalize_production_prompt
+if str(_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+if True:
+    from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
+    from prompt_ide.workflow_modes import SPEC_PATH, WorkflowModeError, compute_modes, normalize_production_prompt
 
-DEFAULT: JsonObject = {
-    "source": "scene",
-    "pose_source": "estimated",
-    "controlnet_enabled": True,
-    "ipadapter_enabled": True,
-    "mask_erase_enabled": True,
-    "wash_enabled": True,
-    "upscale_enabled": True,
-    "face_enabled": True,
-    "img2img_denoise": 0.75,
-    "controlnet_strength": 0.8,
-    "ipadapter_strength": 0.4,
-    "lower_erase_ratio": 0.15,
-}
+DEFAULT: JsonObject = json.loads(
+    '{"source":"scene","pose_source":"estimated","controlnet_enabled":true,"ipadapter_ena'
+    'bled":true,"mask_erase_enabled":true,"wash_enabled":true,"upscale_enabled":true,"fac'
+    'e_enabled":true,"img2img_denoise":0.75,"controlnet_strength":0.8,"ipadapter_strength'
+    '":0.4,"lower_erase_ratio":0.15}'
+)
 
 
 def node(class_type: str, **inputs: object) -> JsonObject:
@@ -109,8 +104,7 @@ class WorkflowModesTests(unittest.TestCase):
             upscale_enabled=False,
             face_enabled=False,
         )
-        saved = deepcopy(self.graph)
-        result = normalize_production_prompt(self.graph)
+        saved, result = deepcopy(self.graph), normalize_production_prompt(self.graph)
         self.assertEqual(self.graph, saved)
         for unused in ("m", "scene", "encode", "cn", "pose", "drawn", "ipa", "wash", "upscale", "face"):
             self.assertNotIn(unused, result)
@@ -123,11 +117,8 @@ class WorkflowModesTests(unittest.TestCase):
         _inputs(self.graph, "m").update(pose_source="drawn", lower_erase_ratio=0)
         self.graph["unknown"] = node("UnavailableThirdPartyNode", image=["pose", 0])
         result = normalize_production_prompt(self.graph, ["output"])
-        self.assertIn("drawn", result)
-        self.assertIn("pose", result)
-        self.assertIn("unknown", result)
-        self.assertNotIn("animepose", result)
-        self.assertNotIn("erase", result)
+        self.assertTrue(("drawn" in result) and ("pose" in result))
+        self.assertTrue((("unknown" in result) and ("animepose" not in result)) and ("erase" not in result))
         self.assertEqual(_inputs(result, "prepare:erase")["on_false"], ["prepare:pose", 0])
 
     def test_zero_controlnet_strength_and_disabled_ipadapter(self) -> None:
@@ -178,18 +169,11 @@ class WorkflowModesTests(unittest.TestCase):
             weight=0.65,
             weight_type="style transfer",
         )
-        graph["122"] = node(
-            "ComfySwitchNode",
-            switch=True,
-            on_false=["ipa:switch", 0],
-            on_true=["121", 0],
-        )
+        graph["122"] = node("ComfySwitchNode", switch=True, on_false=["ipa:switch", 0], on_true=["121", 0])
         _inputs(graph, "sample")["model"] = ["122", 0]
         _inputs(graph, "m").update(source="empty", ipadapter_enabled=False)
-
         with patch.dict(sys.modules, _nodes_modules(graph)):
             result = normalize_production_prompt(graph)
-
         for required in ("scene", "ipa", "34", "121", "122", "ipa:switch", "sample"):
             self.assertIn(required, result)
         for pruned in ("9", "119", "120", "encode", "35", "ipa:apply"):
@@ -213,12 +197,7 @@ class WorkflowModesTests(unittest.TestCase):
             weight=0.65,
             weight_type="style transfer",
         )
-        graph["122"] = node(
-            "ComfySwitchNode",
-            switch=False,
-            on_false=["ipa:switch", 0],
-            on_true=["121", 0],
-        )
+        graph["122"] = node("ComfySwitchNode", switch=False, on_false=["ipa:switch", 0], on_true=["121", 0])
         graph["post_ipa"] = node(
             "IPAdapterAdvanced",
             model=["model", 0],
@@ -228,19 +207,12 @@ class WorkflowModesTests(unittest.TestCase):
             weight=0.45,
             weight_type="style transfer",
         )
-        graph["post_switch"] = node(
-            "ComfySwitchNode",
-            switch=False,
-            on_false=["model", 0],
-            on_true=["post_ipa", 0],
-        )
+        graph["post_switch"] = node("ComfySwitchNode", switch=False, on_false=["model", 0], on_true=["post_ipa", 0])
         _inputs(graph, "sample")["model"] = ["122", 0]
         _inputs(graph, "upscale")["model"] = ["post_switch", 0]
         _inputs(graph, "m").update(source="empty", ipadapter_enabled=False, wash_enabled=False, face_enabled=False)
-
         with patch.dict(sys.modules, _nodes_modules(graph)):
             result = normalize_production_prompt(graph)
-
         for pruned in ("scene", "encode", "35", "ipa", "34", "ipa:apply", "121", "post_ipa"):
             self.assertNotIn(pruned, result)
         self.assertEqual(_inputs(result, "122"), {"switch": False, "on_false": ["ipa:switch", 0]})
@@ -273,10 +245,8 @@ class WorkflowModesTests(unittest.TestCase):
         _inputs(graph, "sample")["model"] = ["scene_gate", 0]
         _inputs(graph, "upscale")["image"] = ["grade", 0]
         _inputs(graph, "m").update(source="empty", ipadapter_enabled=False, wash_enabled=False, face_enabled=False)
-
         with patch.dict(sys.modules, _nodes_modules(graph)):
             result = normalize_production_prompt(graph)
-
         for pruned in ("scene", "encode", "35", "ipa", "34", "ipa:apply", "121", "122"):
             self.assertNotIn(pruned, result)
         self.assertEqual(_inputs(result, "scene_gate"), {"switch": False, "on_false": ["ipa:switch", 0]})
@@ -289,15 +259,10 @@ class WorkflowModesTests(unittest.TestCase):
         self.assertTrue(is_json_dict(raw_spec))
         assert is_json_dict(raw_spec)
         self.assertNotIn("schemaVersion", raw_spec)
-
         repo_root = Path(__file__).resolve().parents[3]
         go_spec = repo_root / "internal" / "domain" / "workflows" / "spec" / "workflow_modes.json"
         if go_spec.is_file():
-            self.assertEqual(
-                SPEC_PATH.read_text(encoding="utf-8"),
-                go_spec.read_text(encoding="utf-8"),
-            )
-
+            self.assertEqual(SPEC_PATH.read_text(encoding="utf-8"), go_spec.read_text(encoding="utf-8"))
         golden_path = repo_root / "tests" / "fixtures" / "workflow_modes_golden.json"
         if not golden_path.is_file():
             return

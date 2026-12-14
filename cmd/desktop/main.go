@@ -1,6 +1,7 @@
 package main
 
 import (
+	"comfy-workbench/internal/host"
 	"context"
 	"flag"
 	"io"
@@ -9,13 +10,8 @@ import (
 	"syscall"
 )
 
-type DesktopConfig struct {
-	DataDir, LocalConfigPath, RepoRoot, DistDir string
-	Background, SelfCheck                       bool
-}
-
 func runDesktop(args []string) int {
-	var cfg DesktopConfig
+	var cfg host.DesktopConfig
 	fs := flag.NewFlagSet("comfy-workbench-desktop", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "workbench data directory")
@@ -31,11 +27,12 @@ func runDesktop(args []string) int {
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	bridge := NewDesktopBridge(rootCtx, cfg)
-	defer bridge.Close()
+	defer bridge.core.Close()
 	if err := runPlatformShell(rootCtx, cfg, bridge); err != nil {
 		_, _ = os.Stderr.WriteString("desktop runtime error: " + err.Error() + "\n")
 		return 1
 	}
 	return 0
 }
+
 func main() { os.Exit(runDesktop(os.Args[1:])) }

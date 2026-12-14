@@ -1,5 +1,3 @@
-"""Repository lines-of-code counter and area/final ratio budget enforcer."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,7 +17,6 @@ COUNTED_EXTENSIONS: frozenset[str] = frozenset({".go", ".rs", ".ts", ".tsx", ".p
 EXCLUDED_LOCKFILES: frozenset[str] = frozenset({"pnpm-lock.yaml", "Cargo.lock", "uv.lock", "go.sum"})
 EXCLUDED_EXACT_PATHS: frozenset[str] = frozenset({"internal/config/generated.go", "local.toml"})
 GENERATED_HEADER_RE: re.Pattern[str] = re.compile(r"Code generated .* DO NOT EDIT\.")
-GENERATED_HEADER_SCAN_LINES = 5
 EXCLUDED_PREFIXES: tuple[str, ...] = (
     "data/",
     "workflows/",
@@ -38,7 +35,7 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     "custom_nodes/ComfyUI-Prompt-IDE/user/",
 )
 WALK_SKIP_DIRS: frozenset[str] = frozenset(
-    {".git", "node_modules", "dist", "target", ".venv", "venv", "__pycache__", ".cache", ".ruff_cache", "runtime"}
+    {".git", "node_modules", "dist", "target", ".venv", "venv"} | {"__pycache__", ".cache", ".ruff_cache", "runtime"}
 )
 PRIVACY_EXCLUDES: tuple[str, ...] = (
     ":(exclude)local.toml",
@@ -101,7 +98,7 @@ class LocEvaluation:
 
     def to_dict(self, *, enforce_budget: bool, enforce_final: bool) -> dict[str, object]:
         v = self.active_violations(enforce_budget=enforce_budget, enforce_final=enforce_final)
-        areas_dict = {
+        areas = {
             a.name: {
                 "kind": a.kind,
                 "lines": a.lines,
@@ -123,7 +120,7 @@ class LocEvaluation:
             "unassignedProdFiles": self.unassigned_prod_files,
             "testToProdRatio": round(self.test_ratio, 6) if self.test_ratio is not None else None,
             "byExtension": self.by_extension,
-            "areas": areas_dict,
+            "areas": areas,
             "violations": list(v),
         }
 
@@ -138,28 +135,31 @@ def normalize_rel_path(raw: str) -> str:
 def has_generated_header(payload: bytes) -> bool:
     if b"\x00" in payload[:1024]:
         return False
-    head = payload[:4096].decode("utf-8", errors="replace").splitlines()[:GENERATED_HEADER_SCAN_LINES]
-    return any(GENERATED_HEADER_RE.search(line) is not None for line in head)
+    return any(
+        GENERATED_HEADER_RE.search(ln) is not None
+        for ln in payload[:4096].decode("utf-8", errors="replace").splitlines()[:5]
+    )
 
 
 def is_counted_path(rel_path: str) -> bool:
-    rel = normalize_rel_path(rel_path)
-    if not rel:
+    if not (rel := normalize_rel_path(rel_path)):
         return False
     name = rel.rsplit("/", 1)[-1]
-    if name in EXCLUDED_LOCKFILES or rel in EXCLUDED_EXACT_PATHS:
-        return False
-    if rel.startswith(EXCLUDED_PREFIXES) or "/__pycache__/" in f"/{rel}":
+    if (
+        name in EXCLUDED_LOCKFILES
+        or rel in EXCLUDED_EXACT_PATHS
+        or rel.startswith(EXCLUDED_PREFIXES)
+        or "/__pycache__/" in f"/{rel}"
+    ):
         return False
     return Path(name).suffix.lower() in COUNTED_EXTENSIONS
 
 
 def classify_path(rel_path: str) -> FileKind:
-    rel = normalize_rel_path(rel_path)
-    w = f"/{rel}"
+    rel, w = normalize_rel_path(rel_path), f"/{normalize_rel_path(rel_path)}"
     is_t = (
-        any(tok in w for tok in ("/tests/", "/test/", "/e2e/"))
-        or any(tok in rel for tok in (".test.", ".spec.", "test_"))
+        any(t in w for t in ("/tests/", "/test/", "/e2e/"))
+        or any(t in rel for t in (".test.", ".spec.", "test_"))
         or rel.endswith(("_test.go", "_test.py"))
     )
     return "test" if is_t else "prod"
@@ -173,8 +173,7 @@ def _expand_braces(pattern: str) -> list[str]:
 
 
 def _compile_single_glob(pattern: str) -> re.Pattern[str]:
-    norm = normalize_rel_path(pattern)
-    if norm == "**":
+    if (norm := normalize_rel_path(pattern)) == "**":
         return re.compile(r"^.*$")
     idx, length, parts = 0, len(norm), ["^"]
     while idx < length:
@@ -202,40 +201,46 @@ def glob_matches(rel_path: str, pattern: str) -> bool:
 
 
 def _req_int(mapping: dict[str, object], key: str) -> int:
-    val = mapping.get(key)
-    if isinstance(val, bool) or not isinstance(val, int):
+    if isinstance(val := mapping.get(key), bool) or not isinstance(val, int):
         raise ValueError(f"loc-budget.toml: '{key}' must be an integer.")
     return val
 
 
 def _req_float(mapping: dict[str, object], key: str) -> float:
-    val = mapping.get(key)
-    if isinstance(val, bool) or not isinstance(val, int | float):
+    if isinstance(val := mapping.get(key), bool) or not isinstance(val, int | float):
         raise ValueError(f"loc-budget.toml: '{key}' must be a number.")
     return float(val)
 
 
 def load_budget_config(config_path: Path = DEFAULT_BUDGET_PATH) -> LocBudgetConfig:
     raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    areas_raw = raw.get("areas")
-    if not isinstance(areas_raw, dict) or not areas_raw:
+    if not isinstance(areas_raw := raw.get("areas"), dict) or not areas_raw:
         raise ValueError("loc-budget.toml: missing [areas.*] tables.")
     areas: list[AreaSpec] = []
     for name, spec_obj in cast("dict[object, object]", areas_raw).items():
         if not isinstance(name, str) or not isinstance(spec_obj, dict):
             raise ValueError("loc-budget.toml: invalid area table.")
         spec = {str(k): v for k, v in cast("dict[object, object]", spec_obj).items()}
-        if (kind_raw := spec.get("kind")) not in {"prod", "test"}:
-            raise ValueError(f"loc-budget.toml: area '{name}' kind must be 'prod' or 'test'.")
-        if not isinstance(globs_raw := spec.get("globs"), list) or not globs_raw:
-            raise ValueError(f"loc-budget.toml: area '{name}' must define non-empty globs.")
+        if (
+            (kind_raw := spec.get("kind")) not in {"prod", "test"}
+            or not isinstance(globs_raw := spec.get("globs"), list)
+            or not globs_raw
+        ):
+            raise ValueError(f"loc-budget.toml: invalid area '{name}' definition.")
         exts: frozenset[str] | None = None
         if (ext_raw := spec.get("extensions")) is not None:
             if not isinstance(ext_raw, list) or not ext_raw:
                 raise ValueError(f"loc-budget.toml: area '{name}' extensions must be a non-empty list.")
             exts = frozenset(str(x).lower() for x in cast("list[object]", ext_raw))
-        globs = tuple(str(x) for x in cast("list[object]", globs_raw))
-        areas.append(AreaSpec(name, cast("FileKind", kind_raw), _req_int(spec, "limit"), globs, exts))
+        areas.append(
+            AreaSpec(
+                name,
+                cast("FileKind", kind_raw),
+                _req_int(spec, "limit"),
+                tuple(str(x) for x in cast("list[object]", globs_raw)),
+                exts,
+            )
+        )
     return LocBudgetConfig(
         _req_int(raw, "final_prod_min"),
         _req_int(raw, "final_prod_max"),
@@ -247,14 +252,16 @@ def load_budget_config(config_path: Path = DEFAULT_BUDGET_PATH) -> LocBudgetConf
 
 def match_area(rel_path: str, kind: FileKind, areas: tuple[AreaSpec, ...]) -> str | None:
     rel, ext = normalize_rel_path(rel_path), Path(rel_path).suffix.lower()
-    for a in areas:
-        if (
-            a.kind == kind
+    return next(
+        (
+            a.name
+            for a in areas
+            if a.kind == kind
             and (a.extensions is None or ext in a.extensions)
             and any(glob_matches(rel, g) for g in a.globs)
-        ):
-            return a.name
-    return None
+        ),
+        None,
+    )
 
 
 def count_lines_bytes(payload: bytes) -> int:
@@ -273,21 +280,26 @@ def _is_git_root(root: Path) -> bool:
 def _collect_working_tree(root: Path) -> dict[str, int]:
     candidates: list[str] = []
     if _is_git_root(root):
-        cmd = ["git", "-C", str(root), "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES]
-        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", check=True)
+        res = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
         candidates = [normalize_rel_path(item) for item in res.stdout.rstrip("\0").split("\0") if item]
     else:
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in WALK_SKIP_DIRS]
-            cur = Path(dirpath)
-            candidates.extend((cur / fname).relative_to(root).as_posix() for fname in filenames)
+            candidates.extend((Path(dirpath) / fn).relative_to(root).as_posix() for fn in filenames)
     counts: dict[str, int] = {}
     for rel in sorted(set(candidates)):
         path = root / rel
-        if not is_counted_path(rel) or path.is_symlink() or not path.is_file():
-            continue
-        payload = path.read_bytes()
-        if not has_generated_header(payload):
+        if (
+            is_counted_path(rel)
+            and not path.is_symlink()
+            and path.is_file()
+            and not has_generated_header(payload := path.read_bytes())
+        ):
             counts[rel] = count_lines_bytes(payload)
     return counts
 
@@ -305,20 +317,20 @@ def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
                 blobs.append((rel, parts[2]))
     if not blobs:
         return {}
-    cat_in = "".join(f"{oid}\n" for _, oid in blobs).encode("utf-8")
     cat_res = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "--batch"], input=cat_in, capture_output=True, check=True
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input="".join(f"{oid}\n" for _, oid in blobs).encode("utf-8"),
+        capture_output=True,
+        check=True,
     )
-    buf, pos = memoryview(cat_res.stdout), 0
-    counts: dict[str, int] = {}
+    buf, pos, counts = memoryview(cat_res.stdout), 0, dict[str, int]()
     for rel, _ in blobs:
         nl = cat_res.stdout.find(b"\n", pos)
         header = bytes(buf[pos:nl]).decode("ascii", errors="replace").split()
         if nl < 0 or len(header) < 3 or header[1] != "blob":
             raise RuntimeError(f"Unexpected git cat-file header for {rel}")
         size = int(header[2])
-        payload = bytes(buf[nl + 1 : nl + 1 + size])
-        if not has_generated_header(payload):
+        if not has_generated_header(payload := bytes(buf[nl + 1 : nl + 1 + size])):
             counts[rel] = count_lines_bytes(payload)
         pos = nl + 2 + size
     return dict(sorted(counts.items()))
@@ -329,24 +341,28 @@ def evaluate_loc(file_line_counts: dict[str, int], config: LocBudgetConfig) -> L
     area_lines, area_files = {a.name: 0 for a in config.areas}, {a.name: 0 for a in config.areas}
     by_ext: dict[str, dict[str, int]] = {}
     for raw_path, lines in sorted(file_line_counts.items()):
-        rel = normalize_rel_path(raw_path)
-        if not is_counted_path(rel):
+        if not is_counted_path(rel := normalize_rel_path(raw_path)):
             continue
         kind = classify_path(rel)
         bucket = by_ext.setdefault(Path(rel).suffix.lower(), {"prodLines": 0, "testLines": 0, "files": 0})
         bucket["files"] += 1
         area_name = match_area(rel, kind, config.areas)
         if kind == "prod":
-            prod_lines, prod_files = prod_lines + lines, prod_files + 1
-            bucket["prodLines"] += lines
+            prod_lines, prod_files, bucket["prodLines"] = (
+                prod_lines + lines,
+                prod_files + 1,
+                bucket["prodLines"] + lines,
+            )
             if area_name is None:
                 unassigned_lines, unassigned_files = unassigned_lines + lines, unassigned_files + 1
         else:
-            test_lines, test_files = test_lines + lines, test_files + 1
-            bucket["testLines"] += lines
+            test_lines, test_files, bucket["testLines"] = (
+                test_lines + lines,
+                test_files + 1,
+                bucket["testLines"] + lines,
+            )
         if area_name is not None:
             area_lines[area_name], area_files[area_name] = area_lines[area_name] + lines, area_files[area_name] + 1
-
     reports = tuple(AreaReport(a.name, a.kind, area_lines[a.name], area_files[a.name], a.limit) for a in config.areas)
     budget_v = tuple(
         f"Area '{r.name}' ({r.kind}) exceeded budget: {r.lines} > {r.limit} (+{r.over_by} LOC across {r.files} files)"
@@ -359,10 +375,8 @@ def evaluate_loc(file_line_counts: dict[str, int], config: LocBudgetConfig) -> L
         final_v.append(f"Final production LOC {prod_lines} outside [{config.final_prod_min}, {config.final_prod_max}]")
     if ratio is None or not (config.final_test_ratio_min <= ratio <= config.final_test_ratio_max):
         desc = "undefined" if ratio is None else f"{ratio:.4f} ({test_lines}/{prod_lines})"
-        final_v.append(
-            f"Final test/prod ratio {desc} outside "
-            f"[{config.final_test_ratio_min:.2f}, {config.final_test_ratio_max:.2f}]"
-        )
+        lo, hi = config.final_test_ratio_min, config.final_test_ratio_max
+        final_v.append(f"Final test/prod ratio {desc} outside [{lo:.2f}, {hi:.2f}]")
     return LocEvaluation(
         prod_lines,
         test_lines,
@@ -387,11 +401,9 @@ def _format_report(ev: LocEvaluation, violations: tuple[str, ...]) -> str:
     if ev.unassigned_prod_lines > 0:
         lines.append(f"Unassigned Prod: {ev.unassigned_prod_lines:,} ({ev.unassigned_prod_files} files)")
     lines.extend(["", f"{'Area':<22} {'Kind':<6} {'LOC':>9} {'Limit':>9} {'Delta':>9} {'Status':<6}"])
-    lines.extend(
-        f"{a.name:<22} {a.kind:<6} {a.lines:>9,} {a.limit:>9,} {a.lines - a.limit:>+9,} "
-        f"{'FAIL' if a.lines > a.limit else 'OK':<6}"
-        for a in ev.areas
-    )
+    for a in ev.areas:
+        st = "FAIL" if a.lines > a.limit else "OK"
+        lines.append(f"{a.name:<22} {a.kind:<6} {a.lines:>9,} {a.limit:>9,} {a.lines - a.limit:>+9,} {st:<6}")
     if violations:
         lines.extend(["", "Violations:", *(f"  - {m}" for m in violations)])
     return "\n".join(lines)

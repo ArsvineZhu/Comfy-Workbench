@@ -33,7 +33,7 @@
 | `internal/domain/vision` | `domain` | 5 |
 | `internal/domain/workflows` | `domain` | 5 |
 | `internal/external` | `kernel` | 9 |
-| `internal/host` | `kernel` | 6 |
+| `internal/host` | `kernel` | 7 |
 | `internal/store` | `kernel` | 4 |
 | `internal/work` | `kernel` | 6 |
 | `tools/archgate` | `tool` | 2 |

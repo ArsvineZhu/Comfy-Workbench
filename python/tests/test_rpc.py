@@ -1,5 +1,3 @@
-"""Tests for NDJSON JSON-RPC 2.0 stdio framing, 4-channel notifications, cancellation, and prompts."""
-
 from __future__ import annotations
 
 import json
@@ -42,23 +40,15 @@ class RpcServerTests(unittest.TestCase):
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         req = (
             json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "demo.noisy",
-                    "params": {"value": "ok"},
-                    "traceId": "tr-1",
-                }
+                {"jsonrpc": "2.0", "id": 1, "method": "demo.noisy", "params": {"value": "ok"}, "traceId": "tr-1"}
             )
             + "\n"
         )
         out_bytes, err_bytes = proc.communicate(req.encode("utf-8"), timeout=15.0)
         self.assertEqual(proc.returncode, 0, msg=err_bytes.decode("utf-8", errors="replace"))
         self.assertIn("STRAY COLAB CLI STDOUT NOISE", err_bytes.decode("utf-8", errors="replace"))
-
         frames = [json.loads(line) for line in out_bytes.decode("utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(frames), 5)
-        self.assertEqual(frames[0]["method"], "$/progress")
+        self.assertEqual((len(frames), frames[0]["method"]), (5, "$/progress"))
         self.assertEqual(
             frames[0]["params"],
             {"id": 1, "phase": "step", "current": 1, "total": 2, "message": "working", "traceId": "tr-1"},
@@ -77,13 +67,9 @@ class RpcServerTests(unittest.TestCase):
     def test_cooperative_cancel_and_prompt_bridge(self) -> None:
         in_r, in_w = os.pipe()
         out_r, out_w = os.pipe()
-        server_in = os.fdopen(in_r, "rb", buffering=0)
-        client_in = os.fdopen(in_w, "wb", buffering=0)
-        client_out = os.fdopen(out_r, "rb", buffering=0)
-        server_out = os.fdopen(out_w, "wb", buffering=0)
-
-        server = JsonRpcServer(stdin=server_in, stdout=server_out)
-        started_cancelable = threading.Event()
+        server_in, client_in = os.fdopen(in_r, "rb", buffering=0), os.fdopen(in_w, "wb", buffering=0)
+        client_out, server_out = os.fdopen(out_r, "rb", buffering=0), os.fdopen(out_w, "wb", buffering=0)
+        server, started_cancelable = JsonRpcServer(stdin=server_in, stdout=server_out), threading.Event()
 
         def handle_wait_cancel(_params: JsonDict, ctx: RequestContext) -> JsonDict:
             started_cancelable.set()
@@ -108,7 +94,6 @@ class RpcServerTests(unittest.TestCase):
         server.register("demo.wait", handle_wait_cancel)
         server.register("demo.prompt", handle_prompt)
         server.register("demo.err", handle_custom_err)
-
         thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
         thread.start()
 
@@ -122,32 +107,25 @@ class RpcServerTests(unittest.TestCase):
             return cast("dict[str, object]", json.loads(line.decode("utf-8")))
 
         try:
-            # 1. Interactive prompt bridge
             send({"jsonrpc": "2.0", "id": "req-p", "method": "demo.prompt", "params": {}})
             prompt_msg = recv()
             self.assertEqual(prompt_msg["method"], "$/prompt_request")
             prompt_params = cast("dict[str, object]", prompt_msg["params"])
             self.assertEqual(
                 prompt_params,
-                {
-                    "id": "req-p",
-                    "promptId": "p-1",
-                    "title": "Google Drive Authorization",
-                    "message": "Paste token from https://example.test/auth",
-                    "secret": True,
-                },
+                json.loads(
+                    '{"id":"req-p","promptId":"p-1","title":"Google Drive Authorization","message":"Paste'
+                    ' token from https://example.test/auth","secret":true}'
+                ),
             )
             send(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "$/prompt_reply",
-                    "params": {"promptId": "p-1", "value": "auth-code-123", "cancelled": False},
-                }
+                json.loads(
+                    '{"jsonrpc":"2.0","method":"$/prompt_reply","params":{"promptId":"p-1","value":"auth-'
+                    'code-123","cancelled":false}}'
+                )
             )
             prompt_resp = recv()
             self.assertEqual(prompt_resp, {"jsonrpc": "2.0", "id": "req-p", "result": {"value": "auth-code-123"}})
-
-            # 2. Cooperative cancellation
             send({"jsonrpc": "2.0", "id": 42, "method": "demo.wait", "params": {}})
             self.assertTrue(started_cancelable.wait(2.0))
             send({"jsonrpc": "2.0", "method": "$/cancel", "params": {"id": 42}})
@@ -155,14 +133,11 @@ class RpcServerTests(unittest.TestCase):
             self.assertEqual(cancel_resp["id"], 42)
             cancel_err = cast("dict[str, object]", cancel_resp["error"])
             self.assertEqual(cast("dict[str, object]", cancel_err["data"])["errorCode"], "CANCELLED")
-
-            # 3. Structured error mapping & unknown method
             send({"jsonrpc": "2.0", "id": 99, "method": "demo.err", "params": {}})
             err_resp = recv()
             err_data = cast("dict[str, object]", cast("dict[str, object]", err_resp["error"])["data"])
             self.assertEqual(err_data["errorCode"], "GPU_UNAVAILABLE")
             self.assertEqual(err_data["details"], {"gpu": "T4"})
-
             send({"jsonrpc": "2.0", "id": 100, "method": "no.such.method", "params": {}})
             missing_resp = recv()
             self.assertEqual(cast("dict[str, object]", missing_resp["error"])["code"], -32601)
@@ -173,19 +148,14 @@ class RpcServerTests(unittest.TestCase):
             server_in.close()
             server_out.close()
 
-
     def test_duplicate_request_id_and_remote_io_path_traversal(self) -> None:
         from workbench_worker.colab.remote_io import upload_chunked_or_ssh
 
         c2s_r, c2s_w = os.pipe()
         s2c_r, s2c_w = os.pipe()
-        server_in = os.fdopen(c2s_r, "rb", buffering=0)
-        client_in = os.fdopen(c2s_w, "wb", buffering=0)
-        client_out = os.fdopen(s2c_r, "rb")
-        server_out = os.fdopen(s2c_w, "wb", buffering=0)
-
-        server = JsonRpcServer(stdin=server_in, stdout=server_out)
-        entered = threading.Event()
+        server_in, client_in = os.fdopen(c2s_r, "rb", buffering=0), os.fdopen(c2s_w, "wb", buffering=0)
+        client_out, server_out = os.fdopen(s2c_r, "rb"), os.fdopen(s2c_w, "wb", buffering=0)
+        server, entered = JsonRpcServer(stdin=server_in, stdout=server_out), threading.Event()
         release = threading.Event()
 
         def handle_hold(_params: JsonDict, _ctx: RequestContext) -> JsonDict:
@@ -216,22 +186,13 @@ class RpcServerTests(unittest.TestCase):
             client_out.close()
             server_in.close()
             server_out.close()
-
         with self.assertRaises(ValueError):
             upload_chunked_or_ssh(
-                "s1",
-                b"abc",
-                part_prefix="../evil",
-                upload_part_bytes=1024,
-                remote_tmp_path="/tmp/ok.bin",
+                "s1", b"abc", part_prefix="../evil", upload_part_bytes=1024, remote_tmp_path="/tmp/ok.bin"
             )
         with self.assertRaises(ValueError):
             upload_chunked_or_ssh(
-                "s1",
-                b"abc",
-                part_prefix="safe_part",
-                upload_part_bytes=1024,
-                remote_tmp_path="/tmp/../etc/passwd",
+                "s1", b"abc", part_prefix="safe_part", upload_part_bytes=1024, remote_tmp_path="/tmp/../etc/passwd"
             )
 
 

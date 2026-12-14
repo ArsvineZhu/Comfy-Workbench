@@ -1,7 +1,6 @@
-"""Runtime loader and continuous photometry auto-router for multi-lighting CIELAB calibration profiles."""
-
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import math
@@ -19,16 +18,9 @@ if TYPE_CHECKING:
 
 _SAFE_PROFILE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _PHOTOMETRY_SCALES: tuple[float, ...] = (18.0, 18.0, 0.15, 10.0, 10.0, 16.0, 14.0)
-_CENTROID_KEYS: tuple[str, ...] = (
-    "bgL50",
-    "bgL90",
-    "highlightRatio",
-    "ambientA",
-    "ambientB",
-    "skinL50",
-    "skinContrast",
-)
-_FILMIC_KEYS: tuple[str, ...] = ("shadowFloor", "highlightRolloff", "sunHalation")
+_CENTROID_KEYS = ("bgL50", "bgL90", "highlightRatio", "ambientA", "ambientB", "skinL50", "skinContrast")
+_FILMIC_KEYS = ("shadowFloor", "highlightRolloff", "sunHalation")
+_PROFILE_CACHE: dict[str, tuple[int, ColorCalibrationProfile]] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,31 +56,28 @@ class ResolvedProfileGrading:
     sun_halation: float
 
 
-_PROFILE_CACHE: dict[str, tuple[int, ColorCalibrationProfile]] = {}
-
-
 def _is_safe_stem(name: str) -> bool:
     return bool(name and name not in {"none", ".", ".."} and _SAFE_PROFILE_RE.fullmatch(name))
 
 
 def profile_search_dirs() -> list[pathlib.Path]:
     dirs: list[pathlib.Path] = []
-    env_dir = os.environ.get("PROMPT_IDE_COLOR_PROFILES_DIR", "").strip()
-    if env_dir and (cand := pathlib.Path(env_dir).expanduser().resolve()).is_dir():
+    if (env_dir := os.environ.get("PROMPT_IDE_COLOR_PROFILES_DIR", "").strip()) and (
+        cand := pathlib.Path(env_dir).expanduser().resolve()
+    ).is_dir():
         dirs.append(cand)
-    local_dir = (pathlib.Path(__file__).resolve().parent / "color_profiles").resolve()
-    if local_dir.is_dir() and local_dir not in dirs:
+    if (
+        local_dir := (pathlib.Path(__file__).resolve().parent / "color_profiles").resolve()
+    ).is_dir() and local_dir not in dirs:
         dirs.append(local_dir)
-    try:
-        models_dir: object = getattr(importlib.import_module("folder_paths"), "models_dir", None)
+    with contextlib.suppress(ImportError):
+        mdir: object = getattr(importlib.import_module("folder_paths"), "models_dir", None)
         if (
-            isinstance(models_dir, str | pathlib.Path)
-            and (models_prof := (pathlib.Path(models_dir) / "color_profiles").resolve()).is_dir()
-            and models_prof not in dirs
+            isinstance(mdir, str | pathlib.Path)
+            and (mp := (pathlib.Path(mdir) / "color_profiles").resolve()).is_dir()
+            and mp not in dirs
         ):
-            dirs.append(models_prof)
-    except ImportError:
-        pass
+            dirs.append(mp)
     return dirs
 
 
@@ -96,111 +85,92 @@ def list_profile_names() -> list[str]:
     return sorted(
         {
             p.stem
-            for base in profile_search_dirs()
-            for p in base.iterdir()
+            for b in profile_search_dirs()
+            for p in b.iterdir()
             if p.is_file() and p.suffix.lower() == ".json" and not p.name.startswith(".") and _is_safe_stem(p.stem)
         }
     )
 
 
 def _req_float(mapping: Mapping[str, object], key: str) -> float | None:
-    raw = mapping.get(key)
-    if not isinstance(raw, int | float) or isinstance(raw, bool) or not math.isfinite(float(raw)):
-        return None
-    return float(raw)
+    return (
+        float(raw)
+        if isinstance(raw := mapping.get(key), int | float) and not isinstance(raw, bool) and math.isfinite(float(raw))
+        else None
+    )
 
 
 def _as_float5(mapping: Mapping[str, object], key: str) -> tuple[float, ...] | None:
-    raw = mapping.get(key)
-    if not is_object_list(raw) or len(raw) != 5:
+    if not is_object_list(raw := mapping.get(key)) or len(raw) != 5:
         return None
-    out: list[float] = []
-    for item in raw:
-        if not isinstance(item, int | float) or isinstance(item, bool) or not math.isfinite(float(item)):
-            return None
-        out.append(float(item))
-    return tuple(out)
+    vals = [float(x) for x in raw if isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(float(x))]
+    return tuple(vals) if len(vals) == 5 else None
 
 
 def _parse_regime(entry: Mapping[str, object]) -> ColorRegime | None:
-    raw_id, raw_label = entry.get("id"), entry.get("label")
+    raw_id, raw_label, sc, lc = (
+        entry.get("id"),
+        entry.get("label"),
+        entry.get("sampleCount", 1),
+        entry.get("lowConfidence", False),
+    )
     if not isinstance(raw_id, str) or not raw_id.strip() or (raw_label is not None and not isinstance(raw_label, str)):
         return None
-    raw_sc, raw_lc = entry.get("sampleCount", 1), entry.get("lowConfidence", False)
-    if (
-        not isinstance(raw_sc, int | float)
-        or isinstance(raw_sc, bool)
-        or not math.isfinite(float(raw_sc))
-        or int(raw_sc) < 0
-    ):
+    if not isinstance(sc, int | float) or isinstance(sc, bool) or not math.isfinite(float(sc)) or int(sc) < 0:
         return None
-    cent, anchors, filmic = entry.get("centroid"), entry.get("skinAnchors"), entry.get("filmic")
-    if not isinstance(raw_lc, bool) or not (is_json_dict(cent) and is_json_dict(anchors) and is_json_dict(filmic)):
+    cent, anc, film = entry.get("centroid"), entry.get("skinAnchors"), entry.get("filmic")
+    if not isinstance(lc, bool) or not (is_json_dict(cent) and is_json_dict(anc) and is_json_dict(film)):
         return None
-    cent_vals = [_req_float(cent, k) for k in _CENTROID_KEYS]
-    film_vals = [_req_float(filmic, k) for k in _FILMIC_KEYS]
-    luma, chroma, hue_deg = _as_float5(anchors, "luma"), _as_float5(anchors, "chroma"), _as_float5(anchors, "hueDeg")
-    if any(v is None for v in (*cent_vals, *film_vals)) or luma is None or chroma is None or hue_deg is None:
+    cv, fv = [_req_float(cent, k) for k in _CENTROID_KEYS], [_req_float(film, k) for k in _FILMIC_KEYS]
+    luma, chroma, hue_deg = _as_float5(anc, "luma"), _as_float5(anc, "chroma"), _as_float5(anc, "hueDeg")
+    if any(v is None for v in (*cv, *fv)) or luma is None or chroma is None or hue_deg is None:
         return None
-    rid = raw_id.strip()
-    c_tuple = tuple(float(v) for v in cent_vals if v is not None)
-    f_list = [max(0.0, min(1.0, float(v))) for v in film_vals if v is not None]
+    rid, fl = raw_id.strip(), [max(0.0, min(1.0, float(v))) for v in fv if v is not None]
+    lbl = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else rid
     return ColorRegime(
-        id=rid,
-        label=raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else rid,
-        sample_count=int(raw_sc),
-        low_confidence=raw_lc,
-        centroid=c_tuple,
-        luma=luma,
-        chroma=chroma,
-        hue_deg=hue_deg,
-        shadow_floor=f_list[0],
-        highlight_rolloff=f_list[1],
-        sun_halation=f_list[2],
+        rid, lbl, int(sc), lc, tuple(float(v) for v in cv if v is not None), luma, chroma, hue_deg, fl[0], fl[1], fl[2]
     )
 
 
 def parse_color_profile(data: Mapping[str, object], fallback_name: str) -> ColorCalibrationProfile | None:
-    raw_name, raw_strategy, raw_regimes = data.get("name"), data.get("strategy"), data.get("regimes")
-    if (raw_name is not None and not isinstance(raw_name, str)) or (
-        raw_strategy is not None and not isinstance(raw_strategy, str)
+    rn, rs, rr = data.get("name"), data.get("strategy"), data.get("regimes")
+    if (
+        (rn is not None and not isinstance(rn, str))
+        or (rs is not None and not isinstance(rs, str))
+        or not is_object_list(rr)
+        or not rr
     ):
         return None
-    if not is_object_list(raw_regimes) or not raw_regimes:
-        return None
-    regimes: list[ColorRegime] = []
-    seen_ids: set[str] = set()
-    for entry in raw_regimes:
-        if not is_json_dict(entry) or (regime := _parse_regime(entry)) is None or regime.id in seen_ids:
+    regimes, seen = list[ColorRegime](), set[str]()
+    for entry in rr:
+        if not is_json_dict(entry) or (reg := _parse_regime(entry)) is None or reg.id in seen:
             return None
-        seen_ids.add(regime.id)
-        regimes.append(regime)
+        seen.add(reg.id)
+        regimes.append(reg)
     return ColorCalibrationProfile(
-        name=raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else fallback_name,
-        strategy=raw_strategy.strip() if isinstance(raw_strategy, str) and raw_strategy.strip() else "semantic",
-        regimes=tuple(regimes),
+        rn.strip() if isinstance(rn, str) and rn.strip() else fallback_name,
+        rs.strip() if isinstance(rs, str) and rs.strip() else "semantic",
+        tuple(regimes),
     )
 
 
 def load_color_profile(name: str) -> ColorCalibrationProfile | None:
-    clean = name.strip()
-    if not _is_safe_stem(clean):
+    if not _is_safe_stem(clean := name.strip()):
         return None
     for base in profile_search_dirs():
-        resolved_base = base.resolve()
-        candidate = (resolved_base / f"{clean}.json").resolve()
-        if candidate.parent != resolved_base or not candidate.is_file():
+        rbase = base.resolve()
+        if (cand := (rbase / f"{clean}.json").resolve()).parent != rbase or not cand.is_file():
             continue
-        cache_key, mtime = str(candidate), candidate.stat().st_mtime_ns
-        if (cached := _PROFILE_CACHE.get(cache_key)) is not None and cached[0] == mtime:
+        ck, mtime = str(cand), cand.stat().st_mtime_ns
+        if (cached := _PROFILE_CACHE.get(ck)) is not None and cached[0] == mtime:
             return cached[1]
         try:
-            raw: object = json.loads(candidate.read_text(encoding="utf-8"))
+            raw: object = json.loads(cand.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         if not is_json_dict(raw) or (parsed := parse_color_profile(raw, clean)) is None:
             return None
-        _PROFILE_CACHE[cache_key] = (mtime, parsed)
+        _PROFILE_CACHE[ck] = (mtime, parsed)
         return parsed
     return None
 
@@ -209,28 +179,29 @@ def measure_frame_photometry(lab: torch.Tensor, skin_mask: torch.Tensor) -> tupl
     import torch
 
     luma, ch_a, ch_b = lab[..., 0], lab[..., 1], lab[..., 2]
-    bg_sel = skin_mask < 0.25
-    if float(bg_sel.to(torch.float32).mean().item()) < 0.12:
-        bg_sel = torch.ones_like(bg_sel)
+    bg_sel = (
+        torch.ones_like(skin_mask < 0.25)
+        if float((skin_mask < 0.25).to(torch.float32).mean().item()) < 0.12
+        else (skin_mask < 0.25)
+    )
     bg_q = torch.quantile(
         luma[bg_sel].to(torch.float32), torch.tensor((0.50, 0.90), dtype=torch.float32, device=lab.device)
     )
     bg_l50, bg_l90 = float(bg_q[0].item()), float(bg_q[1].item())
-    amb_mask = bg_sel & (luma >= 14.0) & (luma <= 92.0)
-    if int(amb_mask.sum().item()) < 24:
-        amb_mask = bg_sel
-    amb_a = float(torch.median(ch_a[amb_mask].to(torch.float32)).item())
-    amb_b = float(torch.median(ch_b[amb_mask].to(torch.float32)).item())
+    amb = bg_sel if int((cand_amb := bg_sel & (luma >= 14.0) & (luma <= 92.0)).sum().item()) < 24 else cand_amb
+    amb_a, amb_b = (
+        float(torch.median(ch_a[amb].to(torch.float32)).item()),
+        float(torch.median(ch_b[amb].to(torch.float32)).item()),
+    )
     hi_ratio = float((luma > 90.0).to(torch.float32).mean().item())
-    skin_sel = (skin_mask > 0.35) & (luma > 16.0)
-    if int(skin_sel.sum().item()) >= 64:
+    if int((s_sel := (skin_mask > 0.35) & (luma > 16.0)).sum().item()) >= 64:
         sq = torch.quantile(
-            luma[skin_sel].to(torch.float32), torch.tensor((0.10, 0.51, 0.92), dtype=torch.float32, device=lab.device)
+            luma[s_sel].to(torch.float32), torch.tensor((0.10, 0.51, 0.92), dtype=torch.float32, device=lab.device)
         )
-        skin_l50, skin_contrast = float(sq[1].item()), max(0.0, float(sq[2].item()) - float(sq[0].item()))
+        s_l50, s_con = float(sq[1].item()), max(0.0, float(sq[2].item()) - float(sq[0].item()))
     else:
-        skin_l50, skin_contrast = bg_l50, 0.0
-    return (bg_l50, bg_l90, hi_ratio, amb_a, amb_b, skin_l50, skin_contrast)
+        s_l50, s_con = bg_l50, 0.0
+    return (bg_l50, bg_l90, hi_ratio, amb_a, amb_b, s_l50, s_con)
 
 
 def compute_regime_weights(
@@ -240,34 +211,37 @@ def compute_regime_weights(
         for idx, reg in enumerate(regimes):
             if reg.id == lighting_mode:
                 return [1.0 if i == idx else 0.0 for i in range(len(regimes))]
-    has_confident = any(not reg.low_confidence for reg in regimes)
-    d2_list = [
+    has_conf = any(not r.low_confidence for r in regimes)
+    d2s = [
         sum(((photometry[k] - r.centroid[k]) / _PHOTOMETRY_SCALES[k]) ** 2 for k in range(7))
-        + (0.55 if has_confident and r.low_confidence else 0.0)
+        + (0.55 if has_conf and r.low_confidence else 0.0)
         for r in regimes
     ]
-    min_d2 = min(d2_list)
-    raw_w = [math.exp(-0.5 * (d2 - min_d2)) for d2 in d2_list]
-    total = sum(raw_w) or 1.0
-    return [w / total for w in raw_w]
+    lo = min(d2s)
+    rw = [math.exp(-0.5 * (d2 - lo)) for d2 in d2s]
+    tot = sum(rw) or 1.0
+    return [w / tot for w in rw]
 
 
 def blend_regime_targets(
     regimes: Sequence[ColorRegime], weights: Sequence[float]
 ) -> tuple[list[float], list[float], list[float]]:
-    luma_t = [sum(weights[i] * regimes[i].luma[k] for i in range(len(regimes))) for k in range(5)]
-    chroma_t = [sum(weights[i] * regimes[i].chroma[k] for i in range(len(regimes))) for k in range(5)]
-    hue_t = [
+    n = len(regimes)
+    lt, ct = (
+        [sum(weights[i] * regimes[i].luma[k] for i in range(n)) for k in range(5)],
+        [sum(weights[i] * regimes[i].chroma[k] for i in range(n)) for k in range(5)],
+    )
+    ht = [
         math.degrees(
             math.atan2(
-                sum(weights[i] * math.sin(math.radians(regimes[i].hue_deg[k])) for i in range(len(regimes))),
-                sum(weights[i] * math.cos(math.radians(regimes[i].hue_deg[k])) for i in range(len(regimes))),
+                sum(weights[i] * math.sin(math.radians(regimes[i].hue_deg[k])) for i in range(n)),
+                sum(weights[i] * math.cos(math.radians(regimes[i].hue_deg[k])) for i in range(n)),
             )
         )
         % 360.0
         for k in range(5)
     ]
-    return luma_t, chroma_t, hue_t
+    return lt, ct, ht
 
 
 def resolve_profile_target(
@@ -282,63 +256,48 @@ def resolve_profile_target(
 
     from .color import compute_luma_quantiles, enforce_monotone_knots
 
-    skin_sel = (skin_mask > 0.35) & (lab[..., 0] > protect_l + 0.5)
-    if int(skin_sel.sum().item()) < 64:
+    if int((s_sel := (skin_mask > 0.35) & (lab[..., 0] > protect_l + 0.5)).sum().item()) < 64:
         return None
-    weights = compute_regime_weights(profile.regimes, measure_frame_photometry(lab, skin_mask), lighting_mode)
-    t_luma, t_chroma, t_hue = blend_regime_targets(profile.regimes, weights)
-    s_luma, s_a, s_b = (lab[..., c][skin_sel].to(torch.float64) for c in (0, 1, 2))
-    s_qs, s_edges = compute_luma_quantiles(s_luma)
-    buckets: list[tuple[float, float, float, float, float, float]] = []
+    w = compute_regime_weights(profile.regimes, measure_frame_photometry(lab, skin_mask), lighting_mode)
+    t_l, t_c, t_h = blend_regime_targets(profile.regimes, w)
+    s_l, s_a, s_b = (lab[..., ch][s_sel].to(torch.float64) for ch in (0, 1, 2))
+    s_qs, s_edges = compute_luma_quantiles(s_l)
+    sx, ry, cg, dh = list[float](), list[float](), list[float](), list[float]()
     for i in range(5):
-        sm = (s_luma >= s_edges[i]) & (s_luma <= s_edges[i + 1])
-        if int(sm.sum().item()) < 4:
-            continue
-        sma, smb = float(s_a[sm].mean().item()), float(s_b[sm].mean().item())
-        sc = math.hypot(sma, smb)
-        sh = math.degrees(math.atan2(smb, sma)) % 360.0 if sc >= 1e-3 else t_hue[i]
-        buckets.append(
-            (
-                max(protect_l + 0.5, min(98.5, s_qs[i])),
-                max(protect_l + 0.5, min(98.5, t_luma[i])),
-                sc,
-                max(0.0, t_chroma[i]),
-                sh,
-                t_hue[i],
-            )
-        )
-    if not buckets:
+        if int((sm := (s_l >= s_edges[i]) & (s_l <= s_edges[i + 1])).sum().item()) >= 4:
+            sma, smb = float(s_a[sm].mean().item()), float(s_b[sm].mean().item())
+            sc, tc = math.hypot(sma, smb), max(0.0, t_c[i])
+            sh = math.degrees(math.atan2(smb, sma)) % 360.0 if sc >= 1e-3 else t_h[i]
+            sl_m, tl_m = max(protect_l + 0.5, min(98.5, s_qs[i])), max(protect_l + 0.5, min(98.5, t_l[i]))
+            if not sx or sl_m > sx[-1] + 0.75:
+                sx.append(sl_m)
+                ry.append(tl_m)
+                cg.append(max(-0.8, min(0.9, math.log(max(tc, 0.5) / max(sc, 0.5)) if sc >= 1.5 else 0.0)))
+                dh.append(max(-90.0, min(90.0, ((t_h[i] - sh + 180.0) % 360.0) - 180.0 if sc >= 2.0 else 0.0)))
+    if not sx:
         return None
-
-    sx: list[float] = []
-    ry: list[float] = []
-    cgains: list[float] = []
-    dhues: list[float] = []
-    for sl_m, tl_m, sc, tc, sh, th in buckets:
-        if sx and sl_m <= sx[-1] + 0.75:
-            continue
-        sx.append(sl_m)
-        ry.append(tl_m)
-        cgains.append(max(-0.8, min(0.9, math.log(max(tc, 0.5) / max(sc, 0.5)) if sc >= 1.5 else 0.0)))
-        dhues.append(max(-90.0, min(90.0, ((th - sh + 180.0) % 360.0) - 180.0 if sc >= 2.0 else 0.0)))
-
     if len(sx) == 1:
-        x0, y0, g0, h0 = sx[0], ry[0], cgains[0], dhues[0]
+        x0, y0, g0, h0 = sx[0], ry[0], cg[0], dh[0]
         lo_x = max(protect_l + 0.4, x0 - 3.5)
-        sx, ry = (
+        sx, ry, cg, dh = (
             [lo_x, min(99.0, max(lo_x + 1.0, x0 + 3.5))],
             [max(protect_l + 0.4, y0 - 3.0), min(99.0, max(protect_l + 0.8, y0 + 3.0))],
+            [g0, g0],
+            [h0, h0],
         )
-        cgains, dhues = [g0, g0], [h0, h0]
     for idx in range(len(sx)):
         sx[idx] = min(99.2 - (len(sx) - 1 - idx) * 0.5, max(protect_l + 0.3 + idx * 0.5, sx[idx]))
-    kx = [0.0, float(protect_l), *sx, 100.0]
+    kx, n = [0.0, float(protect_l), *sx, 100.0], len(w)
+    sf, hr, sh_f = (
+        sum(w[i] * getattr(profile.regimes[i], f) for i in range(n))
+        for f in ("shadow_floor", "highlight_rolloff", "sun_halation")
+    )
     return ResolvedProfileGrading(
-        kx=kx,
-        ky=enforce_monotone_knots(kx, [0.0, float(protect_l), *ry, 100.0]),
-        kgain=[0.0, 0.0, *cgains, 0.0],
-        kdh=[0.0, 0.0, *dhues, 0.0],
-        shadow_floor=sum(weights[i] * profile.regimes[i].shadow_floor for i in range(len(weights))),
-        highlight_rolloff=sum(weights[i] * profile.regimes[i].highlight_rolloff for i in range(len(weights))),
-        sun_halation=sum(weights[i] * profile.regimes[i].sun_halation for i in range(len(weights))),
+        kx,
+        enforce_monotone_knots(kx, [0.0, float(protect_l), *ry, 100.0]),
+        [0.0, 0.0, *cg, 0.0],
+        [0.0, 0.0, *dh, 0.0],
+        sf,
+        hr,
+        sh_f,
     )

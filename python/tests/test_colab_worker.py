@@ -1,5 +1,3 @@
-"""Offline tests for colab_worker error taxonomy, drivemount prompt bridge, chunked uploads, and purity guards."""
-
 from __future__ import annotations
 
 import ast
@@ -24,40 +22,38 @@ _FORBIDDEN_IMPORTS = frozenset({"sqlite3", "http.server", "fastapi", "starlette"
 
 class ColabWorkerTests(unittest.TestCase):
     def test_worker_package_has_zero_forbidden_imports(self) -> None:
-        for py_file in _WORKER_PKG.rglob("*.py"):
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        top = alias.name.split(".", 1)[0]
-                        self.assertNotIn(alias.name, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+        with self.subTest("test_worker_package_has_zero_forbidden_imports"):
+            for py_file in _WORKER_PKG.rglob("*.py"):
+                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            top = alias.name.split(".", 1)[0]
+                            self.assertNotIn(alias.name, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+                            self.assertNotIn(top, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        top = node.module.split(".", 1)[0]
+                        self.assertNotIn(node.module, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
                         self.assertNotIn(top, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    top = node.module.split(".", 1)[0]
-                    self.assertNotIn(node.module, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
-                    self.assertNotIn(top, _FORBIDDEN_IMPORTS, msg=f"Forbidden import in {py_file}")
-
-    def test_colab_error_taxonomy_and_ansi_traceback(self) -> None:
-        with self.assertRaises(runner.GpuUnavailableError) as gpu_exc:
-            runner.classify_create_session_result(1, "HTTP status 503 Service Unavailable", args=["new"], gpu="T4")
-        self.assertEqual(gpu_exc.exception.error_code, "GPU_UNAVAILABLE")
-
-        with self.assertRaises(runner.TooManySessionsError) as limit_exc:
-            runner.classify_create_session_result(1, "HTTP 412 TooManyAssignments", args=["new"], gpu="L4")
-        self.assertEqual(limit_exc.exception.error_code, "TOO_MANY_SESSIONS")
-
-        with self.assertRaises(runner.AssignmentUncertainError) as timeout_exc:
-            runner.classify_create_session_result(124, "ReadTimeout", args=["new"], gpu="A100")
-        self.assertEqual(timeout_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
-
-        with self.assertRaises(runner.AssignmentUncertainError) as ssl_exc:
-            runner.classify_create_session_result(
-                1, "SSLEOFError: UNEXPECTED_EOF_WHILE_READING", args=["new"], gpu="L4"
+        with self.subTest("test_colab_error_taxonomy_and_ansi_traceback"):
+            with self.assertRaises(runner.GpuUnavailableError) as gpu_exc:
+                runner.classify_create_session_result(1, "HTTP status 503 Service Unavailable", args=["new"], gpu="T4")
+            self.assertEqual(gpu_exc.exception.error_code, "GPU_UNAVAILABLE")
+            with self.assertRaises(runner.TooManySessionsError) as limit_exc:
+                runner.classify_create_session_result(1, "HTTP 412 TooManyAssignments", args=["new"], gpu="L4")
+            self.assertEqual(limit_exc.exception.error_code, "TOO_MANY_SESSIONS")
+            with self.assertRaises(runner.AssignmentUncertainError) as timeout_exc:
+                runner.classify_create_session_result(124, "ReadTimeout", args=["new"], gpu="A100")
+            self.assertEqual(timeout_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
+            with self.assertRaises(runner.AssignmentUncertainError) as ssl_exc:
+                runner.classify_create_session_result(
+                    1, "SSLEOFError: UNEXPECTED_EOF_WHILE_READING", args=["new"], gpu="L4"
+                )
+            self.assertEqual(ssl_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
+            self.assertTrue(
+                remote_io.has_remote_traceback("\x1b[31mTraceback (most recent call last)\x1b[0m\nValueError")
             )
-        self.assertEqual(ssl_exc.exception.error_code, "ASSIGNMENT_UNCERTAIN")
-
-        self.assertTrue(remote_io.has_remote_traceback("\x1b[31mTraceback (most recent call last)\x1b[0m\nValueError"))
-        self.assertFalse(remote_io.has_remote_traceback("normal log output"))
+            self.assertFalse(remote_io.has_remote_traceback("normal log output"))
 
     def test_upload_chunked_resumes_and_falls_back_to_ssh(self) -> None:
         uploaded: list[str] = []
@@ -123,12 +119,10 @@ class ColabWorkerTests(unittest.TestCase):
             )
             self.assertFalse(used_ssh)
             self.assertEqual(
-                parts,
-                ["/content/_ds_stream.part0000", "/content/_ds_stream.part0001", "/content/_ds_stream.part0002"],
+                parts, ["/content/_ds_stream.part0000", "/content/_ds_stream.part0001", "/content/_ds_stream.part0002"]
             )
             self.assertEqual(
-                seen_chunks,
-                [("content/_ds_stream.part0000", b"012345"), ("content/_ds_stream.part0002", b"CDEF")],
+                seen_chunks, [("content/_ds_stream.part0000", b"012345"), ("content/_ds_stream.part0002", b"CDEF")]
             )
 
             def fail_upload(_s: str, _lp: Path, _rp: str) -> None:
@@ -151,16 +145,18 @@ class ColabWorkerTests(unittest.TestCase):
             ssh_mock.assert_called_once_with("sess", root / "id_ed25519", "cat > /content/out.tar.gz", stdin_path=src)
 
     def test_run_drivemount_interactive_unblocks_on_cancel(self) -> None:
-        cancel = threading.Event()
-        real_popen = subprocess.Popen
+        cancel, real_popen = threading.Event(), subprocess.Popen
 
         def spawn_sleeper(*_args: object, **_kwargs: object) -> subprocess.Popen[bytes]:
-            return real_popen(
-                [sys.executable, "-c", "import time; time.sleep(30)"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=0,
+            return cast(
+                "subprocess.Popen[bytes]",
+                real_popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    bufsize=0,
+                ),
             )
 
         timer = threading.Timer(0.15, cancel.set)
@@ -172,14 +168,10 @@ class ColabWorkerTests(unittest.TestCase):
                 self.assertRaises(sdk_adapter.ColabCliError) as exc_ctx,
             ):
                 sdk_adapter.run_drivemount_interactive(
-                    "colab",
-                    "sess-cancel",
-                    lambda _msg, _url: "",
-                    cancel_event=cancel,
+                    "colab", "sess-cancel", lambda _msg, _url: "", cancel_event=cancel
                 )
         finally:
             timer.cancel()
-
         self.assertEqual(exc_ctx.exception.error_code, "CANCELLED")
         self.assertLess(time.monotonic() - started, 5.0)
 
@@ -204,10 +196,7 @@ class ColabWorkerTests(unittest.TestCase):
             replies_seen: list[str] = []
 
             def fake_drivemount(
-                _exe: str,
-                _session: str,
-                handler: sdk_adapter.InteractivePromptHandler,
-                **_kwargs: object,
+                _exe: str, _session: str, handler: sdk_adapter.InteractivePromptHandler, **_kwargs: object
             ) -> int:
                 reply = handler("Confirm Google Drive mount", "https://accounts.google.com/o/oauth2/auth")
                 replies_seen.append(reply)
@@ -223,16 +212,10 @@ class ColabWorkerTests(unittest.TestCase):
                 mock.patch("time.sleep"),
             ):
                 send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "colab.drive.mount",
-                        "params": {
-                            "session": "gpu-1",
-                            "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
-                            "queryTimeout": 20.0,
-                        },
-                    }
+                    json.loads(
+                        '{"jsonrpc":"2.0","id":1,"method":"colab.drive.mount","params":{"session":"gpu-1","dr'
+                        'iveRoot":"/content/drive/MyDrive/ComfyUI_Cloud","queryTimeout":20.0}}'
+                    )
                 )
                 msg1 = recv()
                 self.assertEqual(msg1["method"], "$/prompt_request")
@@ -263,20 +246,16 @@ class ColabWorkerTests(unittest.TestCase):
                 done = recv()
                 self.assertEqual(done, {"jsonrpc": "2.0", "id": 1, "result": {"mounted": True}})
                 self.assertEqual(len(replies_seen), 2)
-
             with mock.patch.object(runner, "create_session", side_effect=runner.GpuUnavailableError("503 busy")):
                 send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "colab.sessions.create",
-                        "params": {"session": "s1", "gpu": "L4", "assignTimeout": 180.0, "queryTimeout": 20.0},
-                    }
+                    json.loads(
+                        '{"jsonrpc":"2.0","id":2,"method":"colab.sessions.create","params":{"session":"s1","g'
+                        'pu":"L4","assignTimeout":180.0,"queryTimeout":20.0}}'
+                    )
                 )
                 err_resp = recv()
                 err_data = cast("dict[str, object]", cast("dict[str, object]", err_resp["error"])["data"])
                 self.assertEqual(err_data["errorCode"], "GPU_UNAVAILABLE")
-
             with (
                 mock.patch.object(
                     kernel, "list_kernels", return_value=[{"id": "k1", "name": "python3", "execution_state": "busy"}]
@@ -285,40 +264,30 @@ class ColabWorkerTests(unittest.TestCase):
                 mock.patch.object(remote_io, "clear_remote_ssh_sessions", return_value=2),
             ):
                 send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "colab.kernel.list",
-                        "params": {"session": "s1", "queryTimeout": 20.0},
-                    }
+                    json.loads(
+                        '{"jsonrpc":"2.0","id":3,"method":"colab.kernel.list","params":{"session":"s1","query'
+                        'Timeout":20.0}}'
+                    )
                 )
                 k_resp = recv()
                 self.assertEqual(
-                    k_resp["result"],
-                    {"kernels": [{"id": "k1", "name": "python3", "executionState": "busy"}]},
+                    k_resp["result"], {"kernels": [{"id": "k1", "name": "python3", "executionState": "busy"}]}
                 )
-
                 send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "colab.kernel.delete",
-                        "params": {"session": "s1", "kernelId": "k1", "queryTimeout": 20.0},
-                    }
+                    json.loads(
+                        '{"jsonrpc":"2.0","id":4,"method":"colab.kernel.delete","params":{"session":"s1","ker'
+                        'nelId":"k1","queryTimeout":20.0}}'
+                    )
                 )
                 self.assertEqual(recv()["result"], {"deleted": True})
                 del_mock.assert_called_once_with("s1", "k1", query_timeout=20.0)
-
                 send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 5,
-                        "method": "colab.clear_ssh_sessions",
-                        "params": {"session": "s1", "queryTimeout": 20.0},
-                    }
+                    json.loads(
+                        '{"jsonrpc":"2.0","id":5,"method":"colab.clear_ssh_sessions","params":{"session":"s1"'
+                        ',"queryTimeout":20.0}}'
+                    )
                 )
                 self.assertEqual(recv()["result"], {"cleared": 2})
-
             with tempfile.TemporaryDirectory() as tmp:
                 local_file = Path(tmp) / "bundle.tar.gz"
                 local_file.write_bytes(b"0123456789")
@@ -360,7 +329,6 @@ class ColabWorkerTests(unittest.TestCase):
                 runner.check_drive_mounted("comfy-a100", "/content/drive/MyDrive/ComfyUI_Cloud/", query_timeout=20.0)
             )
             self.assertTrue(runner.check_drive_mounted("comfy-a100", "/custom/drive", query_timeout=20.0))
-
         self.assertIn("mount_base = '/content/drive/MyDrive'", captured[0])
         self.assertIn("drive_root = '/content/drive/MyDrive/ComfyUI_Cloud'", captured[0])
         self.assertIn("os.makedirs(drive_root, exist_ok=True)", captured[0])
@@ -385,7 +353,6 @@ class ColabWorkerTests(unittest.TestCase):
             cfg_path.write_text("[training_arguments]\nmixed_precision = 'bf16'\n", encoding="utf-8")
             tuning_path = root / "workbench_tuning.json"
             tuning_path.write_text(json.dumps({"minFreeVramMib": 18000}), encoding="utf-8")
-
             work_dir = root / "work"
             work_root = work_dir / "proj"
             captured_cmds: list[list[str]] = []
@@ -431,7 +398,6 @@ class ColabWorkerTests(unittest.TestCase):
                 ),
             ):
                 run_train.main()
-
             handoff_mock.assert_called_once_with(min_free_vram_mib=18000)
             self.assertEqual(len(captured_cmds), 1)
             cmd = captured_cmds[0]

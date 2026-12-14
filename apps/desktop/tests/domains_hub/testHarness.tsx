@@ -2,32 +2,13 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "../../src/infra/i18n";
-
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-
-export interface MountedHarness {
-  readonly container: HTMLDivElement;
-  readonly flush: () => Promise<void>;
-  readonly clickText: (needle: string, excludeTabs?: boolean) => Promise<void>;
-  readonly unmount: () => Promise<void>;
-}
-
+export interface MountedHarness { readonly container: HTMLDivElement; readonly flush: () => Promise<void>; readonly clickText: (needle: string, excludeTabs?: boolean) => Promise<void>; readonly unmount: () => Promise<void>; }
 export async function mountDomainView(ui: ReactElement): Promise<MountedHarness> {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.appendChild(container); const root: Root = createRoot(container); const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const flush = async () => {
-    for (let i = 0; i < 4; i += 1) {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-    }
-  };
-  await act(async () => {
-    root.render(<I18nProvider locale="en-US"><QueryClientProvider client={qc}>{ui}</QueryClientProvider></I18nProvider>);
-  });
-  await flush();
+    for (let i = 0; i < 4; i += 1) { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); }
+  }; await act(async () => { root.render(<I18nProvider locale="en-US"><QueryClientProvider client={qc}>{ui}</QueryClientProvider></I18nProvider>); }); await flush();
   return {
     container,
     flush,
@@ -41,18 +22,14 @@ export async function mountDomainView(ui: ReactElement): Promise<MountedHarness>
           btn.focus();
           if (btn.getAttribute("aria-haspopup") === "menu") {
             btn.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "ArrowDown" }));
-          } else {
-            btn.click();
-          }
+          } else { btn.click(); }
         }
-      });
-      await flush();
+      }); await flush();
     },
     unmount: async () => {
       await act(async () => {
         root.unmount();
-      });
-      container.remove();
+      }); container.remove();
     },
   };
 }

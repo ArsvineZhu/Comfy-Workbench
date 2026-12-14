@@ -1,5 +1,3 @@
-"""Offline NDJSON 4-channel colab_worker simulator and stdio TCP SSH proxy bridge."""
-
 from __future__ import annotations
 
 import argparse

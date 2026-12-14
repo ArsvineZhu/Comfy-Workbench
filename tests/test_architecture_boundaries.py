@@ -1,10 +1,9 @@
-"""Repository-wide v3 Go + Wails + Python architecture boundary, hygiene, and vision smoke tests."""
-
 from __future__ import annotations
 
 import ast
 import hashlib
 import http.server
+import json
 import re
 import subprocess
 import sys
@@ -39,7 +38,6 @@ FORBIDDEN_PY_DOTTED_IMPORTS = frozenset({"aiohttp.web"})
 EXPECTED_VISION_MODELS = ("watermark_detector", "pixai_onnx", "pixai_config", "u2net")
 BINARY_VISION_MODELS = frozenset({"watermark_detector", "pixai_onnx", "u2net"})
 
-# PY-01: Registered threshold/timeout/chunk parameters owned by Go config/registry.toml & manifest.toml.
 REGISTERED_THRESHOLD_PARAMS = frozenset(
     {
         "raw_threshold",
@@ -102,11 +100,7 @@ def _is_prod_source(rel: str) -> bool:
     ):
         return False
     return not rel.startswith(
-        (
-            "packages/protocol/src/generated/",
-            "python/workbench_worker/schemas/",
-            "internal/config/generated.go",
-        )
+        ("packages/protocol/src/generated/", "python/workbench_worker/schemas/", "internal/config/generated.go")
     )
 
 
@@ -122,7 +116,6 @@ def _parse_python_ast(source: str, filename: str) -> ast.Module:
 
 
 def _extract_imported_modules(source: str, filename: str = "<unknown>") -> set[str]:
-    """Extract all static and `import_module(...)` module paths from Python AST."""
     tree = _parse_python_ast(source, filename)
     modules: set[str] = set()
     for node in ast.walk(tree):
@@ -150,7 +143,6 @@ def _extract_imported_modules(source: str, filename: str = "<unknown>") -> set[s
 
 
 def _is_numeric_constant_expr(expr: ast.expr | None) -> bool:
-    """Return True if `expr` is an int/float `ast.Constant` (excluding `bool`) or constant numeric arithmetic."""
     if expr is None:
         return False
     if isinstance(expr, ast.Constant):
@@ -163,7 +155,6 @@ def _is_numeric_constant_expr(expr: ast.expr | None) -> bool:
 
 
 def find_threshold_default_violations(source: str, rel: str) -> list[str]:
-    """AST check (`PY-01`): detect numeric default values on registered threshold parameter names."""
     tree = _parse_python_ast(source, rel)
     violations: list[str] = []
     for node in ast.walk(tree):
@@ -207,7 +198,6 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         self.assertEqual(len(find_threshold_default_violations(sample_bad, "synthetic.py")), 3)
         sample_ok = "def f(raw_threshold: float, *, max_regions: int, query_timeout: float | None = None): pass\n"
         self.assertEqual(find_threshold_default_violations(sample_ok, "synthetic.py"), [])
-
         checked_files = 0
         all_violations: list[str] = []
         for rel, path in _all_tracked_files():
@@ -218,7 +208,6 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 continue
             checked_files += 1
             all_violations.extend(find_threshold_default_violations(path.read_text(encoding="utf-8"), rel))
-
         self.assertGreater(checked_files, 0, "Expected python/workbench_worker source files to be scanned for PY-01")
         self.assertEqual(
             all_violations,
@@ -228,116 +217,108 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         )
 
     def test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources(self) -> None:
-        for rel, path in _all_tracked_files():
-            if not rel.startswith(PROD_SCAN_ROOTS) or not _is_prod_source(rel):
-                continue
-            if path.suffix == ".py":
-                text = path.read_text(encoding="utf-8")
-                for marker in FORBIDDEN_PY_MARKERS:
-                    self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
-                self.assertIsNone(
-                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+        with self.subTest("test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources"):
+            for rel, path in _all_tracked_files():
+                if not rel.startswith(PROD_SCAN_ROOTS) or not _is_prod_source(rel):
+                    continue
+                if path.suffix == ".py":
+                    text = path.read_text(encoding="utf-8")
+                    for marker in FORBIDDEN_PY_MARKERS:
+                        self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
+                    self.assertIsNone(
+                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                    )
+                elif path.suffix in {".ts", ".tsx"}:
+                    text = path.read_text(encoding="utf-8")
+                    for marker in FORBIDDEN_TS_MARKERS:
+                        self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
+                    self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
+                    self.assertIsNone(
+                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                    )
+                elif path.suffix in {".go", ".rs", ".ps1", ".sh", ".cmd"} or path.name in {
+                    "go.mod",
+                    "Cargo.toml",
+                    "package.json",
+                    "pyproject.toml",
+                }:
+                    text = path.read_text(encoding="utf-8")
+                    self.assertIsNone(
+                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                    )
+        with self.subTest("test_frontend_styles_and_tests_separated_from_src"):
+            for rel, path in _all_tracked_files():
+                if not rel.startswith(("apps/desktop/src/", "packages/client/src/")):
+                    continue
+                self.assertFalse(
+                    rel.endswith((".test.ts", ".test.tsx")),
+                    f"Frontend test file must live under tests/ rather than src/: {rel}",
                 )
-            elif path.suffix in {".ts", ".tsx"}:
-                text = path.read_text(encoding="utf-8")
-                for marker in FORBIDDEN_TS_MARKERS:
-                    self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
-                self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
-                self.assertIsNone(
-                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
-                )
-            elif path.suffix in {".go", ".rs", ".ps1", ".sh", ".cmd"} or path.name in {
-                "go.mod",
-                "Cargo.toml",
-                "package.json",
-                "pyproject.toml",
-            }:
-                text = path.read_text(encoding="utf-8")
-                self.assertIsNone(
-                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
-                )
-
-    def test_frontend_styles_and_tests_separated_from_src(self) -> None:
-        for rel, path in _all_tracked_files():
-            if not rel.startswith(("apps/desktop/src/", "packages/client/src/")):
-                continue
-            self.assertFalse(
-                rel.endswith((".test.ts", ".test.tsx")),
-                f"Frontend test file must live under tests/ rather than src/: {rel}",
-            )
-            if rel.startswith("apps/desktop/src/") and path.suffix == ".css":
-                self.assertTrue(
-                    rel.startswith("apps/desktop/src/styles/"),
-                    f"Stylesheet must live under apps/desktop/src/styles/: {rel}",
-                )
-
-    def test_root_launchers_are_thin_shims_with_no_ps1(self) -> None:
-        ps1_at_root = [rel for rel, path in _all_tracked_files() if path.parent == ROOT and path.suffix == ".ps1"]
-        self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
-
-        for stem in ("bootstrap", "start", "studio"):
-            for ext in (".cmd", ".sh"):
-                shim = ROOT / f"{stem}{ext}"
-                self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
-                lines = shim.read_text(encoding="utf-8").splitlines()
-                self.assertGreater(len(lines), 0, f"Root launcher shim {shim.name} must not be empty")
-                self.assertLessEqual(
-                    len(lines),
-                    25,
-                    f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})",
-                )
-
-    def test_manifest_vision_models_integrity(self) -> None:
-        manifest_path = ROOT / "manifest.toml"
-        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-        for key in (
-            "repo",
-            "runtime",
-            "vision_models",
-            "local_defaults",
-            "comfyui",
-            "sync",
-            "verify",
-            "colab_defaults",
-            "models",
-        ):
-            self.assertIn(key, manifest, f"manifest.toml missing section [{key}]")
-        models = cast("list[object]", manifest["models"])
-        self.assertGreater(len(models), 0)
-
-        vision_models = cast("dict[str, dict[str, object]]", manifest["vision_models"])
-        for model_key in EXPECTED_VISION_MODELS:
-            self.assertIn(model_key, vision_models, f"manifest.toml missing [vision_models.{model_key}]")
-            entry = vision_models[model_key]
-            for field in ("name", "path", "url"):
-                val = entry.get(field)
-                self.assertIsInstance(val, str, f"manifest.toml [vision_models.{model_key}].{field} must be string")
-                self.assertTrue(
-                    str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
-                )
-            rel_path = str(entry["path"])
-            self.assertFalse(rel_path.startswith("/") or ".." in rel_path)
-            self.assertTrue(str(entry["url"]).startswith("https://"))
-            if model_key in BINARY_VISION_MODELS:
-                sha = entry.get("sha256")
-                self.assertIsInstance(sha, str, f"manifest.toml [vision_models.{model_key}].sha256 required")
-                self.assertIsNotNone(SHA256_HEX_RE.fullmatch(str(sha)))
-            if "size_bytes" in entry:
-                size_val = entry["size_bytes"]
-                self.assertIsInstance(size_val, int)
-                self.assertFalse(isinstance(size_val, bool))
-                self.assertGreater(cast("int", size_val), 0)
-
-        parsed_assets = smoke_vision.load_manifest_vision_models(manifest_path)
-        self.assertEqual(set(parsed_assets), set(EXPECTED_VISION_MODELS))
-
-        registry_toml = ROOT / "config" / "registry.toml"
-        if registry_toml.is_file():
-            registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
-            self.assertIsInstance(registry_doc, dict)
+                if rel.startswith("apps/desktop/src/") and path.suffix == ".css":
+                    self.assertTrue(
+                        rel.startswith("apps/desktop/src/styles/"),
+                        f"Stylesheet must live under apps/desktop/src/styles/: {rel}",
+                    )
+        with self.subTest("test_root_launchers_are_thin_shims_with_no_ps1"):
+            ps1_at_root = [rel for rel, path in _all_tracked_files() if path.parent == ROOT and path.suffix == ".ps1"]
+            self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
+            for stem in ("bootstrap", "start", "studio"):
+                for ext in (".cmd", ".sh"):
+                    shim = ROOT / f"{stem}{ext}"
+                    self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
+                    lines = shim.read_text(encoding="utf-8").splitlines()
+                    self.assertGreater(len(lines), 0, f"Root launcher shim {shim.name} must not be empty")
+                    self.assertLessEqual(
+                        len(lines), 25, f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})"
+                    )
+        with self.subTest("test_manifest_vision_models_integrity"):
+            manifest_path = ROOT / "manifest.toml"
+            manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+            for key in (
+                "repo",
+                "runtime",
+                "vision_models",
+                "local_defaults",
+                "comfyui",
+                "sync",
+                "verify",
+                "colab_defaults",
+                "models",
+            ):
+                self.assertIn(key, manifest, f"manifest.toml missing section [{key}]")
+            models = cast("list[object]", manifest["models"])
+            self.assertGreater(len(models), 0)
+            vision_models = cast("dict[str, dict[str, object]]", manifest["vision_models"])
+            for model_key in EXPECTED_VISION_MODELS:
+                self.assertIn(model_key, vision_models, f"manifest.toml missing [vision_models.{model_key}]")
+                entry = vision_models[model_key]
+                for field in ("name", "path", "url"):
+                    val = entry.get(field)
+                    self.assertIsInstance(val, str, f"manifest.toml [vision_models.{model_key}].{field} must be string")
+                    self.assertTrue(
+                        str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
+                    )
+                rel_path = str(entry["path"])
+                self.assertFalse(rel_path.startswith("/") or ".." in rel_path)
+                self.assertTrue(str(entry["url"]).startswith("https://"))
+                if model_key in BINARY_VISION_MODELS:
+                    sha = entry.get("sha256")
+                    self.assertIsInstance(sha, str, f"manifest.toml [vision_models.{model_key}].sha256 required")
+                    self.assertIsNotNone(SHA256_HEX_RE.fullmatch(str(sha)))
+                if "size_bytes" in entry:
+                    size_val = entry["size_bytes"]
+                    self.assertIsInstance(size_val, int)
+                    self.assertFalse(isinstance(size_val, bool))
+                    self.assertGreater(cast("int", size_val), 0)
+            parsed_assets = smoke_vision.load_manifest_vision_models(manifest_path)
+            self.assertEqual(set(parsed_assets), set(EXPECTED_VISION_MODELS))
+            registry_toml = ROOT / "config" / "registry.toml"
+            if registry_toml.is_file():
+                registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
+                self.assertIsInstance(registry_doc, dict)
 
     def test_smoke_vision_resumable_range_download_and_stdio_rpc_harness(self) -> None:
         payload = b"onnx-smoke-payload-" * 128
@@ -346,8 +327,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
 
         class RangeHandler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                ua = self.headers.get("User-Agent")
-                rng = self.headers.get("Range")
+                ua, rng = self.headers.get("User-Agent"), self.headers.get("Range")
                 seen_headers.append((ua, rng))
                 if rng and rng.startswith("bytes="):
                     start = int(rng.removeprefix("bytes=").split("-", 1)[0])
@@ -366,8 +346,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 _ = (format, args)
 
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
-        port = httpd.server_address[1]
-        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        port, srv_thread = httpd.server_address[1], threading.Thread(target=httpd.serve_forever, daemon=True)
         srv_thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -376,7 +355,6 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 part_file = cache_dir / "u2net" / "u2net.onnx.part"
                 part_file.parent.mkdir(parents=True, exist_ok=True)
                 part_file.write_bytes(payload[:100])
-
                 asset = smoke_vision.VisionModelAsset(
                     key="u2net",
                     name="U2Net",
@@ -390,32 +368,23 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 self.assertEqual(len(seen_headers), 1)
                 self.assertEqual(seen_headers[0][0], smoke_vision.DEFAULT_USER_AGENT)
                 self.assertEqual(seen_headers[0][1], "bytes=100-")
-
                 fake_pkg = root / "fake_pkg"
                 fake_pkg.mkdir()
-                fake_worker_lines = [
-                    "import json, sys",
-                    "from PIL import Image",
-                    "prov = ['CPUExecutionProvider']",
-                    "for line in sys.stdin:",
-                    "    req = json.loads(line)",
-                    "    mid, rid, p = req['method'], req['id'], req['params']",
-                    "    if mid == 'vision.tag':",
-                    "        tags = {'general': [{'tag': '1girl', 'score': 0.91}]}",
-                    "        res = {'categories': tags, 'providersUsed': prov}",
-                    "    elif mid == 'vision.subject_mask':",
-                    "        with Image.open(p['imagePath']) as im:",
-                    "            w, h = im.size",
-                    "        Image.new('L', (w, h), 200).save(p['outputMaskPath'], format='PNG')",
-                    "        res = {'outputMaskPath': p['outputMaskPath'], 'width': w, 'height': h}",
-                    "    elif mid == 'vision.detect_watermarks':",
-                    "        boxes = [{'x': 0.7, 'y': 0.8, 'w': 0.2, 'h': 0.1, 'confidence': 0.88}]",
-                    "        res = {'boxes': boxes, 'providersUsed': prov}",
-                    "    else:",
-                    "        res = {'unloaded': ['pixai', 'u2net', 'watermark']}",
-                    "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
-                    "    sys.stdout.flush()",
-                ]
+                fake_worker_lines = json.loads(
+                    '["import json, sys","from PIL import Image","prov = [\'CPUExecutionProvider\']","for'
+                    ' line in sys.stdin:","    req = json.loads(line)","    mid, rid, p = req[\'method\']'
+                    ", req['id'], req['params']\",\"    if mid == 'vision.tag':\",\"        tags = {'g"
+                    "eneral': [{'tag': '1girl', 'score': 0.91}]}\",\"        res = {'categories': "
+                    "tags, 'providersUsed': prov}\",\"    elif mid == 'vision.subject_mask':\",\"        "
+                    'with Image.open(p[\'imagePath\']) as im:","            w, h = im.size","        Imag'
+                    "e.new('L', (w, h), 200).save(p['outputMaskPath'], format='PNG')\",\"        res "
+                    "= {'outputMaskPath': p['outputMaskPath'], 'width': w, 'height': h}\",\"    eli"
+                    "f mid == 'vision.detect_watermarks':\",\"        boxes = [{'x': 0.7, 'y': 0.8, '"
+                    "w': 0.2, 'h': 0.1, 'confidence': 0.88}]\",\"        res = {'boxes': boxes, 'pr"
+                    "ovidersUsed': prov}\",\"    else:\",\"        res = {'unloaded': ['pixai', 'u2net'"
+                    ", 'watermark']}\",\"    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': r"
+                    "id, 'result': res}) + '\\\\n')\",\"    sys.stdout.flush()\"]"
+                )
                 (fake_pkg / "fake_vision_worker.py").write_text("\n".join(fake_worker_lines) + "\n", encoding="utf-8")
                 assets = smoke_vision.load_manifest_vision_models(ROOT / "manifest.toml")
                 dummy_paths = {k: out_path for k in smoke_vision.REQUIRED_MODEL_KEYS}

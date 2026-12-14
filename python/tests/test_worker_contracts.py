@@ -1,5 +1,3 @@
-"""Contract tests verifying JSON-RPC -32602 on missing thresholds and 4-channel notification separation."""
-
 from __future__ import annotations
 
 import json
@@ -36,9 +34,7 @@ def _colab_builder(stdin: IO[bytes], stdout: IO[bytes]) -> JsonRpcServer:
 
 
 def _run_rpc_call(
-    builder: ServerBuilder,
-    method: str,
-    params: Mapping[str, object],
+    builder: ServerBuilder, method: str, params: Mapping[str, object]
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     in_r, in_w = os.pipe()
     out_r, out_w = os.pipe()
@@ -91,54 +87,39 @@ class WorkerContractTests(unittest.TestCase):
             model.write_bytes(b"onnx")
             cfg = root / "cfg.json"
             cfg.write_text("{}", encoding="utf-8")
-
             _, r_no_raw = _run_rpc_call(
                 _vision_builder,
                 "vision.tag",
                 {"imagePath": str(img), "modelPath": str(model), "configPath": str(cfg), "generalThreshold": 0.35},
             )
             self._assert_invalid_params(r_no_raw, "rawThreshold")
-
             _, r_no_gen = _run_rpc_call(
                 _vision_builder,
                 "vision.tag",
                 {"imagePath": str(img), "modelPath": str(model), "configPath": str(cfg), "rawThreshold": 0.10},
             )
             self._assert_invalid_params(r_no_gen, "generalThreshold")
-
             _, r_no_conf = _run_rpc_call(
                 _vision_builder,
                 "vision.detect_watermarks",
                 {"imagePath": str(img), "modelPath": str(model), "maxRegions": 32},
             )
             self._assert_invalid_params(r_no_conf, "confidenceMin")
-
             _, r_no_max = _run_rpc_call(
                 _vision_builder,
                 "vision.detect_watermarks",
                 {"imagePath": str(img), "modelPath": str(model), "confidenceMin": 0.25},
             )
             self._assert_invalid_params(r_no_max, "maxRegions")
-
-            _, r_no_oklab_t = _run_rpc_call(
-                _vision_builder,
-                "vision.oklab",
-                {"imagePath": str(img), "colorCount": 5},
-            )
+            _, r_no_oklab_t = _run_rpc_call(_vision_builder, "vision.oklab", {"imagePath": str(img), "colorCount": 5})
             self._assert_invalid_params(r_no_oklab_t, "threshold")
-
-            _, r_no_oklab_c = _run_rpc_call(
-                _vision_builder,
-                "vision.oklab",
-                {"imagePath": str(img), "threshold": 0.5},
-            )
+            _, r_no_oklab_c = _run_rpc_call(_vision_builder, "vision.oklab", {"imagePath": str(img), "threshold": 0.5})
             self._assert_invalid_params(r_no_oklab_c, "colorCount")
 
     def test_cv_worker_rejects_omitted_thresholds_with_32602(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "img.png"
             Image.new("RGB", (64, 64), (80, 120, 200)).save(img, format="PNG")
-
             cases: tuple[tuple[str, dict[str, object]], ...] = (
                 ("maxColors", {"imagePath": str(img), "familyThreshold": 22.0, "jnd": 2.3}),
                 ("familyThreshold", {"imagePath": str(img), "maxColors": 3, "jnd": 2.3}),
@@ -156,24 +137,16 @@ class WorkerContractTests(unittest.TestCase):
             archive.write_bytes(b"payload")
             img = root / "sample.png"
             Image.new("RGB", (32, 32), (10, 20, 30)).save(img, format="PNG")
-
             _, r_list = _run_rpc_call(_colab_builder, "colab.sessions.list", {})
             self._assert_invalid_params(r_list, "queryTimeout")
-
             _, r_create_assign = _run_rpc_call(
-                _colab_builder,
-                "colab.sessions.create",
-                {"session": "s1", "queryTimeout": 20.0},
+                _colab_builder, "colab.sessions.create", {"session": "s1", "queryTimeout": 20.0}
             )
             self._assert_invalid_params(r_create_assign, "assignTimeout")
-
             _, r_create_query = _run_rpc_call(
-                _colab_builder,
-                "colab.sessions.create",
-                {"session": "s1", "assignTimeout": 180.0},
+                _colab_builder, "colab.sessions.create", {"session": "s1", "assignTimeout": 180.0}
             )
             self._assert_invalid_params(r_create_query, "queryTimeout")
-
             _, r_upload = _run_rpc_call(
                 _colab_builder,
                 "colab.upload_chunked",
@@ -185,22 +158,16 @@ class WorkerContractTests(unittest.TestCase):
                 },
             )
             self._assert_invalid_params(r_upload, "uploadPartBytes")
-
             base_batch: dict[str, object] = {
                 "items": [{"id": "a", "imagePath": str(img)}],
                 "modelSpecs": {"pixai_onnx": ["p/m.onnx", "https://example.test/m.onnx", None]},
             }
             _, r_vb_raw = _run_rpc_call(
-                _colab_builder,
-                "colab.vision_batch",
-                {**base_batch, "generalThreshold": 0.35, "queryTimeout": 20.0},
+                _colab_builder, "colab.vision_batch", {**base_batch, "generalThreshold": 0.35, "queryTimeout": 20.0}
             )
             self._assert_invalid_params(r_vb_raw, "rawThreshold")
-
             _, r_vb_gen = _run_rpc_call(
-                _colab_builder,
-                "colab.vision_batch",
-                {**base_batch, "rawThreshold": 0.10, "queryTimeout": 20.0},
+                _colab_builder, "colab.vision_batch", {**base_batch, "rawThreshold": 0.10, "queryTimeout": 20.0}
             )
             self._assert_invalid_params(r_vb_gen, "generalThreshold")
 
@@ -209,30 +176,18 @@ class WorkerContractTests(unittest.TestCase):
             archive = Path(tmp) / "dataset.tar.gz"
             archive.write_bytes(b"0123456789")
 
-            def fake_exec(
-                _name: str,
-                _script: str,
-                *,
-                on_output: object = None,
-                **_kwargs: object,
-            ) -> tuple[int, str]:
+            def fake_exec(_name: str, _script: str, *, on_output: object = None, **_kwargs: object) -> tuple[int, str]:
                 if callable(on_output):
                     on_output("step 10/100 loss=0.11")
                 return 0, "step 10/100 loss=0.11\n"
 
             with mock.patch.object(runner, "exec_script", side_effect=fake_exec):
                 exec_notifs, exec_resp = _run_rpc_call(
-                    _colab_builder,
-                    "colab.exec",
-                    {"session": "s1", "script": "print('hi')", "stream": True},
+                    _colab_builder, "colab.exec", {"session": "s1", "script": "print('hi')", "stream": True}
                 )
             self.assertEqual(cast("dict[str, object]", exec_resp["result"])["exitCode"], 0)
             self.assertEqual([n["method"] for n in exec_notifs], ["$/output"])
-            self.assertEqual(
-                exec_notifs[0]["params"],
-                {"id": 7, "stream": "stdout", "line": "step 10/100 loss=0.11"},
-            )
-
+            self.assertEqual(exec_notifs[0]["params"], {"id": 7, "stream": "stdout", "line": "step 10/100 loss=0.11"})
             with mock.patch.object(remote_io.runner, "upload_file"):
                 up_notifs, up_resp = _run_rpc_call(
                     _colab_builder,

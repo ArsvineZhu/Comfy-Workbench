@@ -1,5 +1,3 @@
-"""Subprocess wrapper and self-healing helpers for `google-colab-cli` (`colab`)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -72,8 +70,7 @@ class UsageInfo:
 
 
 _SESSION_RE = re.compile(
-    r"^\[(?P<name>[^\]]+)\]\s+(?P<endpoint>\S+)\s+\|\s+Hardware:\s+(?P<hardware>[^|]+)\|\s+"
-    r"Shape:\s+(?P<shape>[^|]+)\|\s+Variant:\s+(?P<variant>.+)$"
+    r"^\[(?P<name>[^\]]+)\]\s+(?P<endpoint>\S+)\s+\|\s+Hardware:\s+(?P<hardware>[^|]+)\|\s+Shape:\s+(?P<shape>[^|]+)\|\s+Variant:\s+(?P<variant>.+)$"
 )
 _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units")
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)/hr")
@@ -102,7 +99,7 @@ _TRANSIENT_MARKERS = (
 
 
 def is_transient_transport_error(output: str) -> bool:
-    return any(marker in output for marker in _TRANSIENT_MARKERS)
+    return any(m in output for m in _TRANSIENT_MARKERS)
 
 
 def find_colab_exe() -> str:
@@ -112,8 +109,7 @@ def find_colab_exe() -> str:
 
 
 def _base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = {**os.environ, **({"PYTHONUTF8": "1"} if "PYTHONUTF8" not in os.environ else {}), **(extra or {})}
-    return env
+    return {"PYTHONUTF8": "1", **os.environ, **(extra or {})}
 
 
 def _run_capture(
@@ -125,8 +121,8 @@ def _run_capture(
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    exe, total_attempts = find_colab_exe(), max(1, retries + 1)
-    for attempt in range(total_attempts):
+    exe, total = find_colab_exe(), max(1, retries + 1)
+    for attempt in range(total):
         res = run_captured_process(
             [exe, *args], env=_base_env(extra_env), timeout=timeout, cancel_event=cancel_event, on_output=on_output
         )
@@ -134,8 +130,8 @@ def _run_capture(
             err = sdk_adapter.ColabCliError("Colab command cancelled.")
             err.error_code = "CANCELLED"
             raise err
-        combined = (res.stdout or "") + "\n" + (res.stderr or "")
-        if res.returncode in (0, 124) or attempt + 1 >= total_attempts or not is_transient_transport_error(combined):
+        combined = f"{res.stdout or ''}\n{res.stderr or ''}"
+        if res.returncode in (0, 124) or attempt + 1 >= total or not is_transient_transport_error(combined):
             return res
         time.sleep(min(2.0 * (attempt + 1), 6.0))
     return subprocess.CompletedProcess([exe, *args], 1, "", "")
@@ -150,26 +146,21 @@ def _run_colab_checked(
     cancel_event: threading.Event | None = None,
 ) -> str:
     res = _run_capture(args, retries=retries, timeout=timeout, cancel_event=cancel_event)
-    combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    combined = f"{res.stdout or ''}\n{res.stderr or ''}".strip()
     if res.returncode == 124:
         raise ColabTransportError(f"`colab {label}` timed out.")
     if res.returncode != 0:
-        err_cls = ColabTransportError if is_transient_transport_error(combined) else sdk_adapter.ColabCliError
-        raise err_cls(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
+        cls = ColabTransportError if is_transient_transport_error(combined) else sdk_adapter.ColabCliError
+        raise cls(f"`colab {label}` failed (exit {res.returncode}):\n{combined}")
     return combined
 
 
 def parse_sessions(output: str) -> list[SessionInfo]:
+    keys = ("name", "endpoint", "hardware", "shape", "variant")
     return [
-        SessionInfo(
-            m.group("name").strip(),
-            m.group("endpoint").strip(),
-            m.group("hardware").strip(),
-            m.group("shape").strip(),
-            m.group("variant").strip(),
-        )
-        for line in output.splitlines()
-        if (m := _SESSION_RE.match(line.strip())) is not None
+        SessionInfo(*(m.group(k).strip() for k in keys))
+        for ln in output.splitlines()
+        if (m := _SESSION_RE.match(ln.strip()))
     ]
 
 
@@ -183,18 +174,15 @@ def parse_usage(output: str) -> UsageInfo:
 def classify_create_session_result(returncode: int, output: str, *, args: list[str], gpu: str | None) -> None:
     if returncode == 0:
         return
+    hw = gpu or "CPU"
     if returncode == 124:
-        raise AssignmentUncertainError(
-            f"Timed out requesting {gpu or 'CPU'} session; verify assignment state before retry."
-        )
+        raise AssignmentUncertainError(f"Timed out requesting {hw} session; verify assignment state before retry.")
     if _HTTP_503_RE.search(output):
-        raise GpuUnavailableError(f"Colab returned HTTP 503; {gpu or 'CPU'} is temporarily unavailable.")
+        raise GpuUnavailableError(f"Colab returned HTTP 503; {hw} is temporarily unavailable.")
     if _HTTP_412_RE.search(output):
         raise TooManySessionsError("Colab active session limit reached (HTTP 412).")
     if is_transient_transport_error(output):
-        raise AssignmentUncertainError(
-            f"Connection dropped while requesting {gpu or 'CPU'}; assignment state uncertain."
-        )
+        raise AssignmentUncertainError(f"Connection dropped while requesting {hw}; assignment state uncertain.")
     raise sdk_adapter.ColabCliError(f"`colab {' '.join(args)}` failed (exit {returncode}):\n{output}")
 
 
@@ -210,7 +198,7 @@ def get_usage(*, query_timeout: float, cancel_event: threading.Event | None = No
 
 def get_session_status(name: str, *, query_timeout: float, cancel_event: threading.Event | None = None) -> str:
     res = _run_capture(["status", "-s", name], retries=1, timeout=query_timeout, cancel_event=cancel_event)
-    return ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return f"{res.stdout or ''}\n{res.stderr or ''}".strip()
 
 
 def create_session(
@@ -226,7 +214,7 @@ def create_session(
     extra = {"COLAB_CLI_ASSIGN_RETRIES": str(retries)} if retries is not None else None
     res = _run_capture(args, extra_env=extra, timeout=assign_timeout, cancel_event=cancel_event, on_output=on_output)
     classify_create_session_result(
-        res.returncode, ((res.stdout or "") + "\n" + (res.stderr or "")).strip(), args=args, gpu=gpu
+        res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}".strip(), args=args, gpu=gpu
     )
 
 
@@ -263,13 +251,13 @@ def stop_session_verified(
     is_tracked: bool = True,
     cancel_event: threading.Event | None = None,
 ) -> None:
-    resolved_endpoint = endpoint
-    if resolved_endpoint is None:
+    ep = endpoint
+    if ep is None:
         matched = next(
             (
                 s
                 for s in list_sessions(query_timeout=query_timeout, cancel_event=cancel_event)
-                if s.name == name or s.endpoint == name
+                if name in {s.name, s.endpoint}
             ),
             None,
         )
@@ -278,23 +266,17 @@ def stop_session_verified(
                 with contextlib.suppress(sdk_adapter.ColabCliError):
                     stop_session(name, query_timeout=query_timeout, cancel_event=cancel_event)
             return
-        resolved_endpoint, is_tracked = matched.endpoint, matched.is_tracked
-
+        ep, is_tracked = matched.endpoint, matched.is_tracked
     if is_tracked and name != UNTRACKED_SESSION_NAME:
         with contextlib.suppress(sdk_adapter.ColabCliError):
             stop_session(name, query_timeout=query_timeout, cancel_event=cancel_event)
         if wait_until_gone(
-            resolved_endpoint,
-            timeout_s=min(verify_timeout_s, query_timeout),
-            query_timeout=query_timeout,
-            cancel_event=cancel_event,
+            ep, timeout_s=min(verify_timeout_s, query_timeout), query_timeout=query_timeout, cancel_event=cancel_event
         ):
             return
-    sdk_adapter.unassign_endpoint(resolved_endpoint)
-    if not wait_until_gone(
-        resolved_endpoint, timeout_s=verify_timeout_s, query_timeout=query_timeout, cancel_event=cancel_event
-    ):
-        raise sdk_adapter.ColabCliError(f"Session '{name}' ({resolved_endpoint}) is still active after stop attempts.")
+    sdk_adapter.unassign_endpoint(ep)
+    if not wait_until_gone(ep, timeout_s=verify_timeout_s, query_timeout=query_timeout, cancel_event=cancel_event):
+        raise sdk_adapter.ColabCliError(f"Session '{name}' ({ep}) is still active after stop attempts.")
 
 
 def restart_kernel(name: str, *, query_timeout: float, cancel_event: threading.Event | None = None) -> None:
@@ -329,11 +311,14 @@ def check_drive_mounted(
     name: str, drive_root: str, *, query_timeout: float, cancel_event: threading.Event | None = None
 ) -> bool:
     cleaned = drive_root.rstrip("/") or "/"
-    is_mydrive = cleaned == "/content/drive/MyDrive" or cleaned.startswith("/content/drive/MyDrive/")
-    mount_base = "/content/drive/MyDrive" if is_mydrive else cleaned
+    base = (
+        "/content/drive/MyDrive"
+        if (cleaned == "/content/drive/MyDrive" or cleaned.startswith("/content/drive/MyDrive/"))
+        else cleaned
+    )
     probe = (
-        f"import os, sys\nmount_base = {mount_base!r}\ndrive_root = {cleaned!r}\nok = os.path.isdir(mount_base)\n"
-        "if ok:\n    os.makedirs(drive_root, exist_ok=True)\n    ok = os.path.isdir(drive_root)\n"
+        f"import os, sys\nmount_base = {base!r}\ndrive_root = {cleaned!r}\nok = os.path.isdir(mount_base)\n"
+        "if ok: os.makedirs(drive_root, exist_ok=True); ok = os.path.isdir(drive_root)\n"
         "print('DRIVE_MOUNTED_OK' if ok else 'DRIVE_MOUNTED_NO')\nif not ok: sys.exit(2)\n"
     )
     rc, out = exec_script(
@@ -386,23 +371,28 @@ def exec_script(
     on_output: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[int, str]:
-    exe = find_colab_exe()
-    tmp_path: str | None = None
+    exe, tmp_path = find_colab_exe(), None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", prefix="comfy_cloud_", delete=False, encoding="utf-8"
         ) as tf:
             tf.write(script_text)
             tmp_path = tf.name
-        env_args = [arg for k, v in (env or {}).items() for arg in ("--env", f"{k}={v}")]
-        args = [exe, "exec", "-s", name, "--timeout", str(timeout), *env_args, "-f", tmp_path]
-
+        args = [
+            exe,
+            "exec",
+            "-s",
+            name,
+            "--timeout",
+            str(timeout),
+            *(a for k, v in (env or {}).items() for a in ("--env", f"{k}={v}")),
+            "-f",
+            tmp_path,
+        ]
         for attempt in range(max_retries + 1):
-            lost_conn, combined_cancel, watcher_stop = threading.Event(), threading.Event(), threading.Event()
+            lost_conn, stop_ev, watch_done = threading.Event(), threading.Event(), threading.Event()
 
-            def _on_line(
-                line: str, *, lost: threading.Event = lost_conn, stop: threading.Event = combined_cancel
-            ) -> None:
+            def _on_line(line: str, *, lost: threading.Event = lost_conn, stop: threading.Event = stop_ev) -> None:
                 if stream and on_output is not None:
                     on_output(line)
                 if "RuntimeError: Connection was lost." in line:
@@ -413,8 +403,8 @@ def exec_script(
 
                 def _watch(
                     src: threading.Event = cancel_event,
-                    dst: threading.Event = combined_cancel,
-                    done: threading.Event = watcher_stop,
+                    dst: threading.Event = stop_ev,
+                    done: threading.Event = watch_done,
                 ) -> None:
                     while not done.is_set():
                         if src.is_set():
@@ -423,32 +413,29 @@ def exec_script(
                         done.wait(0.1)
 
                 threading.Thread(target=_watch, daemon=True).start()
-
             try:
-                result = run_captured_process(
+                res = run_captured_process(
                     args,
                     env=_base_env(),
                     timeout=timeout if timeout > 0 else None,
-                    cancel_event=combined_cancel,
+                    cancel_event=stop_ev,
                     on_output=_on_line,
                 )
             finally:
-                watcher_stop.set()
-
+                watch_done.set()
             if cancel_event is not None and cancel_event.is_set():
                 err = sdk_adapter.ColabCliError("Remote exec cancelled.")
                 err.error_code = "CANCELLED"
                 raise err
-
-            rc, out = (1 if lost_conn.is_set() else result.returncode), (result.stdout or "") + (result.stderr or "")
+            rc, out = (1 if lost_conn.is_set() else res.returncode), (res.stdout or "") + (res.stderr or "")
             ws_lost = "RuntimeError: Connection was lost." in out
             if (rc == 0 and not ws_lost) or rc == 124:
                 return rc, out
             if (ws_lost or is_transient_transport_error(out)) and attempt < max_retries:
                 delay = min(2.0 * (attempt + 1), 6.0)
                 if on_output is not None:
-                    reason = "WebSocket connection lost" if ws_lost else "Transient transport error"
-                    on_output(f"[colab] {reason} during colab exec; retrying in {delay:.0f}s...")
+                    kind = "WebSocket connection lost" if ws_lost else "Transient transport error"
+                    on_output(f"[colab] {kind} during colab exec; retrying in {delay:.0f}s...")
                 heal_t = query_timeout if query_timeout is not None else (timeout if timeout > 0 else None)
                 if ws_lost and heal_t is not None:
                     with contextlib.suppress(sdk_adapter.ColabCliError, OSError):

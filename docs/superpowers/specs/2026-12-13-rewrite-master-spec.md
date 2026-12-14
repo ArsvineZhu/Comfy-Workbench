@@ -1,3 +1,4 @@
+<!-- repo-kit: allow length reason="authoritative master specification" -->
 # Comfy Workbench 完全重写总体架构规范与分阶段实施蓝图
 
 > **执行契约（面向开发者与 AI 编码代理）**：本文档是 Comfy Workbench 第二次完全重写的唯一权威设计规格（Design Spec）与端到端实施计划（Implementation Plan）。它融合 `obra/superpowers`（精确文件边界、显式 `Consumes`/`Produces` 接口契约、前置故障焦点 `Review Focus`、高信噪比真实行为测试）与项目内置《通用软件架构规范》《AntiRLHF 宪法》（单态演进、零版本号、删除强制红绿微步骤仪式、零过程脚手架残留、零兼容垫片）。执行者无需回溯历史讨论，直接按本文档定义的模块边界、类型签名、表结构、配置清单与六阶段门禁顺序推进直至最终交付。

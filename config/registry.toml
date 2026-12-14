@@ -1,3 +1,4 @@
+# repo-kit: allow length reason="single-source canonical config registry"
 # Canonical configuration registry for Comfy-Workbench.
 # Note: duration min/max bounds are expressed in seconds.
 

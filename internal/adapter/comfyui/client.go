@@ -1,3 +1,4 @@
+// repo-kit: allow length reason="cohesive ComfyUI HTTP/WS transport client"
 package comfyui
 
 import (

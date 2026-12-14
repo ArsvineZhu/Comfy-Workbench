@@ -86,7 +86,7 @@ export const studioMessages = {
   "studio.batchSubmitting": ["提交到实例", "Submitting"],
   "studio.batchWaiting": ["等待算力", "Waiting for compute"],
   "studio.bundleCollections": ["个创作合集与", "collections and"],
-  "studio.bundleDescription": ["将全部提示词合集与基底预设打包备份为标准 v2 JSON 文件。", "Back up all prompt collections and base presets as a standard v2 JSON bundle."],
+  "studio.bundleDescription": ["将全部提示词合集与基底预设打包备份为标准 JSON 文件。", "Back up all prompt collections and base presets as a standard JSON bundle."],
   "studio.bundleExported": ["已导出 {collections} 个合集与 {presets} 个预设", "Exported {collections} collections and {presets} presets"],
   "studio.bundleImported": ["导入完成：新增 {added} 项，跳过 {skipped} 项", "Imported {added} items, skipped {skipped}"],
   "studio.bundleIncludes": ["包含当前", "Includes"],

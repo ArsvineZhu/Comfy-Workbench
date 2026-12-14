@@ -1,5 +1,3 @@
-"""Master single-command repository verification gate runner for Go + Wails v3 + React + Python."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,11 +17,8 @@ from time import perf_counter
 from typing import Literal, cast, get_args
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = ROOT / "apps" / "desktop"
-PROTOCOL_PKG = ROOT / "packages" / "protocol"
-PY_WORKER = ROOT / "python"
-PROMPT_IDE = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE"
-LENGTH_CONFIG = ROOT / ".config" / "skills" / "length.toml"
+DESKTOP, PROTOCOL_PKG, PY_WORKER = ROOT / "apps" / "desktop", ROOT / "packages" / "protocol", ROOT / "python"
+PROMPT_IDE, LENGTH_CONFIG = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE", ROOT / ".config" / "skills" / "length.toml"
 LENGTH_WAIVER = re.compile(r'repo-kit:\s*allow length reason="[^"]+"')
 PRIVACY_EXCLUDES = (
     ":(exclude)local.toml",
@@ -32,9 +27,8 @@ PRIVACY_EXCLUDES = (
     ":(exclude)user/prompt-ide",
     ":(exclude)custom_nodes/ComfyUI-Prompt-IDE/user",
 )
-
-type Scope = Literal["contracts", "go", "desktop", "py-worker", "prompt-ide", "scripts", "length", "loc"]
-SCOPES = cast("tuple[Scope, ...]", get_args(Scope.__value__))
+Scope = Literal["contracts", "go", "desktop", "py-worker", "prompt-ide", "scripts", "length", "loc"]
+SCOPES = cast("tuple[Scope, ...]", get_args(Scope))
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,23 +72,28 @@ def _as_dict(val: object) -> dict[str, object]:
 
 
 def _int_or(tbl: dict[str, object], key: str, fallback: int) -> int:
-    val = tbl.get(key)
-    return val if isinstance(val, int) and not isinstance(val, bool) else fallback
+    return val if isinstance(val := tbl.get(key), int) and not isinstance(val, bool) else fallback
 
 
 def check_length() -> list[CheckResult]:
     started = perf_counter()
     try:
         cfg = tomllib.loads(LENGTH_CONFIG.read_text(encoding="utf-8"))
-        raw_ex = cast("list[object]", cfg["exclude"]) if isinstance(cfg.get("exclude"), list) else []
-        excludes = [str(x).removeprefix("**/") for x in raw_ex]
+        excludes = [
+            str(x).removeprefix("**/")
+            for x in (cast("list[object]", cfg["exclude"]) if isinstance(cfg.get("exclude"), list) else [])
+        ]
         limits = _as_dict(cfg.get("limits"))
         def_tbl, ext_tbl = _as_dict(limits.get("default")), _as_dict(limits.get("extensions"))
         def_warn, def_block = _int_or(def_tbl, "warn", 600), _int_or(def_tbl, "block", 800)
-        ls_cmd = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES]
-        ls_proc = subprocess.run(ls_cmd, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
-        findings: list[str] = []
-        blocked = False
+        ls_proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
+            cwd=ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        findings, blocked = list[str](), False
         for rel in ls_proc.stdout.rstrip("\0").split("\0"):
             if not rel or any(fnmatch.fnmatchcase(rel, p) or fnmatch.fnmatchcase(rel, f"*/{p}") for p in excludes):
                 continue
@@ -138,11 +137,9 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
         ):
             found = shutil.which(bin_name)
             out.append(run_cmd(label, [found, *extra]) if found else CheckResult(label, int(ci), 0.0, f"no {bin_name}"))
-        out.append(run_cmd("go/test-race", [go_bin, "test", "-race", "./tests/..."]))
-        return out
+        return [*out, run_cmd("go/test-race", [go_bin, "test", "-race", "./tests/..."])]
     if scope == "desktop":
-        pnpm = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm") or shutil.which("pnpm")
-        if not pnpm:
+        if not (pnpm := shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm") or shutil.which("pnpm")):
             return [CheckResult("desktop/pnpm", 1, 0.0, "pnpm not found in PATH.")]
         dt = str(DESKTOP)
         out = [
@@ -154,15 +151,16 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
             run_cmd("desktop/knip", [pnpm, "--dir", dt, "exec", "knip", "--production"]),
             run_cmd("desktop/vitest", [pnpm, "--dir", dt, "exec", "vitest", "run"]),
         ]
-        if (PROTOCOL_PKG / "package.json").is_file():
-            out.append(run_cmd("protocol/typecheck", [pnpm, "--dir", str(PROTOCOL_PKG), "run", "typecheck"]))
-        return out
+        return (
+            [*out, run_cmd("protocol/typecheck", [pnpm, "--dir", str(PROTOCOL_PKG), "run", "typecheck"])]
+            if (PROTOCOL_PKG / "package.json").is_file()
+            else out
+        )
     if scope == "py-worker":
-        pyproject = PY_WORKER / "pyproject.toml"
         return [
             py_mod("py-worker/ruff-check", "ruff", "check", "python"),
             py_mod("py-worker/ruff-format", "ruff", "format", "--check", "python"),
-            py_mod("py-worker/basedpyright", "basedpyright", "--project", str(pyproject)),
+            py_mod("py-worker/basedpyright", "basedpyright", "--project", str(PY_WORKER / "pyproject.toml")),
             py_mod(
                 "py-worker/unittest",
                 "unittest",
@@ -180,8 +178,12 @@ def run_scope(scope: Scope, *, final: bool = False) -> list[CheckResult]:
             py_mod("prompt-ide/ruff-format", "ruff", "format", "--check", *t, cwd=PROMPT_IDE),
         ]
         if importlib.util.find_spec("torch") is not None and importlib.util.find_spec("numpy") is not None:
-            out.append(py_mod("prompt-ide/basedpyright", "basedpyright", "--project", "pyproject.toml", cwd=PROMPT_IDE))
-            out.append(py_mod("prompt-ide/unittest", "unittest", "discover", "-s", "tests", cwd=PROMPT_IDE))
+            out.extend(
+                [
+                    py_mod("prompt-ide/basedpyright", "basedpyright", "--project", "pyproject.toml", cwd=PROMPT_IDE),
+                    py_mod("prompt-ide/unittest", "unittest", "discover", "-s", "tests", cwd=PROMPT_IDE),
+                ]
+            )
         return out
     if scope == "scripts":
         return [
@@ -199,9 +201,10 @@ def detect_changed_scopes() -> list[Scope]:
     changed: list[str] = []
     for sub in (["diff", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]):
         proc = subprocess.run(
-            ["git", *sub, "--", ".", *PRIVACY_EXCLUDES], cwd=ROOT, capture_output=True, text=True, check=True
+            ["git", *sub, "--", ".", *PRIVACY_EXCLUDES], cwd=ROOT, capture_output=True, text=True, check=False
         )
-        changed.extend(ln.strip() for ln in proc.stdout.splitlines() if ln.strip())
+        if proc.returncode == 0:
+            changed.extend(ln.strip() for ln in proc.stdout.splitlines() if ln.strip())
     selected: list[Scope] = []
     for rel in changed:
         if rel.startswith(("cmd/", "internal/", "tools/", "tests/kernel/", "tests/e2e/")) or rel in {
@@ -231,18 +234,16 @@ def main(argv: list[str] | None = None) -> int:
     raw_scopes = [str(s) for s in cast("list[object]", args.scopes)]
     if bad := [s for s in raw_scopes if s not in SCOPES]:
         parser.error(f"Unknown scope(s): {', '.join(bad)}")
-
-    typed_scopes = cast("list[Scope]", list(dict.fromkeys(raw_scopes)))
-    scopes = typed_scopes or (detect_changed_scopes() if args.changed else list(SCOPES))
-    started = perf_counter()
-    by_scope: dict[Scope, list[CheckResult]] = {}
+    scopes = cast("list[Scope]", list(dict.fromkeys(raw_scopes))) or (
+        detect_changed_scopes() if args.changed else list(SCOPES)
+    )
+    started, by_scope = perf_counter(), dict[Scope, list[CheckResult]]()
     with ThreadPoolExecutor(max_workers=max(1, min(int(args.jobs), len(scopes)))) as pool:
         futs: dict[Future[list[CheckResult]], Scope] = {
             pool.submit(run_scope, s, final=bool(args.final)): s for s in scopes
         }
         for fut in as_completed(futs):
             by_scope[futs[fut]] = fut.result()
-
     results = [r for s in scopes for r in by_scope[s]]
     ok, elapsed = all(r.exit_code == 0 for r in results), round(perf_counter() - started, 3)
     if args.json:

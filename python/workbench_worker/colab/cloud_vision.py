@@ -1,5 +1,3 @@
-"""Cloud-first Colab vision batch runner (PixAI + U2Net + Oklab) with toolchain staging."""
-
 from __future__ import annotations
 
 import base64
@@ -24,7 +22,6 @@ _SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 _REMOTE_RUNNER = r"""
 import base64, hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
 from PIL import Image
-
 UA = (
     'Mozilla/5.0 (compatible; Google-Agent; '
     '+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'
@@ -37,19 +34,15 @@ if TOOLCHAIN_TAR.is_file():
     SRC_DIR.mkdir(parents=True, exist_ok=True)
     with tarfile.open(TOOLCHAIN_TAR, 'r:gz') as tf: tf.extractall(SRC_DIR, filter='data')
     TOOLCHAIN_TAR.unlink(missing_ok=True)
-
 _probe = "import onnxruntime as o; raise SystemExit(0 if 'CUDAExecutionProvider' in o.get_available_providers() else 1)"
 if subprocess.run([sys.executable, '-c', _probe], check=False).returncode != 0:
     subprocess.run([sys.executable, '-m', 'pip', 'uninstall', '-y', '-q', 'onnxruntime'], check=False)
     subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime-gpu', 'pillow', 'numpy'], check=False)
     if importlib.util.find_spec('onnxruntime') is None:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnxruntime', 'pillow', 'numpy'], check=True)
-
-DRIVE_MODELS = pathlib.Path('/content/drive/MyDrive/ComfyUI_Cloud/vision_models')
-LOCAL_CACHE = VISION_ROOT / 'models'
+DRIVE_MODELS, LOCAL_CACHE = pathlib.Path('/content/drive/MyDrive/ComfyUI_Cloud/vision_models'), VISION_ROOT / 'models'
 MODEL_BASE = DRIVE_MODELS if pathlib.Path('/content/drive/MyDrive').is_dir() else LOCAL_CACHE
 req = json.loads(pathlib.Path('/content/_workbench_vision_req.json').read_text(encoding='utf-8'))
-
 def ensure_model(key):
     rel, url, expected_sha = req['modelSpecs'][key]
     if not rel or rel.startswith('/') or '\\' in rel or any(p in ('', '.', '..') for p in rel.split('/')):
@@ -57,27 +50,21 @@ def ensure_model(key):
     local_p, drive_p = LOCAL_CACHE / rel, MODEL_BASE / rel
     if local_p.is_file(): return local_p
     local_p.parent.mkdir(parents=True, exist_ok=True)
-    if drive_p.is_file():
-        shutil.copy2(drive_p, local_p)
-        return local_p
+    if drive_p.is_file(): shutil.copy2(drive_p, local_p); return local_p
     tmp = local_p.with_suffix('.part')
     dl_req = urllib.request.Request(url, headers={'User-Agent': UA})
     with urllib.request.urlopen(dl_req, timeout=120.0) as r, tmp.open('wb') as f:
         while blk := r.read(1024 * 1024): f.write(blk)
     if expected_sha and hashlib.sha256(tmp.read_bytes()).hexdigest().lower() != expected_sha.lower():
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f'SHA mismatch for {rel}')
+        tmp.unlink(missing_ok=True); raise RuntimeError(f'SHA mismatch for {rel}')
     os.replace(tmp, local_p)
     if MODEL_BASE != LOCAL_CACHE and pathlib.Path('/content/drive/MyDrive').is_dir():
-        drive_p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(local_p, drive_p)
+        drive_p.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(local_p, drive_p)
     return local_p
-
 sys.path.insert(0, str(SRC_DIR))
 from workbench_worker.vision.pixai import PixaiOnnxTagger
 from workbench_worker.vision.u2net import U2NetExtractor
 from workbench_worker.vision.oklab import analyze_image
-
 tagger = PixaiOnnxTagger(
     ensure_model('pixai_onnx'), ensure_model('pixai_config'),
     input_side=req.get('inputSide'), num_classes=req.get('numClasses'), prefer_gpu=True,
@@ -94,19 +81,17 @@ for idx, item in enumerate(req['items'], 1):
             mask = extractor.extract(img, input_side=u2_side) if extractor is not None else None
             if mask is not None: mask_b64 = base64.b64encode(mask.to_png_bytes()).decode('ascii')
             pal = analyze_image(img, mask=mask, threshold=float(req['threshold']), color_count=int(req['colorCount']))
-            swatches = [
+            sw = [
                 {'hex': s.color.hex, 'r': s.color.r, 'g': s.color.g, 'b': s.color.b, 'fraction': s.fraction}
                 for s in pal.palette
             ]
             palette_payload = {
                 'isSubject': pal.is_subject, 'coverage': pal.coverage, 'width': pal.width, 'height': pal.height,
-                'averageHex': pal.average.hex, 'selectedAverageHex': pal.selected_average.hex, 'swatches': swatches,
+                'averageHex': pal.average.hex, 'selectedAverageHex': pal.selected_average.hex, 'swatches': sw,
             }
         results[item['id']] = {'categories': cats, 'palette': palette_payload, 'maskPngBase64': mask_b64}
     print(f'[vision] {idx}/{total_items}', flush=True)
-print('WORKBENCH_VISION_BEGIN')
-print(json.dumps(results))
-print('WORKBENCH_VISION_END')
+print('WORKBENCH_VISION_BEGIN'); print(json.dumps(results)); print('WORKBENCH_VISION_END')
 """
 
 
@@ -118,8 +103,7 @@ def validate_model_rel_path(rel: str) -> str:
 
 
 def build_vision_toolchain_tar_gz() -> bytes:
-    vision_dir = Path(__file__).resolve().parent.parent / "vision"
-    buffer = io.BytesIO()
+    vision_dir, buffer = Path(__file__).resolve().parent.parent / "vision", io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         marker = tarfile.TarInfo("workbench_worker/__init__.py")
         marker.size = 0
@@ -176,67 +160,52 @@ def run_colab_vision_batch(
         validated_specs[k] = [validate_model_rel_path(triple[0]), triple[1], triple[2]]
     if not items:
         return "", {}
-    selected = pick_session(
-        runner.list_sessions(query_timeout=query_timeout, cancel_event=cancel_event),
-        preferred=session_name,
-        prefer_gpu=True,
-        tracked_only=True,
-    )
-    if selected is None:
+    sessions = runner.list_sessions(query_timeout=query_timeout, cancel_event=cancel_event)
+    if (selected := pick_session(sessions, preferred=session_name, prefer_gpu=True, tracked_only=True)) is None:
         raise ColabCliError("No active tracked Colab session found.")
     if on_log is not None:
         on_log("colab.vision.upload_start", {"session": selected.name, "count": len(items)})
-
     with tempfile.TemporaryDirectory(prefix="workbench_vision_") as tmp_dir:
         tmp_root = Path(tmp_dir)
-        tc_path = tmp_root / "tc.tar.gz"
-        tc_path.write_bytes(build_vision_toolchain_tar_gz())
+        (tc_path := tmp_root / "tc.tar.gz").write_bytes(build_vision_toolchain_tar_gz())
         runner.upload_file(selected.name, tc_path, "content/_workbench_vision_tc.tar.gz", cancel_event=cancel_event)
         remote_items: list[dict[str, str]] = []
         for idx, (item_id, local_path) in enumerate(items, 1):
             digest = hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:12]
             raw_suffix = local_path.suffix.lower()
-            suffix = raw_suffix if _SAFE_SUFFIX_RE.fullmatch(raw_suffix) else ".png"
-            remote_rel = f"content/_workbench_vision_{digest}{suffix}"
+            remote_rel = (
+                f"content/_workbench_vision_{digest}{raw_suffix if _SAFE_SUFFIX_RE.fullmatch(raw_suffix) else '.png'}"
+            )
             runner.upload_file(selected.name, local_path, remote_rel, cancel_event=cancel_event)
             remote_items.append({"id": item_id, "path": f"/{remote_rel}"})
             if on_log is not None and (idx == len(items) or idx % 10 == 0):
                 on_log("colab.vision.upload_progress", {"session": selected.name, "uploaded": idx, "total": len(items)})
-        req_path = tmp_root / "req.json"
-        req_path.write_text(
-            json.dumps(
-                {
-                    "items": remote_items,
-                    "rawThreshold": raw_threshold,
-                    "generalThreshold": general_threshold,
-                    "inputSide": input_side,
-                    "numClasses": num_classes,
-                    "u2netInputSide": u2net_input_side,
-                    "withPalette": with_palette,
-                    "threshold": threshold,
-                    "colorCount": color_count,
-                    "useSubjectMask": use_subject_mask,
-                    "modelSpecs": validated_specs,
-                }
-            ),
-            encoding="utf-8",
-        )
+        req_payload = {
+            "items": remote_items,
+            "rawThreshold": raw_threshold,
+            "generalThreshold": general_threshold,
+            "inputSide": input_side,
+            "numClasses": num_classes,
+            "u2netInputSide": u2net_input_side,
+            "withPalette": with_palette,
+            "threshold": threshold,
+            "colorCount": color_count,
+            "useSubjectMask": use_subject_mask,
+            "modelSpecs": validated_specs,
+        }
+        (req_path := tmp_root / "req.json").write_text(json.dumps(req_payload), encoding="utf-8")
         runner.upload_file(selected.name, req_path, "content/_workbench_vision_req.json", cancel_event=cancel_event)
-
     in_json = False
 
     def _handle_output(line: str) -> None:
         nonlocal in_json
-        stripped = line.strip()
-        if stripped in {"WORKBENCH_VISION_BEGIN", "WORKBENCH_VISION_END"}:
+        if (stripped := line.strip()) in {"WORKBENCH_VISION_BEGIN", "WORKBENCH_VISION_END"}:
             in_json = stripped == "WORKBENCH_VISION_BEGIN"
         elif not in_json and stripped and on_output is not None:
             on_output(line)
 
-    script = (
-        f"import pathlib\n{_REMOTE_RUNNER}\n"
-        "for p in pathlib.Path('/content').glob('_workbench_vision_*'): p.unlink(missing_ok=True)\n"
-    )
+    cleanup = "for p in pathlib.Path('/content').glob('_workbench_vision_*'): p.unlink(missing_ok=True)"
+    script = f"import pathlib\n{_REMOTE_RUNNER}\n{cleanup}\n"
     rc, output = runner.exec_script(
         selected.name,
         script,
@@ -248,7 +217,6 @@ def run_colab_vision_batch(
     )
     if rc != 0 or has_remote_traceback(output):
         raise ColabCliError(f"Colab vision failed on '{selected.name}' (exit {rc}):\n{output}")
-
     raw_results = parse_marker_json(output, "WORKBENCH_VISION_BEGIN", "WORKBENCH_VISION_END", label="Colab vision")
     normalized: dict[str, dict[str, object]] = {}
     for item_id, entry_obj in raw_results.items():

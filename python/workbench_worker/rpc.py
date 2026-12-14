@@ -1,7 +1,6 @@
-"""NDJSON JSON-RPC 2.0 stdio runtime with 4-channel notifications, fd framing guard, and cancellation."""
-
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -25,16 +24,9 @@ WorkerErrorCode = Literal[
     "INVALID_INPUT",
     "INTERNAL",
 ]
-
 JSONRPC_VERSION = "2.0"
-PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR, WORKER_ERROR = (
-    -32700,
-    -32600,
-    -32601,
-    -32602,
-    -32603,
-    -32000,
-)
+PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND = -32700, -32600, -32601
+INVALID_PARAMS, INTERNAL_ERROR, WORKER_ERROR = -32602, -32603, -32000
 
 
 class WorkerRpcError(RuntimeError):
@@ -51,9 +43,10 @@ class WorkerRpcError(RuntimeError):
         self.details: dict[str, object] | None = dict(details) if details is not None else None
 
     def to_payload(self) -> JsonDict:
-        data: JsonDict = {"errorCode": self.error_code}
-        if self.details is not None:
-            data["details"] = self.details
+        data: JsonDict = {
+            "errorCode": self.error_code,
+            **({"details": self.details} if self.details is not None else {}),
+        }
         return {"code": self.code, "message": self.message, "data": data}
 
 
@@ -76,12 +69,11 @@ class _PromptWaiter:
         while not self._event.is_set():
             if cancel_event.is_set():
                 raise WorkerRpcError("Request cancelled while waiting for prompt reply.", error_code="CANCELLED")
-            if (remaining := timeout_s - waited) <= 0:
+            if (rem := timeout_s - waited) <= 0:
                 raise WorkerRpcError("Timed out waiting for interactive prompt reply.", error_code="TIMEOUT")
-            slice_s = min(0.1, remaining)
-            if self._event.wait(timeout=slice_s):
+            if self._event.wait(timeout=(dt := min(0.1, rem))):
                 break
-            waited += slice_s
+            waited += dt
         if self._reply is None:
             raise WorkerRpcError("Prompt reply missing.", error_code="INTERNAL")
         if self._reply.cancelled:
@@ -160,8 +152,7 @@ class RequestContext:
         if not (key := prompt_id.strip()):
             with self._prompt_lock:
                 self._prompt_seq += 1
-                seq = self._prompt_seq
-            key = f"{self.request_id}:prompt:{seq}"
+                key = f"{self.request_id}:prompt:{self._prompt_seq}"
         waiter = self._prompts.register(key)
         try:
             self._emit(
@@ -202,9 +193,13 @@ class JsonRpcServer:
     ) -> None:
         self._stdin, self._stdout, self._single_flight, self._on_shutdown = stdin, stdout, single_flight, on_shutdown
         self._handlers: dict[str, RpcHandler] = {}
-        self._write_lock, self._active_lock, self._flight_lock = threading.Lock(), threading.Lock(), threading.Lock()
-        self._active, self._prompts = dict[RpcId, threading.Event](), _PromptRegistry()
-        self._threads, self._threads_lock = set[threading.Thread](), threading.Lock()
+        self._write_lock, self._active_lock = threading.Lock(), threading.Lock()
+        self._flight_lock, self._threads_lock = threading.Lock(), threading.Lock()
+        self._active, self._prompts, self._threads = (
+            dict[RpcId, threading.Event](),
+            _PromptRegistry(),
+            set[threading.Thread](),
+        )
 
     def register(self, method: str, handler: RpcHandler) -> None:
         self._handlers[method] = handler
@@ -213,12 +208,11 @@ class JsonRpcServer:
         return tuple(self._handlers.keys())
 
     def _write_frame(self, payload: Mapping[str, object]) -> None:
-        if self._stdout is None:
-            return
-        encoded = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        with self._write_lock:
-            self._stdout.write(encoded)
-            self._stdout.flush()
+        if self._stdout is not None:
+            encoded = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            with self._write_lock:
+                self._stdout.write(encoded)
+                self._stdout.flush()
 
     def emit_notification(self, method: str, params: JsonDict) -> None:
         self._write_frame({"jsonrpc": JSONRPC_VERSION, "method": method, "params": params})
@@ -233,9 +227,9 @@ class JsonRpcServer:
             if event is not None:
                 event.set()
         elif method == "$/prompt_reply" and isinstance(raw_pid := params.get("promptId"), str) and raw_pid:
-            raw_val = params.get("value")
+            val = params.get("value")
             self._prompts.resolve(
-                raw_pid, PromptReply(str(raw_val) if raw_val is not None else "", bool(params.get("cancelled", False)))
+                raw_pid, PromptReply(str(val) if val is not None else "", bool(params.get("cancelled", False)))
             )
 
     def _execute_request(
@@ -243,15 +237,13 @@ class JsonRpcServer:
     ) -> None:
         try:
             if (handler := self._handlers.get(method)) is None:
-                err = WorkerRpcError(f"Unknown RPC method: {method}", error_code="INVALID_INPUT", code=METHOD_NOT_FOUND)
-                self._write_error(req_id, err)
+                self._write_error(
+                    req_id,
+                    WorkerRpcError(f"Unknown RPC method: {method}", error_code="INVALID_INPUT", code=METHOD_NOT_FOUND),
+                )
                 return
             ctx = RequestContext(req_id, cancel_event, self.emit_notification, self._prompts, trace_id)
-            if self._single_flight:
-                with self._flight_lock:
-                    ctx.check_cancelled()
-                    result = handler(params, ctx)
-            else:
+            with self._flight_lock if self._single_flight else contextlib.nullcontext():
                 ctx.check_cancelled()
                 result = handler(params, ctx)
             if cancel_event.is_set():
@@ -303,12 +295,13 @@ class JsonRpcServer:
             self._handle_notification(method, params)
             return
         if opt_id is None:
-            err = WorkerRpcError(
-                "Request id must be a string or integer.", error_code="INVALID_INPUT", code=INVALID_REQUEST
+            self._write_error(
+                None,
+                WorkerRpcError(
+                    "Request id must be a string or integer.", error_code="INVALID_INPUT", code=INVALID_REQUEST
+                ),
             )
-            self._write_error(None, err)
             return
-
         trace_id = rt.strip() if isinstance(rt := msg.get("traceId"), str) and rt.strip() else None
         cancel_event = threading.Event()
         with self._active_lock:
@@ -316,9 +309,7 @@ class JsonRpcServer:
                 self._write_error(
                     opt_id,
                     WorkerRpcError(
-                        f"Duplicate in-flight request id: {opt_id}",
-                        error_code="INVALID_INPUT",
-                        code=INVALID_REQUEST,
+                        f"Duplicate in-flight request id: {opt_id}", error_code="INVALID_INPUT", code=INVALID_REQUEST
                     ),
                 )
                 return
@@ -339,10 +330,11 @@ class JsonRpcServer:
     def serve_forever(self, *, protect_stdio: bool = True) -> int:
         own_rpc_stream = False
         if self._stdout is None:
-            self._stdout = protect_stdio_framing() if protect_stdio else sys.stdout.buffer
-            own_rpc_stream = protect_stdio
-        in_stream = self._stdin if self._stdin is not None else sys.stdin.buffer
-        interrupted = False
+            self._stdout, own_rpc_stream = (
+                (protect_stdio_framing() if protect_stdio else sys.stdout.buffer),
+                protect_stdio,
+            )
+        in_stream, interrupted = (self._stdin if self._stdin is not None else sys.stdin.buffer), False
         try:
             while line := in_stream.readline():
                 self._dispatch_line(line)
@@ -374,33 +366,35 @@ def _bad_param(msg: str) -> WorkerRpcError:
 
 
 def require_str(params: JsonDict, key: str) -> str:
-    if not isinstance(value := params.get(key), str) or not value.strip():
-        raise _bad_param(f"Parameter '{key}' must be a non-empty string.")
-    return value
+    if isinstance(v := params.get(key), str) and v.strip():
+        return v
+    raise _bad_param(f"Parameter '{key}' must be a non-empty string.")
 
 
 def require_bool(params: JsonDict, key: str) -> bool:
-    if not isinstance(value := params.get(key), bool):
-        raise _bad_param(f"Parameter '{key}' is required and must be a boolean.")
-    return value
+    if isinstance(v := params.get(key), bool):
+        return v
+    raise _bad_param(f"Parameter '{key}' is required and must be a boolean.")
 
 
 def require_int(params: JsonDict, key: str, *, min_value: int | None = None, max_value: int | None = None) -> int:
-    if key not in params or (value := params[key]) is None:
-        raise _bad_param(f"Missing required integer parameter '{key}'.")
-    if isinstance(value, bool) or not isinstance(value, int):
+    if key not in params or (v := params[key]) is None or isinstance(v, bool) or not isinstance(v, int):
         raise _bad_param(f"Parameter '{key}' must be an integer.")
-    if (min_value is not None and value < min_value) or (max_value is not None and value > max_value):
-        raise _bad_param(f"Parameter '{key}' out of bounds [{min_value}, {max_value}] (got {value}).")
-    return value
+    if (min_value is not None and v < min_value) or (max_value is not None and v > max_value):
+        raise _bad_param(f"Parameter '{key}' out of bounds [{min_value}, {max_value}] (got {v}).")
+    return v
 
 
 def require_float(
     params: JsonDict, key: str, *, min_value: float | None = None, max_value: float | None = None
 ) -> float:
-    if key not in params or (value := params[key]) is None:
-        raise _bad_param(f"Missing required numeric parameter '{key}'.")
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(out := float(value)):
+    if (
+        key not in params
+        or (v := params[key]) is None
+        or isinstance(v, bool)
+        or not isinstance(v, int | float)
+        or not math.isfinite(out := float(v))
+    ):
         raise _bad_param(f"Parameter '{key}' must be a finite number.")
     if (min_value is not None and out < min_value) or (max_value is not None and out > max_value):
         raise _bad_param(f"Parameter '{key}' out of bounds [{min_value}, {max_value}] (got {out}).")
@@ -408,19 +402,19 @@ def require_float(
 
 
 def optional_str(params: JsonDict, key: str) -> str | None:
-    if (value := params.get(key)) is None:
+    if (v := params.get(key)) is None:
         return None
-    if not isinstance(value, str):
+    if not isinstance(v, str):
         raise _bad_param(f"Parameter '{key}' must be a string.")
-    return value.strip() or None
+    return v.strip() or None
 
 
 def optional_bool(params: JsonDict, key: str, default: bool) -> bool:
-    if (value := params.get(key)) is None:
+    if (v := params.get(key)) is None:
         return default
-    if not isinstance(value, bool):
+    if not isinstance(v, bool):
         raise _bad_param(f"Parameter '{key}' must be a boolean.")
-    return value
+    return v
 
 
 def optional_int_none(

@@ -1,5 +1,3 @@
-"""Verify a staged Windows portable directory or ZIP archive against BUILD_MANIFEST.json."""
-
 from __future__ import annotations
 
 import argparse
@@ -44,11 +42,9 @@ def _find_forbidden_keys(obj: object, prefix: str = "") -> list[str]:
 
 
 def verify_portable_dir(stage_dir: Path) -> list[str]:
-    """Return a list of integrity, hygiene, or manifest violations (empty list means valid)."""
     if not stage_dir.is_dir():
         return [f"Portable stage directory does not exist: {stage_dir}"]
-    manifest_path = stage_dir / "BUILD_MANIFEST.json"
-    if not manifest_path.is_file():
+    if not (manifest_path := stage_dir / "BUILD_MANIFEST.json").is_file():
         return [f"Missing BUILD_MANIFEST.json in {stage_dir}"]
     try:
         raw_doc = cast("object", json.loads(manifest_path.read_text(encoding="utf-8")))
@@ -57,61 +53,56 @@ def verify_portable_dir(stage_dir: Path) -> list[str]:
     if not isinstance(raw_doc, dict):
         return ["BUILD_MANIFEST.json root must be a JSON object"]
     doc = cast("dict[str, object]", raw_doc)
-
-    violations = [f"Forbidden version field in BUILD_MANIFEST.json: {k}" for k in _find_forbidden_keys(doc)]
+    v = [f"Forbidden version field in BUILD_MANIFEST.json: {k}" for k in _find_forbidden_keys(doc)]
     if not isinstance(doc.get("build"), str) or not str(doc.get("build")).strip():
-        violations.append("BUILD_MANIFEST.json must define a non-empty string 'build' field")
-    violations.extend(
+        v.append("BUILD_MANIFEST.json must define a non-empty string 'build' field")
+    v.extend(
         f"Required executable missing or empty: {b}"
         for b in REQUIRED_BINARIES
         if not (stage_dir / b).is_file() or (stage_dir / b).stat().st_size == 0
     )
-    violations.extend(
-        f"Required staged resource missing: {r}" for r in REQUIRED_RESOURCE_PATHS if not (stage_dir / r).is_file()
-    )
-
+    v.extend(f"Required staged resource missing: {r}" for r in REQUIRED_RESOURCE_PATHS if not (stage_dir / r).is_file())
+    idx_html = stage_dir / "dist/index.html"
+    if (stage_dir / "dist").exists() and (not idx_html.is_file() or idx_html.stat().st_size == 0):
+        v.append("Staged dist/ directory is missing non-empty dist/index.html")
     if not isinstance(raw_files := doc.get("files"), list):
-        return [*violations, "BUILD_MANIFEST.json 'files' must be a list"]
-
+        return [*v, "BUILD_MANIFEST.json 'files' must be a list"]
     expected: dict[str, tuple[int, str]] = {}
     for entry_obj in cast("list[object]", raw_files):
-        entry = cast("dict[str, object]", entry_obj) if isinstance(entry_obj, dict) else {}
-        rel, size, digest = entry.get("path"), entry.get("bytes"), entry.get("sha256")
+        e = cast("dict[str, object]", entry_obj) if isinstance(entry_obj, dict) else {}
+        rel, size, digest = e.get("path"), e.get("bytes"), e.get("sha256")
         if (
             not isinstance(rel, str)
             or not isinstance(size, int)
             or isinstance(size, bool)
             or not isinstance(digest, str)
         ):
-            violations.append(f"Malformed file record in BUILD_MANIFEST.json: {entry_obj}")
+            v.append(f"Malformed file record in BUILD_MANIFEST.json: {entry_obj}")
         else:
             expected[rel] = (size, digest)
-
     actual_files: set[str] = set()
     for path in sorted(stage_dir.rglob("*")):
         if not path.is_file() or path == manifest_path:
             continue
-        rel = path.relative_to(stage_dir).as_posix()
-        actual_files.add(rel)
+        actual_files.add(rel := path.relative_to(stage_dir).as_posix())
         if path.name in FORBIDDEN_FILENAMES or path.name.endswith(FORBIDDEN_SUFFIXES):
-            violations.append(f"Forbidden legacy or private file staged: {rel}")
+            v.append(f"Forbidden legacy or private file staged: {rel}")
         if any(tok in rel.lower().split("/") for tok in FORBIDDEN_PATH_TOKENS):
-            violations.append(f"Forbidden legacy path segment in staged artifact: {rel}")
+            v.append(f"Forbidden legacy path segment in staged artifact: {rel}")
         if path.suffix.lower() in {".toml", ".json", ".py", ".cmd", ".sh", ".txt"} and SECRET_CONTENT_RE.search(
             path.read_bytes()[:65536].decode("utf-8", errors="ignore")
         ):
-            violations.append(f"Potential secret token leaked in staged file: {rel}")
-
-    violations.extend(f"Manifest file missing from disk: {m}" for m in sorted(expected.keys() - actual_files))
-    violations.extend(f"Unlisted extra file present on disk: {u}" for u in sorted(actual_files - expected.keys()))
+            v.append(f"Potential secret token leaked in staged file: {rel}")
+    v.extend(f"Manifest file missing from disk: {m}" for m in sorted(expected.keys() - actual_files))
+    v.extend(f"Unlisted extra file present on disk: {u}" for u in sorted(actual_files - expected.keys()))
     for rel in sorted(expected.keys() & actual_files):
         exp_bytes, exp_sha = expected[rel]
-        disk_path = stage_dir / rel
-        if (actual_bytes := disk_path.stat().st_size) != exp_bytes:
-            violations.append(f"Size mismatch for {rel}: expected {exp_bytes}, got {actual_bytes}")
-        if (actual_sha := _sha256(disk_path)) != exp_sha:
-            violations.append(f"SHA-256 mismatch for {rel}: expected {exp_sha}, got {actual_sha}")
-    return violations
+        dp = stage_dir / rel
+        if (act_b := dp.stat().st_size) != exp_bytes:
+            v.append(f"Size mismatch for {rel}: expected {exp_bytes}, got {act_b}")
+        if (act_sha := _sha256(dp)) != exp_sha:
+            v.append(f"SHA-256 mismatch for {rel}: expected {exp_sha}, got {act_sha}")
+    return v
 
 
 def verify_artifact_target(target: Path) -> list[str]:
@@ -120,9 +111,10 @@ def verify_artifact_target(target: Path) -> list[str]:
             tmp_path = Path(tmp)
             with ZipFile(target) as zf:
                 zf.extractall(tmp_path)
-            subdirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            single_root = len(subdirs) == 1 and (subdirs[0] / "BUILD_MANIFEST.json").is_file()
-            return verify_portable_dir(subdirs[0] if single_root else tmp_path)
+            subs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            return verify_portable_dir(
+                subs[0] if len(subs) == 1 and (subs[0] / "BUILD_MANIFEST.json").is_file() else tmp_path
+            )
     return verify_portable_dir(target)
 
 
@@ -131,16 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("target", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    violations = verify_artifact_target(args.target.resolve())
+    v = verify_artifact_target(args.target.resolve())
     if args.json:
-        print(json.dumps({"ok": not violations, "target": str(args.target), "violations": violations}, indent=2))
+        print(json.dumps({"ok": not v, "target": str(args.target), "violations": v}, indent=2))
     else:
-        print(
-            f"Artifact verified cleanly: {args.target}"
-            if not violations
-            else "\n".join(f"FAIL: {v}" for v in violations)
-        )
-    return 0 if not violations else 1
+        print(f"Artifact verified cleanly: {args.target}" if not v else "\n".join(f"FAIL: {x}" for x in v))
+    return 0 if not v else 1
 
 
 if __name__ == "__main__":

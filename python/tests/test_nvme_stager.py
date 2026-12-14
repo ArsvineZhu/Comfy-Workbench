@@ -1,5 +1,3 @@
-"""Offline tests for remote NVMe model pre-warming and Drive LoRA promotion."""
-
 from __future__ import annotations
 
 import json
@@ -43,12 +41,10 @@ class NvmeStagerTests(unittest.TestCase):
             nvme_models = root / "nvme_models"
             (drive_models / "loras").mkdir(parents=True)
             (drive_models / "checkpoints").mkdir(parents=True)
-
             custom_lora = drive_models / "loras" / "my_locon_v1.safetensors"
             extra_ckpt = drive_models / "checkpoints" / "other_ckpt.safetensors"
             custom_lora.write_bytes(b"locon-weights")
             extra_ckpt.write_bytes(b"ckpt-weights")
-
             cfg_none_off: dict[str, object] = {
                 "drive_models": str(drive_models),
                 "nvme_models": str(nvme_models),
@@ -60,7 +56,6 @@ class NvmeStagerTests(unittest.TestCase):
             self.assertEqual(nvme_stager.stage_models(cfg_none_off), 0)
             self.assertTrue((nvme_models / "loras" / "my_locon_v1.safetensors").is_symlink())
             self.assertTrue((nvme_models / "checkpoints" / "other_ckpt.safetensors").is_symlink())
-
             cfg_drive_loras: dict[str, object] = {
                 "drive_models": str(drive_models),
                 "nvme_models": str(nvme_models),
@@ -69,11 +64,8 @@ class NvmeStagerTests(unittest.TestCase):
                 "stage_source": "drive",
                 "stage_models": [],
             }
-            # Without workbench_tuning.json or inline tuning, active staging rejects missing tuning values.
             with self.assertRaises(ValueError):
                 _ = nvme_stager.stage_models(cfg_drive_loras)
-
-            # Writing workbench_tuning.json in work_dir enables promotion cleanly.
             (root / "workbench_tuning.json").write_text(json.dumps(_STAGER_TUNING), encoding="utf-8")
             self.assertEqual(nvme_stager.stage_models(cfg_drive_loras), 0)
             staged_lora = nvme_models / "loras" / "my_locon_v1.safetensors"

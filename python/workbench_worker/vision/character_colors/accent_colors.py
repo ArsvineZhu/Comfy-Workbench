@@ -1,5 +1,3 @@
-"""Find small chromatic accents from one image without model weights."""
-
 from __future__ import annotations
 
 import math
@@ -22,11 +20,9 @@ Uint8Array = NDArray[np.uint8]
 
 
 def connected_components_with_stats(mask: Uint8Array) -> tuple[int, Int32Array, Int32Array, FloatArray]:
-    fn = cast(
-        "Callable[..., tuple[int, Int32Array, Int32Array, FloatArray]]",
-        cv2.connectedComponentsWithStats,
+    return cast("Callable[..., tuple[int, Int32Array, Int32Array, FloatArray]]", cv2.connectedComponentsWithStats)(
+        mask, connectivity=8
     )
-    return fn(mask, connectivity=8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,51 +43,44 @@ class AccentCandidate:
 
 
 def lab_delta_e(first: FloatArray, second: FloatArray) -> float:
-    fn = cast("Callable[[FloatArray, FloatArray], float]", import_module("skimage.color").deltaE_ciede2000)
-    return float(fn(first, second))
+    return float(
+        cast("Callable[[FloatArray, FloatArray], float]", import_module("skimage.color").deltaE_ciede2000)(
+            first, second
+        )
+    )
 
 
 def hex_to_lab(hex_color: str) -> FloatArray:
-    rgb = np.array([list(bytes.fromhex(hex_color[1:]))], dtype=np.uint8)
-    return cast("FloatArray", palette.rgb_to_lab(rgb)[0])
+    return cast("FloatArray", palette.rgb_to_lab(np.array([list(bytes.fromhex(hex_color[1:]))], dtype=np.uint8))[0])
 
 
 def weighted_quantile(values: FloatArray, weights: FloatArray, quantile: float) -> float:
     order = np.argsort(values)
-    index = int(np.searchsorted(np.cumsum(weights[order]), quantile * float(weights.sum()), side="left"))
-    return float(values[order[min(index, len(order) - 1)]])
+    idx = int(np.searchsorted(np.cumsum(weights[order]), quantile * float(weights.sum()), side="left"))
+    return float(values[order[min(idx, len(order) - 1)]])
 
 
 def same_color_family(first: FloatArray, second: FloatArray) -> bool:
     if lab_delta_e(first, second) < 15.0:
         return True
-    first_chroma = float(np.linalg.norm(first[1:]))
-    second_chroma = float(np.linalg.norm(second[1:]))
-    if min(first_chroma, second_chroma) < 10.0:
+    c1, c2 = float(np.linalg.norm(first[1:])), float(np.linalg.norm(second[1:]))
+    if min(c1, c2) < 10.0:
         return False
-    first_hue = math.degrees(math.atan2(float(first[2]), float(first[1]))) % 360.0
-    second_hue = math.degrees(math.atan2(float(second[2]), float(second[1]))) % 360.0
-    hue_difference = abs(first_hue - second_hue)
-    hue_difference = min(hue_difference, 360.0 - hue_difference)
-    similar_chroma = abs(first_chroma - second_chroma) <= 0.25 * max(first_chroma, second_chroma)
-    first_relative = first_chroma / max(float(first[0]), 5.0)
-    second_relative = second_chroma / max(float(second[0]), 5.0)
-    similar_relative = min(first_relative, second_relative) >= 0.7 * max(first_relative, second_relative)
-    return hue_difference <= 25.0 and (similar_chroma or (hue_difference <= 12.0 and similar_relative))
+    h1 = math.degrees(math.atan2(float(first[2]), float(first[1]))) % 360.0
+    h2 = math.degrees(math.atan2(float(second[2]), float(second[1]))) % 360.0
+    hd = min(abs(h1 - h2), 360.0 - abs(h1 - h2))
+    r1, r2 = c1 / max(float(first[0]), 5.0), c2 / max(float(second[0]), 5.0)
+    sim_c, sim_r = abs(c1 - c2) <= 0.25 * max(c1, c2), min(r1, r2) >= 0.7 * max(r1, r2)
+    return hd <= 25.0 and (sim_c or (hd <= 12.0 and sim_r))
 
 
 def hue_candidates(
-    image: Image.Image,
-    core_weights: FloatArray,
-    outside_skin: BoolArray | None,
+    image: Image.Image, core_weights: FloatArray, outside_skin: BoolArray | None
 ) -> list[AccentCandidate]:
     rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
-    rgb = rgba[..., :3].copy()
-    weights = core_weights.copy()
-    visible = rgba[..., 3] > 127
+    rgb, weights = rgba[..., :3].copy(), core_weights.copy()
     if outside_skin is not None:
-        outside = visible & (weights == 0) & ~outside_skin
-        weights = np.where(outside, 0.05, weights)
+        weights = np.where((rgba[..., 3] > 127) & (weights == 0) & ~outside_skin, 0.05, weights)
     lab = palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)
     chroma = cast("FloatArray", np.linalg.norm(lab[..., 1:], axis=2))
     hue = (np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) + 360.0) % 360.0
@@ -99,120 +88,83 @@ def hue_candidates(
     eligible = (weights > 0) & (chroma >= 5) & (hsv[..., 1] >= 30) & (hsv[..., 2] >= 45)
     if not bool(np.any(eligible)):
         return []
-    foreground_center = np.average(lab[core_weights > 0], axis=0, weights=core_weights[core_weights > 0])
-    total = float(weights.sum())
-    border = np.zeros(weights.shape, dtype=bool)
-    border[[0, -1], :] = True
-    border[:, [0, -1]] = True
+    fg_center = np.average(lab[core_weights > 0], axis=0, weights=core_weights[core_weights > 0])
+    total, border = float(weights.sum()), np.zeros(weights.shape, dtype=bool)
+    border[[0, -1], :] = border[:, [0, -1]] = True
     results: list[AccentCandidate] = []
     for angle in range(0, 360, 15):
-        difference = np.abs(hue - angle)
-        group = eligible & (np.minimum(difference, 360.0 - difference) <= 15.0)
-        group_count = int(group.sum())
-        if group_count < 20:
-            continue
-        mass = cast("FloatArray", weights[group])
-        coverage = float(mass.sum() / total)
-        if coverage < 0.0002:
+        diff = np.abs(hue - angle)
+        group = eligible & (np.minimum(diff, 360.0 - diff) <= 15.0)
+        if (g_cnt := int(group.sum())) < 20 or (
+            cov := float((mass := cast("FloatArray", weights[group])).sum() / total)
+        ) < 0.0002:
             continue
         labs = lab[group]
-        family = np.average(labs, axis=0, weights=mass)
-        target_chroma = weighted_quantile(chroma[group], mass, 0.75)
-        direction = family[1:]
-        magnitude = float(np.linalg.norm(direction))
-        if magnitude < 1e-6:
+        fam = np.average(labs, axis=0, weights=mass)
+        if (mag := float(np.linalg.norm(fam[1:]))) < 1e-6:
             continue
-        target = np.array(
-            [
-                float(family[0]),
-                float(direction[0]) / magnitude * target_chroma,
-                float(direction[1]) / magnitude * target_chroma,
-            ],
-            dtype=np.float64,
+        tc = weighted_quantile(chroma[group], mass, 0.75)
+        tgt = np.array([float(fam[0]), float(fam[1]) / mag * tc, float(fam[2]) / mag * tc], dtype=np.float64)
+        rv = rgb[group][int(np.square(labs - tgt).sum(axis=1).argmin())]
+        nov, con = float(np.linalg.norm(fam[1:] - fg_center[1:])), float(np.linalg.norm(fam - fg_center))
+        cc, _, stats, _ = connected_components_with_stats(group.astype(np.uint8))
+        largest = int(stats[1:, cv2.CC_STAT_AREA].max()) if cc > 1 else 0
+        core_sh = float(np.mean(core_weights[group] > 0))
+        bg_pen = 0.1 if (float(group.mean()) > 0.12 and float(np.mean(group[border])) > 0.35 and core_sh < 0.5) else 1.0
+        sc = (
+            (cov**0.15)
+            * (0.35 + min(nov / 18.0, 1.8))
+            * (0.6 + min(con / 40.0, 2.0))
+            * (0.7 + 0.3 * (largest / g_cnt))
+            * bg_pen
         )
-        representative = int(np.square(labs - target).sum(axis=1).argmin())
-        rgb_value = rgb[group][representative]
-        novelty = float(np.linalg.norm(family[1:] - foreground_center[1:]))
-        contrast = float(np.linalg.norm(family - foreground_center))
-        component_count, _, stats, _ = connected_components_with_stats(group.astype(np.uint8))
-        largest = int(stats[1:, cv2.CC_STAT_AREA].max()) if component_count > 1 else 0
-        coherence = largest / max(group_count, 1)
-        edge_ratio = float(np.mean(group[border]))
-        core_share = float(np.mean(core_weights[group] > 0))
-        background_penalty = 0.1 if (float(group.mean()) > 0.12 and edge_ratio > 0.35 and core_share < 0.5) else 1.0
-        score = (
-            coverage**0.15
-            * (0.35 + min(novelty / 18.0, 1.8))
-            * (0.6 + min(contrast / 40.0, 2.0))
-            * (0.7 + 0.3 * coherence)
-            * background_penalty
-        )
-        results.append(
-            AccentCandidate(
-                hex=f"#{int(rgb_value[0]):02X}{int(rgb_value[1]):02X}{int(rgb_value[2]):02X}",
-                score=score,
-                source_core=core_share,
-                largest_component=largest,
-            )
-        )
-    return sorted(results, key=lambda item: -item.score)
+        results.append(AccentCandidate(f"#{int(rv[0]):02X}{int(rv[1]):02X}{int(rv[2]):02X}", sc, core_sh, largest))
+    return sorted(results, key=lambda it: -it.score)
 
 
 def augment_palette(
-    base_candidates: list[ColorCandidate],
-    base: list[ColorCandidate],
-    accents: list[AccentCandidate],
-    max_colors: int,
+    base_candidates: list[ColorCandidate], base: list[ColorCandidate], accents: list[AccentCandidate], max_colors: int
 ) -> list[ColorCandidate]:
-    base_labs = [hex_to_lab(item.hex) for item in base]
-    scores = {item.hex: item.score for item in base_candidates}
-    base_scores = [scores[item.hex] for item in base]
+    base_labs = [hex_to_lab(it.hex) for it in base]
+    scores = {it.hex: it.score for it in base_candidates}
+    base_scores = [scores[it.hex] for it in base]
     possible: list[tuple[float, float, AccentCandidate, FloatArray]] = []
-    for item in accents:
-        lab = hex_to_lab(item.hex)
-        color_chroma = float(np.linalg.norm(lab[1:]))
-        if color_chroma < 12.0 or item.largest_component < 15:
+    for it in accents:
+        lab = hex_to_lab(it.hex)
+        if (cc := float(np.linalg.norm(lab[1:]))) < 12.0 or it.largest_component < 15:
             continue
-        adjusted = item.score * math.sqrt(0.4 + 0.6 * item.source_core)
-        if adjusted < 0.65 * base_candidates[0].score:
+        if (adj := it.score * math.sqrt(0.4 + 0.6 * it.source_core)) < 0.65 * base_candidates[0].score:
             continue
-        priority = adjusted * min(color_chroma / 20.0, 1.0)
-        duplicate = next((i for i, previous in enumerate(base_labs) if same_color_family(lab, previous)), None)
-        if duplicate is not None:
-            base_scores[duplicate] = max(base_scores[duplicate], priority)
+        pri = adj * min(cc / 20.0, 1.0)
+        if (dup := next((i for i, pv in enumerate(base_labs) if same_color_family(lab, pv)), None)) is not None:
+            base_scores[dup] = max(base_scores[dup], pri)
             continue
-        if item.source_core < 0.2:
+        if it.source_core < 0.2:
             hue = math.degrees(math.atan2(float(lab[2]), float(lab[1]))) % 360.0
-            muted_shade = False
-            for previous in base_labs:
-                previous_chroma = float(np.linalg.norm(previous[1:]))
-                if previous_chroma < 20.0 or color_chroma > 0.5 * previous_chroma:
-                    continue
-                previous_hue = math.degrees(math.atan2(float(previous[2]), float(previous[1]))) % 360.0
-                difference = abs(hue - previous_hue)
-                if min(difference, 360.0 - difference) <= 25.0:
-                    muted_shade = True
-                    break
-            if muted_shade:
+            if any(
+                (pc := float(np.linalg.norm(pv[1:]))) >= 20.0
+                and cc <= 0.5 * pc
+                and min(d := abs(hue - (math.degrees(math.atan2(float(pv[2]), float(pv[1]))) % 360.0)), 360.0 - d)
+                <= 25.0
+                for pv in base_labs
+            ):
                 continue
-        possible.append((priority, adjusted, item, lab))
+        possible.append((pri, adj, it, lab))
     if not possible:
         return base
-    possible.sort(key=lambda entry: -entry[0])
+    possible.sort(key=lambda e: -e[0])
     if max_colors == 1:
-        _, adjusted, chosen, _ = possible[0]
-        extra = ColorCandidate(hex=chosen.hex)
-        return [extra] if adjusted > base_candidates[0].score else base
-    selected: list[tuple[ColorCandidate, FloatArray, float]] = list(zip(base, base_labs, base_scores, strict=True))
+        return [ColorCandidate(hex=possible[0][2].hex)] if possible[0][1] > base_candidates[0].score else base
+    sel: list[tuple[ColorCandidate, FloatArray, float]] = list(zip(base, base_labs, base_scores, strict=True))
     added = False
-    for priority, _, chosen, lab in possible:
-        if any(same_color_family(lab, previous_lab) for _, previous_lab, _ in selected):
+    for pri, _, ch, lab in possible:
+        if any(same_color_family(lab, pl) for _, pl, _ in sel):
             continue
-        if len(selected) >= max_colors:
-            weakest = min(range(len(selected)), key=lambda index: selected[index][2])
-            if added and priority <= selected[weakest][2]:
+        if len(sel) >= max_colors:
+            wk = min(range(len(sel)), key=lambda i: sel[i][2])
+            if added and pri <= sel[wk][2]:
                 continue
-            selected.pop(weakest)
-        selected.append((ColorCandidate(hex=chosen.hex), lab, priority))
+            sel.pop(wk)
+        sel.append((ColorCandidate(hex=ch.hex), lab, pri))
         added = True
-    return [item for item, _, _ in selected]
+    return [it for it, _, _ in sel]

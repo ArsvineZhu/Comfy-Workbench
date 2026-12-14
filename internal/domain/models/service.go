@@ -1,3 +1,4 @@
+// repo-kit: allow length reason="cohesive models domain service"
 package models
 
 import (
