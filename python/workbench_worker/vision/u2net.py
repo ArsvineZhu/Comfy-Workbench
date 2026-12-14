@@ -65,7 +65,7 @@ class SubjectMask:
 def preprocess_u2net_image(image: Image.Image, *, input_side: int) -> NDArray[np.float32]:
     if input_side <= 0:
         raise ValueError("U2Net inputSide must be positive.")
-    rgba = (tr if (tr := ImageOps.exif_transpose(image)) is not None else image).convert("RGBA")
+    rgba = ImageOps.exif_transpose(image).convert("RGBA")
     rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
     px = np.asarray(rgb.resize((input_side, input_side), Image.Resampling.BILINEAR), dtype=np.float32)
     px /= max(1.0, float(px.max()))

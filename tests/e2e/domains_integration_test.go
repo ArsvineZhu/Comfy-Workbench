@@ -113,7 +113,7 @@ func installVisionONNXShim(t *testing.T) {
 }
 
 func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	defer goleak.VerifyNone(t, goleak.IgnoreAnyFunction("github.com/Microsoft/go-winio.ioCompletionProcessor"))
 	installVisionONNXShim(t)
 	modRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	mustOK(t, err, err)

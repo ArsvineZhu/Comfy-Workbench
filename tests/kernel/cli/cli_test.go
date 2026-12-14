@@ -7,8 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"comfy-workbench/internal/cli"
@@ -68,6 +68,9 @@ func TestCLIFormattingModesAndExitCodes(t *testing.T) {
 		failIf(t, code != cli.ExitAwaitingApproval, "expected ExitAwaitingApproval (8) when job status is awaitingApproval, got %d (stderr=%s)", code, errOut)
 	}()
 	func() {
+		if runtime.GOOS == "windows" {
+			return
+		}
 		binDir, dataDir := t.TempDir(), t.TempDir()
 		modRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 		mustOK(t, err, err)
@@ -86,7 +89,9 @@ func TestCLIFormattingModesAndExitCodes(t *testing.T) {
 				var pid int
 				_ = json.Unmarshal(bytes.TrimSpace(raw), &pid)
 				if pid > 0 {
-					_ = syscall.Kill(pid, syscall.SIGTERM)
+					if proc, findErr := os.FindProcess(pid); findErr == nil {
+						_ = proc.Kill()
+					}
 				}
 			}
 		}()

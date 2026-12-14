@@ -28,7 +28,9 @@ import (
 	"comfy-workbench/internal/work"
 )
 
-func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("github.com/Microsoft/go-winio.ioCompletionProcessor"))
+}
 
 func makeSolidPNG(t *testing.T, idx int) []byte {
 	t.Helper()

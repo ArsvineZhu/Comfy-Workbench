@@ -1,10 +1,12 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"comfy-workbench/internal/adapter/colab"
@@ -56,18 +58,21 @@ func (m *coreDomainsModule) SchemaFragments() []store.Fragment {
 }
 
 func (m *coreDomainsModule) Wire(rt *Runtime) error {
-	repoRoot, visionDir, comfyRoot := resolveWorkspaceRoot(m.repoRoot), filepath.Join(rt.DataDir, "models", "vision"), os.Getenv("WORKBENCH_COMFY_ROOT")
+	repoRoot, visionDir := resolveWorkspaceRoot(m.repoRoot), filepath.Join(rt.DataDir, "models", "vision")
+	localPaths := external.LoadLocalPaths(rt.LocalConfigPath, repoRoot)
+	comfyRoot := cmp.Or(strings.TrimSpace(os.Getenv("WORKBENCH_COMFY_ROOT")), localPaths.ComfyRoot)
+	pyPath := resolveWorkerPython(repoRoot, localPaths.PythonExe)
 	tun, pyEnv := rt.Config.Tuning(), workerPythonEnv(repoRoot)
 	httpOpts := external.HTTPOptions{
 		MaxRedirects: tun.External.Http.MaxRedirects, RequestTimeout: tun.External.Http.RequestTimeout,
 		ConnectTimeout: tun.External.Http.ConnectTimeout, ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
 	}
 	visionClient := visionworker.New(visionworker.Options{
-		WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
+		PythonPath: pyPath, WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
 		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
 	colabClient := colab.New(colab.Options{
-		WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
+		PythonPath: pyPath, WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
 		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
 	comfyClient, llmClient := comfyui.New(httpOpts), llm.New(httpOpts)
@@ -149,21 +154,57 @@ func resolveWorkspaceRoot(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
 		return explicit
 	}
-	cur, _ := os.Getwd()
-	for range 8 {
-		if cur == "" {
-			break
+	var seeds []string
+	if cur, err := os.Getwd(); err == nil && cur != "" {
+		seeds = append(seeds, cur)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		seeds = append(seeds, filepath.Dir(exe))
+	}
+	for _, start := range seeds {
+		cur := start
+		for range 8 {
+			if cur == "" {
+				break
+			}
+			if st, err := os.Stat(filepath.Join(cur, "workflows")); err == nil && st.IsDir() {
+				return cur
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
 		}
-		if st, err := os.Stat(filepath.Join(cur, "workflows")); err == nil && st.IsDir() {
-			return cur
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
 	}
 	return "."
+}
+
+func resolveWorkerPython(repoRoot, localConfigPython string) string {
+	candidates := []string{strings.TrimSpace(os.Getenv("WORKBENCH_PYTHON"))}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates,
+			filepath.Join(repoRoot, "runtime", "python", "python.exe"),
+			filepath.Join(repoRoot, ".venv", "Scripts", "python.exe"),
+			filepath.Join(repoRoot, "python", ".venv", "Scripts", "python.exe"),
+		)
+	} else {
+		candidates = append(candidates,
+			filepath.Join(repoRoot, "runtime", "python", "bin", "python3"),
+			filepath.Join(repoRoot, ".venv", "bin", "python"),
+			filepath.Join(repoRoot, "python", ".venv", "bin", "python"),
+		)
+	}
+	candidates = append(candidates, strings.TrimSpace(localConfigPython))
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
 
 func workerPythonEnv(repoRoot string) []string {
@@ -175,16 +216,10 @@ func workerPythonEnv(repoRoot string) []string {
 	if err != nil {
 		absPy = pyDir
 	}
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PYTHONPATH=") {
-			env = append(env, kv)
-		}
-	}
 	if cur := os.Getenv("PYTHONPATH"); cur != "" {
-		return append(env, "PYTHONPATH="+absPy+string(os.PathListSeparator)+cur)
+		return []string{"PYTHONPATH=" + absPy + string(os.PathListSeparator) + cur}
 	}
-	return append(env, "PYTHONPATH="+absPy)
+	return []string{"PYTHONPATH=" + absPy}
 }
 
 type hostSafetyBridge struct {

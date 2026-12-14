@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -107,8 +108,10 @@ func TestSourceAndTraceLifecycle(t *testing.T) {
 		}()
 		logsInfo, err := os.Stat(filepath.Join(dataDir, "logs"))
 		mustOKf(t, err, "stat logs dir: %v", err)
-		if perm := logsInfo.Mode().Perm(); perm != 0o700 {
-			t.Fatalf("logs dir perm = %o, want 0700", perm)
+		if runtime.GOOS != "windows" {
+			if perm := logsInfo.Mode().Perm(); perm != 0o700 {
+				t.Fatalf("logs dir perm = %o, want 0700", perm)
+			}
 		}
 		targetTrace, noiseTrace := diag.NewTrace(), diag.NewTrace()
 		ctxTarget, ctxNoise, callerFields := diag.WithTrace(context.Background(), targetTrace), diag.WithTrace(context.Background(), noiseTrace), map[string]any{"apiKey": "sk-abcdefghijklmnopqrstuvwxyz123456", "nested": map[string]any{"hf": "hf_1234567890abcdefABCDEF", "gh": "ghp_1234567890abcdefABCDEF", "str": customStringer{token: "secret_jwt"}, "arr": []string{"cw_ag_secret999", "clean_item"}}}

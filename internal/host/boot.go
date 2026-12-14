@@ -83,7 +83,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		ConnectTimeout: tun.External.Http.ConnectTimeout, ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
 	}
 	rt := &Runtime{
-		DataDir: dataDir, DB: db, WritePool: wp, Blobs: blobs, Stream: stream, Config: cfg, Work: workEngine, Auth: authSvc, Catalog: cat,
+		DataDir: dataDir, LocalConfigPath: opts.LocalConfigPath, DB: db, WritePool: wp, Blobs: blobs, Stream: stream, Config: cfg, Work: workEngine, Auth: authSvc, Catalog: cat,
 		Keyring:      external.NewKeyring(dataDir, opts.EphemeralSecrets),
 		LoopbackHTTP: external.NewHTTP(external.PolicyLoopback, httpOpts), ExternalHTTP: external.NewHTTP(external.PolicyExternal, httpOpts),
 	}

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -273,7 +274,7 @@ func NewAssetHandler(staticFS fs.FS, bridge *DesktopBridge) http.Handler {
 			}
 			return
 		}
-		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+r.URL.Path)), "/")
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if clean != "" && clean != "." {
 			if st, err := fs.Stat(staticFS, clean); err == nil && !st.IsDir() {
 				fileServer.ServeHTTP(w, r)

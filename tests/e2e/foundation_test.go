@@ -116,7 +116,7 @@ func TestFoundationEndToEnd(t *testing.T) {
 		}
 	}()
 	func() {
-		defer goleak.VerifyNone(t)
+		defer goleak.VerifyNone(t, goleak.IgnoreAnyFunction("github.com/Microsoft/go-winio.ioCompletionProcessor"))
 		dir := t.TempDir()
 		h, err := host.Start(context.Background(), host.Options{DataDir: dir, EphemeralSecrets: true})
 		mustOKf(t, err, "host.Start: %v", err)

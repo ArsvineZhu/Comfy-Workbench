@@ -19,6 +19,7 @@ import (
 
 type Runtime struct {
 	DataDir                    string
+	LocalConfigPath            string
 	DB                         *store.DB
 	WritePool                  *store.WritePool
 	Blobs                      *store.Blobs

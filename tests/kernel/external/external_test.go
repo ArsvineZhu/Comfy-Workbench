@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,9 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -81,9 +80,11 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 			_ = ln.Close()
 			<-acceptDone
 		}()
-		st, err := os.Stat(sockPath)
-		mustOKf(t, err, "stat socket: %v", err)
-		failIf(t, st.Mode().Perm() != 0o600, "expected 0600 socket perm, got %o", st.Mode().Perm())
+		if runtime.GOOS != "windows" {
+			st, err := os.Stat(sockPath)
+			mustOKf(t, err, "stat socket: %v", err)
+			failIf(t, st.Mode().Perm() != 0o600, "expected 0600 socket perm, got %o", st.Mode().Perm())
+		}
 		if _, _, err2 := external.ListenPipe(dir); diag.CodeOf(err2) != contract.ErrDataDirLocked {
 			t.Fatalf("expected DATA_DIR_LOCKED on active socket, got %v", err2)
 		}
@@ -129,7 +130,7 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 		gotSecret, err := kr.Get("hf_token")
 		failIf(t, err != nil || gotSecret != "hf_1234567890abcdef", "Keyring.Get: %q, %v", gotSecret, err)
 		secInfo, err := os.Stat(filepath.Join(dir, ".secrets.json"))
-		failIf(t, err != nil || secInfo.Mode().Perm() != 0o600, "expected 0600 .secrets.json, err=%v mode=%v", err, secInfo)
+		failIf(t, err != nil || (runtime.GOOS != "windows" && secInfo.Mode().Perm() != 0o600), "expected 0600 .secrets.json, err=%v mode=%v", err, secInfo)
 		mustDoFmt(t, kr.Delete("hf_token"), "Keyring.Delete: %v")
 		if _, err := kr.Get("hf_token"); !errors.Is(err, external.ErrSecretNotFound) {
 			t.Fatalf("expected ErrSecretNotFound, got %v", err)
@@ -148,22 +149,6 @@ func TestHTTPPoliciesAndTraceHeader(t *testing.T) {
 		res3, err := external.ResolveDataDir(flagTarget, tomlFile)
 		failIf(t, err != nil || res3 != flagTarget, "expected flag target %q, got %q (%v)", flagTarget, res3, err)
 	}()
-}
-
-func isProcessGoneOrZombie(pid int) bool {
-	if err := syscall.Kill(pid, 0); err != nil {
-		return true
-	}
-	if statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		s := string(statRaw)
-		if idx := strings.LastIndex(s, ") "); idx != -1 && len(s) > idx+2 {
-			state := s[idx+2]
-			if state == 'Z' || state == 'X' {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func TestStartProcGroupKillAndStderrRing(t *testing.T) {
@@ -212,7 +197,7 @@ time.sleep(60)
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !reaped {
-		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		forceKillPID(childPID)
 		t.Fatalf("grandchild pid %d survived process group termination", childPID)
 	}
 	stderrOut := proc.Stderr()

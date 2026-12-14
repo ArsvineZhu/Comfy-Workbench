@@ -36,9 +36,10 @@ def discover_cdp_page_ws_url(cdp_http_base: str, timeout_sec: float = 15.0) -> s
         time.monotonic() + timeout_sec,
         "no page targets returned",
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(
+            with opener.open(
                 urllib.request.Request(list_url, headers={"User-Agent": DEFAULT_USER_AGENT}), timeout=2.0
             ) as resp:
                 raw = cast("object", json.loads(resp.read().decode("utf-8")))
@@ -193,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=None)
     parser.add_argument("--cdp-port", type=int, default=9333)
+    parser.add_argument("--cdp-url", default=None)
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args(argv)
     proc, tmp_dir = cast("subprocess.Popen[bytes] | None", None), cast("tempfile.TemporaryDirectory[str] | None", None)
@@ -202,10 +204,12 @@ def main(argv: list[str] | None = None) -> int:
             env = {
                 **os.environ,
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={args.cdp_port}",
-                "WORKBENCH_DATA_DIR": tmp_dir.name,
+                "WEBVIEW2_USER_DATA_FOLDER": str(Path(tmp_dir.name) / "wv2"),
+                "WORKBENCH_DATA_DIR": str(Path(tmp_dir.name) / "data"),
             }
-            proc = subprocess.Popen([str(args.binary.resolve())], env=env)
-        rep = run_cdp_session_checks(discover_cdp_page_ws_url(f"http://127.0.0.1:{args.cdp_port}", float(args.timeout)))
+            proc = subprocess.Popen([str(args.binary.resolve())], cwd=str(args.binary.resolve().parent), env=env)
+        base_url = str(args.cdp_url) if args.cdp_url else f"http://127.0.0.1:{args.cdp_port}"
+        rep = run_cdp_session_checks(discover_cdp_page_ws_url(base_url, float(args.timeout)))
         print(
             json.dumps(
                 {

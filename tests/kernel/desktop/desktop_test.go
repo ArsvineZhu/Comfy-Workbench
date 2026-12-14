@@ -123,6 +123,9 @@ func TestDesktopBridgeDispatchBootFailureAndAssetHandlerFailClosed(t *testing.T)
 		}
 		failIf(t, tc.method == http.MethodHead && rec.Body.Len() != 0, "HEAD %s expected empty body, got %d bytes", tc.path, rec.Body.Len())
 	}
+	jsRec := httptest.NewRecorder()
+	handler.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	failIf(t, jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Body.String(), "console.log('ok')") || strings.Contains(jsRec.Header().Get("Content-Type"), "text/html"), "static JS asset failed: %d ct=%q body=%q", jsRec.Code, jsRec.Header().Get("Content-Type"), jsRec.Body.String())
 	spaRec := httptest.NewRecorder()
 	handler.ServeHTTP(spaRec, httptest.NewRequest(http.MethodGet, "/studio/scene-1", nil))
 	failIf(t, spaRec.Code != http.StatusOK || !strings.Contains(spaRec.Body.String(), "spa") || spaRec.Header().Get("X-Content-Type-Options") != "nosniff", "SPA fallback failed: %d %s", spaRec.Code, spaRec.Body.String())

@@ -94,7 +94,7 @@ class TagCatalog:
 
 
 def preprocess_pixai_image(image: Image.Image, *, input_side: int) -> NDArray[np.float32]:
-    rgba = (tr if (tr := ImageOps.exif_transpose(image)) is not None else image).convert("RGBA")
+    rgba = ImageOps.exif_transpose(image).convert("RGBA")
     rgb = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
     if min(rgb.width, rgb.height, input_side) <= 0:
         raise ValueError("PixAI image and tensor dimensions must be positive.")

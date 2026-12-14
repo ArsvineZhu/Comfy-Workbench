@@ -82,7 +82,7 @@ def hue_candidates(
     if outside_skin is not None:
         weights = np.where((rgba[..., 3] > 127) & (weights == 0) & ~outside_skin, 0.05, weights)
     lab = palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)
-    chroma = cast("FloatArray", np.linalg.norm(lab[..., 1:], axis=2))
+    chroma: FloatArray = np.linalg.norm(lab[..., 1:], axis=2)
     hue = (np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) + 360.0) % 360.0
     hsv = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
     eligible = (weights > 0) & (chroma >= 5) & (hsv[..., 1] >= 30) & (hsv[..., 2] >= 45)

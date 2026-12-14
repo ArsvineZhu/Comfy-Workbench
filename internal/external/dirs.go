@@ -1,7 +1,6 @@
 package external
 
 import (
-	"cmp"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	toml "github.com/pelletier/go-toml/v2"
@@ -12,9 +11,72 @@ import (
 )
 
 type localTomlConfig struct {
+	Local struct {
+		ComfyRoot string `toml:"comfy_root"`
+		PythonExe string `toml:"python_exe"`
+	} `toml:"local"`
 	Studio struct {
 		DataDir string `toml:"data_dir"`
 	} `toml:"studio"`
+}
+
+type LocalPaths struct {
+	ComfyRoot string
+	PythonExe string
+}
+
+func resolveLocalTomlCandidate(localConfigPath string, extraDirs ...string) (string, bool) {
+	if p := strings.TrimSpace(localConfigPath); p != "" {
+		return p, true
+	}
+	candidates := []string{"local.toml"}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "local.toml"))
+	}
+	for _, d := range extraDirs {
+		if strings.TrimSpace(d) != "" {
+			candidates = append(candidates, filepath.Join(d, "local.toml"))
+		}
+	}
+	for _, cand := range candidates {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand, false
+		}
+	}
+	return "local.toml", false
+}
+
+func resolveRelPath(baseFile, raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	if exp, err := expandHome(val); err == nil {
+		val = exp
+	}
+	if !filepath.IsAbs(val) {
+		val = filepath.Join(filepath.Dir(baseFile), val)
+	}
+	if abs, err := filepath.Abs(val); err == nil {
+		return abs
+	}
+	return val
+}
+
+func LoadLocalPaths(localConfigPath string, extraDirs ...string) LocalPaths {
+	cand, _ := resolveLocalTomlCandidate(localConfigPath, extraDirs...)
+	rawToml, err := os.ReadFile(cand)
+	if err != nil {
+		return LocalPaths{}
+	}
+	var parsed localTomlConfig
+	if err := toml.Unmarshal(rawToml, &parsed); err != nil {
+		return LocalPaths{}
+	}
+	return LocalPaths{
+		ComfyRoot: resolveRelPath(cand, parsed.Local.ComfyRoot),
+		PythonExe: resolveRelPath(cand, parsed.Local.PythonExe),
+	}
 }
 
 func expandHome(p string) (string, error) {
@@ -40,8 +102,7 @@ func ResolveDataDir(flagDir, localConfigPath string) (string, error) {
 			return filepath.Abs(exp)
 		}
 	}
-	explicitToml := strings.TrimSpace(localConfigPath) != ""
-	tomlCandidate := cmp.Or(strings.TrimSpace(localConfigPath), "local.toml")
+	tomlCandidate, explicitToml := resolveLocalTomlCandidate(localConfigPath)
 	if st, err := os.Stat(tomlCandidate); err == nil && !st.IsDir() {
 		rawToml, err := os.ReadFile(tomlCandidate)
 		if err != nil {

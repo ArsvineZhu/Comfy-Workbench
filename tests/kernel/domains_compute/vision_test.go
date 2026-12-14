@@ -31,8 +31,28 @@ import (
 	"comfy-workbench/internal/work"
 )
 
+func resolveTestPython(t *testing.T) string {
+	t.Helper()
+	root := repoRootDir(t)
+	cands := []string{
+		filepath.Join(root, ".venv", "Scripts", "python.exe"),
+		filepath.Join(root, "python", ".venv", "Scripts", "python.exe"),
+		filepath.Join(root, ".venv", "bin", "python"),
+		filepath.Join(root, "python", ".venv", "bin", "python"),
+	}
+	for _, p := range cands {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return "python"
+	}
+	return "python3"
+}
+
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("github.com/Microsoft/go-winio.ioCompletionProcessor"))
 }
 
 func repoRootDir(t *testing.T) string {
@@ -178,7 +198,7 @@ func TestVisionFailClosedNSFWThresholdInvalidationAndWorkerPipeline(t *testing.T
 		"        assert p['maxColors'] >= 1 and p['familyThreshold'] > 0 and p['jnd'] > 0", "        res = {'colors': ['#3366cc', '#ddeeff']}", "    else:", "        res = {'unloaded': ['all']}", "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')", "    sys.stdout.flush()",
 	}, "\n")
 	mustDo(t, os.WriteFile(mockWorkerPy, []byte(mockCode), 0o600))
-	st := newIntegratedStack(t, visionworker.Options{PythonPath: "python3"}, "127.0.0.1:9")
+	st := newIntegratedStack(t, visionworker.Options{PythonPath: resolveTestPython(t)}, "127.0.0.1:9")
 	defer st.cleanup()
 	ctx, cleanSHA, explicitSHA := context.Background(), putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 30, G: 80, B: 180, A: 255}, color.NRGBA{R: 40, G: 140, B: 210, A: 255}, "1girl, landscape")), putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 50, G: 60, B: 70, A: 255}, color.NRGBA{R: 80, G: 90, B: 100, A: 255}, "masterpiece, pussy, uncensored"))
 	decHide, err := st.visionSvc.MediaPolicyBlocked(ctx, auth.Access{}, cleanSHA, contract.MediaPolicyHide)

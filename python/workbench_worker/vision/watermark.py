@@ -157,7 +157,7 @@ class WatermarkDetector:
             raise ValueError("Parameter 'cropSide' is required when watermark model input dimensions are dynamic.")
         if (rf := full_side if full_side is not None else (rc * 3) // 2) <= 0:
             raise ValueError("Parameter 'fullSide' must be positive.")
-        rgb = (tr if (tr := ImageOps.exif_transpose(image)) is not None else image).convert("RGB")
+        rgb = ImageOps.exif_transpose(image).convert("RGB")
         w, h = rgb.size
         with self._lock:
             res = self._detect_images(

@@ -27,9 +27,7 @@ def skin_candidates(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
 def skin_mask(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
     if not bool(np.any(broad := skin_candidates(rgb, foreground))):
         return broad
-    chroma = cast(
-        "FloatArray", np.linalg.norm(palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)[..., 1:], axis=2)
-    )
+    chroma: FloatArray = np.linalg.norm(palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)[..., 1:], axis=2)
     y = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb))[..., 0]
     min_seeds, seeds = max(50, int(foreground.sum() * 0.005)), broad & (y > 150) & (chroma <= 25.0)
     if int(seeds.sum()) < min_seeds and int((seeds := broad & (chroma <= 25.0)).sum()) < min_seeds:

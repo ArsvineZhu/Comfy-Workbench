@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -163,7 +164,7 @@ func TestColabInteractivePromptNativeSSHTunnel429RecoveryAndLocalComfy(t *testin
 	keyView, err := st.computeSvc.CreateSSHKey(ctx, auth.Access{}, contract.ComputeSshKeyInput{Overwrite: true})
 	failIf(t, err != nil || keyView.Fingerprint == "", "CreateSSHKey: %+v err=%v", keyView, err)
 	keyInfo, err := os.Stat(keyView.PrivateKeyPath)
-	failIf(t, err != nil || keyInfo.Mode().Perm() != 0o600, "expected 0600 ssh private key permissions, got %v err=%v", keyInfo.Mode().Perm(), err)
+	failIf(t, err != nil || (runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600), "expected 0600 ssh private key permissions, got %v err=%v", keyInfo.Mode().Perm(), err)
 	marker429 := filepath.Join(st.simDir, "simulate_429_once")
 	mustDo(t, os.WriteFile(marker429, []byte("1"), 0o600))
 	tunView, err := st.computeSvc.ColabTunnel(ctx, auth.Access{}, contract.ComputeColabTunnelInput{SessionName: "sim-a100", RemoteAddr: parsedComfy.Host, SshKeyPath: keyView.PrivateKeyPath})

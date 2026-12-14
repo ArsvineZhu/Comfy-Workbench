@@ -54,12 +54,15 @@ func siblingAppBinary() string {
 	if err != nil {
 		return ""
 	}
-	name := "Comfy Workbench"
+	names := []string{"comfy-workbench", "Comfy Workbench"}
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		names = []string{"comfy-workbench.exe", "Comfy Workbench.exe"}
 	}
-	if p := filepath.Join(filepath.Dir(exe), name); func() bool { st, e := os.Stat(p); return e == nil && !st.IsDir() }() {
-		return p
+	dir := filepath.Dir(exe)
+	for _, name := range names {
+		if p := filepath.Join(dir, name); func() bool { st, e := os.Stat(p); return e == nil && !st.IsDir() }() {
+			return p
+		}
 	}
 	return ""
 }

@@ -86,7 +86,7 @@ def _cluster(
     centroids, size, w_lab = np.stack(centers), len(centers), lab * weights[:, None]
     assign, mass = np.zeros(len(weights), dtype=np.intp), np.zeros(size, dtype=np.float64)
     for it in range(1, 10):
-        assign = cast("NDArray[np.intp]", np.square(lab[:, None, :] - centroids).sum(axis=2).argmin(axis=1))
+        assign = np.square(lab[:, None, :] - centroids).sum(axis=2).argmin(axis=1)
         mass = cast("NDArray[np.float64]", np.bincount(assign, weights=weights, minlength=size))
         if it < 9:
             act = mass > 0
@@ -103,7 +103,7 @@ def analyze_image(
     image: Image.Image, *, threshold: float, color_count: int, mask: SubjectMask | None = None
 ) -> ColorAnalysis:
     ct, cc = min(max(threshold, 0.05), 0.95), min(max(color_count, 2), 8)
-    rgba = (tr if (tr := ImageOps.exif_transpose(image)) is not None else image).convert("RGBA")
+    rgba = ImageOps.exif_transpose(image).convert("RGBA")
     w, h = rgba.size
     px = np.asarray(rgba, dtype=np.uint8).reshape(-1, 4)
     rgb, alpha = px[:, :3], px[:, 3].astype(np.float64) / 255.0

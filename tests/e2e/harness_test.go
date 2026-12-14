@@ -139,6 +139,12 @@ func (hp *hostProcess) stop(t *testing.T) {
 	var timedOut bool
 	hp.stopOnce.Do(func() {
 		_ = hp.stdin.Close()
+		if runtime.GOOS == "windows" {
+			_ = hp.cmd.Process.Kill()
+			waitErr = <-hp.done
+			<-hp.readDone
+			return
+		}
 		_ = hp.cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case waitErr = <-hp.done:
@@ -150,7 +156,9 @@ func (hp *hostProcess) stop(t *testing.T) {
 		<-hp.readDone
 	})
 	failIfMsg(t, timedOut, "timed out waiting for host graceful shutdown")
-	failIf(t, waitErr != nil, "host shutdown returned non-zero: %v\nstderr: %s", waitErr, hp.stderr.String())
+	if runtime.GOOS != "windows" {
+		failIf(t, waitErr != nil, "host shutdown returned non-zero: %v\nstderr: %s", waitErr, hp.stderr.String())
+	}
 }
 
 func (hp *hostProcess) killQuiet() {

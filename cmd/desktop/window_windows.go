@@ -6,11 +6,14 @@ import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/host"
 	"context"
+	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"golang.org/x/sys/windows"
 )
 
 func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *DesktopBridge) error {
@@ -22,12 +25,17 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 			mainWin.Focus()
 		}
 	}
+	winOpts := application.WindowsOptions{
+		DisableQuitOnLastWindowClosed: true,
+		WebviewUserDataPath:           strings.TrimSpace(os.Getenv("WEBVIEW2_USER_DATA_FOLDER")),
+		AdditionalBrowserArgs:         strings.Fields(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")),
+	}
 	app := application.New(application.Options{
 		Name: "Comfy Workbench", Description: "Comfy Workbench Desktop Host",
 		Services:     []application.Service{application.NewServiceWithOptions(bridge, application.ServiceOptions{MarshalError: bridge.core.MarshalError})},
 		MarshalError: bridge.core.MarshalError,
 		Assets:       application.AssetOptions{Handler: host.NewAssetHandler(host.ResolveStaticFS(cfg), bridge.core)},
-		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Windows:      winOpts,
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: bridge.core.SingleInstanceID(),
 			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
@@ -36,11 +44,20 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 				}
 			},
 		},
-		OnShutdown: bridge.core.Close,
+		OnShutdown: func() {
+			quitting.Store(true)
+			bridge.core.Close()
+		},
 	})
+	requestQuit := func() {
+		if quitting.CompareAndSwap(false, true) {
+			go app.Quit()
+		}
+	}
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Comfy Workbench", Width: 1440, Height: 920, MinWidth: 960, MinHeight: 640,
-		Hidden: cfg.Background, EnableFileDrop: true, ZoomControlEnabled: true, URL: "/",
+		BackgroundColour: application.NewRGBA(15, 17, 23, 255),
+		Hidden:           cfg.Background, EnableFileDrop: true, ZoomControlEnabled: true, URL: "/",
 	})
 	mainWin.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
 		if !quitting.Load() && bridge.core.HasActiveJobs() {
@@ -48,8 +65,7 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 			mainWin.Hide()
 			return
 		}
-		quitting.Store(true)
-		app.Quit()
+		requestQuit()
 	})
 	bridge.core.BindDialogs(
 		func(opts contract.FileDialogOpts) ([]string, error) {
@@ -81,12 +97,26 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 	tray.SetTooltip("Comfy Workbench")
 	trayMenu.Add("Open Comfy Workbench").OnClick(func(_ *application.Context) { showWin() })
 	trayMenu.AddSeparator()
-	trayMenu.Add("Quit").OnClick(func(_ *application.Context) { quitting.Store(true); app.Quit() })
+	trayMenu.Add("Quit").OnClick(func(_ *application.Context) { requestQuit() })
 	tray.SetMenu(trayMenu)
 	tray.OnClick(showWin)
-	bridge.core.StartEventPump(ctx, func(name string, payload any) { app.Event.Emit(name, payload) })
+	bridge.core.StartEventPump(ctx, func(name string, payload any) {
+		if !quitting.Load() {
+			app.Event.Emit(name, payload)
+		}
+	})
 	if cfg.SelfCheck {
 		return nil
 	}
-	return app.Run()
+	err := app.Run()
+	bridge.core.Close()
+	code := uint32(0)
+	if err != nil {
+		_, _ = os.Stderr.WriteString("desktop runtime error: " + err.Error() + "\n")
+		code = 1
+	}
+	// Work around Wails v3.1.0 Windows ExitProcess -> DllMain callback crash (#6645)
+	// after all Go resources, locks, workers, and SQLite handles have cleanly closed.
+	_ = windows.TerminateProcess(windows.CurrentProcess(), code)
+	return err
 }
