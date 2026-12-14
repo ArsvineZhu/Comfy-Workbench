@@ -128,7 +128,7 @@ func New(db *store.DB, w *work.Engine, cfg *config.Handle, dataDir, repoRoot str
 	}
 	svc := &Service{
 		db: db, work: w, cfg: cfg, dataDir: dataDir, repoRoot: resolvedRoot,
-		idx: idx, nsfw: loadNSFWMatcher(resolvedRoot, keywordsFile),
+		idx: idx, nsfw: loadNSFWMatcher(resolvedRoot, dataDir, keywordsFile),
 		custom: customOverlay{byTag: make(map[string]contract.CustomTagEntry)},
 	}
 	if dataDir != "" {
@@ -172,17 +172,62 @@ func resolveRepoRoot(explicit string) string {
 	}
 	return "."
 }
-func loadNSFWMatcher(repoRoot, keywordsRel string) *nsfwMatcher {
+
+func isWithinAllowedRoot(candidate, root string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	absRoot, rErr := filepath.Abs(root)
+	absCand, cErr := filepath.Abs(candidate)
+	if rErr != nil || cErr != nil {
+		return false
+	}
+	evalRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		evalRoot = filepath.Clean(absRoot)
+	}
+	evalCand, err := filepath.EvalSymlinks(absCand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(evalRoot, evalCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func loadNSFWMatcher(repoRoot, dataDir, keywordsRel string) *nsfwMatcher {
 	m := &nsfwMatcher{exact: make(map[string]bool, len(defaultNSFWExact)*2), prefixes: slices.Clone(defaultNSFWPrefixes)}
 	for _, w := range defaultNSFWExact {
 		m.exact[w] = true
 	}
-	p := keywordsRel
-	if !filepath.IsAbs(p) && repoRoot != "" {
-		p = filepath.Join(repoRoot, keywordsRel)
+	clean := strings.TrimSpace(keywordsRel)
+	if clean == "" || slices.Contains(strings.FieldsFunc(clean, func(r rune) bool { return r == '/' || r == '\\' }), "..") {
+		return m
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
+	var candidates []string
+	if filepath.IsAbs(clean) {
+		if isWithinAllowedRoot(clean, dataDir) || isWithinAllowedRoot(clean, repoRoot) {
+			candidates = append(candidates, clean)
+		}
+	} else {
+		if dataDir != "" {
+			if p := filepath.Join(dataDir, clean); isWithinAllowedRoot(p, dataDir) {
+				candidates = append(candidates, p)
+			}
+		}
+		if repoRoot != "" {
+			if p := filepath.Join(repoRoot, clean); isWithinAllowedRoot(p, repoRoot) {
+				candidates = append(candidates, p)
+			}
+		}
+	}
+	var raw []byte
+	var err error
+	for _, p := range candidates {
+		if raw, err = os.ReadFile(p); err == nil {
+			break
+		}
+	}
+	if len(raw) == 0 {
 		return m
 	}
 	for _, rawLine := range strings.Split(string(raw), "\n") {

@@ -2,8 +2,12 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/main.tsx!",
+    "src/infra/{ipc,query,navigation,appearance}.ts!",
+    "src/infra/i18n/index.tsx!",
+    "src/ui/index.ts!",
+    "src/domains/{settings,agent}/index.ts!",
     "tests/**/*.test.{ts,tsx}"
   ],
   "project": ["src/**/*.{ts,tsx}!", "tests/**/*.{ts,tsx}"],
-  "ignoreDependencies": ["tailwindcss"]
+  "ignoreDependencies": ["tailwindcss", "@dnd-kit/core"]
 }

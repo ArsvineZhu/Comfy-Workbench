@@ -96,6 +96,26 @@ type flattenState struct {
 	callDefaults                                 map[string]any
 }
 
+func isFileWithinDir(root, candidate string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if realR, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
+		absRoot = realR
+	}
+	absCand, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	realCand, err := filepath.EvalSymlinks(absCand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, realCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func loadWorkflowsFromDir(dir string, specs *compiledSpecs) (map[string]*parsedWorkflow, []string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return map[string]*parsedWorkflow{}, []string{}, nil
@@ -112,7 +132,11 @@ func loadWorkflowsFromDir(dir string, specs *compiledSpecs) (map[string]*parsedW
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		fullPath := filepath.Join(dir, entry.Name())
+		if !isFileWithinDir(dir, fullPath) {
+			return nil, nil, diag.NewFault(contract.ErrValidation, "workflow file escapes workflows directory", map[string]any{"file": entry.Name()})
+		}
+		raw, err := os.ReadFile(fullPath)
 		if err != nil {
 			return nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed reading workflow file", map[string]any{"file": entry.Name()})
 		}
@@ -186,7 +210,7 @@ func parseLiteGraphWorkflow(name string, root map[string]any, specs *compiledSpe
 	}
 	bindings, outputStages := decodePromptIDEExtras(root["extra"])
 	st := &flattenState{specs: specs, subgraphs: subgraphs, prompt: map[string]map[string]any{}, titles: map[string]string{}, callTargets: map[string][]inputTarget{}, callDefaults: map[string]any{}, callTypes: map[string]string{}, callLabels: map[string]string{}, callNodeTypes: map[string]string{}}
-	if _, err := st.flattenScope("", rootNodes, decodeLGLinks(root["links"]), nil, "", "", 0); err != nil {
+	if _, err := st.flattenScope("", rootNodes, decodeLGLinks(root["links"]), nil, "", "", 0, map[string]bool{}); err != nil {
 		return nil, err
 	}
 	if len(st.prompt) == 0 {
@@ -199,7 +223,7 @@ func parseLiteGraphWorkflow(name string, root map[string]any, specs *compiledSpe
 	return &parsedWorkflow{Name: name, WorkflowID: jsonString(root["id"]), HasModes: hasModes, SubgraphCount: len(subgraphs), PromptGraph: st.prompt, NodeTitles: st.titles, Bindings: bindings, OutputStages: outputStages, CallTargets: st.callTargets, CallDefaults: st.callDefaults, CallTypes: st.callTypes, CallLabels: st.callLabels, CallNodeTypes: st.callNodeTypes}, nil
 }
 
-func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire, inputNodeID, outputNodeID string, depth int) (map[int]resolvedWire, error) {
+func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire, inputNodeID, outputNodeID string, depth int, activeSubgraphs map[string]bool) (map[int]resolvedWire, error) {
 	if depth > maxSubgraphDepth {
 		return nil, diag.NewFault(contract.ErrValidation, "subgraph nesting exceeds maximum depth", nil)
 	}
@@ -273,8 +297,17 @@ func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []link
 		fullID := qualifyNodeID(prefix, n.ID)
 		pinFn := func(slotIdx int) (resolvedWire, bool) { return resolveInputSlot(n, slotIdx, map[string]bool{}) }
 		if sg, isSubgraph := st.subgraphs[n.Type]; isSubgraph {
+			if activeSubgraphs[sg.ID] || activeSubgraphs[n.Type] {
+				return nil, diag.NewFault(contract.ErrValidation, "cyclic LiteGraph subgraph reference detected", map[string]any{"subgraph": n.Type})
+			}
+			nextActive := make(map[string]bool, len(activeSubgraphs)+1)
+			for k, v := range activeSubgraphs {
+				nextActive[k] = v
+			}
+			nextActive[sg.ID] = true
+			nextActive[n.Type] = true
 			st.callNodeTypes[fullID] = sg.Name
-			childOut, err := st.flattenScope(fullID, sg.Nodes, sg.Links, st.buildSubgraphBoundary(fullID, n, sg, pinFn), sg.InputNodeID, sg.OutputNodeID, depth+1)
+			childOut, err := st.flattenScope(fullID, sg.Nodes, sg.Links, st.buildSubgraphBoundary(fullID, n, sg, pinFn), sg.InputNodeID, sg.OutputNodeID, depth+1, nextActive)
 			if err != nil {
 				return nil, err
 			}

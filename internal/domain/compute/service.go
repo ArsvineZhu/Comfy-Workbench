@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,10 @@ func New(dataDir string, db *store.DB, workEngine *work.Engine, cfg *config.Hand
 	return svc
 }
 func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func hasParentTraversal(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
+}
 
 func (s *Service) newProber() *colab.Prober {
 	prefs, tun := s.cfg.Prefs().Compute, s.cfg.Tuning().External
@@ -320,8 +325,8 @@ func (s *Service) CreateSSHKey(_ context.Context, _ auth.Access, in contract.Com
 	if keyName == "" {
 		keyName = "colab_ed25519"
 	}
-	if strings.ContainsAny(keyName, `/\`) {
-		return contract.ComputeSshKeyView{}, diag.NewFault(contract.ErrValidation, "keyName must not contain path separators", nil)
+	if keyName == "." || keyName == ".." || strings.Contains(keyName, "..") || strings.ContainsAny(keyName, `/\:`) {
+		return contract.ComputeSshKeyView{}, diag.NewFault(contract.ErrValidation, "keyName must not contain path separators or traversal tokens", nil)
 	}
 	privPath := filepath.Join(s.dataDir, "ssh", keyName)
 	pubPath := privPath + ".pub"
@@ -477,6 +482,9 @@ func (s *Service) ColabTunnel(ctx context.Context, _ auth.Access, in contract.Co
 	keyPath := strings.TrimSpace(in.SshKeyPath)
 	var privPEM []byte
 	if keyPath != "" {
+		if hasParentTraversal(keyPath) {
+			return contract.ComputeColabTunnelView{}, diag.NewFault(contract.ErrValidation, "sshKeyPath must not contain parent traversal segments", map[string]any{"sshKeyPath": keyPath})
+		}
 		if privPEM, err = os.ReadFile(keyPath); err != nil {
 			return contract.ComputeColabTunnelView{}, diag.Wrap(err, contract.ErrNotFound, "ssh private key file not found", map[string]any{"sshKeyPath": keyPath})
 		}

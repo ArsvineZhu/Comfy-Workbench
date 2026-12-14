@@ -7,10 +7,13 @@ import (
 	"comfy-workbench/internal/work"
 )
 
-// AssetReader resolves content-addressed blob paths and user tags without importing domain/assets.
+// AssetReader resolves content-addressed blob paths and synchronizes derived tags/palettes without importing domain/assets.
 type AssetReader interface {
 	ResolveBlobPath(ctx context.Context, sha256 string) (string, error)
 	ReadUserTags(ctx context.Context, sha256 string) ([]contract.AssetUserTag, error)
+	ReadTags(ctx context.Context, sha256 string) (contract.AssetTagsView, error)
+	SyncAutoTags(ctx context.Context, sha256 string, tags []contract.AssetTagScore) error
+	SyncPalettes(ctx context.Context, sha256 string, palettes []contract.AssetPalette) error
 }
 
 // ModelLocator resolves local vision ONNX model files and intrinsic tensor dimensions without importing domain/models.

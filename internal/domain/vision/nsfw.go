@@ -51,6 +51,20 @@ func (v nsfwVocabulary) classify(tag string) string {
 func canonicalKeyword(raw string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "_", " ")), " ")
 }
+
+// IsNSFWTag reports whether tag is classified as explicit or suggestive by the active NSFW vocabulary or rating prefix.
+func (s *Service) IsNSFWTag(tag string) bool {
+	canon := canonicalKeyword(tag)
+	switch canon {
+	case "":
+		return false
+	case "rating:explicit", "explicit", "rating:e", "rating:questionable", "questionable", "rating:q", "rating:sensitive", "nsfw", "r-18", "r18":
+		return true
+	}
+	vocab, _ := s.loadNSFWVocabulary()
+	return vocab.classify(canon) != ""
+}
+
 func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
 	raw := s.readRepoOrDataFile(s.cfg.Prefs().Vision.Nsfw.KeywordsFile)
 	sum := sha256.Sum256(raw)
@@ -81,8 +95,22 @@ func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
 }
 func (s *Service) ThresholdSignature() string {
 	nsfwPrefs := s.cfg.Prefs().Vision.Nsfw
+	fast := nsfwPrefs.Fast
 	_, kwSHA := s.loadNSFWVocabulary()
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%.6f|%.6f|%s", nsfwPrefs.ExplicitThreshold, nsfwPrefs.RatingQuestionableMin, kwSHA)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf(
+		"%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%d|%s",
+		nsfwPrefs.ExplicitThreshold,
+		nsfwPrefs.ExplicitCooccurMin,
+		nsfwPrefs.SuggestiveCooccurMin,
+		nsfwPrefs.RatingExplicitMin,
+		nsfwPrefs.RatingQuestionableMin,
+		fast.ExplicitScore,
+		fast.TorsoRatioMin,
+		fast.SuggestiveScore,
+		fast.SkinRatioMin,
+		fast.SampleSide,
+		kwSHA,
+	)))
 	return hex.EncodeToString(sum[:])
 }
 func (s *Service) ResolveSafety(ctx context.Context, sha string) (contract.SafetyView, error) {
@@ -251,7 +279,7 @@ func (s *Service) scanSingleNSFW(ctx context.Context, access auth.Access, sha st
 	}
 	sig, now, resRef := s.ThresholdSignature(), formatTS(time.Now().UTC()), &contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
 	if err := s.work.Change(ctx, func(c *work.Change) error {
-		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sha256, threshold_sig) DO UPDATE SET level = excluded.level, score = excluded.score, source = excluded.source, evaluated_at = excluded.evaluated_at`,
+		if _, err := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sha256, threshold_sig) DO UPDATE SET level = excluded.level, score = excluded.score, source = excluded.source, evaluated_at = excluded.evaluated_at WHERE media_nsfw_cache.source != 'pixai' OR excluded.source = 'pixai'`,
 			sha, sig, string(lvl), score, string(source), now); err != nil {
 			return err
 		}
@@ -436,6 +464,9 @@ func (s *Service) EvaluateNSFW(ctx context.Context, _ auth.Access, csvPath strin
 	if strings.TrimSpace(csvPath) == "" {
 		return contract.NsfwEvaluationReport{}, diag.NewFault(contract.ErrValidation, "csvPath is required", nil)
 	}
+	if hasParentTraversal(csvPath) {
+		return contract.NsfwEvaluationReport{}, diag.NewFault(contract.ErrValidation, "csvPath must not contain parent traversal segments", map[string]any{"csvPath": csvPath})
+	}
 	f, err := os.Open(csvPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -505,9 +536,12 @@ func (s *Service) predictForEvaluation(ctx context.Context, baseDir, target stri
 			return lvl, true
 		}
 	}
-	candPath := target
-	if !filepath.IsAbs(candPath) {
-		candPath = filepath.Join(baseDir, candPath)
+	if hasParentTraversal(target) || filepath.IsAbs(target) {
+		return contract.SafetyUnknown, false
+	}
+	candPath := filepath.Join(baseDir, target)
+	if !isPathWithinRoot(baseDir, candPath) {
+		return contract.SafetyUnknown, false
 	}
 	if st, err := os.Stat(candPath); err == nil && !st.IsDir() {
 		if lvl, _, fErr := s.fastScreenFile(candPath); fErr == nil {

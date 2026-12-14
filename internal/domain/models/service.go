@@ -112,6 +112,89 @@ func New(db *store.DB, w *work.Engine, cfg *config.Handle, httpClient *http.Clie
 // Schema returns the relational DDL fragment owned by this service.
 func (s *Service) Schema() store.Fragment { return Schema() }
 
+func hasParentTraversal(raw string) bool {
+	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func evalExistingAncestor(absTarget string) (string, error) {
+	cur := absTarget
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, rErr := filepath.EvalSymlinks(cur)
+			if rErr != nil {
+				return "", rErr
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absTarget, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isWithinManagedRoot(root, candidate string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if realR, rErr := evalExistingAncestor(absRoot); rErr == nil {
+		absRoot = realR
+	}
+	absCand, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	realCand, err := evalExistingAncestor(absCand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, realCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (s *Service) validateManagedModelPath(candidate string) (string, error) {
+	clean := strings.TrimSpace(candidate)
+	if clean == "" || hasParentTraversal(clean) {
+		return "", diag.NewFault(contract.ErrValidation, "invalid model filesystem path", map[string]any{"path": candidate})
+	}
+	absCand, err := filepath.Abs(clean)
+	if err != nil {
+		return "", diag.Wrap(err, contract.ErrValidation, "invalid model filesystem path", map[string]any{"path": candidate})
+	}
+	if !isWithinManagedRoot(s.comfyRoot, absCand) && !isWithinManagedRoot(s.visionDir, absCand) {
+		return "", diag.NewFault(contract.ErrValidation, "model path escapes managed model directories", map[string]any{"path": candidate})
+	}
+	return absCand, nil
+}
+
+func (s *Service) resolveSafeModelDestPath(dest, saveAs string) (string, error) {
+	cleanSave := strings.TrimSpace(saveAs)
+	if cleanSave == "" || cleanSave == "." || cleanSave == ".." || strings.ContainsAny(cleanSave, `/\:`) || filepath.Base(cleanSave) != cleanSave {
+		return "", diag.NewFault(contract.ErrValidation, "model saveAs must be a single safe filename", map[string]any{"saveAs": saveAs})
+	}
+	cleanDest := strings.TrimPrefix(strings.TrimSpace(filepath.ToSlash(dest)), "/")
+	if cleanDest == "" || cleanDest == "." || hasParentTraversal(cleanDest) || strings.ContainsRune(cleanDest, ':') || filepath.IsAbs(dest) {
+		return "", diag.NewFault(contract.ErrValidation, "model dest must be a clean relative directory path", map[string]any{"dest": dest})
+	}
+	joined := filepath.Join(s.comfyRoot, filepath.FromSlash(cleanDest), cleanSave)
+	return s.validateManagedModelPath(joined)
+}
+
 func resolveManifestRoot(explicit string) string {
 	if explicit != "" {
 		return explicit
@@ -222,7 +305,7 @@ func mergeVisionSpecs(rawMap map[string]rawVisionModel) []contract.VisionModelSp
 		{"pixai_onnx", contract.VisionModelSpec{Key: "pixai-tagger", Name: "PixAI Tagger", RelPath: "pixai-tagger-v1.0/model_fp16.onnx", URL: "https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778563144a0e6fdf41ddadd84aae3cb0dbcf/model_fp16.onnx?download=true", SHA256: "cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303", InputSide: 0x3f0, NumClasses: 0x789d}},
 		{"u2net", contract.VisionModelSpec{Key: "u2net", Name: "U2Net", RelPath: "u2net/u2net.onnx", URL: "https://huggingface.co/skillsafe-ai/u2net/resolve/main/u2net.onnx", SHA256: "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491", InputSide: 0x140}},
 		{"watermark_detector", contract.VisionModelSpec{Key: "yolo11-watermark", Name: "Watermark Detector", RelPath: "watermark/yolo11.onnx", URL: "https://huggingface.co/ayan4m1/Watermark-Detection-YOLO11-ONNX/resolve/7ff5f79c5d6c2b72b5be446eff47c7e2c4eede13/onnx/model.onnx", SHA256: "f3638870eedb2ac4ea202d25da35ac2ae520ba33d572479d1d9cfc671aaa253e", FullSide: 0x3c0, CropSide: 0x280}},
-		{"pixai_config", contract.VisionModelSpec{Key: "pixai-config"}},
+		{"pixai_config", contract.VisionModelSpec{Key: "pixai-config", Name: "PixAI Tagger Configuration", RelPath: "pixai-tagger-v1.0/config.json", URL: "https://huggingface.co/pixai-labs/pixai-tagger-v1.0/resolve/main/config.json"}},
 	}
 	var out []contract.VisionModelSpec
 	for _, item := range base {
@@ -434,7 +517,7 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 	for _, e := range entries {
 		cand := cmp.Or(e.LocalPath, s.resolveModelDestPath(e.Spec.Dest, e.Spec.SaveAs))
 		knownPaths[filepath.Clean(cand)] = true
-		if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() {
+		if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() && isWithinManagedRoot(s.comfyRoot, cand) {
 			patches = append(patches, statusPatch{
 				id: e.Spec.ID, installed: 1, verified: boolToInt(e.Spec.Verified && (e.Spec.Bytes <= 0 || st.Size() == e.Spec.Bytes)),
 				localPath: cand, size: st.Size(),
@@ -447,7 +530,7 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 	modelsRoot := filepath.Join(s.comfyRoot, "models")
 	if st, statErr := os.Stat(modelsRoot); statErr == nil && st.IsDir() {
 		_ = filepath.WalkDir(modelsRoot, func(path string, d fs.DirEntry, walkErr error) error {
-			if dm, ok := s.discoverLocalModelEntry(path, d, walkErr, knownPaths); ok {
+			if dm, ok := s.discoverLocalModelEntry(modelsRoot, path, d, walkErr, knownPaths); ok {
 				discovered = append(discovered, dm)
 			}
 			return nil
@@ -474,14 +557,14 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 	}
 	return s.ListModels(ctx, "", "", false)
 }
-func (s *Service) discoverLocalModelEntry(path string, d fs.DirEntry, walkErr error, knownPaths map[string]bool) (contract.ModelEntry, bool) {
+func (s *Service) discoverLocalModelEntry(modelsRoot, path string, d fs.DirEntry, walkErr error, knownPaths map[string]bool) (contract.ModelEntry, bool) {
 	cleanP := filepath.Clean(path)
-	if walkErr != nil || d.IsDir() || knownPaths[cleanP] || !slices.Contains(modelFileExts, strings.ToLower(filepath.Ext(d.Name()))) {
+	if walkErr != nil || d.IsDir() || knownPaths[cleanP] || !slices.Contains(modelFileExts, strings.ToLower(filepath.Ext(d.Name()))) || !isWithinManagedRoot(modelsRoot, cleanP) {
 		return contract.ModelEntry{}, false
 	}
-	info, iErr := d.Info()
+	info, iErr := os.Stat(cleanP)
 	relFromComfy, rErr := filepath.Rel(s.comfyRoot, filepath.Dir(cleanP))
-	if iErr != nil || rErr != nil {
+	if iErr != nil || info.IsDir() || rErr != nil {
 		return contract.ModelEntry{}, false
 	}
 	destSlash := filepath.ToSlash(relFromComfy)
@@ -500,7 +583,16 @@ func (s *Service) VerifyModel(ctx context.Context, id string) (contract.ModelEnt
 	if err != nil {
 		return contract.ModelEntry{}, err
 	}
-	localPath := cmp.Or(entry.LocalPath, s.resolveModelDestPath(entry.Spec.Dest, entry.Spec.SaveAs))
+	rawPath := entry.LocalPath
+	if rawPath == "" {
+		if rawPath, err = s.resolveSafeModelDestPath(entry.Spec.Dest, entry.Spec.SaveAs); err != nil {
+			return contract.ModelEntry{}, err
+		}
+	}
+	localPath, err := s.validateManagedModelPath(rawPath)
+	if err != nil {
+		return contract.ModelEntry{}, err
+	}
 	f, err := os.Open(localPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -538,12 +630,21 @@ func (s *Service) UpsertModel(ctx context.Context, spec contract.ModelSpec, loca
 	if spec.ID == "" || spec.Dest == "" || spec.SaveAs == "" {
 		return contract.ModelEntry{}, diag.NewFault(contract.ErrValidation, "model id, dest, and saveAs are required", nil)
 	}
+	resolvedDest, err := s.resolveSafeModelDestPath(spec.Dest, spec.SaveAs)
+	if err != nil {
+		return contract.ModelEntry{}, err
+	}
 	spec.Source, spec.Group, spec.Tier = cmp.Or(spec.Source, "custom"), cmp.Or(spec.Group, "extra"), cmp.Or(spec.Tier, contract.TierOptionalExtra)
 	spec.SHA256 = strings.ToLower(strings.TrimSpace(spec.SHA256))
-	if localPath == "" {
-		cand := s.resolveModelDestPath(spec.Dest, spec.SaveAs)
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			localPath, spec.Installed, spec.Bytes = cand, true, cmp.Or(spec.Bytes, st.Size())
+	if strings.TrimSpace(localPath) != "" {
+		validatedLocal, vErr := s.validateManagedModelPath(localPath)
+		if vErr != nil {
+			return contract.ModelEntry{}, vErr
+		}
+		localPath = validatedLocal
+	} else {
+		if st, statErr := os.Stat(resolvedDest); statErr == nil && !st.IsDir() {
+			localPath, spec.Installed, spec.Bytes = resolvedDest, true, cmp.Or(spec.Bytes, st.Size())
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -568,7 +669,11 @@ func (s *Service) DeleteModel(ctx context.Context, id string, removeFile bool) e
 		return err
 	}
 	if removeFile && entry.LocalPath != "" {
-		if rmErr := os.Remove(entry.LocalPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		safePath, vErr := s.validateManagedModelPath(entry.LocalPath)
+		if vErr != nil {
+			return vErr
+		}
+		if rmErr := os.Remove(safePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			return rmErr
 		}
 	}
@@ -592,6 +697,9 @@ func (s *Service) EnqueueDownload(ctx context.Context, callerID string, payload 
 	payload.ID = strings.TrimSpace(payload.ID)
 	if payload.ID == "" {
 		return contract.JobView{}, diag.NewFault(contract.ErrValidation, "model id is required", nil)
+	}
+	if _, _, err := s.resolveDownloadTarget(ctx, payload); err != nil {
+		return contract.JobView{}, err
 	}
 	if s.work == nil {
 		return contract.JobView{}, diag.NewFault(contract.ErrInternal, "work engine unavailable", nil)
@@ -622,6 +730,9 @@ func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error
 	}
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
 		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create destination directory", map[string]any{"dir": filepath.Dir(dstPath)})
+	}
+	if dstPath, err = s.validateManagedModelPath(dstPath); err != nil {
+		return nil, err
 	}
 	partPath := dstPath + ".part"
 	var resumeOffset int64
@@ -661,6 +772,10 @@ func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error
 		if _, copyErr := io.Copy(hasher, partFile); copyErr != nil {
 			_ = partFile.Close()
 			return nil, copyErr
+		}
+		if _, seekErr := partFile.Seek(0, io.SeekEnd); seekErr != nil {
+			_ = partFile.Close()
+			return nil, seekErr
 		}
 	} else if partFile, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err != nil {
 		return nil, err
@@ -749,8 +864,12 @@ func (s *Service) resolveDownloadTarget(ctx context.Context, p contract.ModelDow
 	}
 	for _, vs := range s.manifest.visionSpecs {
 		if vs.Key == p.ID {
+			if p.Dest != "" || p.SaveAs != "" {
+				return contract.ModelSpec{}, "", diag.NewFault(contract.ErrValidation, "vision model destination cannot be overridden", map[string]any{"id": p.ID})
+			}
 			sp := apply(contract.ModelSpec{ID: vs.Key, Dest: "vision", SaveAs: filepath.Base(vs.RelPath), Source: "vision", Group: "vision", Tier: contract.TierRequired, URL: vs.URL, Bytes: vs.SizeBytes, SHA256: vs.SHA256})
-			return sp, filepath.Join(s.visionDir, filepath.FromSlash(vs.RelPath)), nil
+			dst, vErr := s.validateManagedModelPath(filepath.Join(s.visionDir, filepath.FromSlash(vs.RelPath)))
+			return sp, dst, vErr
 		}
 	}
 	entry, err := s.GetModel(ctx, p.ID)
@@ -759,14 +878,16 @@ func (s *Service) resolveDownloadTarget(ctx context.Context, p contract.ModelDow
 			return contract.ModelSpec{}, "", err
 		}
 		sp := apply(contract.ModelSpec{ID: p.ID, Source: "custom", Group: "extra", Tier: contract.TierOptionalExtra})
-		return sp, s.resolveModelDestPath(sp.Dest, sp.SaveAs), nil
+		dst, dErr := s.resolveSafeModelDestPath(sp.Dest, sp.SaveAs)
+		return sp, dst, dErr
 	}
 	sp := apply(entry.Spec)
-	dst := entry.LocalPath
-	if dst == "" || p.Dest != "" || p.SaveAs != "" {
-		dst = s.resolveModelDestPath(sp.Dest, sp.SaveAs)
+	if entry.LocalPath != "" && p.Dest == "" && p.SaveAs == "" {
+		dst, vErr := s.validateManagedModelPath(entry.LocalPath)
+		return sp, dst, vErr
 	}
-	return sp, dst, nil
+	dst, dErr := s.resolveSafeModelDestPath(sp.Dest, sp.SaveAs)
+	return sp, dst, dErr
 }
 func (s *Service) attachDownloadAuthHeader(req *http.Request) {
 	if s.secrets == nil || req == nil || req.URL == nil {

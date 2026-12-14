@@ -27,9 +27,18 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 	if err != nil {
 		return contract.LoraPreparedDatasetView{}, err
 	}
+	defaultTrainingRoot := filepath.Join(s.dataDir, "training")
 	outDir := strings.TrimSpace(in.OutputDir)
 	if outDir == "" {
-		outDir = filepath.Join(s.dataDir, "training", detail.Summary.Name)
+		outDir = filepath.Join(defaultTrainingRoot, detail.Summary.Name)
+	} else {
+		if hasParentTraversal(outDir) {
+			return contract.LoraPreparedDatasetView{}, diag.NewFault(contract.ErrValidation, "outputDir must not contain parent traversal segments", map[string]any{"outputDir": in.OutputDir})
+		}
+		outDir = filepath.Clean(outDir)
+		if !access.IsOwner() && access.CallerID() != "" && !isWithinRoot(outDir, defaultTrainingRoot) {
+			return contract.LoraPreparedDatasetView{}, diag.NewFault(contract.ErrValidation, "non-owner callers may only prepare datasets within the managed training directory", map[string]any{"outputDir": in.OutputDir})
+		}
 	}
 	subsetDir := filepath.Join(outDir, "02_dataset", "1_subject")
 	if err := os.MkdirAll(subsetDir, 0o700); err != nil {
@@ -160,12 +169,19 @@ func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist ma
 	return strings.Join(out, ", ")
 }
 func archiveDirectoryTarGz(srcDir, dstTarGz string) error {
+	absDst, _ := filepath.Abs(dstTarGz)
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if absPath, aErr := filepath.Abs(path); aErr == nil && absDst != "" && absPath == absDst {
+			return nil
 		}
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil || rel == "." {

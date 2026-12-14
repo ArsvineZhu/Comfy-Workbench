@@ -95,18 +95,75 @@ func nextRevision(seed string) string {
 	_, _ = h.Write(nonce[:])
 	return hex.EncodeToString(h.Sum(nil))[:1<<4]
 }
+
+func hasParentTraversal(p string) bool {
+	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
+}
+
+func evalExistingAncestor(absTarget string) (string, error) {
+	cur := filepath.Clean(absTarget)
+	var suffix []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(absTarget), nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isWithinRoot(candidate, root string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	absRoot, rErr := filepath.Abs(root)
+	absCand, cErr := filepath.Abs(candidate)
+	if rErr != nil || cErr != nil {
+		return false
+	}
+	evalRoot, err := evalExistingAncestor(absRoot)
+	if err != nil {
+		return false
+	}
+	evalCand, err := evalExistingAncestor(absCand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(evalRoot, evalCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func (s *Service) readWordFile(relPath string) []byte {
 	clean := strings.TrimSpace(relPath)
-	if clean == "" {
+	if clean == "" || hasParentTraversal(clean) {
 		return nil
 	}
-	candidates := []string{clean}
-	if !filepath.IsAbs(clean) {
+	var candidates []string
+	if filepath.IsAbs(clean) {
+		if isWithinRoot(clean, s.dataDir) || isWithinRoot(clean, s.repoRoot) {
+			candidates = append(candidates, clean)
+		}
+	} else {
 		if s.dataDir != "" {
-			candidates = append(candidates, filepath.Join(s.dataDir, clean))
+			if p := filepath.Join(s.dataDir, clean); isWithinRoot(p, s.dataDir) {
+				candidates = append(candidates, p)
+			}
 		}
 		if s.repoRoot != "" {
-			candidates = append(candidates, filepath.Join(s.repoRoot, clean))
+			if p := filepath.Join(s.repoRoot, clean); isWithinRoot(p, s.repoRoot) {
+				candidates = append(candidates, p)
+			}
 		}
 	}
 	for _, p := range candidates {
@@ -317,8 +374,8 @@ func touchProjectTx(ctx context.Context, c *work.Change, name, rev, now string) 
 }
 func (s *Service) CreateProject(ctx context.Context, access auth.Access, in contract.LoraCreateProjectInput) (contract.LoraProjectDetail, error) {
 	name := strings.TrimSpace(in.Name)
-	if name == "" || strings.ContainsAny(name, `/\`) {
-		return contract.LoraProjectDetail{}, diag.NewFault(contract.ErrValidation, "valid project name without path separators is required", nil)
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\:`) {
+		return contract.LoraProjectDetail{}, diag.NewFault(contract.ErrValidation, "valid project name without path separators or traversal tokens is required", nil)
 	}
 	preset := strings.ToLower(strings.TrimSpace(in.Preset))
 	if preset == "" {
@@ -453,6 +510,9 @@ func (s *Service) BatchUpsertItems(ctx context.Context, access auth.Access, in c
 			if folder == "" {
 				folder = "default"
 			}
+			if folder == "." || folder == ".." || strings.Contains(folder, "..") || strings.ContainsAny(folder, `/\:`) {
+				return diag.NewFault(contract.ErrValidation, "groupFolder cannot contain path separators or traversal tokens", map[string]any{"groupFolder": folder})
+			}
 			masks := seed.MaskRects
 			if masks == nil {
 				masks = []contract.WatermarkRect{}
@@ -497,6 +557,9 @@ func (s *Service) UpdateItem(ctx context.Context, access auth.Access, in contrac
 		if in.GroupFolder != nil {
 			if folder = strings.TrimSpace(*in.GroupFolder); folder == "" {
 				folder = "default"
+			}
+			if folder == "." || folder == ".." || strings.Contains(folder, "..") || strings.ContainsAny(folder, `/\:`) {
+				return diag.NewFault(contract.ErrValidation, "groupFolder cannot contain path separators or traversal tokens", map[string]any{"groupFolder": folder})
 			}
 		}
 		if in.CaptionOverride != nil {

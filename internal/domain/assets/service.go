@@ -65,7 +65,16 @@ const (
 	selectAssetCols string                = `sha256, width, height, mime_type, size_bytes, origin_kind, source_name, prompt_meta_json, created_at, updated_at`
 )
 
-var imageFileExts = []string{".png", ".jpg", ".jpeg", ".webp"}
+var (
+	imageFileExts    = []string{".png", ".jpg", ".jpeg", ".webp"}
+	fallbackNSFWList = []string{
+		"nude", "completely_nude", "naked", "topless", "bottomless", "nipples", "erect_nipples", "puffy_nipples",
+		"pussy", "vaginal", "clitoris", "labia", "vulva", "pubic_hair", "penis", "erection", "testicles", "anus", "genitals",
+		"no_panties", "no_underwear", "cum", "cumshot", "creampie", "bukkake", "orgasm", "futanari", "sex", "group_sex", "penetration",
+		"fellatio", "cunnilingus", "paizuri", "handjob", "masturbation", "fingering", "ahegao", "spread_pussy", "uncensored", "censored",
+		"mosaic_censoring", "hentai", "r-18", "r18", "nsfw", "rating:explicit", "rating:e", "rating:questionable", "rating:q", "rating:sensitive",
+	}
+)
 
 // SafetyEvaluator provides narrow cross-domain content safety evaluation without sibling imports.
 type SafetyEvaluator interface {
@@ -73,8 +82,17 @@ type SafetyEvaluator interface {
 	MediaPolicyBlocked(ctx context.Context, sha256 string) (bool, contract.SafetyView, error)
 }
 
-// Options configures paths for the content-addressed assets domain service.
-type Options struct{ DataDir, ComfyRoot string }
+// VisionEnricher reads derived vision watermarks, character colors, subject masks, and NSFW tag classifications without sibling imports.
+type VisionEnricher interface {
+	ReadAssetVisionMetadata(ctx context.Context, sha256 string) (colors []contract.CharacterColor, confirmed, candidates []contract.WatermarkRect, hasMask bool, err error)
+	IsNSFWTag(tag string) bool
+}
+
+// Options configures paths and optional vision enrichment for the content-addressed assets domain service.
+type Options struct {
+	DataDir, ComfyRoot string
+	Vision             VisionEnricher
+}
 
 // Schema returns the relational DDL fragment owned by the assets domain.
 func Schema() store.Fragment {
@@ -88,6 +106,7 @@ type Service struct {
 	blobs              *store.Blobs
 	cfg                *config.Handle
 	safety             SafetyEvaluator
+	vision             VisionEnricher
 	dataDir, comfyRoot string
 }
 
@@ -103,18 +122,72 @@ func New(db *store.DB, w *work.Engine, blobs *store.Blobs, cfg *config.Handle, s
 	if comfyRoot == "" && opts.DataDir != "" {
 		comfyRoot = filepath.Join(opts.DataDir, "comfyui")
 	}
-	return &Service{db: db, work: w, blobs: blobs, cfg: cfg, safety: safety, dataDir: opts.DataDir, comfyRoot: comfyRoot}, nil
+	return &Service{db: db, work: w, blobs: blobs, cfg: cfg, safety: safety, vision: opts.Vision, dataDir: opts.DataDir, comfyRoot: comfyRoot}, nil
 }
 
 // Schema returns the relational DDL fragment owned by this service.
 func (s *Service) Schema() store.Fragment { return Schema() }
+
+func isValidSHA256Hex(sha string) bool {
+	if len(sha) != (1 << 6) {
+		return false
+	}
+	for i := range len(sha) {
+		ch := sha[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func hasParentTraversal(raw string) bool {
+	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isWithinResolvedRoot(root, candidate string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if realR, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
+		absRoot = realR
+	}
+	absCand, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	realCand, err := filepath.EvalSymlinks(absCand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, realCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (s *Service) isNSFWTag(tag string) bool {
+	if s.vision != nil && s.vision.IsNSFWTag(tag) {
+		return true
+	}
+	norm := normalizeAssetTag(tag)
+	return norm != "" && slices.Contains(fallbackNSFWList, norm)
+}
 
 // BlobPath resolves the physical content-addressed path of an asset blob.
 func (s *Service) BlobPath(sha string) (string, error) {
 	if s.blobs == nil {
 		return "", diag.NewFault(contract.ErrDataDirUnusable, "blob store not configured", nil)
 	}
-	return s.blobs.Path(strings.ToLower(strings.TrimSpace(sha)))
+	clean := strings.ToLower(strings.TrimSpace(sha))
+	if !isValidSHA256Hex(clean) {
+		return "", diag.NewFault(contract.ErrValidation, "invalid asset sha256", map[string]any{"sha256": sha})
+	}
+	return s.blobs.Path(clean)
 }
 func (s *Service) thumbCachePath(sha string) string {
 	return filepath.Join(s.dataDir, "cache", "thumbs", sha+".png")
@@ -145,7 +218,7 @@ func walkFilesByExt(root string, exts []string) []string {
 	var found []string
 	if st, err := os.Stat(root); err == nil && st.IsDir() {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, wErr error) error {
-			if wErr == nil && !d.IsDir() && slices.Contains(exts, strings.ToLower(filepath.Ext(d.Name()))) {
+			if wErr == nil && !d.IsDir() && slices.Contains(exts, strings.ToLower(filepath.Ext(d.Name()))) && isWithinResolvedRoot(root, p) {
 				found = append(found, p)
 			}
 			return nil
@@ -195,6 +268,9 @@ func (s *Service) IngestBytes(ctx context.Context, data []byte, originKind, sour
 
 // IngestFile reads an image file from disk and ingests it into content-addressed storage.
 func (s *Service) IngestFile(ctx context.Context, path, originKind string) (contract.AssetDetail, error) {
+	if hasParentTraversal(path) {
+		return contract.AssetDetail{}, diag.NewFault(contract.ErrValidation, "import path must not contain parent traversal segments", map[string]any{"path": path})
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -258,9 +334,12 @@ func (s *Service) ListAssets(ctx context.Context, originKind, tag string, limit,
 	return out, err
 }
 
-// GetAsset retrieves full asset detail including prompt metadata, auto/user/effective tags, and derived palettes.
+// GetAsset retrieves full asset detail including prompt metadata, auto/user/effective tags, derived palettes, character colors, and watermarks.
 func (s *Service) GetAsset(ctx context.Context, sha string) (contract.AssetDetail, error) {
 	sha = strings.ToLower(strings.TrimSpace(sha))
+	if !isValidSHA256Hex(sha) {
+		return contract.AssetDetail{}, diag.NewFault(contract.ErrNotFound, "asset not found", map[string]any{"sha256": sha})
+	}
 	var sum contract.AssetSummary
 	var promptMetaJSON string
 	var tagsView contract.AssetTagsView
@@ -307,16 +386,92 @@ func (s *Service) GetAsset(ctx context.Context, sha string) (contract.AssetDetai
 		_ = json.Unmarshal([]byte(promptMetaJSON), &promptMeta)
 	}
 	_, maskStatErr := os.Stat(s.maskPath(sha))
+	hasMask := maskStatErr == nil
+	colors := []contract.CharacterColor{}
+	watermarks := []contract.WatermarkRect{}
+	candidates := []contract.WatermarkRect{}
+	if s.vision != nil {
+		if vc, wm, cand, vMask, vErr := s.vision.ReadAssetVisionMetadata(ctx, sha); vErr == nil {
+			if len(vc) > 0 {
+				colors = vc
+			}
+			if len(wm) > 0 {
+				watermarks = wm
+			}
+			if len(cand) > 0 {
+				candidates = cand
+			}
+			hasMask = hasMask || vMask
+		}
+	}
 	return contract.AssetDetail{
 		Summary: sum, AutoTags: tagsView.AutoTags, UserTags: tagsView.UserTags, EffectiveTags: tagsView.EffectiveTags,
-		Palettes: palettes, CharacterColors: []contract.CharacterColor{}, Watermarks: []contract.WatermarkRect{},
-		Candidates: []contract.WatermarkRect{}, HasMask: maskStatErr == nil, PromptMeta: promptMeta,
+		Palettes: palettes, CharacterColors: colors, Watermarks: watermarks,
+		Candidates: candidates, HasMask: hasMask, PromptMeta: promptMeta,
 	}, nil
+}
+
+func requireAssetMetadataAccess(access auth.Access) error {
+	if !access.IsOwner() && access.Images() == contract.ImgNone {
+		return diag.WithSuggestion(
+			diag.NewFault(contract.ErrGrantRequired, "image permission metadataOnly required to inspect asset metadata", nil),
+			"images:metadataOnly", "workbench auth refresh --images metadataOnly", false,
+		)
+	}
+	return nil
+}
+
+func (s *Service) filterTagsViewForAccess(access auth.Access, tv contract.AssetTagsView) contract.AssetTagsView {
+	if access.IsOwner() || access.Images().Rank() >= contract.ImgAllImages.Rank() {
+		return tv
+	}
+	auto := make([]contract.AssetTagScore, 0, len(tv.AutoTags))
+	for _, at := range tv.AutoTags {
+		if !s.isNSFWTag(at.Tag) && !strings.EqualFold(at.Category, "rating") {
+			auto = append(auto, at)
+		}
+	}
+	user := make([]contract.AssetUserTag, 0, len(tv.UserTags))
+	for _, ut := range tv.UserTags {
+		if !s.isNSFWTag(ut.Tag) {
+			user = append(user, ut)
+		}
+	}
+	eff := make([]string, 0, len(tv.EffectiveTags))
+	for _, t := range tv.EffectiveTags {
+		if !s.isNSFWTag(t) {
+			eff = append(eff, t)
+		}
+	}
+	return contract.AssetTagsView{SHA256: tv.SHA256, AutoTags: auto, UserTags: user, EffectiveTags: eff}
+}
+
+func (s *Service) getAssetForAccess(ctx context.Context, access auth.Access, sha string) (contract.AssetDetail, error) {
+	if err := requireAssetMetadataAccess(access); err != nil {
+		return contract.AssetDetail{}, err
+	}
+	det, err := s.GetAsset(ctx, sha)
+	if err != nil {
+		return contract.AssetDetail{}, err
+	}
+	if !access.IsOwner() && access.Images().Rank() < contract.ImgAllImages.Rank() {
+		filtered := s.filterTagsViewForAccess(access, contract.AssetTagsView{
+			SHA256: det.Summary.SHA256, AutoTags: det.AutoTags, UserTags: det.UserTags, EffectiveTags: det.EffectiveTags,
+		})
+		det.AutoTags, det.UserTags, det.EffectiveTags = filtered.AutoTags, filtered.UserTags, filtered.EffectiveTags
+		if access.Images() == contract.ImgMetadataOnly || det.Summary.Safety.Level != contract.SafetySafe || det.Summary.Safety.Blurred {
+			det.PromptMeta = nil
+		}
+	}
+	return det, nil
 }
 
 // DeleteAsset deletes an asset record and optionally removes its underlying blob and thumbnail.
 func (s *Service) DeleteAsset(ctx context.Context, sha string, deleteBlob bool) error {
 	sha = strings.ToLower(strings.TrimSpace(sha))
+	if !isValidSHA256Hex(sha) {
+		return diag.NewFault(contract.ErrNotFound, "asset not found", map[string]any{"sha256": sha})
+	}
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		res, execErr := c.Tx().ExecContext(ctx, `DELETE FROM assets WHERE sha256 = ?`, sha)
 		if execErr != nil {
@@ -402,6 +557,9 @@ func (s *Service) PurgeOrphans(ctx context.Context) (PurgeOrphansOutput, error) 
 func (s *Service) SavePalettes(ctx context.Context, sha string, palettes []contract.AssetPalette) error {
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	return s.work.Change(ctx, func(c *work.Change) error {
+		if err := ensureAssetExistsTx(ctx, c.Tx(), sha); err != nil {
+			return err
+		}
 		for _, pal := range palettes {
 			swBytes, err := json.Marshal(pal.Swatches)
 			if err != nil {
@@ -422,6 +580,9 @@ func (s *Service) SavePalettes(ctx context.Context, sha string, palettes []contr
 }
 func (s *Service) readMediaStream(ctx context.Context, variant contract.MediaVariant, sha string) (*catalog.MediaStream, error) {
 	sha = strings.ToLower(strings.TrimSpace(sha))
+	if !isValidSHA256Hex(sha) {
+		return nil, diag.NewFault(contract.ErrNotFound, "asset not found", map[string]any{"sha256": sha})
+	}
 	var mimeType string
 	if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
 		sErr := q.QueryRowContext(ctx, `SELECT mime_type FROM assets WHERE sha256 = ?`, sha).Scan(&mimeType)
@@ -514,7 +675,7 @@ func inspectStudioFile(folder, root, fullPath string, withMeta bool) (contract.S
 		return contract.StudioMediaItem{}, err
 	}
 	rel, err := filepath.Rel(root, fullPath)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || strings.HasPrefix(rel, "..") || !isWithinResolvedRoot(root, fullPath) {
 		return contract.StudioMediaItem{}, diag.NewFault(contract.ErrValidation, "path escapes studio media folder", nil)
 	}
 	raw, err := os.ReadFile(fullPath)
@@ -581,6 +742,9 @@ func (s *Service) StudioMediaMetadata(_ context.Context, folder, relPath string)
 	f, root, err := s.resolveStudioFolder(folder)
 	if err != nil {
 		return contract.StudioMediaItem{}, err
+	}
+	if hasParentTraversal(relPath) {
+		return contract.StudioMediaItem{}, diag.NewFault(contract.ErrValidation, "invalid studio media relative path", map[string]any{"relPath": relPath})
 	}
 	cleanRel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(relPath)))
 	if cleanRel == "." || cleanRel == "" || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
@@ -915,10 +1079,13 @@ func (s *Service) Register(cat *catalog.Catalog) error {
 		cat.RegisterMediaReader(variant, s.readMediaStream)
 	}
 	catalog.Register(cat, catalog.Descriptor{Name: "assets.import", Summary: "Import local image files or directories", Req: auth.Area(contract.AreaAssets, contract.PermWrite), Risk: catalog.RiskNormal, Positional: []string{"path"}},
-		func(ctx context.Context, _ *catalog.CallCtx, in ImportAssetsInput) (ImportAssetsOutput, error) {
+		func(ctx context.Context, x *catalog.CallCtx, in ImportAssetsInput) (ImportAssetsOutput, error) {
 			var targets []string
 			for _, p := range append([]string{in.Path}, in.Paths...) {
 				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					if hasParentTraversal(trimmed) {
+						return ImportAssetsOutput{}, diag.NewFault(contract.ErrValidation, "import path must not contain parent traversal segments", map[string]any{"path": trimmed})
+					}
 					targets = append(targets, trimmed)
 				}
 			}
@@ -927,11 +1094,18 @@ func (s *Service) Register(cat *catalog.Catalog) error {
 			}
 			var files []string
 			for _, tgt := range targets {
-				st, err := os.Stat(tgt)
+				lst, err := os.Lstat(tgt)
 				if err != nil {
 					if os.IsNotExist(err) {
 						return ImportAssetsOutput{}, diag.Wrap(err, contract.ErrNotFound, "import path not found", map[string]any{"path": tgt})
 					}
+					return ImportAssetsOutput{}, err
+				}
+				if lst.Mode()&os.ModeSymlink != 0 && x != nil && !x.Access.IsOwner() {
+					return ImportAssetsOutput{}, diag.NewFault(contract.ErrValidation, "non-owner import paths must not be symbolic links", map[string]any{"path": tgt})
+				}
+				st, err := os.Stat(tgt)
+				if err != nil {
 					return ImportAssetsOutput{}, err
 				}
 				if st.IsDir() {
@@ -958,13 +1132,24 @@ func (s *Service) Register(cat *catalog.Catalog) error {
 			return s.IngestBytes(ctx, raw, cmp.Or(in.OriginKind, "uploaded"), in.SourceName)
 		})
 	catalog.Register(cat, catalog.Descriptor{Name: "assets.list", Summary: "List content-addressed media assets", Req: auth.Area(contract.AreaAssets, contract.PermRead), Risk: catalog.RiskRead},
-		func(ctx context.Context, _ *catalog.CallCtx, in ListAssetsInput) (ListAssetsOutput, error) {
+		func(ctx context.Context, x *catalog.CallCtx, in ListAssetsInput) (ListAssetsOutput, error) {
+			if x != nil {
+				if err := requireAssetMetadataAccess(x.Access); err != nil {
+					return ListAssetsOutput{}, err
+				}
+				if !x.Access.IsOwner() && x.Access.Images().Rank() < contract.ImgAllImages.Rank() && strings.TrimSpace(in.Tag) != "" && s.isNSFWTag(in.Tag) {
+					return ListAssetsOutput{Items: []contract.AssetSummary{}}, nil
+				}
+			}
 			items, err := s.ListAssets(ctx, in.OriginKind, in.Tag, in.Limit, in.Offset)
 			return ListAssetsOutput{Items: items}, err
 		})
 	catalog.Register(cat, catalog.Descriptor{Name: "assets.get", Summary: "Get detailed asset metadata, PNG chunks, tags, and palettes", Req: auth.Area(contract.AreaAssets, contract.PermRead), Risk: catalog.RiskRead, Positional: []string{"sha256"},
 		Resource: func(in any) *contract.ResourceRef { return assetRefFromSHA(in.(AssetSHAInput).SHA256) }},
-		func(ctx context.Context, _ *catalog.CallCtx, in AssetSHAInput) (contract.AssetDetail, error) {
+		func(ctx context.Context, x *catalog.CallCtx, in AssetSHAInput) (contract.AssetDetail, error) {
+			if x != nil {
+				return s.getAssetForAccess(ctx, x.Access, in.SHA256)
+			}
 			return s.GetAsset(ctx, in.SHA256)
 		})
 	catalog.Register(cat, catalog.Descriptor{Name: "assets.delete", Summary: "Delete an asset record and optionally its blob", Req: auth.Area(contract.AreaAssets, contract.PermWrite), Risk: catalog.RiskNormal, Positional: []string{"sha256"},
@@ -996,8 +1181,17 @@ func (s *Service) Register(cat *catalog.Catalog) error {
 		})
 	catalog.Register(cat, catalog.Descriptor{Name: "assets.tags.get", Summary: "Get auto, user, and effective tags for an asset", Req: auth.Area(contract.AreaAssets, contract.PermRead), Risk: catalog.RiskRead, Positional: []string{"sha256"},
 		Resource: func(in any) *contract.ResourceRef { return assetRefFromSHA(in.(AssetSHAInput).SHA256) }},
-		func(ctx context.Context, _ *catalog.CallCtx, in AssetSHAInput) (contract.AssetTagsView, error) {
-			return s.GetTags(ctx, in.SHA256)
+		func(ctx context.Context, x *catalog.CallCtx, in AssetSHAInput) (contract.AssetTagsView, error) {
+			if x != nil {
+				if err := requireAssetMetadataAccess(x.Access); err != nil {
+					return contract.AssetTagsView{}, err
+				}
+			}
+			tv, err := s.GetTags(ctx, in.SHA256)
+			if err != nil || x == nil {
+				return tv, err
+			}
+			return s.filterTagsViewForAccess(x.Access, tv), nil
 		})
 	catalog.Register(cat, catalog.Descriptor{
 		Name: "assets.tags.update", Summary: "Add or remove user tag overrides on an asset",

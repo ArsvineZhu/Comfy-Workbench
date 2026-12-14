@@ -9,12 +9,9 @@ if not defined RUNNER (
   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
   if exist "%USERPROFILE%\.local\bin\uv.exe" set "RUNNER=%USERPROFILE%\.local\bin\uv.exe run --no-sync python"
 )
-if defined RUNNER (
-  %RUNNER% scripts\launch.py bootstrap %*
-  set "EC=%ERRORLEVEL%"
-) else (
+if not defined RUNNER (
   echo Python or uv is required to run scripts\launch.py. >&2
-  set "EC=1"
+  exit /b 1
 )
-if not "%EC%"=="0" echo %CMDCMDLINE% | findstr /c:"/c \"\"" >nul && pause
-exit /b %EC%
+%RUNNER% scripts\launch.py bootstrap %*
+exit /b %ERRORLEVEL%

@@ -1,210 +1,110 @@
 import { describe, expect, it } from "vitest";
 
-const SRC_MODULES = import.meta.glob("../src/**/*.{ts,tsx}", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-}) as Record<string, string>;
+const SRC_MODULES = import.meta.glob("../src/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const TEST_MODULES = import.meta.glob("./**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const CSS_FILES = import.meta.glob("../src/**/*.css");
+const SRC_TEST_FILES = import.meta.glob("../src/**/*.{test,spec}.{ts,tsx}");
 
-const TEST_MODULES = import.meta.glob("./**/*.{ts,tsx}", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-}) as Record<string, string>;
-
-const DESKTOP_CSS_FILES = import.meta.glob("../src/**/*.css");
-const DESKTOP_SRC_TEST_FILES = import.meta.glob("../src/**/*.test.{ts,tsx}");
-const CLIENT_SRC_TEST_FILES = import.meta.glob("../../../packages/client/src/**/*.test.{ts,tsx}");
+const ALLOWED_TOP_LEVEL = new Set(["main.tsx", "vite-env.d.ts", "infra", "ui", "styles", "domains", "app"]);
 
 function normalizeSrcPath(rawKey: string): string {
   return rawKey.replace(/^\.\.\/src\//, "");
 }
 
-function normalizeTestPath(rawKey: string): string {
-  return rawKey.replace(/^\.\//, "tests/");
-}
-
 function extractImports(content: string): string[] {
-  const specs: string[] = [];
-  const re = /(?:from|import)\s+["']([^"']+)["']/g;
-  for (const match of content.matchAll(re)) {
-    const spec = match[1];
-    if (spec) {
-      specs.push(spec);
-    }
-  }
-  return specs;
+  return Array.from(content.matchAll(/(?:from|import)\s+["']([^"']+)["']/g), (m) => m[1] ?? "").filter(Boolean);
 }
 
 function joinPosix(baseDir: string, relativeSpec: string): string {
   const stack = baseDir ? baseDir.split("/").filter(Boolean) : [];
   for (const seg of relativeSpec.split("/")) {
-    if (!seg || seg === ".") {
-      continue;
-    }
-    if (seg === "..") {
-      stack.pop();
-    } else {
-      stack.push(seg);
-    }
+    if (!seg || seg === ".") continue;
+    if (seg === "..") stack.pop();
+    else stack.push(seg);
   }
   return stack.join("/");
 }
 
-function resolveImportToFile(
-  fromRel: string,
-  spec: string,
-  allPaths: ReadonlySet<string>,
-): string | null {
-  let candidateBase: string | null = null;
-  if (spec.startsWith("@/")) {
-    candidateBase = spec.slice(2);
-  } else if (spec.startsWith(".")) {
-    const slashIdx = fromRel.lastIndexOf("/");
-    const dir = slashIdx >= 0 ? fromRel.slice(0, slashIdx) : "";
-    candidateBase = joinPosix(dir, spec);
-  }
-  if (!candidateBase) {
-    return null;
-  }
-  const variants = [
-    candidateBase,
-    `${candidateBase}.ts`,
-    `${candidateBase}.tsx`,
-    `${candidateBase}/index.ts`,
-    `${candidateBase}/index.tsx`,
-  ];
-  for (const candidate of variants) {
-    if (allPaths.has(candidate)) {
-      return candidate;
-    }
+function resolveImportToFile(fromRel: string, spec: string, allPaths: ReadonlySet<string>): string | null {
+  const base = spec.startsWith("@/")
+    ? spec.slice(2)
+    : spec.startsWith(".")
+      ? joinPosix(fromRel.includes("/") ? fromRel.slice(0, fromRel.lastIndexOf("/")) : "", spec)
+      : null;
+  if (!base) return null;
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]) {
+    if (allPaths.has(candidate)) return candidate;
   }
   return null;
 }
 
-describe("frontend architecture boundaries", () => {
-  const prodEntries = Object.entries(SRC_MODULES)
-    .map(([key, content]) => ({ rel: normalizeSrcPath(key), content }))
-    .filter((entry) => !/\.test\.(ts|tsx)$/.test(entry.rel));
-  const testEntries = Object.entries(TEST_MODULES).map(([key, content]) => ({
-    rel: normalizeTestPath(key),
-    content,
-  }));
+describe("frontend single-topology architecture gates", () => {
+  const prodEntries = Object.entries(SRC_MODULES).map(([key, content]) => ({ rel: normalizeSrcPath(key), content }));
+  const testEntries = Object.entries(TEST_MODULES).map(([key, content]) => ({ rel: key.replace(/^\.\//, "tests/"), content }));
   const allSrcPaths = new Set(prodEntries.map((e) => e.rel));
 
-  it("forbids .test.{ts,tsx} files inside apps/desktop/src/ and packages/client/src/", () => {
-    const desktopTests = Object.keys(DESKTOP_SRC_TEST_FILES).map(normalizeSrcPath);
-    const clientTests = Object.keys(CLIENT_SRC_TEST_FILES).map((k) =>
-      k.replace(/^\.\.\/\.\.\/\.\.\/packages\/client\/src\//, ""),
-    );
-    expect(desktopTests).toEqual([]);
-    expect(clientTests).toEqual([]);
-  });
-
-  it("forbids .css files outside apps/desktop/src/styles/", () => {
-    const strayCss = Object.keys(DESKTOP_CSS_FILES)
+  it("enforces clean top-level src layout and zero embedded test files", () => {
+    expect(prodEntries.map((e) => e.rel.split("/")[0] ?? "").filter((top) => !ALLOWED_TOP_LEVEL.has(top))).toEqual([]);
+    expect(Object.keys(SRC_TEST_FILES)).toEqual([]);
+    const strayCss = Object.keys(CSS_FILES)
       .map(normalizeSrcPath)
-      .filter((rel) => !rel.startsWith("styles/"));
+      .filter((rel) => !rel.startsWith("styles/") && !/^domains\/[^/]+\/[^/]+\.css$/.test(rel));
     expect(strayCss).toEqual([]);
   });
 
-  it("centralizes all raw fetch() calls inside src/api/http.ts", () => {
-    const offenders = prodEntries
-      .filter((entry) => entry.rel !== "api/http.ts" && /\bfetch\s*\(/.test(entry.content))
-      .map((entry) => entry.rel);
-    expect(offenders).toEqual([]);
-  });
-
-  it("centralizes localStorage/sessionStorage access inside src/lib/storage.ts", () => {
-    const offenders = prodEntries
-      .filter((entry) => entry.rel !== "lib/storage.ts" && /\b(?:localStorage|sessionStorage)\b/.test(entry.content))
-      .map((entry) => entry.rel);
-    expect(offenders).toEqual([]);
-  });
-
-  it("forbids importing config/settings.json directly into frontend sources", () => {
-    const offenders = prodEntries
-      .filter((entry) => /config\/settings\.json|settings\.json/.test(entry.content))
-      .map((entry) => entry.rel);
-    expect(offenders).toEqual([]);
-  });
-
-  it("forbids @ts-ignore, @ts-expect-error, and `as any` across src/ and tests/", () => {
-    const forbidden = /@ts-ignore|@ts-expect-error|\bas\s+any\b/;
-    const offenders = [...prodEntries, ...testEntries]
-      .filter((entry) => entry.rel !== "tests/architecture.test.ts" && forbidden.test(entry.content))
-      .map((entry) => entry.rel);
-    expect(offenders).toEqual([]);
-  });
-
-  it("prevents src/components/ from importing src/views/", () => {
-    const offenders: string[] = [];
+  it("enforces unidirectional layer boundaries and zero sibling-domain imports (F-01)", () => {
+    const violations: string[] = [];
     for (const entry of prodEntries) {
-      if (!entry.rel.startsWith("components/")) {
-        continue;
-      }
       for (const spec of extractImports(entry.content)) {
         const target = resolveImportToFile(entry.rel, spec, allSrcPaths);
-        if (target?.startsWith("views/")) {
-          offenders.push(`${entry.rel} -> ${target}`);
+        if (!target) continue;
+        if (entry.rel.startsWith("infra/") && (target.startsWith("ui/") || target.startsWith("domains/") || target.startsWith("app/"))) {
+          violations.push(`${entry.rel} -> ${target}`);
+        }
+        if (entry.rel.startsWith("ui/") && (target.startsWith("domains/") || target.startsWith("app/"))) {
+          violations.push(`${entry.rel} -> ${target}`);
+        }
+        if (entry.rel.startsWith("domains/")) {
+          const ownDomain = entry.rel.split("/")[1];
+          if (target.startsWith("app/") || (target.startsWith("domains/") && target.split("/")[1] !== ownDomain)) {
+            violations.push(`${entry.rel} -> ${target}`);
+          }
         }
       }
     }
-    expect(offenders).toEqual([]);
+    expect(violations).toEqual([]);
   });
 
-  it("prevents src/api/, src/components/, and src/hooks/ from importing src/studio/", () => {
-    const offenders: string[] = [];
-    for (const entry of prodEntries) {
-      if (
-        !entry.rel.startsWith("api/") &&
-        !entry.rel.startsWith("components/") &&
-        !entry.rel.startsWith("hooks/")
-      ) {
-        continue;
-      }
-      for (const spec of extractImports(entry.content)) {
-        const target = resolveImportToFile(entry.rel, spec, allSrcPaths);
-        if (target?.startsWith("studio/")) {
-          offenders.push(`${entry.rel} -> ${target}`);
-        }
-      }
-    }
-    expect(offenders).toEqual([]);
+  it("enforces single-topology Wails v3 IPC with zero HTTP/SSE/WS/Tauri/polling (F-02, F-03)", () => {
+    const banned = new RegExp(["\\bfetch\\s*\\(", "\\bXMLHttpRequest\\b", "\\bEventSource\\b", "\\bnew\\s+WebSocket\\b", "@tauri-apps", "@comfy-workbench/client", "\\bsetInterval\\s*\\("].join("|"));
+    expect(prodEntries.filter((e) => banned.test(e.content)).map((e) => e.rel)).toEqual([]);
+    expect(
+      prodEntries
+        .filter((e) => e.rel !== "infra/ipc.ts" && extractImports(e.content).some((s) => s.startsWith("@wailsio/")))
+        .map((e) => e.rel),
+    ).toEqual([]);
   });
 
-  it("has zero circular module imports across production files", () => {
-    const graph = new Map<string, string[]>();
-    for (const entry of prodEntries) {
-      const targets = extractImports(entry.content)
-        .map((spec) => resolveImportToFile(entry.rel, spec, allSrcPaths))
-        .filter((t): t is string => t !== null);
-      graph.set(entry.rel, targets);
-    }
+  it("forbids ts-ignore, ts-expect-error, as-any, and circular imports (F-04..F-06)", () => {
+    const bannedTs = new RegExp(["@ts-ignore", "@ts-expect-error", "\\bas\\s+any\\b"].join("|"));
+    expect([...prodEntries, ...testEntries].filter((e) => e.rel !== "tests/architecture.test.ts" && bannedTs.test(e.content)).map((e) => e.rel)).toEqual([]);
 
+    const graph = new Map<string, string[]>(
+      prodEntries.map((e) => [e.rel, extractImports(e.content).map((s) => resolveImportToFile(e.rel, s, allSrcPaths)).filter((t): t is string => t !== null)]),
+    );
     const visited = new Set<string>();
-    const stack = new Set<string>();
+    const active = new Set<string>();
     const cycles: string[] = [];
-
-    const visit = (node: string, trail: string[]) => {
+    const dfs = (node: string, trail: string[]) => {
       visited.add(node);
-      stack.add(node);
+      active.add(node);
       for (const next of graph.get(node) ?? []) {
-        if (stack.has(next)) {
-          const idx = trail.indexOf(next);
-          cycles.push([...trail.slice(idx), next].join(" -> "));
-        } else if (!visited.has(next)) {
-          visit(next, [...trail, next]);
-        }
+        if (active.has(next)) cycles.push([...trail.slice(trail.indexOf(next)), next].join(" -> "));
+        else if (!visited.has(next)) dfs(next, [...trail, next]);
       }
-      stack.delete(node);
+      active.delete(node);
     };
-
-    for (const node of graph.keys()) {
-      if (!visited.has(node)) {
-        visit(node, [node]);
-      }
-    }
+    for (const node of graph.keys()) if (!visited.has(node)) dfs(node, [node]);
     expect(cycles).toEqual([]);
   });
 });

@@ -5,12 +5,9 @@ set "RUNNER="
 where py >nul 2>nul && set "RUNNER=py -3"
 where python >nul 2>nul && set "RUNNER=python"
 where uv >nul 2>nul && set "RUNNER=uv run --no-sync python"
-if defined RUNNER (
-  %RUNNER% scripts\launch.py start %*
-  set "EC=%ERRORLEVEL%"
-) else (
+if not defined RUNNER (
   echo Python or uv is required to run scripts\launch.py. >&2
-  set "EC=1"
+  exit /b 1
 )
-if not "%EC%"=="0" echo %CMDCMDLINE% | findstr /c:"/c \"\"" >nul && pause
-exit /b %EC%
+%RUNNER% scripts\launch.py start %*
+exit /b %ERRORLEVEL%

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,6 +104,9 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	if err != nil {
 		return fail(err)
 	}
+	if err := runCtx.Err(); err != nil {
+		return fail(err)
+	}
 	if err := s.recordCompiledSnapshot(runCtx, subID, plan); err != nil {
 		return fail(err)
 	}
@@ -138,6 +142,9 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 		}
 	}
 
+	if err := runCtx.Err(); err != nil {
+		return fail(err)
+	}
 	clientID := "wb_" + subID
 	j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", Step: 0, Total: 1})
 	submitRes, err := s.comfy.SubmitPrompt(runCtx, target.BaseURL, clientID, plan.PromptGraph)
@@ -145,10 +152,19 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 		return fail(err)
 	}
 	s.setActiveRun(subID, activeRunHandle{jobID: j.ID(), baseURL: target.BaseURL, promptID: submitRes.PromptID})
+	if err := runCtx.Err(); err != nil {
+		s.interruptBestEffort(target.BaseURL)
+		return fail(err)
+	}
 	_ = s.updateRunPromptState(runCtx, subID, submitRes.PromptID, "running")
 
+	preHarvested := map[contract.ComfyImageRef]string{}
+	var preHarvestedOrder []contract.ComfyImageRef
 	previewEvery, previewCount, lastPreviewSHA := prefs.Generation.PreviewMetadataEvery, 0, ""
-	execRes, trackErr := s.comfy.TrackExecution(runCtx, target.BaseURL, clientID, submitRes.PromptID, prefs.Generation.HistoryPollInterval, func(u comfyui.ProgressUpdate) {
+	execRes, trackErr := s.comfy.TrackExecutionWithOptions(runCtx, target.BaseURL, clientID, submitRes.PromptID, comfyui.TrackOptions{
+		PollInterval:       prefs.Generation.HistoryPollInterval,
+		HistoryPollTimeout: prefs.Generation.HistoryPollTimeout,
+	}, func(u comfyui.ProgressUpdate) {
 		switch u.Phase {
 		case "sampling":
 			j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", Step: u.Step, Total: u.Total, PreviewSHA: lastPreviewSHA})
@@ -161,12 +177,52 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 				}
 			}
 		case "executed":
+			for _, outRef := range u.Outputs {
+				if _, exists := preHarvested[outRef]; !exists && runCtx.Err() == nil {
+					if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
+						if sha, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
+							preHarvested[outRef] = sha
+							preHarvestedOrder = append(preHarvestedOrder, outRef)
+							lastPreviewSHA = sha
+						}
+					}
+				}
+			}
 			j.Progress(contract.JobProgress{Kind: "run", Phase: "decoding", PreviewSHA: lastPreviewSHA})
 		}
 	})
 	if trackErr != nil {
 		if errors.Is(trackErr, context.Canceled) || diag.CodeOf(trackErr) == contract.ErrCancelled {
 			s.interruptBestEffort(target.BaseURL)
+		}
+		var partialRefs []contract.ComfyImageRef
+		var partialItems []contract.RunOutputItem
+		allRefs := append([]contract.ComfyImageRef{}, execRes.Outputs...)
+		for _, r := range preHarvestedOrder {
+			if !slices.Contains(allRefs, r) {
+				allRefs = append(allRefs, r)
+			}
+		}
+		for _, outRef := range allRefs {
+			sha, ok := preHarvested[outRef]
+			if !ok && runCtx.Err() == nil {
+				if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
+					if ingSHA, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
+						sha, ok = ingSHA, true
+					}
+				}
+			}
+			if ok {
+				pos := len(partialItems)
+				partialRefs = append(partialRefs, outRef)
+				partialItems = append(partialItems, contract.RunOutputItem{
+					Position: pos, NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder,
+					Stage: firstNonEmpty(plan.OutputStages[outRef.NodeID], "final"), AssetSHA256: sha,
+				})
+			}
+		}
+		if len(partialItems) > 0 {
+			_ = s.persistHarvestedOutputs(subID, target.BaseURL, partialRefs, partialItems)
 		}
 		return fail(trackErr)
 	}
@@ -178,15 +234,19 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 		if harvestErr = runCtx.Err(); harvestErr != nil {
 			break
 		}
-		imgBytes, _, fetchErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType)
-		if fetchErr != nil {
-			harvestErr = fetchErr
-			break
-		}
-		sha, ingErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated")
-		if ingErr != nil {
-			harvestErr = ingErr
-			break
+		sha, ok := preHarvested[outRef]
+		if !ok {
+			imgBytes, _, fetchErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType)
+			if fetchErr != nil {
+				harvestErr = fetchErr
+				break
+			}
+			ingSHA, ingErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated")
+			if ingErr != nil {
+				harvestErr = ingErr
+				break
+			}
+			sha = ingSHA
 		}
 		harvested = append(harvested, contract.RunOutputItem{Position: idx, NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder, Stage: firstNonEmpty(plan.OutputStages[outRef.NodeID], "final"), AssetSHA256: sha})
 		j.Progress(contract.JobProgress{Kind: "run", Phase: "harvest", Step: idx + 1, Total: len(execRes.Outputs), PreviewSHA: sha})
@@ -198,6 +258,9 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	}
 	if harvestErr != nil {
 		return fail(harvestErr)
+	}
+	if err := runCtx.Err(); err != nil {
+		return fail(err)
 	}
 	if err := s.markRunTerminalState(subID, "succeeded", "", []string{"runs", "generation", "assets"}); err != nil {
 		return nil, err
@@ -212,7 +275,7 @@ func (s *Service) recordCompiledSnapshot(ctx context.Context, subID string, plan
 	}
 	wfID, now, res := firstNonEmpty(plan.WorkflowID, plan.WorkflowName), formatTS(time.Now().UTC()), contract.ResourceRef{Kind: contract.ResRun, ID: subID}
 	return s.work.Change(ctx, func(c *work.Change) error {
-		if _, err := c.Tx().ExecContext(ctx, `UPDATE runs SET workflow_id = ?, state = 'compiling', title = ?, positive = ?, negative = ?, params_json = ?, updated_at = ? WHERE submission_id = ?`, wfID, plan.Title, plan.Positive, plan.Negative, string(paramsBytes), now, subID); err != nil {
+		if _, err := c.Tx().ExecContext(ctx, `UPDATE runs SET workflow_id = ?, state = CASE WHEN state = 'cancelled' THEN state ELSE 'compiling' END, title = ?, positive = ?, negative = ?, params_json = ?, updated_at = ? WHERE submission_id = ?`, wfID, plan.Title, plan.Positive, plan.Negative, string(paramsBytes), now, subID); err != nil {
 			return err
 		}
 		if _, err := c.Tx().ExecContext(ctx, `DELETE FROM run_inputs WHERE run_id = ?`, subID); err != nil {
@@ -231,7 +294,7 @@ func (s *Service) recordCompiledSnapshot(ctx context.Context, subID string, plan
 func (s *Service) updateRunPromptState(ctx context.Context, subID, promptID, state string) error {
 	now, res := formatTS(time.Now().UTC()), contract.ResourceRef{Kind: contract.ResRun, ID: subID}
 	return s.work.Change(ctx, func(c *work.Change) error {
-		_, err := c.Tx().ExecContext(ctx, `UPDATE runs SET prompt_id = ?, state = ?, updated_at = ? WHERE submission_id = ?`, promptID, state, now, subID)
+		_, err := c.Tx().ExecContext(ctx, `UPDATE runs SET prompt_id = ?, state = CASE WHEN state = 'cancelled' THEN state ELSE ? END, updated_at = ? WHERE submission_id = ?`, promptID, state, now, subID)
 		if err == nil {
 			c.Emit(contract.EventResourceChanged{Resource: res, Action: "updated"}, []string{"runs", "generation"}, &res, contract.SensMetadata)
 		}
@@ -259,9 +322,11 @@ func (s *Service) persistHarvestedOutputs(subID, baseURL string, refs []contract
 func (s *Service) markRunTerminalState(subID, state, errJSON string, topics []string) error {
 	bg, now, res := context.Background(), formatTS(time.Now().UTC()), contract.ResourceRef{Kind: contract.ResRun, ID: subID}
 	return s.work.Change(bg, func(c *work.Change) error {
-		_, err := c.Tx().ExecContext(bg, `UPDATE runs SET state = ?, error_json = CASE WHEN ? != '' THEN ? ELSE error_json END, updated_at = ? WHERE submission_id = ?`, state, errJSON, errJSON, now, subID)
+		execRes, err := c.Tx().ExecContext(bg, `UPDATE runs SET state = ?, error_json = CASE WHEN ? != '' THEN ? ELSE error_json END, updated_at = ? WHERE submission_id = ? AND (state != 'cancelled' OR ? = 'cancelled')`, state, errJSON, errJSON, now, subID, state)
 		if err == nil {
-			c.Emit(contract.EventResourceChanged{Resource: res, Action: "updated"}, topics, &res, contract.SensMetadata)
+			if n, _ := execRes.RowsAffected(); n > 0 {
+				c.Emit(contract.EventResourceChanged{Resource: res, Action: "updated"}, topics, &res, contract.SensMetadata)
+			}
 		}
 		return err
 	})

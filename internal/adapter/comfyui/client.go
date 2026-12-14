@@ -52,6 +52,12 @@ type ProgressUpdate struct {
 	Step, Total                int
 	PreviewBytes               []byte
 	CachedNodes                []string
+	Outputs                    []contract.ComfyImageRef
+}
+
+type TrackOptions struct {
+	PollInterval       time.Duration
+	HistoryPollTimeout time.Duration
 }
 
 type HistoryRecord struct {
@@ -452,10 +458,15 @@ func parseExecutionErrorData(promptID string, data map[string]any) contract.Comf
 }
 
 func (c *Client) TrackExecution(ctx context.Context, baseURL, clientID, promptID string, pollInterval time.Duration, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
+	return c.TrackExecutionWithOptions(ctx, baseURL, clientID, promptID, TrackOptions{PollInterval: pollInterval}, onProgress)
+}
+
+func (c *Client) TrackExecutionWithOptions(ctx context.Context, baseURL, clientID, promptID string, opts TrackOptions, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
 	cleanID := strings.TrimSpace(promptID)
 	if cleanID == "" {
 		return ExecutionResult{}, diag.NewFault(contract.ErrValidation, "promptId is required to track execution", nil)
 	}
+	pollInterval := opts.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = time.Second / 0x04
 	}
@@ -464,25 +475,27 @@ func (c *Client) TrackExecution(ctx context.Context, baseURL, clientID, promptID
 		if ctx.Err() != nil {
 			return ExecutionResult{}, ctx.Err()
 		}
-		return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, nil, nil, onProgress)
+		return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, opts.HistoryPollTimeout, nil, nil, onProgress)
 	}
 	defer func() { _ = wsConn.close() }()
+	stopWS := context.AfterFunc(ctx, func() { _ = wsConn.close() })
+	defer stopWS()
 	var seenOutputs []contract.ComfyImageRef
 	var cachedNodes []string
 	for {
 		if err := ctx.Err(); err != nil {
-			return ExecutionResult{}, err
+			return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, err
 		}
 		opcode, payload, readErr := wsConn.readMessage(pollInterval)
 		if readErr != nil {
 			if ctx.Err() != nil {
-				return ExecutionResult{}, ctx.Err()
+				return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, ctx.Err()
 			}
 			var netErr net.Error
 			if errors.As(readErr, &netErr) && netErr.Timeout() {
 				if rec, hErr := c.History(ctx, baseURL, cleanID); hErr == nil && rec != nil {
 					if rec.NodeError != nil {
-						return ExecutionResult{}, wrapNodeExecutionError(*rec.NodeError)
+						return ExecutionResult{PromptID: cleanID, Outputs: mergeOutputs(rec.Outputs, seenOutputs), CachedNodes: cachedNodes}, wrapNodeExecutionError(*rec.NodeError)
 					}
 					if rec.Completed {
 						return ExecutionResult{PromptID: cleanID, Outputs: mergeOutputs(rec.Outputs, seenOutputs), CachedNodes: cachedNodes}, nil
@@ -491,7 +504,7 @@ func (c *Client) TrackExecution(ctx context.Context, baseURL, clientID, promptID
 				continue
 			}
 			_ = wsConn.close()
-			return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, seenOutputs, cachedNodes, onProgress)
+			return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, opts.HistoryPollTimeout, seenOutputs, cachedNodes, onProgress)
 		}
 		switch opcode {
 		case 0x02:
@@ -505,13 +518,13 @@ func (c *Client) TrackExecution(ctx context.Context, baseURL, clientID, promptID
 		case 0x01:
 			done, termErr := handleWSJSONFrame(cleanID, payload, &seenOutputs, &cachedNodes, onProgress)
 			if termErr != nil {
-				return ExecutionResult{}, termErr
+				return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, termErr
 			}
 			if done {
 				outputs := seenOutputs
 				if rec, hErr := c.History(ctx, baseURL, cleanID); hErr == nil && rec != nil {
 					if rec.NodeError != nil {
-						return ExecutionResult{}, wrapNodeExecutionError(*rec.NodeError)
+						return ExecutionResult{PromptID: cleanID, Outputs: mergeOutputs(rec.Outputs, seenOutputs), CachedNodes: cachedNodes}, wrapNodeExecutionError(*rec.NodeError)
 					}
 					outputs = mergeOutputs(rec.Outputs, seenOutputs)
 				}
@@ -558,11 +571,13 @@ func handleWSJSONFrame(targetPromptID string, payload []byte, seenOutputs *[]con
 		}
 	case "executed":
 		nodeID := asString(env.Data["node"])
+		var nodeOutputs []contract.ComfyImageRef
 		if outObj, ok := env.Data["output"].(map[string]any); ok {
-			*seenOutputs = mergeOutputs(*seenOutputs, extractNodeImages(nodeID, outObj))
+			nodeOutputs = extractNodeImages(nodeID, outObj)
+			*seenOutputs = mergeOutputs(*seenOutputs, nodeOutputs)
 		}
 		if onProgress != nil {
-			onProgress(ProgressUpdate{Phase: "executed", NodeID: nodeID})
+			onProgress(ProgressUpdate{Phase: "executed", NodeID: nodeID, Outputs: nodeOutputs})
 		}
 	case "execution_cached":
 		var batch []string
@@ -585,27 +600,43 @@ func handleWSJSONFrame(targetPromptID string, payload []byte, seenOutputs *[]con
 	return false, nil
 }
 
-func (c *Client) pollHistoryUntilDone(ctx context.Context, baseURL, promptID string, pollInterval time.Duration, priorOutputs []contract.ComfyImageRef, cachedNodes []string, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
+func (c *Client) pollHistoryUntilDone(ctx context.Context, baseURL, promptID string, pollInterval, pollTimeout time.Duration, priorOutputs []contract.ComfyImageRef, cachedNodes []string, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
 	if onProgress != nil {
 		onProgress(ProgressUpdate{Phase: "polling"})
 	}
+	var deadline time.Time
+	if pollTimeout > 0 {
+		deadline = time.Now().Add(pollTimeout)
+	}
+	partial := func() ExecutionResult {
+		return ExecutionResult{PromptID: promptID, Outputs: priorOutputs, CachedNodes: cachedNodes, UsedHistoryPoll: true}
+	}
+	var lastErr error
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
-			return ExecutionResult{}, err
+			return partial(), err
 		}
 		if rec, err := c.History(ctx, baseURL, promptID); err == nil && rec != nil {
 			if rec.NodeError != nil {
-				return ExecutionResult{}, wrapNodeExecutionError(*rec.NodeError)
+				return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, priorOutputs), CachedNodes: cachedNodes, UsedHistoryPoll: true}, wrapNodeExecutionError(*rec.NodeError)
 			}
 			if rec.Completed {
 				return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, priorOutputs), CachedNodes: cachedNodes, UsedHistoryPoll: true}, nil
 			}
+		} else if err != nil {
+			lastErr = err
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return partial(), diag.Wrap(lastErr, contract.ErrUpstream, "comfyui history polling timed out after websocket disconnect", map[string]any{"promptId": promptID})
+			}
+			return partial(), diag.NewFault(contract.ErrUpstream, "comfyui history polling timed out waiting for completion", map[string]any{"promptId": promptID})
 		}
 		select {
 		case <-ctx.Done():
-			return ExecutionResult{}, ctx.Err()
+			return partial(), ctx.Err()
 		case <-ticker.C:
 		}
 	}

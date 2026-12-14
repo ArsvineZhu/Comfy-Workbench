@@ -61,6 +61,7 @@ type TunnelConfig struct {
 	Max429Recoveries int
 	On429Clear       func(ctx context.Context) (int, error)
 }
+
 type Tunnel struct {
 	localPort  int
 	remoteAddr string
@@ -73,6 +74,7 @@ type Tunnel struct {
 	connsMu    sync.Mutex
 	conns      map[io.Closer]struct{}
 	wg         sync.WaitGroup
+	resOnce    sync.Once
 	closeOnce  sync.Once
 }
 
@@ -83,6 +85,7 @@ func spawnTask(wg *sync.WaitGroup, fn func()) {
 		fn()
 	})
 }
+
 func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 	if len(cfg.PrivateKeyPEM) == 0 || strings.TrimSpace(cfg.ProxyPath) == "" || strings.TrimSpace(cfg.RemoteAddr) == "" {
 		return nil, diag.NewFault(contract.ErrValidation, "private key, proxyPath, and remoteAddr are required for colab tunnel", nil)
@@ -123,10 +126,16 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 		if cfg.StartupTimeout > 0 {
 			_ = stdioConn.SetDeadline(time.Now().Add(cfg.StartupTimeout))
 		}
+		stopHS := context.AfterFunc(tunCtx, func() { _ = stdioConn.Close() })
 		clientConn, chans, reqs, hsErr := ssh.NewClientConn(stdioConn, remoteAddr, &ssh.ClientConfig{
 			User: sshUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: hostKeyCB, Timeout: cfg.StartupTimeout,
 		})
+		stopHS()
 		_ = stdioConn.SetDeadline(time.Time{})
+		if hsErr == nil && tunCtx.Err() != nil {
+			_ = clientConn.Close()
+			hsErr = tunCtx.Err()
+		}
 		if hsErr == nil {
 			sshClient = ssh.NewClient(clientConn, chans, reqs)
 			break
@@ -134,6 +143,9 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 		_ = stdioConn.Close()
 		tunCancel()
 		_ = proc.Wait()
+		if ctx.Err() != nil {
+			return nil, diag.Wrap(ctx.Err(), contract.ErrCancelled, "colab tunnel cancelled", nil)
+		}
 		stderrText := proc.Stderr()
 		if isHTTP429Error(hsErr, stderrText) && attempt < maxRecoveries && cfg.On429Clear != nil {
 			if _, clearErr := cfg.On429Clear(ctx); clearErr != nil {
@@ -149,6 +161,7 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 		_ = sshClient.Close()
 		_ = stdioConn.Close()
 		tunCancel()
+		_ = proc.Wait()
 		return nil, diag.Wrap(err, contract.ErrUpstream, "failed to bind 127.0.0.1 loopback tunnel listener", nil)
 	}
 	t := &Tunnel{
@@ -156,10 +169,11 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 		cancel: tunCancel, ln: ln, sshClient: sshClient, stdioConn: stdioConn, proc: proc,
 		conns: map[io.Closer]struct{}{},
 	}
-	spawnTask(&t.wg, func() { <-tunCtx.Done(); _ = ln.Close() })
+	spawnTask(&t.wg, func() { <-tunCtx.Done(); t.shutdownResources() })
 	spawnTask(&t.wg, func() { t.acceptLoop(tunCtx) })
 	return t, nil
 }
+
 func (t *Tunnel) LocalPort() int  { return t.localPort }
 func (t *Tunnel) BaseURL() string { return fmt.Sprintf("http://127.0.0.1:%d", t.localPort) }
 func (t *Tunnel) Recoveries() int { return t.recoveries }
@@ -178,6 +192,7 @@ func (t *Tunnel) acceptLoop(ctx context.Context) {
 		spawnTask(&t.wg, func() { t.forwardConn(ctx, localConn) })
 	}
 }
+
 func (t *Tunnel) forwardConn(ctx context.Context, localConn net.Conn) {
 	defer func() { t.trackConn(localConn, false); _ = localConn.Close() }()
 	remoteConn, err := t.sshClient.Dial("tcp", t.remoteAddr)
@@ -198,6 +213,7 @@ func (t *Tunnel) forwardConn(ctx context.Context, localConn net.Conn) {
 	_ = remoteConn.Close()
 	copyWG.Wait()
 }
+
 func (t *Tunnel) trackConn(c io.Closer, add bool) {
 	t.connsMu.Lock()
 	if add {
@@ -207,10 +223,12 @@ func (t *Tunnel) trackConn(c io.Closer, add bool) {
 	}
 	t.connsMu.Unlock()
 }
-func (t *Tunnel) Close() error {
-	t.closeOnce.Do(func() {
-		t.cancel()
-		_ = t.ln.Close()
+
+func (t *Tunnel) shutdownResources() {
+	t.resOnce.Do(func() {
+		if t.ln != nil {
+			_ = t.ln.Close()
+		}
 		t.connsMu.Lock()
 		for c := range t.conns {
 			_ = c.Close()
@@ -225,15 +243,28 @@ func (t *Tunnel) Close() error {
 		if t.proc != nil {
 			_ = t.proc.Wait()
 		}
+	})
+}
+
+func (t *Tunnel) Close() error {
+	t.closeOnce.Do(func() {
+		t.cancel()
+		t.shutdownResources()
 		t.wg.Wait()
 	})
 	return nil
 }
+
 func isHTTP429Error(err error, stderrText string) bool {
 	combined := stderrText
 	if err != nil {
 		combined += "\n" + err.Error()
 	}
 	lower := strings.ToLower(combined)
-	return strings.Contains(combined, "429") || strings.Contains(lower, "too many requests") || strings.Contains(combined, "TOO_MANY_SESSIONS") || strings.Contains(lower, "too many ssh")
+	return strings.Contains(combined, "429") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(combined, "TOO_MANY_SESSIONS") ||
+		strings.Contains(lower, "too many ssh") ||
+		strings.Contains(lower, "already-active") ||
+		strings.Contains(lower, "already active")
 }

@@ -28,6 +28,7 @@ type bgScanPayload struct {
 }
 
 // Service implements content safety gating, ONNX vision tagging, foreground masking,
+// Oklab palette computation, watermark bounding box detection, and character color extraction.
 type Service struct {
 	dataDir  string
 	repoRoot string
@@ -69,23 +70,65 @@ func (s *Service) syncWorkerOptions() {
 }
 func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
+func hasParentTraversal(raw string) bool {
+	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isPathWithinRoot(root, candidate string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if realR, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
+		absRoot = realR
+	}
+	absCand, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	if realC, cErr := filepath.EvalSymlinks(absCand); cErr == nil {
+		absCand = realC
+	}
+	rel, err := filepath.Rel(absRoot, absCand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func (s *Service) readRepoOrDataFile(relPath string) []byte {
 	clean := strings.TrimSpace(relPath)
-	if clean == "" {
+	if clean == "" || hasParentTraversal(clean) {
 		return nil
 	}
-	candidates := []string{clean}
-	if !filepath.IsAbs(clean) {
-		if s.dataDir != "" {
-			candidates = append(candidates, filepath.Join(s.dataDir, clean))
-		}
-		if s.repoRoot != "" {
-			candidates = append(candidates, filepath.Join(s.repoRoot, clean))
-		}
+	var roots []string
+	if s.dataDir != "" {
+		roots = append(roots, s.dataDir)
 	}
-	for _, p := range candidates {
-		if raw, err := os.ReadFile(p); err == nil {
-			return raw
+	if s.repoRoot != "" {
+		roots = append(roots, s.repoRoot)
+	}
+	if filepath.IsAbs(clean) {
+		for _, root := range roots {
+			if isPathWithinRoot(root, clean) {
+				if raw, err := os.ReadFile(clean); err == nil {
+					return raw
+				}
+			}
+		}
+		return nil
+	}
+	for _, root := range roots {
+		p := filepath.Join(root, clean)
+		if isPathWithinRoot(root, p) {
+			if raw, err := os.ReadFile(p); err == nil {
+				return raw
+			}
 		}
 	}
 	return nil
@@ -113,12 +156,16 @@ func (s *Service) resolveImagePath(ctx context.Context, sha string) (string, err
 func (s *Service) resolveModel(ctx context.Context, key, defaultRel string) (contract.VisionModelSpec, string, error) {
 	if s.deps.Models != nil {
 		if spec, path, err := s.deps.Models.ResolveVisionModel(ctx, key); err == nil && path != "" {
-			return spec, path, nil
+			if st, statErr := os.Stat(path); statErr == nil && !st.IsDir() {
+				return spec, path, nil
+			}
 		}
 	}
-	p := filepath.Join(s.dataDir, "vision_models", filepath.FromSlash(defaultRel))
-	if st, err := os.Stat(p); err == nil && !st.IsDir() {
-		return contract.VisionModelSpec{Key: key, RelPath: defaultRel, Installed: true}, p, nil
+	for _, sub := range []string{filepath.Join("models", "vision"), "vision_models"} {
+		p := filepath.Join(s.dataDir, sub, filepath.FromSlash(defaultRel))
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return contract.VisionModelSpec{Key: key, RelPath: defaultRel, Installed: true}, p, nil
+		}
 	}
 	return contract.VisionModelSpec{}, "", diag.NewFault(contract.ErrModelNotReady, "vision model is not installed", map[string]any{"modelKey": key})
 }
@@ -154,8 +201,27 @@ func (s *Service) runPixAITag(ctx context.Context, imgPath string, preferGPU boo
 	}
 	return flattenTagCategories(res.Categories), provider, nil
 }
+func (s *Service) syncAssetsAutoTags(ctx context.Context, sha string, tags []contract.AssetTagScore) error {
+	if s.deps.Assets == nil {
+		return nil
+	}
+	if err := s.deps.Assets.SyncAutoTags(ctx, sha, tags); err != nil && diag.CodeOf(err) != contract.ErrNotFound {
+		return err
+	}
+	return nil
+}
+func (s *Service) syncAssetsPalettes(ctx context.Context, sha string, palettes []contract.AssetPalette) error {
+	if s.deps.Assets == nil || len(palettes) == 0 {
+		return nil
+	}
+	if err := s.deps.Assets.SyncPalettes(ctx, sha, palettes); err != nil && diag.CodeOf(err) != contract.ErrNotFound {
+		return err
+	}
+	return nil
+}
 func (s *Service) ensurePixAITags(ctx context.Context, _ auth.Access, sha, imgPath string, preferGPU bool) ([]contract.AssetTagScore, error) {
 	if existing, err := s.readStoredAutoTags(ctx, sha); err == nil && len(existing) > 0 {
+		_ = s.syncAssetsAutoTags(ctx, sha, existing)
 		return existing, nil
 	}
 	tags, provider, err := s.runPixAITag(ctx, imgPath, preferGPU)
@@ -166,6 +232,9 @@ func (s *Service) ensurePixAITags(ctx context.Context, _ auth.Access, sha, imgPa
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		return persistVisionTagsTx(ctx, c.Tx(), sha, provider, false, "", now, tags)
 	}); err != nil {
+		return nil, err
+	}
+	if err := s.syncAssetsAutoTags(ctx, sha, tags); err != nil {
 		return nil, err
 	}
 	return tags, nil
@@ -223,6 +292,12 @@ func (s *Service) Analyze(ctx context.Context, _ auth.Access, in contract.Vision
 	}); err != nil {
 		return contract.VisionAnalyzeOutput{}, err
 	}
+	if err := s.syncAssetsAutoTags(ctx, sha, tags); err != nil {
+		return contract.VisionAnalyzeOutput{}, err
+	}
+	if err := s.syncAssetsPalettes(ctx, sha, palettes); err != nil {
+		return contract.VisionAnalyzeOutput{}, err
+	}
 	return contract.VisionAnalyzeOutput{SHA256: sha, Provider: provider, AutoTags: tags, Palettes: palettes, HasMask: hasMask, MaskSHA256: maskSHA}, nil
 }
 func persistVisionTagsTx(ctx context.Context, tx *sql.Tx, sha, provider string, hasMask bool, maskSHA, now string, tags []contract.AssetTagScore) error {
@@ -278,43 +353,53 @@ func (s *Service) readStoredAutoTags(ctx context.Context, sha string) ([]contrac
 	})
 	return out, err
 }
+func canonicalVisionTagKey(raw string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), "_")
+}
 func (s *Service) ReadEffectiveTags(ctx context.Context, sha string) ([]string, error) {
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	autoTags, err := s.readStoredAutoTags(ctx, sha)
 	if err != nil {
 		return nil, err
 	}
+	var userTags []contract.AssetUserTag
+	if s.deps.Assets != nil {
+		if tv, tErr := s.deps.Assets.ReadTags(ctx, sha); tErr == nil {
+			userTags = tv.UserTags
+			if len(autoTags) == 0 && len(tv.AutoTags) > 0 {
+				autoTags = tv.AutoTags
+			}
+		} else if ut, uErr := s.deps.Assets.ReadUserTags(ctx, sha); uErr == nil {
+			userTags = ut
+		}
+	}
 	removed := map[string]bool{}
 	var added []string
-	if s.deps.Assets != nil {
-		if userTags, uErr := s.deps.Assets.ReadUserTags(ctx, sha); uErr == nil {
-			for _, ut := range userTags {
-				clean := strings.TrimSpace(ut.Tag)
-				if clean == "" {
-					continue
-				}
-				switch ut.State {
-				case "removed":
-					removed[strings.ToLower(clean)] = true
-				case "added":
-					added = append(added, clean)
-				}
-			}
+	for _, ut := range userTags {
+		key := canonicalVisionTagKey(ut.Tag)
+		if key == "" {
+			continue
+		}
+		switch ut.State {
+		case "removed":
+			removed[key] = true
+		case "added":
+			added = append(added, key)
 		}
 	}
 	seen, out := map[string]bool{}, []string{}
-	for _, t := range added {
-		if low := strings.ToLower(t); !removed[low] && !seen[low] {
-			seen[low], out = true, append(out, t)
-		}
-	}
 	for _, ts := range autoTags {
 		if strings.HasPrefix(strings.ToLower(ts.Category), "rating") || strings.HasPrefix(strings.ToLower(ts.Tag), "rating:") {
 			continue
 		}
-		t := strings.TrimSpace(ts.Tag)
-		if low := strings.ToLower(t); t != "" && !removed[low] && !seen[low] {
-			seen[low], out = true, append(out, t)
+		key := canonicalVisionTagKey(ts.Tag)
+		if key != "" && !removed[key] && !seen[key] {
+			seen[key], out = true, append(out, key)
+		}
+	}
+	for _, key := range added {
+		if !removed[key] && !seen[key] {
+			seen[key], out = true, append(out, key)
 		}
 	}
 	return out, nil
@@ -429,14 +514,63 @@ func (s *Service) readWatermarksView(ctx context.Context, sha string) (contract.
 		}
 		_ = json.Unmarshal([]byte(confRaw), &out.Confirmed)
 		_ = json.Unmarshal([]byte(candRaw), &out.Candidates)
+		if out.Confirmed == nil {
+			out.Confirmed = []contract.WatermarkRect{}
+		}
+		if out.Candidates == nil {
+			out.Candidates = []contract.WatermarkRect{}
+		}
 		return nil
 	})
 	return out, err
 }
+
+// ReadWatermarksView returns confirmed and candidate watermark rectangles for sha.
+func (s *Service) ReadWatermarksView(ctx context.Context, sha string) (contract.VisionWatermarkView, error) {
+	return s.readWatermarksView(ctx, strings.ToLower(strings.TrimSpace(sha)))
+}
+
 func (s *Service) ReadWatermarkRects(ctx context.Context, sha string) ([]contract.WatermarkRect, error) {
 	v, err := s.readWatermarksView(ctx, strings.ToLower(strings.TrimSpace(sha)))
 	return v.Confirmed, err
 }
+
+// ReadCharacterColors returns persisted character color roles for sha.
+func (s *Service) ReadCharacterColors(ctx context.Context, sha string) ([]contract.CharacterColor, error) {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	colors := []contract.CharacterColor{}
+	err := s.db.Read(ctx, func(rctx context.Context, q store.Querier) error {
+		rows, err := q.QueryContext(rctx, `SELECT role, hex, ratio FROM character_colors WHERE sha256 = ? ORDER BY position ASC`, sha)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var col contract.CharacterColor
+			if err := rows.Scan(&col.Role, &col.Hex, &col.Ratio); err != nil {
+				return err
+			}
+			colors = append(colors, col)
+		}
+		return rows.Err()
+	})
+	return colors, err
+}
+
+// HasSubjectMask reports whether vision analysis recorded a foreground subject mask for sha.
+func (s *Service) HasSubjectMask(ctx context.Context, sha string) (bool, error) {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	var hasMaskInt int
+	err := s.db.Read(ctx, func(rctx context.Context, q store.Querier) error {
+		err := q.QueryRowContext(rctx, `SELECT has_fg_mask FROM vision_analyses WHERE sha256 = ?`, sha).Scan(&hasMaskInt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return hasMaskInt != 0, err
+}
+
 func (s *Service) ExtractCharacterColors(ctx context.Context, _ auth.Access, in contract.VisionCharacterColorsInput) (contract.VisionCharacterColorsOutput, error) {
 	sha := strings.ToLower(strings.TrimSpace(in.SHA256))
 	if sha == "" {
@@ -515,6 +649,9 @@ func (s *Service) RecomputePalette(ctx context.Context, _ auth.Access, in contra
 		return contract.VisionPaletteRecomputeOutput{}, diag.NewFault(contract.ErrUpstream, "failed to compute oklab palette", nil)
 	}
 	if err := s.persistPalettesFile(sha, palettes); err != nil {
+		return contract.VisionPaletteRecomputeOutput{}, err
+	}
+	if err := s.syncAssetsPalettes(ctx, sha, palettes); err != nil {
 		return contract.VisionPaletteRecomputeOutput{}, err
 	}
 	return contract.VisionPaletteRecomputeOutput{SHA256: sha, Palettes: palettes}, nil

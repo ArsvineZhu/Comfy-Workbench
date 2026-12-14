@@ -111,6 +111,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	assetsSvc, err := assets.New(rt.DB, rt.Work, rt.Blobs, rt.Config, safetyBridge, assets.Options{
 		DataDir:   rt.DataDir,
 		ComfyRoot: comfyRoot,
+		Vision:    safetyBridge,
 	})
 	if err != nil {
 		return err
@@ -122,7 +123,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	assetPort := &hostAssetPortBridge{assets: assetsSvc}
 	visionSvc := vision.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, visionClient, vision.Deps{
 		Assets: assetPort,
-		Models: &hostVisionModelsBridge{models: modelsSvc, visionDir: visionDir},
+		Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir},
 		Cloud:  computeSvc,
 	})
 	safetyBridge.vision = visionSvc
@@ -226,7 +227,12 @@ func workerPythonEnv(repoRoot string) []string {
 	if err != nil {
 		absPy = pyDir
 	}
-	env := os.Environ()
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PYTHONPATH=") {
+			env = append(env, kv)
+		}
+	}
 	if cur := os.Getenv("PYTHONPATH"); cur != "" {
 		return append(env, "PYTHONPATH="+absPy+string(os.PathListSeparator)+cur)
 	}
@@ -254,6 +260,29 @@ func (b *hostSafetyBridge) MediaPolicyBlocked(ctx context.Context, sha256 string
 	return dec.Blocked, dec.Safety, err
 }
 
+func (b *hostSafetyBridge) ReadAssetVisionMetadata(ctx context.Context, sha256 string) ([]contract.CharacterColor, []contract.WatermarkRect, []contract.WatermarkRect, bool, error) {
+	if b.vision == nil {
+		return nil, nil, nil, false, nil
+	}
+	colors, cErr := b.vision.ReadCharacterColors(ctx, sha256)
+	if cErr != nil {
+		return nil, nil, nil, false, cErr
+	}
+	wm, wErr := b.vision.ReadWatermarksView(ctx, sha256)
+	if wErr != nil {
+		return nil, nil, nil, false, wErr
+	}
+	hasMask, mErr := b.vision.HasSubjectMask(ctx, sha256)
+	if mErr != nil {
+		return nil, nil, nil, false, mErr
+	}
+	return colors, wm.Confirmed, wm.Candidates, hasMask, nil
+}
+
+func (b *hostSafetyBridge) IsNSFWTag(tag string) bool {
+	return b.vision != nil && b.vision.IsNSFWTag(tag)
+}
+
 type hostAssetPortBridge struct {
 	assets *assets.Service
 }
@@ -268,6 +297,18 @@ func (b *hostAssetPortBridge) ReadUserTags(ctx context.Context, sha256 string) (
 		return nil, err
 	}
 	return tv.UserTags, nil
+}
+
+func (b *hostAssetPortBridge) ReadTags(ctx context.Context, sha256 string) (contract.AssetTagsView, error) {
+	return b.assets.GetTags(ctx, sha256)
+}
+
+func (b *hostAssetPortBridge) SyncAutoTags(ctx context.Context, sha256 string, tags []contract.AssetTagScore) error {
+	return b.assets.SaveAutoTags(ctx, sha256, tags)
+}
+
+func (b *hostAssetPortBridge) SyncPalettes(ctx context.Context, sha256 string, palettes []contract.AssetPalette) error {
+	return b.assets.SavePalettes(ctx, sha256, palettes)
 }
 
 type hostComputeModelsBridge struct {
@@ -297,7 +338,15 @@ func (b *hostComputeModelsBridge) ListVisionModels(ctx context.Context) ([]contr
 
 type hostVisionModelsBridge struct {
 	models    *models.Service
+	dataDir   string
 	visionDir string
+}
+
+var visionModelKeyAliases = map[string]string{
+	"pixai_onnx":         "pixai-tagger",
+	"pixai_config":       "pixai-config",
+	"watermark_detector": "yolo11-watermark",
+	"u2net":              "u2net",
 }
 
 func (b *hostVisionModelsBridge) ResolveVisionModel(ctx context.Context, key string) (contract.VisionModelSpec, string, error) {
@@ -305,9 +354,23 @@ func (b *hostVisionModelsBridge) ResolveVisionModel(ctx context.Context, key str
 	if err != nil {
 		return contract.VisionModelSpec{}, "", err
 	}
+	want := key
+	if mapped, ok := visionModelKeyAliases[key]; ok {
+		want = mapped
+	}
 	for _, sp := range specs {
-		if sp.Key == key {
-			return sp, filepath.Join(b.visionDir, filepath.FromSlash(sp.RelPath)), nil
+		if sp.Key == want || sp.Key == key {
+			for _, dir := range []string{b.visionDir, filepath.Join(b.dataDir, "vision_models")} {
+				if dir == "" {
+					continue
+				}
+				cand := filepath.Join(dir, filepath.FromSlash(sp.RelPath))
+				if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() {
+					sp.Installed = true
+					return sp, cand, nil
+				}
+			}
+			return contract.VisionModelSpec{}, "", diag.NewFault(contract.ErrModelNotReady, "vision model file is not installed", map[string]any{"key": key, "specKey": sp.Key})
 		}
 	}
 	return contract.VisionModelSpec{}, "", diag.NewFault(contract.ErrNotFound, "vision model spec not found", map[string]any{"key": key})
