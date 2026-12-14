@@ -11,6 +11,16 @@ export interface ProposalDiffBannerProps {
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }
 
+async function fetchOpenCollectionProposals(collectionId: string): Promise<readonly ProposalView[]> {
+  const list = await callOp("proposal.list", { status: "open", limit: 50 });
+  return list.filter(
+    (p) =>
+      p.status === "open" &&
+      p.resource.kind === "collection" &&
+      p.resource.id === collectionId,
+  );
+}
+
 export function ProposalDiffBanner({
   collection,
   onApplyServerCollection,
@@ -21,24 +31,27 @@ export function ProposalDiffBanner({
   const [diffsById, setDiffsById] = useState<Readonly<Record<string, ProposalDiff>>>({});
   const [expandedIds, setExpandedIds] = useState<Readonly<Record<string, boolean>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+
   const loadOpenProposals = useCallback(async () => {
     try {
-      const list = await callOp("proposal.list", { status: "open", limit: 50 });
-      setProposals(
-        list.filter(
-          (p) =>
-            p.status === "open" &&
-            p.resource.kind === "collection" &&
-            p.resource.id === collection.id,
-        ),
-      );
+      setProposals(await fetchOpenCollectionProposals(collection.id));
     } catch {
       // Non-fatal if caller cannot list proposals.
     }
   }, [collection.id]);
+
   useEffect(() => {
-    void loadOpenProposals();
-  }, [loadOpenProposals]);
+    let cancelled = false;
+    void fetchOpenCollectionProposals(collection.id)
+      .then((items) => {
+        if (!cancelled) setProposals(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [collection.id]);
+
   useEffect(() => {
     return subscribeEvents((ev) => {
       if (ev.event.kind === "proposalUpdated") {
@@ -47,6 +60,7 @@ export function ProposalDiffBanner({
       }
     });
   }, [collection.id, loadOpenProposals]);
+
   const handleToggleDiff = async (proposalId: string) => {
     const nextOpen = !expandedIds[proposalId];
     setExpandedIds((prev) => ({ ...prev, [proposalId]: nextOpen }));
@@ -119,7 +133,7 @@ export function ProposalDiffBanner({
               </div>
               <div className="studio-proposal-card__actions">
                 <Button size="sm" variant="ghost" onClick={() => void handleToggleDiff(proposal.id)}>
-                  {expanded ?<ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                   <span>
                     {expanded
                       ? tr("agent.proposalHideDiff", "Hide diff")
@@ -155,7 +169,7 @@ export function ProposalDiffBanner({
                         {entry.before ? (
                           <div className="studio-proposal-diff-row__before">− {entry.before}</div>
                         ) : null}
-                        {entry.after ?<div className="studio-proposal-diff-row__after">+ {entry.after}</div> : null}
+                        {entry.after ? <div className="studio-proposal-diff-row__after">+ {entry.after}</div> : null}
                       </div>
                     ))}
                   </div>

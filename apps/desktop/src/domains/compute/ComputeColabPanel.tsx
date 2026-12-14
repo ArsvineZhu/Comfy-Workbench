@@ -35,6 +35,38 @@ interface ComputeColabPanelProps {
   readonly onCopyText: (value: string, label: string) => void;
 }
 
+interface ColabOAuthFlowState {
+  readonly flowId: string;
+  readonly authUrl: string;
+  readonly authCode: string;
+}
+
+interface ColabSshKeyFormState {
+  readonly keyName: string;
+  readonly overwrite: boolean;
+}
+
+interface ColabLaunchFormState {
+  readonly gpu: string;
+  readonly sessionName: string;
+  readonly stageProfile: string;
+  readonly mountDrive: boolean;
+  readonly openTunnel: boolean;
+  readonly localPortText: string;
+  readonly remotePortText: string;
+}
+
+interface ColabStageFormState {
+  readonly selectedTiers: readonly string[];
+  readonly includeDriveLoras: boolean;
+}
+
+interface ColabTunnelFormState {
+  readonly remoteAddr: string;
+  readonly keyPath: string;
+  readonly shareUrlInput: string;
+}
+
 export function ComputeColabPanel({
   colabAuthed,
   colabInstances,
@@ -56,52 +88,60 @@ export function ComputeColabPanel({
 }: ComputeColabPanelProps): React.JSX.Element {
   const { locale, t } = useI18n();
 
-  const [flowId, setFlowId] = useState("");
-  const [authUrl, setAuthUrl] = useState("");
-  const [authCode, setAuthCode] = useState("");
-
-  const [sshKeyName, setSshKeyName] = useState("colab_ed25519");
-  const [sshOverwrite, setSshOverwrite] = useState(false);
-
-  const [gpu, setGpu] = useState("L4");
-  const [sessionName, setSessionName] = useState("comfy-l4");
-  const [stageProfile, setStageProfile] = useState(stageProfiles[0]?.name ?? "wai");
-  const [mountDrive, setMountDrive] = useState(true);
-  const [openTunnel, setOpenTunnel] = useState(true);
-  const [localPortText, setLocalPortText] = useState("18188");
-  const [remotePortText, setRemotePortText] = useState("8188");
-
-  const [selectedTiers, setSelectedTiers] = useState<string[]>(["required", "styleLora"]);
-  const [includeDriveLoras, setIncludeDriveLoras] = useState(true);
-
-  const [tunnelRemoteAddr, setTunnelRemoteAddr] = useState("127.0.0.1:8188");
-  const [tunnelKeyPath, setTunnelKeyPath] = useState("");
-  const [shareUrlInput, setShareUrlInput] = useState("");
+  const [oauthFlow, setOauthFlow] = useState<ColabOAuthFlowState>({
+    flowId: "",
+    authUrl: "",
+    authCode: "",
+  });
+  const [sshForm, setSshForm] = useState<ColabSshKeyFormState>({
+    keyName: "colab_ed25519",
+    overwrite: false,
+  });
+  const [launchForm, setLaunchForm] = useState<ColabLaunchFormState>(() => ({
+    gpu: "L4",
+    sessionName: "comfy-l4",
+    stageProfile: stageProfiles[0]?.name ?? "wai",
+    mountDrive: true,
+    openTunnel: true,
+    localPortText: "18188",
+    remotePortText: "8188",
+  }));
+  const [stageForm, setStageForm] = useState<ColabStageFormState>({
+    selectedTiers: ["required", "styleLora"],
+    includeDriveLoras: true,
+  });
+  const [tunnelForm, setTunnelForm] = useState<ColabTunnelFormState>({
+    remoteAddr: "127.0.0.1:8188",
+    keyPath: "",
+    shareUrlInput: "",
+  });
   const [confirmStopSession, setConfirmStopSession] = useState<string | null>(null);
 
   const toggleTier = (tier: string) => {
-    setSelectedTiers((prev) =>
-      prev.includes(tier) ? prev.filter((item) => item !== tier) : [...prev, tier],
-    );
+    setStageForm((prev) => ({
+      ...prev,
+      selectedTiers: prev.selectedTiers.includes(tier)
+        ? prev.selectedTiers.filter((item) => item !== tier)
+        : [...prev.selectedTiers, tier],
+    }));
   };
 
   const handleStartOAuth = async () => {
     const started = await onAuthStart();
-    setFlowId(started.flowId);
-    setAuthUrl(started.authUrl);
+    setOauthFlow((prev) => ({ ...prev, flowId: started.flowId, authUrl: started.authUrl }));
   };
 
   const handleCompleteOAuth = async () => {
-    if (!flowId || !authCode.trim()) {
+    if (!oauthFlow.flowId || !oauthFlow.authCode.trim()) {
       return;
     }
-    await onAuthComplete(flowId, authCode.trim());
-    setAuthCode("");
+    await onAuthComplete(oauthFlow.flowId, oauthFlow.authCode.trim());
+    setOauthFlow((prev) => ({ ...prev, authCode: "" }));
   };
 
-  const parsedLocalPort = Number.parseInt(localPortText, 10);
-  const parsedRemotePort = Number.parseInt(remotePortText, 10);
-  const effectiveProfile = stageProfile || stageProfiles[0]?.name || "wai";
+  const parsedLocalPort = Number.parseInt(launchForm.localPortText, 10);
+  const parsedRemotePort = Number.parseInt(launchForm.remotePortText, 10);
+  const effectiveProfile = launchForm.stageProfile || stageProfiles[0]?.name || "wai";
 
   return (
     <div className="space-y-4">
@@ -138,14 +178,14 @@ export function ComputeColabPanel({
               ) : null}
             </div>
           ) : null}
-          {authUrl ? (
+          {oauthFlow.authUrl ? (
             <div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-app)] p-3 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <code className="truncate font-mono text-[11px] text-[var(--geist-blue)]">{authUrl}</code>
+                <code className="truncate font-mono text-[11px] text-[var(--geist-blue)]">{oauthFlow.authUrl}</code>
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => onCopyText(authUrl, "OAuth URL")}
+                  onClick={() => onCopyText(oauthFlow.authUrl, "OAuth URL")}
                 >
                   <Copy className="h-3 w-3" />
                   <span>{t("auth.copyLink")}</span>
@@ -153,8 +193,8 @@ export function ComputeColabPanel({
               </div>
               <div className="flex items-center gap-2">
                 <Input
-                  value={authCode}
-                  onChange={(e) => setAuthCode(e.currentTarget.value)}
+                  value={oauthFlow.authCode}
+                  onChange={(e) => setOauthFlow((prev) => ({ ...prev, authCode: e.currentTarget.value }))}
                   placeholder={tx(locale, "粘贴 Google 授权码 (4/0A…)…", "Paste OAuth verification code…")}
                   aria-label={t("auth.codeLabel")}
                   className="font-mono"
@@ -162,7 +202,7 @@ export function ComputeColabPanel({
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy || !flowId || !authCode.trim()}
+                  disabled={busy || !oauthFlow.flowId || !oauthFlow.authCode.trim()}
                   onClick={() => void handleCompleteOAuth()}
                 >
                   {t("auth.submitCode")}
@@ -184,24 +224,24 @@ export function ComputeColabPanel({
               size="sm"
               variant="secondary"
               disabled={busy}
-              onClick={() => void onCreateSshKey(sshKeyName.trim() || "colab_ed25519", sshOverwrite)}
+              onClick={() => void onCreateSshKey(sshForm.keyName.trim() || "colab_ed25519", sshForm.overwrite)}
             >
               <span>{t("compute.generateKey")}</span>
             </Button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <Input
-              value={sshKeyName}
-              onChange={(e) => setSshKeyName(e.currentTarget.value)}
+              value={sshForm.keyName}
+              onChange={(e) => setSshForm((prev) => ({ ...prev, keyName: e.currentTarget.value }))}
               aria-label="SSH key name"
               className="w-44 font-mono"
             />
             <div className="flex items-center gap-1.5 text-[var(--fg-secondary)]">
               <span>{tx(locale, "覆盖既有密钥", "Overwrite Existing")}</span>
               <Switch
-                checked={sshOverwrite}
+                checked={sshForm.overwrite}
                 aria-label="Overwrite existing SSH key"
-                onCheckedChange={setSshOverwrite}
+                onCheckedChange={(overwrite) => setSshForm((prev) => ({ ...prev, overwrite }))}
               />
             </div>
           </div>
@@ -238,11 +278,11 @@ export function ComputeColabPanel({
             disabled={busy}
             onClick={() =>
               void onColabUp({
-                sessionName: sessionName.trim() || `comfy-${gpu.toLowerCase()}`,
-                gpu,
+                sessionName: launchForm.sessionName.trim() || `comfy-${launchForm.gpu.toLowerCase()}`,
+                gpu: launchForm.gpu,
                 stageProfile: effectiveProfile,
-                mountDrive,
-                openTunnel,
+                mountDrive: launchForm.mountDrive,
+                openTunnel: launchForm.openTunnel,
                 ...(Number.isInteger(parsedLocalPort) && parsedLocalPort > 0
                   ? { localPort: parsedLocalPort }
                   : {}),
@@ -260,13 +300,16 @@ export function ComputeColabPanel({
           <div className="space-y-1">
             <span className="text-[var(--fg-secondary)]">{t("compute.gpuSpec")}</span>
             <Select
-              value={gpu}
-              onValueChange={(next) => {
-                setGpu(next);
-                if (sessionName.startsWith("comfy-")) {
-                  setSessionName(`comfy-${next.toLowerCase()}`);
-                }
-              }}
+              value={launchForm.gpu}
+              onValueChange={(next) =>
+                setLaunchForm((prev) => ({
+                  ...prev,
+                  gpu: next,
+                  sessionName: prev.sessionName.startsWith("comfy-")
+                    ? `comfy-${next.toLowerCase()}`
+                    : prev.sessionName,
+                }))
+              }
             >
               <SelectTrigger aria-label={t("compute.gpuSpec")}>
                 <SelectValue />
@@ -283,8 +326,8 @@ export function ComputeColabPanel({
           <div className="space-y-1">
             <span className="text-[var(--fg-secondary)]">{t("compute.sessionName")}</span>
             <Input
-              value={sessionName}
-              onChange={(e) => setSessionName(e.currentTarget.value)}
+              value={launchForm.sessionName}
+              onChange={(e) => setLaunchForm((prev) => ({ ...prev, sessionName: e.currentTarget.value }))}
               aria-label={t("compute.sessionName")}
               className="font-mono"
             />
@@ -293,7 +336,10 @@ export function ComputeColabPanel({
             <span className="text-[var(--fg-secondary)]">
               {tx(locale, "预热模型档位", "Warmup Stage Profile")}
             </span>
-            <Select value={effectiveProfile} onValueChange={setStageProfile}>
+            <Select
+              value={effectiveProfile}
+              onValueChange={(stageProfile) => setLaunchForm((prev) => ({ ...prev, stageProfile }))}
+            >
               <SelectTrigger aria-label="Colab stage profile">
                 <SelectValue />
               </SelectTrigger>
@@ -314,25 +360,25 @@ export function ComputeColabPanel({
           <div className="flex items-center justify-between gap-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-1.5">
             <span>{tx(locale, "挂载 Google Drive", "Mount Google Drive")}</span>
             <Switch
-              checked={mountDrive}
+              checked={launchForm.mountDrive}
               aria-label="Mount Google Drive"
-              onCheckedChange={setMountDrive}
+              onCheckedChange={(mountDrive) => setLaunchForm((prev) => ({ ...prev, mountDrive }))}
             />
           </div>
           <div className="flex items-center justify-between gap-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] px-2.5 py-1.5">
             <span>{tx(locale, "自动建立 127.0.0.1 隧道", "Auto Open Loopback Tunnel")}</span>
             <Switch
-              checked={openTunnel}
+              checked={launchForm.openTunnel}
               aria-label="Open SSH tunnel"
-              onCheckedChange={setOpenTunnel}
+              onCheckedChange={(openTunnel) => setLaunchForm((prev) => ({ ...prev, openTunnel }))}
             />
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--fg-secondary)]">Local Port</span>
             <Input
               type="number"
-              value={localPortText}
-              onChange={(e) => setLocalPortText(e.currentTarget.value)}
+              value={launchForm.localPortText}
+              onChange={(e) => setLaunchForm((prev) => ({ ...prev, localPortText: e.currentTarget.value }))}
               aria-label="Local tunnel port"
               className="w-24 font-mono"
             />
@@ -341,8 +387,8 @@ export function ComputeColabPanel({
             <span className="text-[var(--fg-secondary)]">Remote Port</span>
             <Input
               type="number"
-              value={remotePortText}
-              onChange={(e) => setRemotePortText(e.currentTarget.value)}
+              value={launchForm.remotePortText}
+              onChange={(e) => setLaunchForm((prev) => ({ ...prev, remotePortText: e.currentTarget.value }))}
               aria-label="Remote ComfyUI port"
               className="w-24 font-mono"
             />
@@ -364,10 +410,10 @@ export function ComputeColabPanel({
               disabled={busy}
               onClick={() =>
                 void onColabStage({
-                  sessionName: sessionName.trim() || undefined,
+                  sessionName: launchForm.sessionName.trim() || undefined,
                   stageProfile: effectiveProfile,
-                  tiers: selectedTiers,
-                  includeDriveLoras,
+                  tiers: stageForm.selectedTiers,
+                  includeDriveLoras: stageForm.includeDriveLoras,
                 })
               }
             >
@@ -376,7 +422,7 @@ export function ComputeColabPanel({
           </div>
           <div className="flex flex-wrap gap-1.5 text-xs">
             {STAGE_TIER_ORDER.map((tier) => {
-              const active = selectedTiers.includes(tier);
+              const active = stageForm.selectedTiers.includes(tier);
               return (
                 <button
                   key={tier}
@@ -396,9 +442,9 @@ export function ComputeColabPanel({
           <div className="flex items-center justify-between text-xs text-[var(--fg-secondary)]">
             <span>{tx(locale, "同步 Google Drive 自训 LoRA 目录", "Include Google Drive LoRAs")}</span>
             <Switch
-              checked={includeDriveLoras}
+              checked={stageForm.includeDriveLoras}
               aria-label="Include Google Drive LoRAs"
-              onCheckedChange={setIncludeDriveLoras}
+              onCheckedChange={(includeDriveLoras) => setStageForm((prev) => ({ ...prev, includeDriveLoras }))}
             />
           </div>
         </Card>
@@ -417,12 +463,12 @@ export function ComputeColabPanel({
                 disabled={busy}
                 onClick={() =>
                   void onColabTunnel({
-                    sessionName: sessionName.trim() || undefined,
+                    sessionName: launchForm.sessionName.trim() || undefined,
                     ...(Number.isInteger(parsedLocalPort) && parsedLocalPort > 0
                       ? { localPort: parsedLocalPort }
                       : {}),
-                    ...(tunnelRemoteAddr.trim() ? { remoteAddr: tunnelRemoteAddr.trim() } : {}),
-                    ...(tunnelKeyPath.trim() ? { sshKeyPath: tunnelKeyPath.trim() } : {}),
+                    ...(tunnelForm.remoteAddr.trim() ? { remoteAddr: tunnelForm.remoteAddr.trim() } : {}),
+                    ...(tunnelForm.keyPath.trim() ? { sshKeyPath: tunnelForm.keyPath.trim() } : {}),
                   })
                 }
               >
@@ -435,7 +481,7 @@ export function ComputeColabPanel({
                 disabled={busy}
                 onClick={() =>
                   setConfirmStopSession(
-                    sessionName.trim() || colabInstances[0]?.name || "default",
+                    launchForm.sessionName.trim() || colabInstances[0]?.name || "default",
                   )
                 }
               >
@@ -446,15 +492,15 @@ export function ComputeColabPanel({
           </div>
           <div className="grid gap-2 text-xs sm:grid-cols-2">
             <Input
-              value={tunnelRemoteAddr}
-              onChange={(e) => setTunnelRemoteAddr(e.currentTarget.value)}
+              value={tunnelForm.remoteAddr}
+              onChange={(e) => setTunnelForm((prev) => ({ ...prev, remoteAddr: e.currentTarget.value }))}
               placeholder="127.0.0.1:8188"
               aria-label="Tunnel remote address"
               className="font-mono"
             />
             <Input
-              value={tunnelKeyPath}
-              onChange={(e) => setTunnelKeyPath(e.currentTarget.value)}
+              value={tunnelForm.keyPath}
+              onChange={(e) => setTunnelForm((prev) => ({ ...prev, keyPath: e.currentTarget.value }))}
               placeholder={tx(locale, "可选自定义私钥路径…", "Optional SSH private key path…")}
               aria-label="Tunnel SSH key path"
               className="font-mono"
@@ -472,8 +518,8 @@ export function ComputeColabPanel({
           ) : null}
           <div className="flex items-center gap-2 border-t border-[var(--border-hairline)] pt-2.5">
             <Input
-              value={shareUrlInput}
-              onChange={(e) => setShareUrlInput(e.currentTarget.value)}
+              value={tunnelForm.shareUrlInput}
+              onChange={(e) => setTunnelForm((prev) => ({ ...prev, shareUrlInput: e.currentTarget.value }))}
               placeholder={tx(locale, "输入 Colab 共享链接或挂载 URL…", "Colab share URL…")}
               aria-label="Colab share URL"
               className="font-mono"
@@ -481,9 +527,9 @@ export function ComputeColabPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || !shareUrlInput.trim()}
+              disabled={busy || !tunnelForm.shareUrlInput.trim()}
               onClick={() =>
-                void onColabShare(sessionName.trim() || undefined, shareUrlInput.trim())
+                void onColabShare(launchForm.sessionName.trim() || undefined, tunnelForm.shareUrlInput.trim())
               }
             >
               <Share2 className="h-3.5 w-3.5" />

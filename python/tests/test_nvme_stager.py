@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import http.server
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import NamedTuple
@@ -74,6 +77,63 @@ class NvmeStagerTests(unittest.TestCase):
             self.assertTrue(staged_lora.is_file())
             self.assertEqual(staged_lora.read_bytes(), b"locon-weights")
             self.assertTrue(staged_ckpt.is_symlink())
+
+    def test_download_hf_multistream_fetches_ranges_and_refreshes_expired_cdn(self) -> None:
+        payload = b"".join(bytes([idx % 251]) * 64 for idx in range(16))
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        state = {"cdn_ver": 1, "expired_once": False}
+        lock = threading.Lock()
+
+        class RangeCdnHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                rng = self.headers.get("Range") or ""
+                if self.path == "/resolve/model.safetensors":
+                    with lock:
+                        ver = state["cdn_ver"]
+                    self.send_response(302)
+                    self.send_header("Location", f"/cdn-v{ver}/model.safetensors")
+                    self.end_headers()
+                    return
+                with lock:
+                    if self.path == "/cdn-v1/model.safetensors" and rng != "bytes=0-0" and not state["expired_once"]:
+                        state["expired_once"] = True
+                        state["cdn_ver"] = 2
+                        self.send_response(403)
+                        self.end_headers()
+                        return
+                start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+                start, end = int(start_s), int(end_s)
+                chunk = payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+            def log_message(self, format: str, *args: object) -> None:
+                _ = (format, args)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RangeCdnHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                part_path = Path(tmp) / "model.safetensors.part"
+                written = nvme_stager.download_hf_multistream(
+                    f"http://127.0.0.1:{server.server_address[1]}/resolve/model.safetensors",
+                    part_path,
+                    len(payload),
+                    expected_sha,
+                    streams=3,
+                    chunk_bytes=256,
+                    io_block_bytes=128,
+                    timeout=5.0,
+                )
+                self.assertEqual(written, len(payload))
+                self.assertEqual(part_path.read_bytes(), payload)
+                self.assertTrue(state["expired_once"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

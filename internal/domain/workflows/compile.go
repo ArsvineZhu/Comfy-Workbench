@@ -237,7 +237,10 @@ func (s *Service) resolveEffectiveControls(wf *parsedWorkflow, preset *contract.
 	var metaIdx map[string]resolvedControlMeta
 	if wf != nil {
 		metas, _, _ := extractWorkflowControls(wf, s.specs, nil)
-		metaIdx = indexControlMetas(metas)
+		metaIdx = wf.baseControlIdx
+		if metaIdx == nil {
+			metaIdx = indexControlMetas(metas)
+		}
 		for _, m := range metas {
 			eff[m.field.Key], prov[m.field.Key] = deepCloneAny(m.field.Default), "default"
 		}
@@ -296,7 +299,10 @@ func (s *Service) resolveEffectiveControls(wf *parsedWorkflow, preset *contract.
 func (s *Service) instantiatePromptGraph(wf *parsedWorkflow, positive, negative string, effControls map[string]any, inputAssets map[string]string, explicitSeed *int64, objectInfo map[string]any) (map[string]any, int64, []contract.CompiledInputUpload, error) {
 	graph := deepClonePromptMap(wf.PromptGraph)
 	metas, _, _ := extractWorkflowControls(wf, s.specs, objectInfo)
-	metaIdx := indexControlMetas(metas)
+	metaIdx := wf.baseControlIdx
+	if len(objectInfo) > 0 || metaIdx == nil {
+		metaIdx = indexControlMetas(metas)
+	}
 	for key, val := range effControls {
 		if meta, ok := metaIdx[key]; ok {
 			coerced := coerceControlValue(meta.field.Kind, val)

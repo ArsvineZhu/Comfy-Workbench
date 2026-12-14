@@ -80,6 +80,7 @@ var (
 // SafetyEvaluator provides narrow cross-domain content safety evaluation without sibling imports.
 type SafetyEvaluator interface {
 	EvaluateAssetSafety(ctx context.Context, sha256 string) (contract.SafetyView, error)
+	EvaluateAssetsSafety(ctx context.Context, shas []string) (map[string]contract.SafetyView, error)
 	MediaPolicyBlocked(ctx context.Context, sha256 string) (bool, contract.SafetyView, error)
 }
 
@@ -196,13 +197,35 @@ func (s *Service) thumbCachePath(sha string) string {
 func (s *Service) maskPath(sha string) string {
 	return filepath.Join(s.dataDir, "assets", "masks", sha+".png")
 }
+func defaultUnknownSafety() contract.SafetyView {
+	return contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}
+}
 func (s *Service) evaluateSafety(ctx context.Context, sha string) contract.SafetyView {
 	if s.safety != nil {
 		if sv, err := s.safety.EvaluateAssetSafety(ctx, sha); err == nil {
 			return sv
 		}
 	}
-	return contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}
+	return defaultUnknownSafety()
+}
+func (s *Service) populateSummariesSafety(ctx context.Context, items []contract.AssetSummary) {
+	for i := range items {
+		items[i].BlobMissing = s.blobs == nil || !s.blobs.Exists(items[i].SHA256)
+	}
+	if s.safety == nil || len(items) == 0 {
+		return
+	}
+	shas := make([]string, len(items))
+	for i := range items {
+		shas[i] = items[i].SHA256
+	}
+	if batch, err := s.safety.EvaluateAssetsSafety(ctx, shas); err == nil {
+		for i := range items {
+			if sv, ok := batch[items[i].SHA256]; ok {
+				items[i].Safety = sv
+			}
+		}
+	}
 }
 func emitAssetEvent(c *work.Change, sha string, ev contract.DomainEvent) {
 	ref := contract.ResourceRef{Kind: contract.ResAsset, ID: sha}
@@ -281,14 +304,13 @@ func (s *Service) IngestFile(ctx context.Context, path, originKind string) (cont
 	}
 	return s.IngestBytes(ctx, raw, originKind, filepath.Base(path))
 }
-func (s *Service) scanSummaryRow(ctx context.Context, scanner interface{ Scan(dest ...any) error }) (contract.AssetSummary, string, error) {
+func (s *Service) scanSummaryRow(scanner interface{ Scan(dest ...any) error }) (contract.AssetSummary, string, error) {
 	var sum contract.AssetSummary
 	var sourceName, promptMetaJSON, createdRaw, updatedRaw string
 	if err := scanner.Scan(&sum.SHA256, &sum.Width, &sum.Height, &sum.MimeType, &sum.SizeBytes, &sum.OriginKind, &sourceName, &promptMetaJSON, &createdRaw, &updatedRaw); err != nil {
 		return contract.AssetSummary{}, "", err
 	}
-	sum.BlobMissing = s.blobs == nil || !s.blobs.Exists(sum.SHA256)
-	sum.Safety = s.evaluateSafety(ctx, sum.SHA256)
+	sum.Safety = defaultUnknownSafety()
 	sum.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 	sum.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
 	return sum, promptMetaJSON, nil
@@ -304,7 +326,7 @@ func (s *Service) ListAssets(ctx context.Context, originKind, tag string, limit,
 	}
 	offset, normTag := max(0, offset), normalizeAssetTag(tag)
 	out := []contract.AssetSummary{}
-	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
+	if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
 		query := `SELECT ` + selectAssetCols + ` FROM assets`
 		var clauses []string
 		var args []any
@@ -322,17 +344,22 @@ func (s *Service) ListAssets(ctx context.Context, originKind, tag string, limit,
 		if qErr != nil {
 			return qErr
 		}
-		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			sum, _, sErr := s.scanSummaryRow(ctx, rows)
+			sum, _, sErr := s.scanSummaryRow(rows)
 			if sErr != nil {
+				_ = rows.Close()
 				return sErr
 			}
 			out = append(out, sum)
 		}
-		return rows.Err()
-	})
-	return out, err
+		rErr := rows.Err()
+		_ = rows.Close()
+		return rErr
+	}); err != nil {
+		return nil, err
+	}
+	s.populateSummariesSafety(ctx, out)
+	return out, nil
 }
 
 // GetAsset retrieves full asset detail including prompt metadata, auto/user/effective tags, derived palettes, character colors, and watermarks.
@@ -347,7 +374,7 @@ func (s *Service) GetAsset(ctx context.Context, sha string) (contract.AssetDetai
 	palettes := []contract.AssetPalette{}
 	if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
 		var sErr error
-		sum, promptMetaJSON, sErr = s.scanSummaryRow(ctx, q.QueryRowContext(ctx, `SELECT `+selectAssetCols+` FROM assets WHERE sha256 = ?`, sha))
+		sum, promptMetaJSON, sErr = s.scanSummaryRow(q.QueryRowContext(ctx, `SELECT `+selectAssetCols+` FROM assets WHERE sha256 = ?`, sha))
 		if errors.Is(sErr, sql.ErrNoRows) {
 			return diag.NewFault(contract.ErrNotFound, "asset not found", map[string]any{"sha256": sha})
 		}
@@ -382,6 +409,8 @@ func (s *Service) GetAsset(ctx context.Context, sha string) (contract.AssetDetai
 	}); err != nil {
 		return contract.AssetDetail{}, err
 	}
+	sum.BlobMissing = s.blobs == nil || !s.blobs.Exists(sum.SHA256)
+	sum.Safety = s.evaluateSafety(ctx, sum.SHA256)
 	var promptMeta map[string]any
 	if promptMetaJSON != "" && promptMetaJSON != "{}" {
 		_ = json.Unmarshal([]byte(promptMetaJSON), &promptMeta)

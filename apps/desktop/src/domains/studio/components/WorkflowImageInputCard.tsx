@@ -14,6 +14,8 @@ interface PickerEntry {
   readonly height: number;
 }
 
+const EMPTY_PICKER_ENTRIES: readonly PickerEntry[] = [];
+
 function ReferenceAssetPickerPopover({
   onPick,
   onNotify,
@@ -24,12 +26,17 @@ function ReferenceAssetPickerPopover({
   const { tr } = useStudioText();
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState<"assets" | "output" | "input">("assets");
-  const [loading, setLoading] = useState(false);
-  const [entries, setEntries] = useState<readonly PickerEntry[]>([]);
+  const [loaded, setLoaded] = useState<{
+    readonly source: "assets" | "output" | "input";
+    readonly entries: readonly PickerEntry[];
+  } | null>(null);
+
+  const loading = open && loaded?.source !== source;
+  const entries = loaded?.source === source ? loaded.entries : EMPTY_PICKER_ENTRIES;
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setLoading(true);
     const task =
       source === "assets"
         ? callOp("assets.list", { limit: 32 }).then((res) =>
@@ -59,13 +66,13 @@ function ReferenceAssetPickerPopover({
           );
     void task
       .then((list) => {
-        if (!cancelled) setEntries(list);
+        if (!cancelled) setLoaded({ source, entries: list });
       })
       .catch((err) => {
-        if (!cancelled) onNotify(formatWorkbenchErrorMessage(err), "error");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoaded({ source, entries: EMPTY_PICKER_ENTRIES });
+          onNotify(formatWorkbenchErrorMessage(err), "error");
+        }
       });
 
     return () => {
@@ -73,8 +80,13 @@ function ReferenceAssetPickerPopover({
     };
   }, [onNotify, open, source]);
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) setLoaded(null);
+    setOpen(nextOpen);
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"

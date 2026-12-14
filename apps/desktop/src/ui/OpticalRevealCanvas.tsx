@@ -50,7 +50,6 @@ export function OpticalRevealCanvas({
   const [drawCount, setDrawCount] = useState(0);
 
   const liveRef = useRef({ mode, progress, sampleCanvas, palette, textureId });
-  liveRef.current = { mode, progress, sampleCanvas, palette, textureId };
 
   const syncUpload = useCallback((renderer: OpticalRevealRenderer) => {
     const { sampleCanvas: src, textureId: id } = liveRef.current;
@@ -167,6 +166,7 @@ export function OpticalRevealCanvas({
 
   const didMountRef = useRef(false);
   useEffect(() => {
+    liveRef.current = { mode, progress, sampleCanvas, palette, textureId };
     if (!didMountRef.current) {
       didMountRef.current = true;
       return;

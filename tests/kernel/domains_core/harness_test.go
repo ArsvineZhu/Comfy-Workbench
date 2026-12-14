@@ -58,6 +58,18 @@ func (s *stubSafetyEvaluator) EvaluateAssetSafety(_ context.Context, sha string)
 	return contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}, nil
 }
 
+func (s *stubSafetyEvaluator) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[string]contract.SafetyView, error) {
+	if s.failErr != nil {
+		return nil, s.failErr
+	}
+	out := make(map[string]contract.SafetyView, len(shas))
+	for _, sha := range shas {
+		v, _ := s.EvaluateAssetSafety(ctx, sha)
+		out[sha] = v
+	}
+	return out, nil
+}
+
 func (s *stubSafetyEvaluator) MediaPolicyBlocked(_ context.Context, sha string) (bool, contract.SafetyView, error) {
 	if s.failErr != nil {
 		return true, contract.SafetyView{}, s.failErr

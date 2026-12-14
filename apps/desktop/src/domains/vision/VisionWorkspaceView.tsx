@@ -22,6 +22,36 @@ import "@/styles/domains/vision.css";
 
 const EMPTY_ASSETS: readonly AssetSummary[] = [];
 
+interface VisionGalleryFilterState {
+  readonly syncedInitialSha: string | undefined;
+  readonly preferredSha: string | null;
+  readonly originFilter: string;
+  readonly tagFilter: string;
+}
+
+interface VisionSafetyUiState {
+  readonly policyMode: MediaPolicyMode;
+  readonly revealedShas: ReadonlySet<string>;
+  readonly policyDecisions: Readonly<Record<string, MediaPolicyDecision>>;
+}
+
+interface VisionSubjectViewState {
+  readonly previewMode: SubjectPreviewMode;
+  readonly maskThreshold: number;
+  readonly maskCacheTick: number;
+}
+
+interface VisionAnalyzeConfigState {
+  readonly preferGpu: boolean;
+  readonly forceAnalyze: boolean;
+  readonly targetMode: VisionTargetMode;
+}
+
+interface VisionWatermarkDraftState {
+  readonly draftsBySha: Readonly<Record<string, WatermarkRect[] | null>>;
+  readonly candidatesBySha: Readonly<Record<string, readonly WatermarkRect[]>>;
+}
+
 export function VisionWorkspaceView({
   initialAssetSha,
 }: {
@@ -32,28 +62,50 @@ export function VisionWorkspaceView({
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const toastSeqRef = useRef(0);
 
-  const [preferredSha, setPreferredSha] = useState<string | null>(initialAssetSha ?? null);
-  const [originFilter, setOriginFilter] = useState("all");
-  const [tagFilter, setTagFilter] = useState("");
-  const [policyMode, setPolicyMode] = useState<MediaPolicyMode>("blur");
-  const [revealedShas, setRevealedShas] = useState<Set<string>>(() => new Set());
-  const [policyDecisions, setPolicyDecisions] = useState<Record<string, MediaPolicyDecision>>({});
+  const [galleryFilter, setGalleryFilter] = useState<VisionGalleryFilterState>({
+    syncedInitialSha: initialAssetSha,
+    preferredSha: initialAssetSha ?? null,
+    originFilter: "all",
+    tagFilter: "",
+  });
+  if (initialAssetSha && galleryFilter.syncedInitialSha !== initialAssetSha) {
+    setGalleryFilter((prev) => ({
+      ...prev,
+      syncedInitialSha: initialAssetSha,
+      preferredSha: initialAssetSha,
+    }));
+  }
 
-  const [previewMode, setPreviewMode] = useState<SubjectPreviewMode>("original");
-  const [maskThreshold, setMaskThreshold] = useState(0.5);
-  const [maskCacheTick, setMaskCacheTick] = useState(0);
-  const [preferGpu, setPreferGpu] = useState(true);
-  const [forceAnalyze, setForceAnalyze] = useState(false);
-  const [targetMode, setTargetMode] = useState<VisionTargetMode>("auto");
-
-  const [wmDraftBySha, setWmDraftBySha] = useState<Record<string, WatermarkRect[] | null>>({});
-  const [wmCandidatesBySha, setWmCandidatesBySha] = useState<Record<string, readonly WatermarkRect[]>>({});
+  const [safetyUi, setSafetyUi] = useState<VisionSafetyUiState>(() => ({
+    policyMode: "blur",
+    revealedShas: new Set<string>(),
+    policyDecisions: {},
+  }));
+  const [subjectView, setSubjectView] = useState<VisionSubjectViewState>({
+    previewMode: "original",
+    maskThreshold: 0.5,
+    maskCacheTick: 0,
+  });
+  const [analyzeConfig, setAnalyzeConfig] = useState<VisionAnalyzeConfigState>({
+    preferGpu: true,
+    forceAnalyze: false,
+    targetMode: "auto",
+  });
+  const [watermarkState, setWatermarkState] = useState<VisionWatermarkDraftState>({
+    draftsBySha: {},
+    candidatesBySha: {},
+  });
   const [dragActive, setDragActive] = useState(false);
   const [toast, setToast] = useState<VisionToast | null>(null);
 
-  useEffect(() => {
-    if (initialAssetSha) setPreferredSha(initialAssetSha);
-  }, [initialAssetSha]);
+  const { preferredSha, originFilter, tagFilter } = galleryFilter;
+  const { policyMode, revealedShas, policyDecisions } = safetyUi;
+  const { previewMode, maskThreshold, maskCacheTick } = subjectView;
+  const { preferGpu, forceAnalyze, targetMode } = analyzeConfig;
+
+  const setPreferredSha = useCallback((sha: string | null) => {
+    setGalleryFilter((prev) => ({ ...prev, preferredSha: sha }));
+  }, []);
 
   const pushToast = useCallback((message: string, tone: "default" | "error" = "default", traceId?: string) => {
     toastSeqRef.current += 1;
@@ -148,7 +200,7 @@ export function VisionWorkspaceView({
         reportError(err);
       }
     },
-    [invalidateVisionQueries, pushToast, reportError, t, uploadMut],
+    [invalidateVisionQueries, pushToast, reportError, setPreferredSha, t, uploadMut],
   );
 
   useEffect(() => {
@@ -170,6 +222,7 @@ export function VisionWorkspaceView({
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
   }, [handleUploadFiles]);
+
   const activeDetail = detailQuery.data;
   const activeSummary = activeDetail?.summary ?? assets.find((item) => item.sha256 === selectedSha);
   const activeTags = tagsQuery.data;
@@ -180,20 +233,27 @@ export function VisionWorkspaceView({
   const characterColors = activeDetail?.characterColors ?? [];
   const confirmedWatermarks = activeDetail?.watermarks ?? [];
   const candidateWatermarks =
-    (selectedSha ? wmCandidatesBySha[selectedSha] : undefined) ?? activeDetail?.watermarkCandidates ?? [];
+    (selectedSha ? watermarkState.candidatesBySha[selectedSha] : undefined) ??
+    activeDetail?.watermarkCandidates ??
+    [];
   const hasMask = Boolean(activeDetail?.hasMask);
+
   const handleRunAnalyze = async () => {
     if (!selectedSha) return;
     try {
       const res = await analyzeMut.mutateAsync({ sha256: selectedSha, preferGpu, force: forceAnalyze, targetMode });
-      setMaskCacheTick((n) => n + 1);
-      if (res.hasMask && previewMode === "original") setPreviewMode("overlay");
+      setSubjectView((prev) => ({
+        ...prev,
+        maskCacheTick: prev.maskCacheTick + 1,
+        previewMode: res.hasMask && prev.previewMode === "original" ? "overlay" : prev.previewMode,
+      }));
       invalidateVisionQueries();
       pushToast(`${t("vision.toast.analyzeDone")} (${res.provider})`);
     } catch (err) {
       reportError(err);
     }
   };
+
   const handleUnloadModels = async (target: VisionUnloadTarget) => {
     try {
       const out = await unloadMut.mutateAsync(target === "all" ? {} : { modelKind: target });
@@ -203,15 +263,18 @@ export function VisionWorkspaceView({
       reportError(err);
     }
   };
+
   const handleCopyText = (value: string, label: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(value).catch(() => undefined);
     }
     pushToast(`${t("common.copied")}: ${label}`);
   };
+
   const safety = activeSummary?.safety ?? { level: "unknown", blurred: true, score: 0, source: "none" };
   const revealed = selectedSha ? revealedShas.has(selectedSha) : false;
   const occluded = shouldOccludeAsset(safety, policyMode, revealed);
+
   return (
     <div
       className={`vision-workspace ${dragActive ? "vision-workspace--drag" : ""}`}
@@ -291,8 +354,8 @@ export function VisionWorkspaceView({
           revealedShas={revealedShas}
           busy={anyBusy}
           onSelectSha={setPreferredSha}
-          onOriginFilterChange={setOriginFilter}
-          onTagFilterChange={setTagFilter}
+          onOriginFilterChange={(next) => setGalleryFilter((prev) => ({ ...prev, originFilter: next }))}
+          onTagFilterChange={(next) => setGalleryFilter((prev) => ({ ...prev, tagFilter: next }))}
           onTriggerFilePicker={() => filePickerRef.current?.click()}
           onImportPaths={async (paths, originKind) => {
             try {
@@ -361,14 +424,14 @@ export function VisionWorkspaceView({
                 safety={safety}
                 policyMode={policyMode}
                 revealed={revealed}
-                onModeChange={setPreviewMode}
-                onThresholdChange={setMaskThreshold}
+                onModeChange={(next) => setSubjectView((prev) => ({ ...prev, previewMode: next }))}
+                onThresholdChange={(next) => setSubjectView((prev) => ({ ...prev, maskThreshold: next }))}
                 onToggleReveal={() =>
-                  setRevealedShas((prev) => {
-                    const next = new Set(prev);
+                  setSafetyUi((prev) => {
+                    const next = new Set(prev.revealedShas);
                     if (next.has(selectedSha)) next.delete(selectedSha);
                     else next.add(selectedSha);
-                    return next;
+                    return { ...prev, revealedShas: next };
                   })
                 }
                 onMarkSafeOverride={() => {
@@ -386,16 +449,24 @@ export function VisionWorkspaceView({
                 imageUrl={mediaUrl("blob", selectedSha)}
                 confirmed={confirmedWatermarks}
                 candidates={candidateWatermarks}
-                draftRects={wmDraftBySha[selectedSha] ?? null}
+                draftRects={watermarkState.draftsBySha[selectedSha] ?? null}
                 preferGpu={preferGpu}
                 detecting={wmDetectMut.isPending}
                 saving={wmUpdateMut.isPending}
                 occluded={occluded}
-                onDraftChange={(next) => setWmDraftBySha((prev) => ({ ...prev, [selectedSha]: next }))}
+                onDraftChange={(next) =>
+                  setWatermarkState((prev) => ({
+                    ...prev,
+                    draftsBySha: { ...prev.draftsBySha, [selectedSha]: next },
+                  }))
+                }
                 onDetect={async (gpu) => {
                   try {
                     const view = await wmDetectMut.mutateAsync({ sha256: selectedSha, preferGpu: gpu });
-                    setWmCandidatesBySha((prev) => ({ ...prev, [selectedSha]: view.candidates }));
+                    setWatermarkState((prev) => ({
+                      ...prev,
+                      candidatesBySha: { ...prev.candidatesBySha, [selectedSha]: view.candidates },
+                    }));
                     invalidateVisionQueries();
                     pushToast(view.candidates.length > 0 ? t("vision.watermark.suggestions", { count: view.candidates.length }) : t("vision.watermark.none"));
                   } catch (err) {
@@ -405,7 +476,10 @@ export function VisionWorkspaceView({
                 onSave={async (confirmed) => {
                   try {
                     const res = await wmUpdateMut.mutateAsync({ sha256: selectedSha, confirmed });
-                    setWmDraftBySha((prev) => ({ ...prev, [selectedSha]: null }));
+                    setWatermarkState((prev) => ({
+                      ...prev,
+                      draftsBySha: { ...prev.draftsBySha, [selectedSha]: null },
+                    }));
                     invalidateVisionQueries();
                     pushToast(isProposalIntercept(res) && res.proposal ? `Staged proposal #${res.proposal.number}` : t("vision.watermark.saved"));
                   } catch (err) {
@@ -473,7 +547,10 @@ export function VisionWorkspaceView({
             </div>
             <div className="space-y-1">
               <span className="text-[11px] text-[var(--fg-secondary)]">{t("vision.inspector.computeLocation")}</span>
-              <Select value={targetMode} onValueChange={(v) => setTargetMode(v as VisionTargetMode)}>
+              <Select
+                value={targetMode}
+                onValueChange={(v) => setAnalyzeConfig((prev) => ({ ...prev, targetMode: v as VisionTargetMode }))}
+              >
                 <SelectTrigger aria-label={t("vision.inspector.computeLocation")}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="auto">{t("vision.inspector.computeAuto")}</SelectItem>
@@ -484,11 +561,19 @@ export function VisionWorkspaceView({
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--fg-secondary)]">{tx(locale, "优先 GPU 加速", "Prefer GPU Acceleration")}</span>
-              <Switch checked={preferGpu} aria-label="Prefer GPU acceleration" onCheckedChange={setPreferGpu} />
+              <Switch
+                checked={preferGpu}
+                aria-label="Prefer GPU acceleration"
+                onCheckedChange={(next) => setAnalyzeConfig((prev) => ({ ...prev, preferGpu: next }))}
+              />
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--fg-secondary)]">{tx(locale, "强制重算缓存", "Force Re-Analyze Cache")}</span>
-              <Switch checked={forceAnalyze} aria-label="Force re-analyze" onCheckedChange={setForceAnalyze} />
+              <Switch
+                checked={forceAnalyze}
+                aria-label="Force re-analyze"
+                onCheckedChange={(next) => setAnalyzeConfig((prev) => ({ ...prev, forceAnalyze: next }))}
+              />
             </div>
           </Card>
           {selectedSha ? (
@@ -499,11 +584,14 @@ export function VisionWorkspaceView({
               policyDecision={policyDecisions[selectedSha]}
               preferGpu={preferGpu}
               busy={anyBusy}
-              onPolicyModeChange={setPolicyMode}
+              onPolicyModeChange={(next) => setSafetyUi((prev) => ({ ...prev, policyMode: next }))}
               onRunPolicyCheck={async (mode) => {
                 try {
                   const decision = await nsfwCheckMut.mutateAsync({ sha256: selectedSha, policy: mode });
-                  setPolicyDecisions((prev) => ({ ...prev, [selectedSha]: decision }));
+                  setSafetyUi((prev) => ({
+                    ...prev,
+                    policyDecisions: { ...prev.policyDecisions, [selectedSha]: decision },
+                  }));
                   invalidateVisionQueries();
                 } catch (err) {
                   reportError(err);

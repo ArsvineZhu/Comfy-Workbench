@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Crop } from "lucide-react";
 import { useI18n } from "@/infra/i18n";
 import { Button } from "./button";
@@ -18,6 +18,13 @@ interface CropRect {
   h: number;
 }
 
+interface CropDragSession {
+  readonly sessionKey: string;
+  readonly dragging: boolean;
+  readonly startPt: { x: number; y: number } | null;
+  readonly rect: CropRect | null;
+}
+
 export function ScreenCropModal({
   open,
   imageDataUrl,
@@ -26,25 +33,30 @@ export function ScreenCropModal({
 }: ScreenCropModalProps) {
   const { t } = useI18n();
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [startPt, setStartPt] = useState<{ x: number; y: number } | null>(null);
-  const [rect, setRect] = useState<CropRect | null>(null);
+  const currentKey = open ? (imageDataUrl ?? "") : "";
+  const [session, setSession] = useState<CropDragSession>({
+    sessionKey: currentKey,
+    dragging: false,
+    startPt: null,
+    rect: null,
+  });
 
-  useEffect(() => {
-    if (open) {
-      setRect(null);
-      setStartPt(null);
-      setDragging(false);
-    }
-  }, [open, imageDataUrl]);
+  const activeSession: CropDragSession =
+    session.sessionKey === currentKey
+      ? session
+      : { sessionKey: currentKey, dragging: false, startPt: null, rect: null };
+  const { dragging, startPt, rect } = activeSession;
 
   const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
     const y = Math.max(0, Math.min(bounds.height, event.clientY - bounds.top));
-    setStartPt({ x, y });
-    setRect({ x, y, w: 0, h: 0 });
-    setDragging(true);
+    setSession({
+      sessionKey: currentKey,
+      startPt: { x, y },
+      rect: { x, y, w: 0, h: 0 },
+      dragging: true,
+    });
   };
 
   const handleMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -52,15 +64,24 @@ export function ScreenCropModal({
     const bounds = event.currentTarget.getBoundingClientRect();
     const curX = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
     const curY = Math.max(0, Math.min(bounds.height, event.clientY - bounds.top));
-    setRect({
-      x: Math.min(startPt.x, curX),
-      y: Math.min(startPt.y, curY),
-      w: Math.abs(curX - startPt.x),
-      h: Math.abs(curY - startPt.y),
+    setSession({
+      sessionKey: currentKey,
+      dragging: true,
+      startPt,
+      rect: {
+        x: Math.min(startPt.x, curX),
+        y: Math.min(startPt.y, curY),
+        w: Math.abs(curX - startPt.x),
+        h: Math.abs(curY - startPt.y),
+      },
     });
   };
 
-  const finishDrag = () => setDragging(false);
+  const finishDrag = () => {
+    if (dragging) {
+      setSession({ ...activeSession, dragging: false });
+    }
+  };
 
   const confirmCrop = () => {
     const img = imgRef.current;

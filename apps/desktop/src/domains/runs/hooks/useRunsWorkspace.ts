@@ -17,17 +17,57 @@ export interface RunsNotice {
   readonly tone: "default" | "error";
 }
 
+interface RunsFilterSelectionState {
+  readonly viewMode: "runs" | "batches";
+  readonly searchQuery: string;
+  readonly stageFilter: OutputStageFilter;
+  readonly stateFilter: RunStateFilter;
+  readonly selectedSubmissionId: string | null;
+  readonly selectedBatchId: string | null;
+}
+
 export function useRunsWorkspace() {
-  const [viewMode, setViewMode] = useState<"runs" | "batches">("runs");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [stageFilter, setStageFilter] = useState<OutputStageFilter>("all");
-  const [stateFilter, setStateFilter] = useState<RunStateFilter>("all");
-  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(null);
-  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [filterSelection, setFilterSelection] = useState<RunsFilterSelectionState>({
+    viewMode: "runs",
+    searchQuery: "",
+    stageFilter: "all",
+    stateFilter: "all",
+    selectedSubmissionId: null,
+    selectedBatchId: null,
+  });
   const [liveJobsByResourceId, setLiveJobsByResourceId] = useState<
     Readonly<Record<string, JobView>>
   >({});
   const [notice, setNotice] = useState<RunsNotice | null>(null);
+
+  const {
+    viewMode,
+    searchQuery,
+    stageFilter,
+    stateFilter,
+    selectedSubmissionId,
+    selectedBatchId,
+  } = filterSelection;
+
+  const setViewMode = useCallback((next: "runs" | "batches") => {
+    setFilterSelection((prev) => ({ ...prev, viewMode: next }));
+  }, []);
+  const setSearchQuery = useCallback((next: string) => {
+    setFilterSelection((prev) => ({ ...prev, searchQuery: next }));
+  }, []);
+  const setStageFilter = useCallback((next: OutputStageFilter) => {
+    setFilterSelection((prev) => ({ ...prev, stageFilter: next }));
+  }, []);
+  const setStateFilter = useCallback((next: RunStateFilter) => {
+    setFilterSelection((prev) => ({ ...prev, stateFilter: next }));
+  }, []);
+  const setSelectedSubmissionId = useCallback((next: string | null) => {
+    setFilterSelection((prev) => ({ ...prev, selectedSubmissionId: next }));
+  }, []);
+  const setSelectedBatchId = useCallback((next: string | null) => {
+    setFilterSelection((prev) => ({ ...prev, selectedBatchId: next }));
+  }, []);
+
   const noticeSeqRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((message: string, tone: "default" | "error" = "default") => {
@@ -179,7 +219,11 @@ export function useRunsWorkspace() {
   const deleteRunMutation = useOpMutation("runs.delete", {
     invalidateTopics: ["runs"],
     onSuccess: (res) => {
-      if (selectedSubmissionId === res.submissionId) setSelectedSubmissionId(null);
+      setFilterSelection((prev) =>
+        prev.selectedSubmissionId === res.submissionId
+          ? { ...prev, selectedSubmissionId: null }
+          : prev,
+      );
       void refetchAll();
     },
     onError: (err) => notify(formatRunsError(err), "error"),

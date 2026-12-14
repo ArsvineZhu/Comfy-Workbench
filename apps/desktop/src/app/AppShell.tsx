@@ -1,19 +1,39 @@
-import { Component, useMemo, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useCallback, useMemo, useState, type ReactNode } from "react";
 import type { HostStatus, JobView, TokenView } from "@comfy-workbench/protocol";
-import { Cpu, Eye, History, Layers, Settings, Sparkles, Terminal } from "lucide-react";
-import { AgentAccessPopover, AgentMintTokenDialog, AgentProposalsDrawer } from "@/domains/agent";
-import { ComputeWorkspaceView } from "@/domains/compute";
-import { LoraWorkspaceView } from "@/domains/lora";
-import { RunsWorkspaceView } from "@/domains/runs";
-import { SettingsDialog } from "@/domains/settings";
+import { Bot, Cpu, Eye, History, Layers, Loader2, Settings, Sparkles, Terminal } from "lucide-react";
 import { StudioWorkspaceView } from "@/domains/studio";
-import { VisionWorkspaceView } from "@/domains/vision";
 import { useI18n } from "@/infra/i18n";
-import { useWorkspaceNavigation, type WorkspaceTab } from "@/infra/navigation";
+import { WORKSPACE_TABS, useWorkspaceNavigation, type WorkspaceTab } from "@/infra/navigation";
 import { useOpQuery } from "@/infra/query";
 import {
-  Button, ErrorCard, InteractivePromptBanner, NsfwShieldToggle, SegmentedControl, TerminalDrawer, type SegmentedOption,
+  Badge, Button, ErrorCard, InteractivePromptBanner, NsfwShieldToggle, SegmentedControl, TerminalDrawer,
+  type SegmentedOption,
 } from "@/ui";
+
+const LazyRunsWorkspaceView = lazy(() =>
+  import("@/domains/runs").then((m) => ({ default: m.RunsWorkspaceView })),
+);
+const LazyVisionWorkspaceView = lazy(() =>
+  import("@/domains/vision").then((m) => ({ default: m.VisionWorkspaceView })),
+);
+const LazyComputeWorkspaceView = lazy(() =>
+  import("@/domains/compute").then((m) => ({ default: m.ComputeWorkspaceView })),
+);
+const LazyLoraWorkspaceView = lazy(() =>
+  import("@/domains/lora").then((m) => ({ default: m.LoraWorkspaceView })),
+);
+const LazySettingsDialog = lazy(() =>
+  import("@/domains/settings").then((m) => ({ default: m.SettingsDialog })),
+);
+const LazyAgentAccessPopover = lazy(() =>
+  import("@/domains/agent/AgentAccessPopover").then((m) => ({ default: m.AgentAccessPopover })),
+);
+const LazyAgentProposalsDrawer = lazy(() =>
+  import("@/domains/agent/AgentProposalsDrawer").then((m) => ({ default: m.AgentProposalsDrawer })),
+);
+const LazyAgentMintTokenDialog = lazy(() =>
+  import("@/domains/agent/AgentMintTokenDialog").then((m) => ({ default: m.AgentMintTokenDialog })),
+);
 
 const EMPTY_JOBS: readonly JobView[] = [];
 
@@ -28,6 +48,39 @@ class WorkspaceErrorBoundary extends Component<{ workspace: WorkspaceTab; childr
   }
 }
 
+function WorkspaceSuspenseFallback({ workspace }: { readonly workspace: WorkspaceTab }) {
+  return (
+    <div
+      data-testid={`workspace-loading-${workspace}`}
+      className="flex h-full min-h-[240px] w-full items-center justify-center gap-2 text-xs text-[var(--fg-muted)]"
+    >
+      <Loader2 className="h-4 w-4 animate-spin" />
+    </div>
+  );
+}
+
+interface ShellOverlayState {
+  readonly settingsOpen: boolean;
+  readonly settingsLoaded: boolean;
+  readonly proposalsOpen: boolean;
+  readonly proposalsLoaded: boolean;
+  readonly mintOpen: boolean;
+  readonly mintLoaded: boolean;
+  readonly editingToken: TokenView | null;
+  readonly terminalOpen: boolean;
+}
+
+const INITIAL_OVERLAY_STATE: ShellOverlayState = {
+  settingsOpen: false,
+  settingsLoaded: false,
+  proposalsOpen: false,
+  proposalsLoaded: false,
+  mintOpen: false,
+  mintLoaded: false,
+  editingToken: null,
+  terminalOpen: false,
+};
+
 export interface AppShellProps {
   readonly initialHostStatus: HostStatus;
 }
@@ -35,12 +88,14 @@ export interface AppShellProps {
 export function AppShell({ initialHostStatus }: AppShellProps) {
   const { t } = useI18n();
   const { activeTab, setActiveTab } = useWorkspaceNavigation();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [proposalsOpen, setProposalsOpen] = useState(false);
-  const [mintOpen, setMintOpen] = useState(false);
-  const [editingToken, setEditingToken] = useState<TokenView | null>(null);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<WorkspaceTab>>(() => new Set<WorkspaceTab>([activeTab]));
+  const [overlays, setOverlays] = useState<ShellOverlayState>(INITIAL_OVERLAY_STATE);
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<WorkspaceTab>>(
+    () => new Set<WorkspaceTab>([activeTab]),
+  );
+
+  if (!visitedTabs.has(activeTab)) {
+    setVisitedTabs((prev) => (prev.has(activeTab) ? prev : new Set([...prev, activeTab])));
+  }
 
   const statusQuery = useOpQuery("status");
   const jobsQuery = useOpQuery("job.list", { limit: 25 });
@@ -67,10 +122,16 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
     [t],
   );
 
-  const handleSelectTab = (next: WorkspaceTab) => {
+  const handleSelectTab = useCallback((next: WorkspaceTab) => {
     setActiveTab(next);
-    setMountedTabs((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
-  };
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+  }, [setActiveTab]);
+
+  const openSettings = useCallback(() => {
+    setOverlays((prev) => ({ ...prev, settingsOpen: true, settingsLoaded: true }));
+  }, []);
+
+  const attentionCount = hostStatus.openProposals + hostStatus.pendingLogins;
 
   return (
     <div className="app-shell" data-testid="app-shell">
@@ -81,13 +142,30 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
         </div>
         <div className="app-toolbar__actions">
           <NsfwShieldToggle />
-          <AgentAccessPopover
-            openProposalsCount={hostStatus.openProposals}
-            pendingLoginsCount={hostStatus.pendingLogins}
-            onOpenProposals={() => setProposalsOpen(true)}
-            onOpenMintDialog={(tok) => { setEditingToken(tok ?? null); setMintOpen(true); }}
-          />
-          <Button size="icon-sm" variant="ghost" aria-label={t("prefs.title")} title={t("prefs.title")} data-testid="open-settings-button" onClick={() => setSettingsOpen(true)}>
+          <Suspense
+            fallback={
+              <Button size="sm" variant="outline" shape="pill" data-testid="agent-access-trigger">
+                <Bot className="h-3.5 w-3.5" />
+                <span>{t("agent.pillLabel")}</span>
+                {attentionCount > 0 ? <Badge variant="amber">{attentionCount}</Badge> : null}
+              </Button>
+            }
+          >
+            <LazyAgentAccessPopover
+              openProposalsCount={hostStatus.openProposals}
+              pendingLoginsCount={hostStatus.pendingLogins}
+              onOpenProposals={() => setOverlays((prev) => ({ ...prev, proposalsOpen: true, proposalsLoaded: true }))}
+              onOpenMintDialog={(tok) =>
+                setOverlays((prev) => ({
+                  ...prev,
+                  editingToken: tok ?? null,
+                  mintOpen: true,
+                  mintLoaded: true,
+                }))
+              }
+            />
+          </Suspense>
+          <Button size="icon-sm" variant="ghost" aria-label={t("prefs.title")} title={t("prefs.title")} data-testid="open-settings-button" onClick={openSettings}>
             <Settings className="h-4 w-4" />
           </Button>
         </div>
@@ -100,20 +178,44 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
       ) : null}
 
       <main className="workspace-panels">
-        {(["studio", "runs", "vision", "compute", "lora"] as const).map((tab) => {
+        {WORKSPACE_TABS.map((tab) => {
           const isCurrent = activeTab === tab;
-          if (!isCurrent && !mountedTabs.has(tab)) return null;
+          if (!isCurrent && !visitedTabs.has(tab)) return null;
           return (
-            <section key={tab} role="tabpanel" hidden={!isCurrent} data-workspace-panel={tab} data-testid={isCurrent ? `workspace-${tab}` : undefined} className="workspace-panel">
+            <section
+              key={tab}
+              role="tabpanel"
+              hidden={!isCurrent}
+              data-workspace-panel={tab}
+              data-testid={isCurrent ? `workspace-${tab}` : undefined}
+              className="workspace-panel"
+            >
               <WorkspaceErrorBoundary workspace={tab}>
-                {tab === "studio" ? <StudioWorkspaceView /> : tab === "runs" ? <RunsWorkspaceView /> : tab === "vision" ? <VisionWorkspaceView /> : tab === "compute" ? <ComputeWorkspaceView /> : <LoraWorkspaceView />}
+                {tab === "studio" ? (
+                  <StudioWorkspaceView onOpenSettings={openSettings} onNavigateTab={handleSelectTab} />
+                ) : (
+                  <Suspense fallback={<WorkspaceSuspenseFallback workspace={tab} />}>
+                    {tab === "runs" ? (
+                      <LazyRunsWorkspaceView />
+                    ) : tab === "vision" ? (
+                      <LazyVisionWorkspaceView />
+                    ) : tab === "compute" ? (
+                      <LazyComputeWorkspaceView />
+                    ) : (
+                      <LazyLoraWorkspaceView />
+                    )}
+                  </Suspense>
+                )}
               </WorkspaceErrorBoundary>
             </section>
           );
         })}
       </main>
 
-      <TerminalDrawer open={terminalOpen} onOpenChange={setTerminalOpen} />
+      <TerminalDrawer
+        open={overlays.terminalOpen}
+        onOpenChange={(open) => setOverlays((prev) => ({ ...prev, terminalOpen: open }))}
+      />
 
       <footer className="app-status">
         <div className="app-status__runtime">
@@ -123,15 +225,42 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
         </div>
         <div className="flex items-center gap-2">
           {runningCount > 0 ? <span className="tabular-mono text-[var(--geist-blue)]">{t("status.bgJobs", { count: runningCount })}</span> : null}
-          <button type="button" data-testid="toggle-terminal-button" onClick={() => setTerminalOpen((v) => !v)} className="app-status__terminal-button">
+          <button
+            type="button"
+            data-testid="toggle-terminal-button"
+            onClick={() => setOverlays((prev) => ({ ...prev, terminalOpen: !prev.terminalOpen }))}
+            className="app-status__terminal-button"
+          >
             <Terminal className="h-3.5 w-3.5" /><span>{t("terminal.title")}</span>
           </button>
         </div>
       </footer>
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-      <AgentProposalsDrawer open={proposalsOpen} onOpenChange={setProposalsOpen} />
-      <AgentMintTokenDialog open={mintOpen} onOpenChange={setMintOpen} editToken={editingToken} />
+      {overlays.settingsLoaded ? (
+        <Suspense fallback={null}>
+          <LazySettingsDialog
+            open={overlays.settingsOpen}
+            onOpenChange={(open) => setOverlays((prev) => ({ ...prev, settingsOpen: open }))}
+          />
+        </Suspense>
+      ) : null}
+      {overlays.proposalsLoaded ? (
+        <Suspense fallback={null}>
+          <LazyAgentProposalsDrawer
+            open={overlays.proposalsOpen}
+            onOpenChange={(open) => setOverlays((prev) => ({ ...prev, proposalsOpen: open }))}
+          />
+        </Suspense>
+      ) : null}
+      {overlays.mintLoaded ? (
+        <Suspense fallback={null}>
+          <LazyAgentMintTokenDialog
+            open={overlays.mintOpen}
+            onOpenChange={(open) => setOverlays((prev) => ({ ...prev, mintOpen: open }))}
+            editToken={overlays.editingToken}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

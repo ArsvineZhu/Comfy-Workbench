@@ -238,24 +238,8 @@ def ancestors(prompt: Mapping[str, JsonObject], roots: Iterable[str]) -> set[str
     return result
 
 
-def normalize_production_prompt(
-    prompt: PromptNodeMap, partial_execution_targets: list[str] | None = None
-) -> PromptNodeMap:
-    mode_ids = [nid for nid, n in prompt.items() if n.get("class_type") == MODE_CLASS]
-    if not mode_ids:
-        return prompt
-    if len(mode_ids) != 1:
-        raise WorkflowModeError("WORKFLOW_MODES_AMBIGUOUS", "modes", "当前工作流包含多个生成模式节点")
-    nodes_mod, mode_id = importlib.import_module("nodes"), mode_ids[0]
+def _evaluate_mode_outputs(prompt: PromptNodeMap, mode_id: str) -> tuple[tuple[bool | float, ...], set[str]]:
     mode_in: JsonObject = dict(_node_inputs(prompt[mode_id]))
-    controlled, lit_sw = dict[str, int](), dict[str, bool]()
-    for nid, n in prompt.items():
-        if n.get("class_type") == _SPEC.switch_class:
-            sw = _node_inputs(n).get("switch")
-            if (e := link(sw)) and e[0] == mode_id:
-                controlled[nid] = e[1]
-            elif type(sw) is bool:
-                lit_sw[nid] = sw
     cand_roots = {mode_id}
     for field in SHARED_NUMBERS:
         if e := link(mode_in.get(field)):
@@ -263,8 +247,20 @@ def normalize_production_prompt(
                 raise invalid(field, "需要字面量或核心 PrimitiveFloat 输出")
             mode_in[field] = _node_inputs(prim).get("value")
             cand_roots.add(e[0])
-    outputs = compute_modes(mode_in).outputs()
-    resolved_sw: dict[str, bool] = dict(lit_sw)
+    return compute_modes(mode_in).outputs(), cand_roots
+
+
+def _resolve_switch_branches(
+    prompt: PromptNodeMap, mode_id: str, outputs: tuple[bool | float, ...], cand_roots: set[str]
+) -> dict[str, bool]:
+    controlled, resolved_sw = dict[str, int](), dict[str, bool]()
+    for nid, n in prompt.items():
+        if n.get("class_type") == _SPEC.switch_class:
+            sw = _node_inputs(n).get("switch")
+            if (e := link(sw)) and e[0] == mode_id:
+                controlled[nid] = e[1]
+            elif type(sw) is bool:
+                resolved_sw[nid] = sw
     for nid, slot in controlled.items():
         if slot not in _SPEC.bool_slots:
             raise invalid(f"{nid}.switch", "开关需要生成模式的 BOOLEAN 输出")
@@ -274,6 +270,27 @@ def normalize_production_prompt(
         if not (se := link(ins.get(sel))) or se[0] not in prompt:
             raise WorkflowModeError("WORKFLOW_MODE_INPUT_MISSING", f"{nid}.{sel}", "选中的分支未连接")
         cand_roots.update(e[0] for b in ("on_true", "on_false") if (e := link(ins.get(b))))
+    return resolved_sw
+
+
+def _apply_post_fold_rules(
+    node: Mapping[str, object], ni: JsonObject, prompt: PromptNodeMap, cand_roots: set[str]
+) -> None:
+    for r in _SPEC.post_fold_rules:
+        if node.get("class_type") == r.class_type and ni.get(r.when_input_false) is False:
+            if (re_e := link(ni.pop(r.drop_linked_input, None))) and re_e[0] in prompt:
+                cand_roots.add(re_e[0])
+            for k, v in r.set_inputs.items():
+                ni[k] = deepcopy(v)
+
+
+def _fold_mode_outputs(
+    prompt: PromptNodeMap,
+    mode_id: str,
+    outputs: tuple[bool | float, ...],
+    resolved_sw: Mapping[str, bool],
+    cand_roots: set[str],
+) -> tuple[PromptNodeMap, set[str]]:
     norm: PromptNodeMap = deepcopy(prompt)
     for nid, node in norm.items():
         if not is_json_dict(ni := node.get("inputs")):
@@ -283,18 +300,21 @@ def normalize_production_prompt(
                 if not 0 <= e[1] < len(outputs):
                     raise invalid(f"{nid}.{name}", "生成模式输出不存在")
                 ni[name] = outputs[e[1]]
-        for r in _SPEC.post_fold_rules:
-            if node.get("class_type") == r.class_type and ni.get(r.when_input_false) is False:
-                if (re_e := link(ni.pop(r.drop_linked_input, None))) and re_e[0] in prompt:
-                    cand_roots.add(re_e[0])
-                for k, v in r.set_inputs.items():
-                    ni[k] = deepcopy(v)
+        _apply_post_fold_rules(node, ni, prompt, cand_roots)
     cands = ancestors(prompt, cand_roots)
     for nid, active in resolved_sw.items():
         if is_json_dict(ni := norm[nid].get("inputs")):
             ni.pop("on_false" if active else "on_true", None)
     del norm[mode_id]
-    nm: JsonObject = m if is_json_dict(m := getattr(nodes_mod, "NODE_CLASS_MAPPINGS", None)) else {}
+    return norm, cands
+
+
+def _prune_dead_branches(
+    norm: PromptNodeMap,
+    cands: set[str],
+    nm: Mapping[str, object],
+    partial_execution_targets: list[str] | None,
+) -> PromptNodeMap:
     preserve = set(norm) - cands
     if partial_execution_targets is None:
         preserve.update(
@@ -307,3 +327,19 @@ def normalize_production_prompt(
     preserve.update(nid for nid, n in norm.items() if not isinstance(ct := n.get("class_type"), str) or ct not in nm)
     needed = ancestors(norm, preserve)
     return {nid: n for nid, n in norm.items() if nid not in cands or nid in needed}
+
+
+def normalize_production_prompt(
+    prompt: PromptNodeMap, partial_execution_targets: list[str] | None = None
+) -> PromptNodeMap:
+    mode_ids = [nid for nid, n in prompt.items() if n.get("class_type") == MODE_CLASS]
+    if not mode_ids:
+        return prompt
+    if len(mode_ids) != 1:
+        raise WorkflowModeError("WORKFLOW_MODES_AMBIGUOUS", "modes", "当前工作流包含多个生成模式节点")
+    nodes_mod, mode_id = importlib.import_module("nodes"), mode_ids[0]
+    outputs, cand_roots = _evaluate_mode_outputs(prompt, mode_id)
+    resolved_sw = _resolve_switch_branches(prompt, mode_id, outputs, cand_roots)
+    norm, cands = _fold_mode_outputs(prompt, mode_id, outputs, resolved_sw, cand_roots)
+    nm: JsonObject = m if is_json_dict(m := getattr(nodes_mod, "NODE_CLASS_MAPPINGS", None)) else {}
+    return _prune_dead_branches(norm, cands, nm, partial_execution_targets)

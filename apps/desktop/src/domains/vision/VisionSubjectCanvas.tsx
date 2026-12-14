@@ -19,6 +19,13 @@ interface MaskAlphaBuffer {
   readonly alpha: Uint8Array;
 }
 
+interface HydratedCanvasStatus {
+  readonly mediaKey: string;
+  readonly ready: boolean;
+  readonly fallback: boolean;
+  readonly tick: number;
+}
+
 const MAX_CANVAS_SIDE = 1024;
 
 function clampPreviewDimensions(rawWidth: number, rawHeight: number): { width: number; height: number } {
@@ -80,35 +87,44 @@ export function VisionSubjectCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const srcCacheRef = useRef<SourcePixels | null>(null);
   const maskCacheRef = useRef<MaskAlphaBuffer | null>(null);
-  const [canvasReady, setCanvasReady] = useState(false);
-  const [fallbackImgMode, setFallbackImgMode] = useState(false);
-  const [renderTick, setRenderTick] = useState(0);
+  const mediaKey = `${blobUrl}|${hasMask && maskUrl ? maskUrl : ""}`;
+  const [hydration, setHydration] = useState<HydratedCanvasStatus>({
+    mediaKey: "",
+    ready: false,
+    fallback: false,
+    tick: 0,
+  });
   const [zoomOpen, setZoomOpen] = useState(false);
+
+  const isCurrentHydration = hydration.mediaKey === mediaKey;
+  const canvasReady = isCurrentHydration && hydration.ready;
+  const fallbackImgMode = isCurrentHydration && hydration.fallback;
+  const renderTick = isCurrentHydration ? hydration.tick : 0;
 
   const occluded = shouldOccludeAsset(safety, policyMode, revealed);
   const effectiveMode: SubjectPreviewMode = hasMask && maskUrl ? mode : "original";
 
   useEffect(() => {
     let cancelled = false;
-    setCanvasReady(false);
-    setFallbackImgMode(false);
 
     const hydratePixels = async () => {
       try {
+        await Promise.resolve();
+        if (cancelled) return;
         const isJsdom = typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
         const probe = document.createElement("canvas");
         const probeCtx = isJsdom ? null : probe.getContext("2d");
         if (!probeCtx) {
-          setFallbackImgMode(true);
+          if (!cancelled) {
+            setHydration({ mediaKey, ready: false, fallback: true, tick: 0 });
+          }
           return;
         }
 
         let src = srcCacheRef.current;
         if (!src || src.url !== blobUrl) {
           const img = await loadHtmlImage(blobUrl);
-          if (cancelled) {
-            return;
-          }
+          if (cancelled) return;
           const dims = clampPreviewDimensions(img.naturalWidth || img.width || 512, img.naturalHeight || img.height || 512);
           probe.width = dims.width;
           probe.height = dims.height;
@@ -125,9 +141,7 @@ export function VisionSubjectCanvas({
         if (hasMask && maskUrl) {
           if (!maskCacheRef.current || maskCacheRef.current.url !== maskUrl || maskCacheRef.current.width !== src.width) {
             const maskImg = await loadHtmlImage(maskUrl);
-            if (cancelled) {
-              return;
-            }
+            if (cancelled) return;
             const maskCanvas = document.createElement("canvas");
             maskCanvas.width = src.width;
             maskCanvas.height = src.height;
@@ -153,12 +167,16 @@ export function VisionSubjectCanvas({
         }
 
         if (!cancelled) {
-          setCanvasReady(true);
-          setRenderTick((n) => n + 1);
+          setHydration((prev) => ({
+            mediaKey,
+            ready: true,
+            fallback: false,
+            tick: prev.tick + 1,
+          }));
         }
       } catch {
         if (!cancelled) {
-          setFallbackImgMode(true);
+          setHydration({ mediaKey, ready: false, fallback: true, tick: 0 });
         }
       }
     };
@@ -167,9 +185,10 @@ export function VisionSubjectCanvas({
     return () => {
       cancelled = true;
     };
-  }, [blobUrl, hasMask, maskUrl]);
+  }, [blobUrl, hasMask, maskUrl, mediaKey]);
+
   useEffect(() => {
-    if (fallbackImgMode) {
+    if (fallbackImgMode || !canvasReady || renderTick <= 0) {
       return;
     }
     const canvas = canvasRef.current;
@@ -179,7 +198,9 @@ export function VisionSubjectCanvas({
     }
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      setFallbackImgMode(true);
+      queueMicrotask(() => {
+        setHydration((prev) => ({ ...prev, fallback: true, ready: false }));
+      });
       return;
     }
     if (canvas.width !== src.width || canvas.height !== src.height) {
@@ -236,7 +257,8 @@ export function VisionSubjectCanvas({
       }
     }
     ctx.putImageData(out, 0, 0);
-  }, [blobUrl, effectiveMode, fallbackImgMode, hasMask, maskUrl, renderTick, threshold]);
+  }, [blobUrl, canvasReady, effectiveMode, fallbackImgMode, hasMask, maskUrl, renderTick, threshold]);
+
   const modeOptions: readonly { value: SubjectPreviewMode; label: string; disabled?: boolean }[] = [
     { value: "original", label: tx(locale, "原图", "Original") },
     { value: "overlay", label: tx(locale, "主体高亮", "Overlay"), disabled: !hasMask },

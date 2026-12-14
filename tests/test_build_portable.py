@@ -71,6 +71,38 @@ class BuildAndVerifyPortableTests(unittest.TestCase):
             ver_errs = verify_artifact.verify_portable_dir(stage_dir)
             self.assertTrue(any("Forbidden version field" in e for e in ver_errs))
 
+    def test_verify_portable_dir_enforces_initial_entry_js_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            stage_dir = build_windows_portable.build_portable_package(
+                out_dir,
+                root=ROOT,
+                build_stamp="20261214.0100+distchk",
+                stage_only=True,
+                prebuilt_binaries={
+                    "workbench.exe": b"MZ-workbench-cli-binary",
+                    "comfy-workbench.exe": b"MZ-comfy-workbench-wails-binary",
+                },
+            )
+            assets_dir = stage_dir / "dist" / "assets"
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            (stage_dir / "dist" / "index.html").write_text(
+                '<!doctype html><script type="module" crossorigin src="/assets/index-entry1.js"></script>\n',
+                encoding="utf-8",
+            )
+            entry_js = assets_dir / "index-entry1.js"
+            lazy_js = assets_dir / "StudioCanvas-lazy1.js"
+            entry_js.write_bytes(b"a" * (320 * 1024))
+            lazy_js.write_bytes(b"b" * (700 * 1024))
+            build_windows_portable.write_build_manifest(stage_dir, "20261214.0100+distchk")
+            self.assertEqual(verify_artifact.verify_portable_dir(stage_dir), [])
+            entry_js.write_bytes(b"a" * (651 * 1024))
+            build_windows_portable.write_build_manifest(stage_dir, "20261214.0100+distchk")
+            budget_errs = verify_artifact.verify_portable_dir(stage_dir)
+            self.assertEqual(len(budget_errs), 1)
+            self.assertIn("Initial entry JS asset exceeds 650 KiB budget", budget_errs[0])
+            self.assertIn("dist/assets/index-entry1.js", budget_errs[0])
+
 
 if __name__ == "__main__":
     _ = unittest.main()

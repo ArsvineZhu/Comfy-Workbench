@@ -84,7 +84,6 @@ export function HalftoneSurface({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const passRef = useRef<FullscreenQuadPass | null>(null);
   const liveRef = useRef({ state, progress, density, palette });
-  liveRef.current = { state, progress, density, palette };
   const [reduced, setReduced] = useState(false);
   const [renderedFrames, setRenderedFrames] = useState(0);
 
@@ -166,6 +165,7 @@ export function HalftoneSurface({
 
   const didMountRef = useRef(false);
   useEffect(() => {
+    liveRef.current = { state, progress, density, palette };
     if (!didMountRef.current) {
       didMountRef.current = true;
       return;

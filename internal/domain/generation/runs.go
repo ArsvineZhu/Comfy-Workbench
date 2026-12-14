@@ -56,6 +56,160 @@ func (s *Service) submitRunInternal(ctx context.Context, callerID, batchID strin
 	return s.GetRun(ctx, subID)
 }
 
+func (s *Service) failRunJob(runCtx context.Context, subID string, err error) (any, error) {
+	if errors.Is(err, context.Canceled) || diag.CodeOf(err) == contract.ErrCancelled {
+		_ = s.markRunTerminalState(subID, "cancelled", "", []string{"runs", "generation"})
+		return nil, err
+	}
+	proj := diag.Project(runCtx, err)
+	if det, ok := comfyui.ExtractNodeError(err); ok {
+		if proj.Params == nil {
+			proj.Params = map[string]any{}
+		}
+		proj.Params["nodeError"] = det
+	}
+	errBytes, mErr := json.Marshal(proj)
+	if mErr != nil {
+		errBytes = []byte("{}")
+	}
+	_ = s.markRunTerminalState(subID, "failed", string(errBytes), []string{"runs", "generation"})
+	return nil, err
+}
+
+func (s *Service) uploadCompiledInputs(runCtx context.Context, j *work.Job, subID, baseURL string, plan *contract.CompiledWorkflowPlan) error {
+	if len(plan.Uploads) == 0 {
+		return nil
+	}
+	j.Progress(contract.JobProgress{Kind: "run", Phase: "upload", Step: 0, Total: len(plan.Uploads)})
+	for idx, up := range plan.Uploads {
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		rawBytes, err := s.readAssetBytes(runCtx, up.AssetSHA256)
+		if err != nil {
+			return err
+		}
+		upRes, err := s.comfy.UploadImage(runCtx, baseURL, up.Filename, rawBytes)
+		if err != nil {
+			return err
+		}
+		remoteName := upRes.Name
+		if strings.TrimSpace(upRes.Subfolder) != "" {
+			remoteName = strings.TrimRight(upRes.Subfolder, "/") + "/" + upRes.Name
+		}
+		if nodeMap, ok := plan.PromptGraph[up.NodeID].(map[string]any); ok {
+			if inMap, isMap := nodeMap["inputs"].(map[string]any); isMap {
+				inMap[up.InputName] = remoteName
+			}
+		}
+		_ = s.work.Change(runCtx, func(c *work.Change) error {
+			_, e := c.Tx().ExecContext(runCtx, `UPDATE run_inputs SET uploaded_name = ? WHERE run_id = ? AND position = ?`, remoteName, subID, idx)
+			return e
+		})
+		j.Progress(contract.JobProgress{Kind: "run", Phase: "upload", Step: idx + 1, Total: len(plan.Uploads)})
+	}
+	return nil
+}
+
+func (s *Service) trackAndPreHarvestRun(runCtx context.Context, j *work.Job, baseURL, clientID, promptID string, prefs *config.Preferences) (comfyui.ExecutionResult, map[contract.ComfyImageRef]string, []contract.ComfyImageRef, error) {
+	preHarvested := map[contract.ComfyImageRef]string{}
+	var preOrder []contract.ComfyImageRef
+	previewEvery, previewCount, lastPreviewSHA := prefs.Generation.PreviewMetadataEvery, 0, ""
+	execRes, trackErr := s.comfy.TrackExecutionWithOptions(runCtx, baseURL, clientID, promptID, comfyui.TrackOptions{
+		PollInterval:       prefs.Generation.HistoryPollInterval,
+		HistoryPollTimeout: prefs.Generation.HistoryPollTimeout,
+	}, func(u comfyui.ProgressUpdate) {
+		switch u.Phase {
+		case "sampling":
+			j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", Step: u.Step, Total: u.Total, PreviewSHA: lastPreviewSHA})
+		case "preview":
+			previewCount++
+			if len(u.PreviewBytes) > 0 && (previewEvery <= 1 || previewCount%previewEvery == 1) {
+				if sha, pErr := s.ingestAssetBytes(runCtx, u.PreviewBytes, "preview.png", "preview"); pErr == nil {
+					lastPreviewSHA = sha
+					j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", PreviewSHA: lastPreviewSHA})
+				}
+			}
+		case "executed":
+			for _, outRef := range u.Outputs {
+				if _, exists := preHarvested[outRef]; !exists && runCtx.Err() == nil {
+					if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, baseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
+						if sha, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
+							preHarvested[outRef], preOrder, lastPreviewSHA = sha, append(preOrder, outRef), sha
+						}
+					}
+				}
+			}
+			j.Progress(contract.JobProgress{Kind: "run", Phase: "decoding", PreviewSHA: lastPreviewSHA})
+		}
+	})
+	return execRes, preHarvested, preOrder, trackErr
+}
+
+func (s *Service) salvagePartialOutputs(runCtx context.Context, subID, baseURL string, outputStages map[string]string, outputs []contract.ComfyImageRef, preHarvested map[contract.ComfyImageRef]string, preOrder []contract.ComfyImageRef) {
+	allRefs := append([]contract.ComfyImageRef{}, outputs...)
+	for _, r := range preOrder {
+		if !slices.Contains(allRefs, r) {
+			allRefs = append(allRefs, r)
+		}
+	}
+	var partialRefs []contract.ComfyImageRef
+	var partialItems []contract.RunOutputItem
+	for _, outRef := range allRefs {
+		sha, ok := preHarvested[outRef]
+		if !ok && runCtx.Err() == nil {
+			if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, baseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
+				if ingSHA, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
+					sha, ok = ingSHA, true
+				}
+			}
+		}
+		if ok {
+			partialRefs = append(partialRefs, outRef)
+			partialItems = append(partialItems, contract.RunOutputItem{
+				Position: len(partialItems), NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder,
+				Stage: firstNonEmpty(outputStages[outRef.NodeID], "final"), AssetSHA256: sha,
+			})
+		}
+	}
+	if len(partialItems) > 0 {
+		_ = s.persistHarvestedOutputs(subID, baseURL, partialRefs, partialItems)
+	}
+}
+
+func (s *Service) harvestFinalOutputs(runCtx context.Context, j *work.Job, subID, baseURL string, outputStages map[string]string, outputs []contract.ComfyImageRef, preHarvested map[contract.ComfyImageRef]string) error {
+	j.Progress(contract.JobProgress{Kind: "run", Phase: "harvest", Step: 0, Total: len(outputs)})
+	harvested := make([]contract.RunOutputItem, 0, len(outputs))
+	var harvestErr error
+	for idx, outRef := range outputs {
+		if harvestErr = runCtx.Err(); harvestErr != nil {
+			break
+		}
+		sha, ok := preHarvested[outRef]
+		if !ok {
+			imgBytes, _, fetchErr := s.comfy.FetchOutput(runCtx, baseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType)
+			if fetchErr != nil {
+				harvestErr = fetchErr
+				break
+			}
+			ingSHA, ingErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated")
+			if ingErr != nil {
+				harvestErr = ingErr
+				break
+			}
+			sha = ingSHA
+		}
+		harvested = append(harvested, contract.RunOutputItem{Position: idx, NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder, Stage: firstNonEmpty(outputStages[outRef.NodeID], "final"), AssetSHA256: sha})
+		j.Progress(contract.JobProgress{Kind: "run", Phase: "harvest", Step: idx + 1, Total: len(outputs), PreviewSHA: sha})
+	}
+	if len(harvested) > 0 {
+		if err := s.persistHarvestedOutputs(subID, baseURL, outputs, harvested); err != nil && harvestErr == nil {
+			harvestErr = err
+		}
+	}
+	return harvestErr
+}
+
 func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	var payload runJobPayload
 	if err := j.Payload(&payload); err != nil {
@@ -75,26 +229,6 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	s.setActiveRun(subID, activeRunHandle{jobID: j.ID(), baseURL: target.BaseURL})
 	defer s.clearActiveRun(subID)
 
-	fail := func(err error) (any, error) {
-		if errors.Is(err, context.Canceled) || diag.CodeOf(err) == contract.ErrCancelled {
-			_ = s.markRunTerminalState(subID, "cancelled", "", []string{"runs", "generation"})
-		} else {
-			proj := diag.Project(runCtx, err)
-			if det, ok := comfyui.ExtractNodeError(err); ok {
-				if proj.Params == nil {
-					proj.Params = map[string]any{}
-				}
-				proj.Params["nodeError"] = det
-			}
-			errBytes, mErr := json.Marshal(proj)
-			if mErr != nil {
-				errBytes = []byte("{}")
-			}
-			_ = s.markRunTerminalState(subID, "failed", string(errBytes), []string{"runs", "generation"})
-		}
-		return nil, err
-	}
-
 	j.Progress(contract.JobProgress{Kind: "run", Phase: "compile", Step: 0, Total: 1})
 	plan, err := s.compiler.CompileWorkflow(runCtx, contract.WorkflowCompileRequest{
 		WorkflowName: req.WorkflowName, CollectionID: req.CollectionID, SceneID: req.SceneID,
@@ -102,165 +236,46 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 		Positive: req.Positive, Negative: req.Negative, Overrides: req.Overrides, InputAssets: req.InputAssets, Seed: req.Seed,
 	})
 	if err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	if err := runCtx.Err(); err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	if err := s.recordCompiledSnapshot(runCtx, subID, plan); err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
-
-	if len(plan.Uploads) > 0 {
-		j.Progress(contract.JobProgress{Kind: "run", Phase: "upload", Step: 0, Total: len(plan.Uploads)})
-		for idx, up := range plan.Uploads {
-			if err := runCtx.Err(); err != nil {
-				return fail(err)
-			}
-			rawBytes, readErr := s.readAssetBytes(runCtx, up.AssetSHA256)
-			if readErr != nil {
-				return fail(readErr)
-			}
-			upRes, upErr := s.comfy.UploadImage(runCtx, target.BaseURL, up.Filename, rawBytes)
-			if upErr != nil {
-				return fail(upErr)
-			}
-			remoteName := upRes.Name
-			if strings.TrimSpace(upRes.Subfolder) != "" {
-				remoteName = strings.TrimRight(upRes.Subfolder, "/") + "/" + upRes.Name
-			}
-			if nodeMap, ok := plan.PromptGraph[up.NodeID].(map[string]any); ok {
-				if inMap, isMap := nodeMap["inputs"].(map[string]any); isMap {
-					inMap[up.InputName] = remoteName
-				}
-			}
-			_ = s.work.Change(runCtx, func(c *work.Change) error {
-				_, e := c.Tx().ExecContext(runCtx, `UPDATE run_inputs SET uploaded_name = ? WHERE run_id = ? AND position = ?`, remoteName, subID, idx)
-				return e
-			})
-			j.Progress(contract.JobProgress{Kind: "run", Phase: "upload", Step: idx + 1, Total: len(plan.Uploads)})
-		}
+	if err := s.uploadCompiledInputs(runCtx, j, subID, target.BaseURL, &plan); err != nil {
+		return s.failRunJob(runCtx, subID, err)
 	}
-
 	if err := runCtx.Err(); err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	clientID := "wb_" + subID
 	j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", Step: 0, Total: 1})
 	submitRes, err := s.comfy.SubmitPrompt(runCtx, target.BaseURL, clientID, plan.PromptGraph)
 	if err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	s.setActiveRun(subID, activeRunHandle{jobID: j.ID(), baseURL: target.BaseURL, promptID: submitRes.PromptID})
 	if err := runCtx.Err(); err != nil {
 		s.interruptBestEffort(target.BaseURL)
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	_ = s.updateRunPromptState(runCtx, subID, submitRes.PromptID, "running")
 
-	preHarvested := map[contract.ComfyImageRef]string{}
-	var preHarvestedOrder []contract.ComfyImageRef
-	previewEvery, previewCount, lastPreviewSHA := prefs.Generation.PreviewMetadataEvery, 0, ""
-	execRes, trackErr := s.comfy.TrackExecutionWithOptions(runCtx, target.BaseURL, clientID, submitRes.PromptID, comfyui.TrackOptions{
-		PollInterval:       prefs.Generation.HistoryPollInterval,
-		HistoryPollTimeout: prefs.Generation.HistoryPollTimeout,
-	}, func(u comfyui.ProgressUpdate) {
-		switch u.Phase {
-		case "sampling":
-			j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", Step: u.Step, Total: u.Total, PreviewSHA: lastPreviewSHA})
-		case "preview":
-			previewCount++
-			if len(u.PreviewBytes) > 0 && (previewEvery <= 1 || previewCount%previewEvery == 1) {
-				if sha, pErr := s.ingestAssetBytes(runCtx, u.PreviewBytes, "preview.png", "preview"); pErr == nil {
-					lastPreviewSHA = sha
-					j.Progress(contract.JobProgress{Kind: "run", Phase: "sampling", PreviewSHA: lastPreviewSHA})
-				}
-			}
-		case "executed":
-			for _, outRef := range u.Outputs {
-				if _, exists := preHarvested[outRef]; !exists && runCtx.Err() == nil {
-					if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
-						if sha, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
-							preHarvested[outRef] = sha
-							preHarvestedOrder = append(preHarvestedOrder, outRef)
-							lastPreviewSHA = sha
-						}
-					}
-				}
-			}
-			j.Progress(contract.JobProgress{Kind: "run", Phase: "decoding", PreviewSHA: lastPreviewSHA})
-		}
-	})
+	execRes, preHarvested, preOrder, trackErr := s.trackAndPreHarvestRun(runCtx, j, target.BaseURL, clientID, submitRes.PromptID, prefs)
 	if trackErr != nil {
 		if errors.Is(trackErr, context.Canceled) || diag.CodeOf(trackErr) == contract.ErrCancelled {
 			s.interruptBestEffort(target.BaseURL)
 		}
-		var partialRefs []contract.ComfyImageRef
-		var partialItems []contract.RunOutputItem
-		allRefs := append([]contract.ComfyImageRef{}, execRes.Outputs...)
-		for _, r := range preHarvestedOrder {
-			if !slices.Contains(allRefs, r) {
-				allRefs = append(allRefs, r)
-			}
-		}
-		for _, outRef := range allRefs {
-			sha, ok := preHarvested[outRef]
-			if !ok && runCtx.Err() == nil {
-				if imgBytes, _, fErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType); fErr == nil {
-					if ingSHA, iErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated"); iErr == nil {
-						sha, ok = ingSHA, true
-					}
-				}
-			}
-			if ok {
-				pos := len(partialItems)
-				partialRefs = append(partialRefs, outRef)
-				partialItems = append(partialItems, contract.RunOutputItem{
-					Position: pos, NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder,
-					Stage: firstNonEmpty(plan.OutputStages[outRef.NodeID], "final"), AssetSHA256: sha,
-				})
-			}
-		}
-		if len(partialItems) > 0 {
-			_ = s.persistHarvestedOutputs(subID, target.BaseURL, partialRefs, partialItems)
-		}
-		return fail(trackErr)
+		s.salvagePartialOutputs(runCtx, subID, target.BaseURL, plan.OutputStages, execRes.Outputs, preHarvested, preOrder)
+		return s.failRunJob(runCtx, subID, trackErr)
 	}
-
-	j.Progress(contract.JobProgress{Kind: "run", Phase: "harvest", Step: 0, Total: len(execRes.Outputs)})
-	harvested := make([]contract.RunOutputItem, 0, len(execRes.Outputs))
-	var harvestErr error
-	for idx, outRef := range execRes.Outputs {
-		if harvestErr = runCtx.Err(); harvestErr != nil {
-			break
-		}
-		sha, ok := preHarvested[outRef]
-		if !ok {
-			imgBytes, _, fetchErr := s.comfy.FetchOutput(runCtx, target.BaseURL, outRef.Filename, outRef.Subfolder, outRef.FolderType)
-			if fetchErr != nil {
-				harvestErr = fetchErr
-				break
-			}
-			ingSHA, ingErr := s.ingestAssetBytes(runCtx, imgBytes, outRef.Filename, "generated")
-			if ingErr != nil {
-				harvestErr = ingErr
-				break
-			}
-			sha = ingSHA
-		}
-		harvested = append(harvested, contract.RunOutputItem{Position: idx, NodeID: outRef.NodeID, Filename: outRef.Filename, Subfolder: outRef.Subfolder, Stage: firstNonEmpty(plan.OutputStages[outRef.NodeID], "final"), AssetSHA256: sha})
-		j.Progress(contract.JobProgress{Kind: "run", Phase: "harvest", Step: idx + 1, Total: len(execRes.Outputs), PreviewSHA: sha})
-	}
-	if len(harvested) > 0 {
-		if err := s.persistHarvestedOutputs(subID, target.BaseURL, execRes.Outputs, harvested); err != nil && harvestErr == nil {
-			harvestErr = err
-		}
-	}
-	if harvestErr != nil {
-		return fail(harvestErr)
+	if err := s.harvestFinalOutputs(runCtx, j, subID, target.BaseURL, plan.OutputStages, execRes.Outputs, preHarvested); err != nil {
+		return s.failRunJob(runCtx, subID, err)
 	}
 	if err := runCtx.Err(); err != nil {
-		return fail(err)
+		return s.failRunJob(runCtx, subID, err)
 	}
 	if err := s.markRunTerminalState(subID, "succeeded", "", []string{"runs", "generation", "assets"}); err != nil {
 		return nil, err

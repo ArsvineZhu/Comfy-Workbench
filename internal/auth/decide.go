@@ -68,12 +68,16 @@ func (a Access) CallerID() string            { return a.callerID }
 
 type opCtxKey struct{}
 type skipAuditCtxKey struct{}
+type skipAllowAuditCtxKey struct{}
 
 func WithOp(ctx context.Context, op string) context.Context {
 	return context.WithValue(ctx, opCtxKey{}, op)
 }
 func WithSkipAudit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, skipAuditCtxKey{}, true)
+}
+func WithSkipAllowAudit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipAllowAuditCtxKey{}, true)
 }
 func OpFromContext(ctx context.Context) string {
 	if ctx != nil {
@@ -118,8 +122,9 @@ func (s *Service) Authorize(ctx context.Context, caller Caller, req Requirement,
 			}
 			return Access{}, unauthErr("token is revoked or expired", `run "workbench auth login" to obtain a valid token`)
 		}
+		skipAllow, _ := ctx.Value(skipAllowAuditCtxKey{}).(bool)
 		audit := func(dec contract.AuditDecision) {
-			if !skipAudit {
+			if !skipAudit && (!skipAllow || dec != contract.DecisionAllow) {
 				_ = s.recordTokenAudit(ctx, tok.ID, via, op, res, dec, true)
 			}
 		}

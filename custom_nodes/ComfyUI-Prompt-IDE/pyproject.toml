@@ -14,8 +14,11 @@ line-length = 120
 exclude = ["dist"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "PERF", "PIE", "RUF", "T20", "ANN"]
+select = ["E", "F", "I", "UP", "B", "SIM", "PERF", "PIE", "RUF", "T20", "ANN", "C90"]
 ignore = ["E501", "RUF001"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 18
 
 [tool.ruff.lint.isort]
 known-first-party = ["prompt_ide"]

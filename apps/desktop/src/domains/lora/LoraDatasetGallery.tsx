@@ -28,6 +28,34 @@ interface LoraDatasetGalleryProps {
   readonly onOpenItemEditor: (sha256: string, orderedShas: readonly string[]) => void;
 }
 
+interface GalleryFilterState {
+  readonly filter: LoraGalleryFilter;
+  readonly query: string;
+  readonly groupFolder: string;
+}
+
+interface GallerySelectionState {
+  readonly selectMode: boolean;
+  readonly selectedShas: readonly string[];
+}
+
+interface BatchTagFormState {
+  readonly tagsText: string;
+  readonly replaceFrom: string;
+  readonly replaceTo: string;
+}
+
+interface PathImportModalState {
+  readonly open: boolean;
+  readonly pathsRaw: string;
+  readonly seedShasRaw: string;
+}
+
+interface QuickGroupDraftState {
+  readonly name: string;
+  readonly tags: string;
+}
+
 export function LoraDatasetGallery({
   projectName,
   items,
@@ -45,23 +73,33 @@ export function LoraDatasetGallery({
   onOpenItemEditor,
 }: LoraDatasetGalleryProps): React.JSX.Element {
   const { locale, t } = useI18n();
-  const [filter, setFilter] = useState<LoraGalleryFilter>("all");
-  const [query, setQuery] = useState("");
-  const [groupFolder, setGroupFolder] = useState("default");
-  const [selectMode, setSelectMode] = useState(false);
-  const [selectedShas, setSelectedShas] = useState<string[]>([]);
-
-  const [batchTagsText, setBatchTagsText] = useState("");
-  const [replaceFrom, setReplaceFrom] = useState("");
-  const [replaceTo, setReplaceTo] = useState("");
-
-  const [pathImportOpen, setPathImportOpen] = useState(false);
-  const [pathsRaw, setPathsRaw] = useState("");
-  const [seedShasRaw, setSeedShasRaw] = useState("");
-
-  const [quickGroupName, setQuickGroupName] = useState("");
-  const [quickGroupTags, setQuickGroupTags] = useState("");
+  const [viewFilter, setViewFilter] = useState<GalleryFilterState>({
+    filter: "all",
+    query: "",
+    groupFolder: "default",
+  });
+  const [selection, setSelection] = useState<GallerySelectionState>({
+    selectMode: false,
+    selectedShas: [],
+  });
+  const [batchForm, setBatchForm] = useState<BatchTagFormState>({
+    tagsText: "",
+    replaceFrom: "",
+    replaceTo: "",
+  });
+  const [importModal, setImportModal] = useState<PathImportModalState>({
+    open: false,
+    pathsRaw: "",
+    seedShasRaw: "",
+  });
+  const [quickGroupForm, setQuickGroupForm] = useState<QuickGroupDraftState>({
+    name: "",
+    tags: "",
+  });
   const [confirmDeleteShas, setConfirmDeleteShas] = useState<readonly string[] | null>(null);
+
+  const { filter, query, groupFolder } = viewFilter;
+  const { selectMode, selectedShas } = selection;
 
   const effectiveGroups =
     quickTagGroups.length > 0 ? quickTagGroups : DEFAULT_QUICK_TAG_GROUPS;
@@ -87,9 +125,12 @@ export function LoraDatasetGallery({
   const targetShas = selectMode && validSelected.length > 0 ? validSelected : undefined;
 
   const toggleSelect = (sha256: string) => {
-    setSelectedShas((prev) =>
-      prev.includes(sha256) ? prev.filter((item) => item !== sha256) : [...prev, sha256],
-    );
+    setSelection((prev) => ({
+      ...prev,
+      selectedShas: prev.selectedShas.includes(sha256)
+        ? prev.selectedShas.filter((item) => item !== sha256)
+        : [...prev.selectedShas, sha256],
+    }));
   };
 
   const filterOptions: readonly { value: LoraGalleryFilter; label: string }[] = [
@@ -101,15 +142,14 @@ export function LoraDatasetGallery({
   ];
 
   const handleAddQuickGroup = async () => {
-    const parsedTags = splitCaptionTags(quickGroupTags);
-    if (!quickGroupName.trim() || parsedTags.length === 0) return;
+    const parsedTags = splitCaptionTags(quickGroupForm.tags);
+    if (!quickGroupForm.name.trim() || parsedTags.length === 0) return;
     const next = [
-      ...effectiveGroups.filter((g) => g.name !== quickGroupName.trim()),
-      { name: quickGroupName.trim(), tags: parsedTags },
+      ...effectiveGroups.filter((g) => g.name !== quickGroupForm.name.trim()),
+      { name: quickGroupForm.name.trim(), tags: parsedTags },
     ];
     await onSaveQuickGroups(next);
-    setQuickGroupName("");
-    setQuickGroupTags("");
+    setQuickGroupForm({ name: "", tags: "" });
   };
 
   return (
@@ -125,14 +165,14 @@ export function LoraDatasetGallery({
               size="sm"
               variant="secondary"
               disabled={busy}
-              onClick={() => setPathImportOpen(true)}
+              onClick={() => setImportModal((prev) => ({ ...prev, open: true }))}
             >
               <FolderInput className="h-3.5 w-3.5" />
               <span>{tx(locale, "本地路径 / 素材 SHA 导入", "Import Paths / SHAs")}</span>
             </Button>
             <Input
               value={groupFolder}
-              onChange={(e) => setGroupFolder(e.currentTarget.value)}
+              onChange={(e) => setViewFilter((prev) => ({ ...prev, groupFolder: e.currentTarget.value }))}
               placeholder="groupFolder"
               aria-label="Import group folder"
               className="w-32 font-mono text-xs"
@@ -160,10 +200,12 @@ export function LoraDatasetGallery({
             <Button
               size="sm"
               variant={selectMode ? "secondary" : "outline"}
-              onClick={() => {
-                setSelectMode((v) => !v);
-                setSelectedShas([]);
-              }}
+              onClick={() =>
+                setSelection((prev) => ({
+                  selectMode: !prev.selectMode,
+                  selectedShas: [],
+                }))
+              }
             >
               {selectMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
               <span>{tx(locale, "批量选择", "Batch Select")}</span>
@@ -178,15 +220,15 @@ export function LoraDatasetGallery({
             </span>
             <div className="flex items-center gap-1.5">
               <Input
-                value={quickGroupName}
-                onChange={(e) => setQuickGroupName(e.currentTarget.value)}
+                value={quickGroupForm.name}
+                onChange={(e) => setQuickGroupForm((prev) => ({ ...prev, name: e.currentTarget.value }))}
                 placeholder={tx(locale, "新分组名", "Group name")}
                 aria-label="Quick tag group name"
                 className="w-28"
               />
               <Input
-                value={quickGroupTags}
-                onChange={(e) => setQuickGroupTags(e.currentTarget.value)}
+                value={quickGroupForm.tags}
+                onChange={(e) => setQuickGroupForm((prev) => ({ ...prev, tags: e.currentTarget.value }))}
                 placeholder="tag1, tag2"
                 aria-label="Quick tag group tags"
                 className="w-40"
@@ -194,7 +236,7 @@ export function LoraDatasetGallery({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || !quickGroupName.trim() || !quickGroupTags.trim()}
+                disabled={busy || !quickGroupForm.name.trim() || !quickGroupForm.tags.trim()}
                 onClick={() => void handleAddQuickGroup()}
               >
                 <Plus className="h-3 w-3" />
@@ -232,20 +274,20 @@ export function LoraDatasetGallery({
         <div className="grid gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs lg:grid-cols-2">
           <div className="flex items-center gap-1.5">
             <Input
-              value={batchTagsText}
-              onChange={(e) => setBatchTagsText(e.currentTarget.value)}
+              value={batchForm.tagsText}
+              onChange={(e) => setBatchForm((prev) => ({ ...prev, tagsText: e.currentTarget.value }))}
               placeholder={tx(locale, "批量增删标签 (逗号分隔)…", "Batch add/remove tags…")}
               aria-label="Batch tags input"
             />
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy || !batchTagsText.trim()}
+              disabled={busy || !batchForm.tagsText.trim()}
               onClick={() => {
-                const parsed = splitCaptionTags(batchTagsText);
+                const parsed = splitCaptionTags(batchForm.tagsText);
                 if (parsed.length > 0) {
                   void onBatchTag({ ...(targetShas ? { sha256s: targetShas } : {}), addTags: parsed });
-                  setBatchTagsText("");
+                  setBatchForm((prev) => ({ ...prev, tagsText: "" }));
                 }
               }}
             >
@@ -255,15 +297,15 @@ export function LoraDatasetGallery({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || !batchTagsText.trim()}
+              disabled={busy || !batchForm.tagsText.trim()}
               onClick={() => {
-                const parsed = splitCaptionTags(batchTagsText);
+                const parsed = splitCaptionTags(batchForm.tagsText);
                 if (parsed.length > 0) {
                   void onBatchTag({
                     ...(targetShas ? { sha256s: targetShas } : {}),
                     removeTags: parsed,
                   });
-                  setBatchTagsText("");
+                  setBatchForm((prev) => ({ ...prev, tagsText: "" }));
                 }
               }}
             >
@@ -272,30 +314,29 @@ export function LoraDatasetGallery({
           </div>
           <div className="flex items-center gap-1.5">
             <Input
-              value={replaceFrom}
-              onChange={(e) => setReplaceFrom(e.currentTarget.value)}
+              value={batchForm.replaceFrom}
+              onChange={(e) => setBatchForm((prev) => ({ ...prev, replaceFrom: e.currentTarget.value }))}
               placeholder={tx(locale, "替换原词…", "Replace tag…")}
               aria-label="Replace tag from"
             />
             <span>→</span>
             <Input
-              value={replaceTo}
-              onChange={(e) => setReplaceTo(e.currentTarget.value)}
+              value={batchForm.replaceTo}
+              onChange={(e) => setBatchForm((prev) => ({ ...prev, replaceTo: e.currentTarget.value }))}
               placeholder={tx(locale, "替换为…", "With tag…")}
               aria-label="Replace tag to"
             />
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || !replaceFrom.trim() || !replaceTo.trim()}
+              disabled={busy || !batchForm.replaceFrom.trim() || !batchForm.replaceTo.trim()}
               onClick={() => {
                 void onBatchTag({
                   ...(targetShas ? { sha256s: targetShas } : {}),
-                  replaceFrom: replaceFrom.trim(),
-                  replaceTo: replaceTo.trim(),
+                  replaceFrom: batchForm.replaceFrom.trim(),
+                  replaceTo: batchForm.replaceTo.trim(),
                 });
-                setReplaceFrom("");
-                setReplaceTo("");
+                setBatchForm((prev) => ({ ...prev, replaceFrom: "", replaceTo: "" }));
               }}
             >
               <span>{tx(locale, "批量替换", "Replace")}</span>
@@ -318,14 +359,14 @@ export function LoraDatasetGallery({
         <SegmentedControl
           size="sm"
           value={filter}
-          onValueChange={setFilter}
+          onValueChange={(next) => setViewFilter((prev) => ({ ...prev, filter: next }))}
           options={filterOptions}
           aria-label="Filter dataset items"
         />
         <div className="w-64">
           <SearchInput
             value={query}
-            onValueChange={setQuery}
+            onValueChange={(next) => setViewFilter((prev) => ({ ...prev, query: next }))}
             placeholder={tx(locale, "搜索标注词、目录或 SHA…", "Search captions, folders, or SHA…")}
             aria-label="Search dataset items"
           />
@@ -433,7 +474,10 @@ export function LoraDatasetGallery({
           })}
         </div>
       )}
-      <Dialog open={pathImportOpen} onOpenChange={setPathImportOpen}>
+      <Dialog
+        open={importModal.open}
+        onOpenChange={(open) => setImportModal((prev) => ({ ...prev, open }))}
+      >
         <DialogContent className="max-w-md space-y-3">
           <DialogHeader>
             <DialogTitle>{tx(locale, "导入本地目录路径或关联既有素材 SHA-256", "Import Local Paths or Vault SHAs")}</DialogTitle>
@@ -445,8 +489,8 @@ export function LoraDatasetGallery({
               </span>
               <textarea
                 rows={3}
-                value={pathsRaw}
-                onChange={(e) => setPathsRaw(e.currentTarget.value)}
+                value={importModal.pathsRaw}
+                onChange={(e) => setImportModal((prev) => ({ ...prev, pathsRaw: e.currentTarget.value }))}
                 placeholder="D:\Datasets\character_raw"
                 aria-label="Dataset local import paths"
                 className="ui-input w-full p-2 font-mono text-xs"
@@ -458,8 +502,8 @@ export function LoraDatasetGallery({
               </span>
               <textarea
                 rows={2}
-                value={seedShasRaw}
-                onChange={(e) => setSeedShasRaw(e.currentTarget.value)}
+                value={importModal.seedShasRaw}
+                onChange={(e) => setImportModal((prev) => ({ ...prev, seedShasRaw: e.currentTarget.value }))}
                 placeholder="a1b2c3d4..."
                 aria-label="Existing asset SHA-256 list"
                 className="ui-input w-full p-2 font-mono text-xs"
@@ -467,23 +511,27 @@ export function LoraDatasetGallery({
             </label>
           </div>
           <DialogFooter className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => setPathImportOpen(false)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setImportModal((prev) => ({ ...prev, open: false }))}
+            >
               {t("common.cancel")}
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || (!pathsRaw.trim() && !seedShasRaw.trim())}
+              disabled={busy || (!importModal.pathsRaw.trim() && !importModal.seedShasRaw.trim())}
               onClick={() => {
                 void (async () => {
-                  const paths = pathsRaw
+                  const paths = importModal.pathsRaw
                     .split(/[\r\n]+/)
                     .map((s) => s.trim())
                     .filter(Boolean);
                   if (paths.length > 0) {
                     await onImportPathsToProject(paths, groupFolder.trim() || "default");
                   }
-                  const shas = splitCaptionTags(seedShasRaw);
+                  const shas = splitCaptionTags(importModal.seedShasRaw);
                   if (shas.length > 0) {
                     await onBatchUpsertSeeds(
                       shas.map((sha256) => ({
@@ -493,9 +541,7 @@ export function LoraDatasetGallery({
                       })),
                     );
                   }
-                  setPathsRaw("");
-                  setSeedShasRaw("");
-                  setPathImportOpen(false);
+                  setImportModal({ open: false, pathsRaw: "", seedShasRaw: "" });
                 })();
               }}
             >

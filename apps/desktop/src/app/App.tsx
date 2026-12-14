@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { APIError, HostStatus } from "@comfy-workbench/protocol";
+import { useMemo, useState } from "react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import type { HostStatus } from "@comfy-workbench/protocol";
 import { DEFAULT_APPEARANCE, extractAppearance, useAppearanceDocumentSync } from "@/infra/appearance";
 import { I18nProvider, type Locale } from "@/infra/i18n";
 import { getBootStatus } from "@/infra/ipc";
@@ -10,48 +10,54 @@ import { SafetyShieldProvider, TooltipProvider } from "@/ui";
 import { AppShell } from "./AppShell";
 import { BootFailureScreen } from "./BootFailureScreen";
 
-interface BootCheckState {
-  readonly loading: boolean;
-  readonly status: HostStatus;
-  readonly bootError?: APIError;
-}
-
-const INITIAL_BOOT_STATE: BootCheckState = {
-  loading: true,
-  status: { kind: "starting", build: "desktop", runningJobs: 0, openProposals: 0, pendingApprovals: 0, pendingLogins: 0 },
+const INITIAL_HOST_STATUS: HostStatus = {
+  kind: "starting",
+  build: "desktop",
+  runningJobs: 0,
+  openProposals: 0,
+  pendingApprovals: 0,
+  pendingLogins: 0,
 };
 
 function WorkbenchRoot({ initialTab }: { initialTab?: WorkspaceTab }) {
-  const [boot, setBoot] = useState<BootCheckState>(INITIAL_BOOT_STATE);
   const [localeOverride, setLocaleOverride] = useState<Locale | null>(null);
+  const bootQuery = useQuery({
+    queryKey: ["wb", "boot"],
+    queryFn: getBootStatus,
+    retry: false,
+  });
 
-  const checkBoot = useCallback(async () => {
-    setBoot((prev) => ({ ...prev, loading: true }));
-    const res = await getBootStatus();
-    setBoot({ loading: false, status: res.status, bootError: res.bootError ?? res.status.error });
-  }, []);
+  const bootStatus = bootQuery.data?.status ?? INITIAL_HOST_STATUS;
+  const bootError = bootQuery.data?.bootError ?? bootStatus.error;
+  const isBootLoading = bootQuery.isPending;
+  const isReady = !isBootLoading && bootStatus.kind === "ready" && !bootError;
 
-  useEffect(() => { void checkBoot(); }, [checkBoot]);
-
-  const isReady = !boot.loading && boot.status.kind === "ready" && !boot.bootError;
   const configQuery = useOpQuery("config.list", {}, { enabled: isReady });
-  const appearance = useMemo(() => (isReady ? extractAppearance(configQuery.data) : DEFAULT_APPEARANCE), [configQuery.data, isReady]);
+  const appearance = useMemo(
+    () => (isReady ? extractAppearance(configQuery.data) : DEFAULT_APPEARANCE),
+    [configQuery.data, isReady],
+  );
   useAppearanceDocumentSync(appearance);
 
   return (
     <I18nProvider locale={localeOverride ?? appearance.locale} setLocale={setLocaleOverride}>
       <SafetyShieldProvider initialPolicy="blur">
         <TooltipProvider>
-          {boot.loading ? (
+          {isBootLoading ? (
             <div data-testid="boot-loading" className="flex h-dvh w-full items-center justify-center bg-[var(--bg-app)] text-xs text-[var(--fg-muted)]">
               Comfy Workbench
             </div>
-          ) : boot.status.kind === "failed" || boot.bootError ? (
-            <BootFailureScreen status={boot.status} bootError={boot.bootError} onRetry={() => void checkBoot()} retrying={boot.loading} />
+          ) : bootStatus.kind === "failed" || bootError ? (
+            <BootFailureScreen
+              status={bootStatus}
+              bootError={bootError}
+              onRetry={() => void bootQuery.refetch()}
+              retrying={bootQuery.isFetching}
+            />
           ) : (
             <WorkspaceNavigationProvider initialTab={initialTab}>
               <WorkbenchEventSync />
-              <AppShell initialHostStatus={boot.status} />
+              <AppShell initialHostStatus={bootStatus} />
             </WorkspaceNavigationProvider>
           )}
         </TooltipProvider>

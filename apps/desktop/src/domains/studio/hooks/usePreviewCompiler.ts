@@ -21,6 +21,12 @@ const EMPTY_COMPILE_OUTPUT: PreviewCompileOutput = {
   diagnostics: [],
 };
 
+interface CompileSnapshotState {
+  readonly compiled: PreviewCompileOutput;
+  readonly compiling: boolean;
+  readonly compileError: string | null;
+}
+
 export function usePreviewCompiler(options: {
   collection: PromptCollection | null;
   scene: PromptScene | null;
@@ -32,19 +38,30 @@ export function usePreviewCompiler(options: {
   const { collection, scene, preset, workflowName, redactNsfw, onNotify } = options;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
-  const [compiled, setCompiled] = useState<PreviewCompileOutput>(EMPTY_COMPILE_OUTPUT);
-  const [compiling, setCompiling] = useState(false);
-  const [compileError, setCompileError] = useState<string | null>(null);
+
+  const [compileState, setCompileState] = useState<CompileSnapshotState>({
+    compiled: EMPTY_COMPILE_OUTPUT,
+    compiling: false,
+    compileError: null,
+  });
   const [lintEnabled, setLintEnabled] = useState(true);
   const [lintRules, setLintRules] = useState<LintRulesDocument | null>(null);
   const [translations, setTranslations] = useState<ReadonlyMap<string, TagEntry>>(new Map());
   const [compileTick, setCompileTick] = useState(0);
+
   const compileReqSeqRef = useRef(0);
   const lastEntityKeyRef = useRef("");
   const knownTagsCacheRef = useRef(new Map<string, TagEntry | null>());
+
+  const hasTarget = Boolean(collection && scene);
+  const compiled = hasTarget ? compileState.compiled : EMPTY_COMPILE_OUTPUT;
+  const compiling = hasTarget ? compileState.compiling : false;
+  const compileError = hasTarget ? compileState.compileError : null;
+
   const refreshCompile = useCallback(() => {
     setCompileTick((n) => n + 1);
   }, []);
+
   const loadLintRules = useCallback(async () => {
     try {
       const doc = await callOp("dictionary.lintRules.get", {});
@@ -53,9 +70,19 @@ export function usePreviewCompiler(options: {
       // Non-fatal if caller lacks studio read grant or dictionary rules are uninitialized.
     }
   }, []);
+
   useEffect(() => {
-    void loadLintRules();
-  }, [loadLintRules]);
+    let cancelled = false;
+    void callOp("dictionary.lintRules.get", {})
+      .then((doc) => {
+        if (!cancelled) setLintRules(doc);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     return subscribeEvents((ev) => {
       if (
@@ -67,18 +94,18 @@ export function usePreviewCompiler(options: {
       }
     });
   }, [loadLintRules, refreshCompile]);
+
   useEffect(() => {
     if (!collection || !scene) {
-      setCompiled(EMPTY_COMPILE_OUTPUT);
-      setCompileError(null);
       return;
     }
-    const entityKey = `${collection.id}:${scene.id}:${workflowName}:${redactNsfw}`;
+    const entityKey = `${collection.id}:${scene.id}:${workflowName}:${redactNsfw}:${compileTick}`;
     const immediate = entityKey !== lastEntityKeyRef.current;
     lastEntityKeyRef.current = entityKey;
     const seq = ++compileReqSeqRef.current;
+
     const executeCompile = async () => {
-      setCompiling(true);
+      setCompileState((prev) => ({ ...prev, compiling: true }));
       try {
         const res = await callOp("scene.previewCompile", {
           collectionId: collection.id,
@@ -90,28 +117,28 @@ export function usePreviewCompiler(options: {
           redactNsfw,
         });
         if (seq === compileReqSeqRef.current) {
-          setCompiled(res);
-          setCompileError(null);
+          setCompileState({ compiled: res, compiling: false, compileError: null });
         }
       } catch (err) {
-        if (seq === compileReqSeqRef.current) setCompileError(formatWorkbenchErrorMessage(err));
-      } finally {
-        if (seq === compileReqSeqRef.current) setCompiling(false);
+        if (seq === compileReqSeqRef.current) {
+          setCompileState((prev) => ({
+            ...prev,
+            compiling: false,
+            compileError: formatWorkbenchErrorMessage(err),
+          }));
+        }
       }
     };
-    if (immediate) {
-      void executeCompile();
-      return;
-    }
+
     const timer = setTimeout(() => {
       void executeCompile();
-    }, PREVIEW_COMPILE_DEBOUNCE_MS);
+    }, immediate ? 0 : PREVIEW_COMPILE_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(timer);
     };
   }, [collection, scene, preset, workflowName, redactNsfw, compileTick]);
-  // Batch bilingual dictionary.lookup for all tags visible in active collection, scene, and compiled tokens
+
   const visibleTagKeys = useMemo(() => {
     const keys = new Set<string>();
     const collect = (raw: string) => {
@@ -136,6 +163,7 @@ export function usePreviewCompiler(options: {
     for (const entry of compiled.negativeTokens) collect(entry.token.raw);
     return [...keys];
   }, [collection, compiled.negativeTokens, compiled.positiveTokens, scene]);
+
   useEffect(() => {
     const missing = visibleTagKeys.filter((k) => !knownTagsCacheRef.current.has(k));
     if (missing.length === 0) return;
@@ -160,6 +188,7 @@ export function usePreviewCompiler(options: {
       cancelled = true;
     };
   }, [visibleTagKeys]);
+
   const saveLintRules = useCallback(
     async (nextDoc: LintRulesDocument) => {
       const updated = await callOp("dictionary.lintRules.update", nextDoc);
@@ -169,6 +198,7 @@ export function usePreviewCompiler(options: {
     },
     [refreshCompile],
   );
+
   const whitelistTag = useCallback(
     async (rawTag: string, category?: number, zh?: string) => {
       const tag = canonicalTagName(rawTag) || rawTag.trim();
@@ -189,6 +219,7 @@ export function usePreviewCompiler(options: {
     },
     [refreshCompile],
   );
+
   const activeDiagnostics: readonly LintDiagnostic[] = useMemo(
     () => (lintEnabled ? compiled.diagnostics : []),
     [compiled.diagnostics, lintEnabled],
@@ -231,6 +262,7 @@ export function usePreviewCompiler(options: {
     }
     return map;
   }, [activeDiagnostics]);
+
   return {
     compiled,
     compiling,

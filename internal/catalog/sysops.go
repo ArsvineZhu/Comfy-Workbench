@@ -17,112 +17,114 @@ import (
 	"time"
 )
 
-type EmptyInput struct{}
-type AckOutput struct {
-	OK bool `json:"ok"`
-}
-type SystemFontsOutput struct {
-	Fonts []string `json:"fonts"`
-}
-type SystemScreenshotOutput struct {
-	MimeType string `json:"mimeType"`
-	DataB64  string `json:"dataB64"`
-}
-type DiagRecordInput struct {
-	Source  string         `json:"source,omitempty"`
-	Level   string         `json:"level,omitempty"`
-	Name    string         `json:"name"`
-	TraceID string         `json:"traceId,omitempty"`
-	SpanID  string         `json:"spanId,omitempty"`
-	Fields  map[string]any `json:"fields,omitempty"`
-}
-type DiagRecordOutput struct {
-	Recorded bool   `json:"recorded"`
-	TraceID  string `json:"traceId"`
-}
-type DiagShowInput struct {
-	TraceID string `json:"traceId,omitempty"`
-}
-type ConfigKeyInput struct {
-	Key string `json:"key"`
-}
-type ConfigSetInput struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
-}
-type LoginStartInput struct {
-	ClientName string             `json:"clientName,omitempty"`
-	Refresh    bool               `json:"refresh,omitempty"`
-	Requested  contract.GrantSpec `json:"requested"`
-}
-type LoginPollInput struct {
-	RequestID string `json:"requestId"`
-}
-type LoginApproveInput struct {
-	RequestID string              `json:"requestId"`
-	Override  *contract.GrantSpec `json:"override,omitempty"`
-	ExpiresIn string              `json:"expiresIn,omitempty"`
-}
-type LoginDenyInput struct {
-	RequestID string `json:"requestId"`
-}
-type IDInput struct {
-	ID string `json:"id"`
-}
-type TokenCreateInput struct {
-	Name      string             `json:"name"`
-	Note      string             `json:"note,omitempty"`
-	Grant     contract.GrantSpec `json:"grant"`
-	ExpiresIn string             `json:"expiresIn,omitempty"`
-}
-type TokenEditInput struct {
-	ID          string                                               `json:"id"`
-	Name        *string                                              `json:"name,omitempty"`
-	Note        *string                                              `json:"note,omitempty"`
-	OwnerLevel  *bool                                                `json:"ownerLevel,omitempty"`
-	Scope       *contract.ResourceScope                              `json:"scope,omitempty"`
-	Permissions map[contract.PermissionArea]contract.PermissionLevel `json:"permissions,omitempty"`
-	Images      *contract.ImageLevel                                 `json:"images,omitempty"`
-	ExpiresIn   string                                               `json:"expiresIn,omitempty"`
-}
-type TokenRegenerateInput struct {
-	ID        string `json:"id"`
-	ExpiresIn string `json:"expiresIn,omitempty"`
-}
-type TokenResourceInput struct {
-	TokenID string                `json:"tokenId"`
-	Kind    contract.ResourceKind `json:"kind"`
-	ID      string                `json:"id"`
-}
-type ProposalListInput struct {
-	Status string `json:"status,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-}
-type AuditListInput struct {
-	TokenID string `json:"tokenId,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
-}
-type JobListInput struct {
-	Status string `json:"status,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-}
-type JobIDInput struct {
-	ID contract.JobID `json:"id"`
-}
-type JobOutputInput struct {
-	ID       contract.JobID `json:"id"`
-	AfterSeq int64          `json:"afterSeq,omitempty"`
-	Limit    int            `json:"limit,omitempty"`
-}
-type JobRejectInput struct {
-	ID     contract.JobID `json:"id"`
-	Reason string         `json:"reason,omitempty"`
-}
-type JobInputSubmit struct {
-	ID       contract.JobID `json:"id"`
-	PromptID string         `json:"promptId,omitempty"`
-	Value    string         `json:"value"`
-}
+type (
+	EmptyInput struct{}
+	AckOutput  struct {
+		OK bool `json:"ok"`
+	}
+	SystemFontsOutput struct {
+		Fonts []string `json:"fonts"`
+	}
+	SystemScreenshotOutput struct {
+		MimeType string `json:"mimeType"`
+		DataB64  string `json:"dataB64"`
+	}
+	DiagRecordInput struct {
+		Source  string         `json:"source,omitempty"`
+		Level   string         `json:"level,omitempty"`
+		Name    string         `json:"name"`
+		TraceID string         `json:"traceId,omitempty"`
+		SpanID  string         `json:"spanId,omitempty"`
+		Fields  map[string]any `json:"fields,omitempty"`
+	}
+	DiagRecordOutput struct {
+		Recorded bool   `json:"recorded"`
+		TraceID  string `json:"traceId"`
+	}
+	DiagShowInput struct {
+		TraceID string `json:"traceId,omitempty"`
+	}
+	ConfigKeyInput struct {
+		Key string `json:"key"`
+	}
+	ConfigSetInput struct {
+		Key   string `json:"key"`
+		Value any    `json:"value"`
+	}
+	LoginStartInput struct {
+		ClientName string             `json:"clientName,omitempty"`
+		Refresh    bool               `json:"refresh,omitempty"`
+		Requested  contract.GrantSpec `json:"requested"`
+	}
+	LoginPollInput struct {
+		RequestID string `json:"requestId"`
+	}
+	LoginApproveInput struct {
+		RequestID string              `json:"requestId"`
+		Override  *contract.GrantSpec `json:"override,omitempty"`
+		ExpiresIn string              `json:"expiresIn,omitempty"`
+	}
+	LoginDenyInput struct {
+		RequestID string `json:"requestId"`
+	}
+	IDInput struct {
+		ID string `json:"id"`
+	}
+	TokenCreateInput struct {
+		Name      string             `json:"name"`
+		Note      string             `json:"note,omitempty"`
+		Grant     contract.GrantSpec `json:"grant"`
+		ExpiresIn string             `json:"expiresIn,omitempty"`
+	}
+	TokenEditInput struct {
+		ID          string                                               `json:"id"`
+		Name        *string                                              `json:"name,omitempty"`
+		Note        *string                                              `json:"note,omitempty"`
+		OwnerLevel  *bool                                                `json:"ownerLevel,omitempty"`
+		Scope       *contract.ResourceScope                              `json:"scope,omitempty"`
+		Permissions map[contract.PermissionArea]contract.PermissionLevel `json:"permissions,omitempty"`
+		Images      *contract.ImageLevel                                 `json:"images,omitempty"`
+		ExpiresIn   string                                               `json:"expiresIn,omitempty"`
+	}
+	TokenRegenerateInput struct {
+		ID        string `json:"id"`
+		ExpiresIn string `json:"expiresIn,omitempty"`
+	}
+	TokenResourceInput struct {
+		TokenID string                `json:"tokenId"`
+		Kind    contract.ResourceKind `json:"kind"`
+		ID      string                `json:"id"`
+	}
+	ProposalListInput struct {
+		Status string `json:"status,omitempty"`
+		Limit  int    `json:"limit,omitempty"`
+	}
+	AuditListInput struct {
+		TokenID string `json:"tokenId,omitempty"`
+		Limit   int    `json:"limit,omitempty"`
+	}
+	JobListInput struct {
+		Status string `json:"status,omitempty"`
+		Limit  int    `json:"limit,omitempty"`
+	}
+	JobIDInput struct {
+		ID contract.JobID `json:"id"`
+	}
+	JobOutputInput struct {
+		ID       contract.JobID `json:"id"`
+		AfterSeq int64          `json:"afterSeq,omitempty"`
+		Limit    int            `json:"limit,omitempty"`
+	}
+	JobRejectInput struct {
+		ID     contract.JobID `json:"id"`
+		Reason string         `json:"reason,omitempty"`
+	}
+	JobInputSubmit struct {
+		ID       contract.JobID `json:"id"`
+		PromptID string         `json:"promptId,omitempty"`
+		Value    string         `json:"value"`
+	}
+)
 
 func withOptDur[Out any](raw string, fn func(*time.Duration) (Out, error)) (Out, error) {
 	var zero Out
@@ -172,28 +174,18 @@ func regOp[In, Out any](c *Catalog, name, summary string, req auth.Requirement, 
 	Register(c, Descriptor{Name: name, Summary: summary, Req: req, Risk: risk, Positional: pos}, fn)
 }
 func (c *Catalog) RegisterSysOps() {
+	c.registerDiagAndConfigOps()
+	c.registerAuthAndWorkOps()
+}
+
+func (c *Catalog) registerDiagAndConfigOps() {
 	regOp(c, "status", "Report host health, build, and active queue counts", auth.Public(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) (contract.HostStatus, error) {
 		var running, awaiting, openProps, pendingLogins int
 		if x.Work != nil {
-			for _, st := range []contract.JobStatus{contract.JobRunning, contract.JobWaitingInput, contract.JobAwaitingApproval} {
-				s := st
-				if list, err := x.Work.List(ctx, &s, 500); err == nil {
-					if st == contract.JobAwaitingApproval {
-						awaiting = len(list)
-					} else {
-						running += len(list)
-					}
-				}
-			}
+			running, awaiting, _ = x.Work.ActiveCounts(ctx)
 		}
 		if x.Auth != nil {
-			pStatus := contract.ProposalOpen
-			if list, err := x.Auth.ListProposals(ctx, &pStatus, 500); err == nil {
-				openProps = len(list)
-			}
-			if list, err := x.Auth.ListPendingLogins(ctx); err == nil {
-				pendingLogins = len(list)
-			}
+			openProps, pendingLogins = x.Auth.ActiveCounts(ctx)
 		}
 		c.mu.RLock()
 		tgtFn := c.activeTgtFn
@@ -276,6 +268,9 @@ func (c *Catalog) RegisterSysOps() {
 	regOp(c, "config.reset", "Reset a configuration key to its default value", auth.Area(contract.AreaSettings, contract.PermWrite), RiskNormal, []string{"key"}, func(ctx context.Context, x *CallCtx, in ConfigKeyInput) (contract.SetConfigOutcome, error) {
 		return mutateCfg(in.Key, func() (contract.SetConfigOutcome, error) { return x.Config.Reset(ctx, x.Access.IsOwner(), in.Key) })
 	})
+}
+
+func (c *Catalog) registerAuthAndWorkOps() {
 	regOp(c, "auth.whoami", "Inspect current caller identity and effective permissions", auth.Public(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) (contract.CallerView, error) {
 		if x.Caller.Kind() == "token" && x.Caller.Token() != nil && x.Auth != nil {
 			if tv, err := x.Auth.ViewToken(ctx, x.Caller.Token().ID); err == nil {

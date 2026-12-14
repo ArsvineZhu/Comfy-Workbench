@@ -13,6 +13,7 @@ linters:
     - exhaustive
     - forbidigo
     - gocritic
+    - gocyclo
     - govet
     - nilerr
     - revive
@@ -37,6 +38,8 @@ linters:
           msg: use structured diagnostics via internal/diag instead of fmt.Print*
         - pattern: ^log\.(Print|Fatal|Panic)(|f|ln)$
           msg: use structured diagnostics via internal/diag instead of stdlib log
+    gocyclo:
+      min-complexity: 35
     revive:
       rules:
         - name: blank-imports
@@ -66,3 +69,4 @@ linters:
         linters:
           - forbidigo
           - errchkjson
+          - gocyclo

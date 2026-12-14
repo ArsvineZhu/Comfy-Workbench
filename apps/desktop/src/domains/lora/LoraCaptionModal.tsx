@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   LoraProjectItemView,
   QuickTagGroup,
@@ -30,6 +30,26 @@ interface LoraCaptionModalProps {
   }) => Promise<void>;
 }
 
+interface CaptionItemDraft {
+  readonly sha256: string;
+  readonly captionText: string;
+  readonly folderText: string;
+  readonly excluded: boolean;
+  readonly maskRects: readonly WatermarkRect[];
+  readonly tagSearch: string;
+}
+
+function buildCaptionDraft(item: LoraProjectItemView): CaptionItemDraft {
+  return {
+    sha256: item.sha256,
+    captionText: itemDisplayCaption(item),
+    folderText: item.groupFolder || "default",
+    excluded: item.excluded,
+    maskRects: [...(item.maskRects ?? [])],
+    tagSearch: "",
+  };
+}
+
 export function LoraCaptionModal({
   open,
   projectName,
@@ -43,34 +63,34 @@ export function LoraCaptionModal({
   onSaveItem,
 }: LoraCaptionModalProps): React.JSX.Element {
   const { locale, t } = useI18n();
-  const [captionText, setCaptionText] = useState("");
-  const [folderText, setFolderText] = useState("default");
-  const [excluded, setExcluded] = useState(false);
-  const [maskRects, setMaskRects] = useState<WatermarkRect[]>([]);
-  const [tagSearch, setTagSearch] = useState("");
+  const [editedDraft, setEditedDraft] = useState<CaptionItemDraft | null>(null);
   const [boxCoord, setBoxCoord] = useState({ x: 75, y: 80, w: 20, h: 15 });
   const [detectingWm, setDetectingWm] = useState(false);
 
-  useEffect(() => {
-    if (!item) return;
-    setCaptionText(itemDisplayCaption(item));
-    setFolderText(item.groupFolder || "default");
-    setExcluded(item.excluded);
-    setMaskRects([...(item.maskRects ?? [])]);
-    setTagSearch("");
-  }, [item]);
+  const draft =
+    item
+      ? editedDraft?.sha256 === item.sha256
+        ? editedDraft
+        : buildCaptionDraft(item)
+      : null;
 
+  const patchDraft = (patch: Partial<Omit<CaptionItemDraft, "sha256">>) => {
+    if (!draft) return;
+    setEditedDraft({ ...draft, ...patch });
+  };
+
+  const tagSearch = draft?.tagSearch ?? "";
   const dictSearchQuery = useOpQuery(
     "dictionary.search",
     { query: tagSearch.trim(), limit: 8 },
     { enabled: open && tagSearch.trim().length >= 2 },
   );
 
-  if (!item) {
+  if (!item || !draft) {
     return <Dialog open={false} onOpenChange={onOpenChange}><span /></Dialog>;
   }
 
-  const currentTags = splitCaptionTags(captionText);
+  const currentTags = splitCaptionTags(draft.captionText);
   const currentLower = new Set(currentTags.map((tok) => tok.toLowerCase()));
   const groups = quickTagGroups.length > 0 ? quickTagGroups : DEFAULT_QUICK_TAG_GROUPS;
 
@@ -81,7 +101,7 @@ export function LoraCaptionModal({
     const next = currentLower.has(low)
       ? currentTags.filter((tok) => tok.toLowerCase() !== low)
       : [...currentTags, clean];
-    setCaptionText(next.join(", "));
+    patchDraft({ captionText: next.join(", ") });
   };
 
   const handleDetectWatermark = async () => {
@@ -91,8 +111,7 @@ export function LoraCaptionModal({
         sha256: item.sha256,
         preferGpu: true,
       });
-      const merged = [...maskRects, ...detected.candidates].slice(0, 32);
-      setMaskRects(merged);
+      patchDraft({ maskRects: [...draft.maskRects, ...detected.candidates].slice(0, 32) });
     } finally {
       setDetectingWm(false);
     }
@@ -101,15 +120,17 @@ export function LoraCaptionModal({
   const handleAddCoordBox = () => {
     const { x, y, w, h } = boxCoord;
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > 100 || y + h > 100) return;
-    setMaskRects((prev) => [
-      ...prev,
-      {
-        x: Number((x / 100).toFixed(4)),
-        y: Number((y / 100).toFixed(4)),
-        w: Number((w / 100).toFixed(4)),
-        h: Number((h / 100).toFixed(4)),
-      },
-    ]);
+    patchDraft({
+      maskRects: [
+        ...draft.maskRects,
+        {
+          x: Number((x / 100).toFixed(4)),
+          y: Number((y / 100).toFixed(4)),
+          w: Number((w / 100).toFixed(4)),
+          h: Number((h / 100).toFixed(4)),
+        },
+      ],
+    });
   };
 
   return (
@@ -157,24 +178,24 @@ export function LoraCaptionModal({
             </div>
             <div className="flex items-center justify-between gap-2">
               <Input
-                value={folderText}
-                onChange={(e) => setFolderText(e.currentTarget.value)}
+                value={draft.folderText}
+                onChange={(e) => patchDraft({ folderText: e.currentTarget.value })}
                 aria-label="Item group folder"
                 className="font-mono"
               />
               <Button
                 size="sm"
-                variant={excluded ? "secondary" : "outline"}
-                onClick={() => setExcluded((v) => !v)}
+                variant={draft.excluded ? "secondary" : "outline"}
+                onClick={() => patchDraft({ excluded: !draft.excluded })}
               >
-                {excluded ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Ban className="h-3.5 w-3.5" />}
-                <span>{excluded ? tx(locale, "已排除", "Excluded") : tx(locale, "训练启用", "Active")}</span>
+                {draft.excluded ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Ban className="h-3.5 w-3.5" />}
+                <span>{draft.excluded ? tx(locale, "已排除", "Excluded") : tx(locale, "训练启用", "Active")}</span>
               </Button>
             </div>
             <div className="space-y-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold">
-                  RGBA Masks ({maskRects.length})
+                  RGBA Masks ({draft.maskRects.length})
                 </span>
                 <Button
                   size="sm"
@@ -203,13 +224,13 @@ export function LoraCaptionModal({
                   <Plus className="h-3 w-3" />
                 </Button>
               </div>
-              {maskRects.length > 0 ? (
+              {draft.maskRects.length > 0 ? (
                 <div className="flex flex-wrap gap-1 pt-1">
-                  {maskRects.map((r, i) => (
+                  {draft.maskRects.map((r, i) => (
                     <button
                       key={`${i}-${r.x}-${r.y}`}
                       type="button"
-                      onClick={() => setMaskRects((prev) => prev.filter((_, idx) => idx !== i))}
+                      onClick={() => patchDraft({ maskRects: draft.maskRects.filter((_, idx) => idx !== i) })}
                       className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px]"
                     >
                       <span>#{i + 1}</span>
@@ -227,16 +248,16 @@ export function LoraCaptionModal({
               </span>
               <textarea
                 rows={4}
-                value={captionText}
-                onChange={(e) => setCaptionText(e.currentTarget.value)}
+                value={draft.captionText}
+                onChange={(e) => patchDraft({ captionText: e.currentTarget.value })}
                 aria-label="Sample caption override"
                 className="ui-input w-full p-2 font-mono text-xs"
               />
             </label>
             <div className="space-y-1">
               <Input
-                value={tagSearch}
-                onChange={(e) => setTagSearch(e.currentTarget.value)}
+                value={draft.tagSearch}
+                onChange={(e) => patchDraft({ tagSearch: e.currentTarget.value })}
                 placeholder={tx(locale, "检索 Danbooru 双语词库补全标签…", "Search bilingual tag dictionary…")}
                 aria-label="Dictionary autocomplete"
               />
@@ -292,10 +313,10 @@ export function LoraCaptionModal({
             onClick={() =>
               void onSaveItem({
                 sha256: item.sha256,
-                groupFolder: folderText.trim() || "default",
-                captionOverride: captionText.trim(),
-                excluded,
-                maskRects,
+                groupFolder: draft.folderText.trim() || "default",
+                captionOverride: draft.captionText.trim(),
+                excluded: draft.excluded,
+                maskRects: draft.maskRects,
               })
             }
           >

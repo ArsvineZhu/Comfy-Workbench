@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	toml "github.com/pelletier/go-toml/v2"
+	"hash"
 	"io"
 	"io/fs"
 	"net/http"
@@ -714,6 +715,71 @@ func (s *Service) EnqueueDownload(ctx context.Context, callerID string, payload 
 	}
 	return s.work.View(ctx, jobID)
 }
+func openDownloadPartFile(partPath string, resumed bool) (*os.File, hash.Hash, error) {
+	hasher := sha256.New()
+	if !resumed {
+		f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		return f, hasher, err
+	}
+	f, err := os.OpenFile(partPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := io.Copy(hasher, f); err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, hasher, nil
+}
+
+func (s *Service) streamDownloadBody(ctx context.Context, job *work.Job, dst io.Writer, hasher hash.Hash, body io.Reader, spec contract.ModelSpec, resumeOffset, totalBytes int64) (int64, error) {
+	progressBytes, progressInterval := int64(1<<20), time.Duration(1<<0x1c)*time.Nanosecond
+	if s.cfg != nil {
+		tun := s.cfg.Tuning().External.Transfer
+		progressBytes, progressInterval = cmp.Or(tun.ProgressBytes, progressBytes), cmp.Or(tun.ProgressInterval, progressInterval)
+	}
+	written, lastReportBytes, lastReportTime := resumeOffset, resumeOffset, time.Now()
+	reportProgress := func(force bool) {
+		now := time.Now()
+		if !force && (written-lastReportBytes) < progressBytes && now.Sub(lastReportTime) < progressInterval {
+			return
+		}
+		lastReportBytes, lastReportTime = written, now
+		totalStep, curStep := max(int(totalBytes>>0x0a), 0), int(written>>0x0a)
+		if totalBytes > 0 && totalBytes < (1<<20) {
+			totalStep, curStep = int(totalBytes), int(written)
+		}
+		job.Progress(contract.JobProgress{Kind: "transfer", Phase: "download", Step: curStep, Total: totalStep, Message: fmt.Sprintf("downloading %s (%d bytes)", spec.SaveAs, written)})
+	}
+	reportProgress(true)
+	buf := make([]byte, 1<<16)
+	for {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return written, ctxErr
+		}
+		n, rErr := body.Read(buf)
+		if n > 0 {
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				return written, wErr
+			}
+			_, _ = hasher.Write(buf[:n])
+			written += int64(n)
+			reportProgress(false)
+		}
+		if errors.Is(rErr, io.EOF) {
+			reportProgress(true)
+			return written, nil
+		}
+		if rErr != nil {
+			return written, diag.Wrap(rErr, contract.ErrUpstream, "stream interrupted during model download", map[string]any{"id": spec.ID})
+		}
+	}
+}
+
 func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error) {
 	if s.httpClient == nil {
 		return nil, diag.NewFault(contract.ErrInternal, "external http client not configured", nil)
@@ -764,69 +830,18 @@ func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error
 	default:
 		return nil, diag.NewFault(contract.ErrUpstream, fmt.Sprintf("unexpected download http status %d", resp.StatusCode), map[string]any{"id": targetSpec.ID, "status": resp.StatusCode})
 	}
-	hasher := sha256.New()
-	var partFile *os.File
-	if resumed {
-		if partFile, err = os.OpenFile(partPath, os.O_RDWR, 0o600); err != nil {
-			return nil, err
-		}
-		if _, copyErr := io.Copy(hasher, partFile); copyErr != nil {
-			_ = partFile.Close()
-			return nil, copyErr
-		}
-		if _, seekErr := partFile.Seek(0, io.SeekEnd); seekErr != nil {
-			_ = partFile.Close()
-			return nil, seekErr
-		}
-	} else if partFile, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err != nil {
+	partFile, hasher, err := openDownloadPartFile(partPath, resumed)
+	if err != nil {
 		return nil, err
 	}
 	totalBytes := targetSpec.Bytes
 	if resp.ContentLength > 0 {
 		totalBytes = resumeOffset + resp.ContentLength
 	}
-	progressBytes, progressInterval := int64(1<<20), time.Duration(1<<0x1c)*time.Nanosecond
-	if s.cfg != nil {
-		tun := s.cfg.Tuning().External.Transfer
-		progressBytes, progressInterval = cmp.Or(tun.ProgressBytes, progressBytes), cmp.Or(tun.ProgressInterval, progressInterval)
-	}
-	written, lastReportBytes, lastReportTime := resumeOffset, resumeOffset, time.Now()
-	reportProgress := func(force bool) {
-		now := time.Now()
-		if !force && (written-lastReportBytes) < progressBytes && now.Sub(lastReportTime) < progressInterval {
-			return
-		}
-		lastReportBytes, lastReportTime = written, now
-		totalStep, curStep := max(int(totalBytes>>0x0a), 0), int(written>>0x0a)
-		if totalBytes > 0 && totalBytes < (1<<20) {
-			totalStep, curStep = int(totalBytes), int(written)
-		}
-		job.Progress(contract.JobProgress{Kind: "transfer", Phase: "download", Step: curStep, Total: totalStep, Message: fmt.Sprintf("downloading %s (%d bytes)", targetSpec.SaveAs, written)})
-	}
-	reportProgress(true)
-	buf := make([]byte, 1<<16)
-	for {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			_ = partFile.Close()
-			return nil, ctxErr
-		}
-		n, rErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, wErr := partFile.Write(buf[:n]); wErr != nil {
-				_ = partFile.Close()
-				return nil, wErr
-			}
-			_, _ = hasher.Write(buf[:n])
-			written += int64(n)
-			reportProgress(false)
-		}
-		if errors.Is(rErr, io.EOF) {
-			break
-		}
-		if rErr != nil {
-			_ = partFile.Close()
-			return nil, diag.Wrap(rErr, contract.ErrUpstream, "stream interrupted during model download", map[string]any{"id": targetSpec.ID})
-		}
+	written, err := s.streamDownloadBody(ctx, job, partFile, hasher, resp.Body, targetSpec, resumeOffset, totalBytes)
+	if err != nil {
+		_ = partFile.Close()
+		return nil, err
 	}
 	if err := cmp.Or(partFile.Sync(), partFile.Close()); err != nil {
 		return nil, err
@@ -839,7 +854,6 @@ func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error
 	if err := os.Rename(partPath, dstPath); err != nil {
 		return nil, err
 	}
-	reportProgress(true)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		if _, execErr := c.Tx().ExecContext(ctx, `INSERT INTO model_entries (`+selectModelCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?) ON CONFLICT(id) DO UPDATE SET url = CASE WHEN excluded.url != '' THEN excluded.url ELSE model_entries.url END, bytes = excluded.bytes, sha256 = excluded.sha256, installed = 1, verified = 1, local_path = excluded.local_path, updated_at = excluded.updated_at`,

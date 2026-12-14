@@ -46,129 +46,77 @@ func DefaultModules(repoRoot string) []DomainModule {
 	return []DomainModule{&coreDomainsModule{repoRoot: repoRoot}}
 }
 
-type coreDomainsModule struct {
-	repoRoot string
-}
+type coreDomainsModule struct{ repoRoot string }
 
 func (m *coreDomainsModule) SchemaFragments() []store.Fragment {
 	return []store.Fragment{
-		dictionary.Schema(),
-		models.Schema(),
-		assets.Schema(),
-		workflows.SchemaFragment(),
-		generation.SchemaFragment(),
-		vision.Schema(),
-		compute.Schema(),
-		training.Schema(),
+		dictionary.Schema(), models.Schema(), assets.Schema(), workflows.SchemaFragment(),
+		generation.SchemaFragment(), vision.Schema(), compute.Schema(), training.Schema(),
 	}
 }
 
 func (m *coreDomainsModule) Wire(rt *Runtime) error {
-	repoRoot := resolveWorkspaceRoot(m.repoRoot)
-	visionDir := filepath.Join(rt.DataDir, "models", "vision")
-	comfyRoot := os.Getenv("WORKBENCH_COMFY_ROOT")
-	tun := rt.Config.Tuning()
+	repoRoot, visionDir, comfyRoot := resolveWorkspaceRoot(m.repoRoot), filepath.Join(rt.DataDir, "models", "vision"), os.Getenv("WORKBENCH_COMFY_ROOT")
+	tun, pyEnv := rt.Config.Tuning(), workerPythonEnv(repoRoot)
 	httpOpts := external.HTTPOptions{
-		MaxRedirects:           tun.External.Http.MaxRedirects,
-		RequestTimeout:         tun.External.Http.RequestTimeout,
-		ConnectTimeout:         tun.External.Http.ConnectTimeout,
-		ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
+		MaxRedirects: tun.External.Http.MaxRedirects, RequestTimeout: tun.External.Http.RequestTimeout,
+		ConnectTimeout: tun.External.Http.ConnectTimeout, ExternalConnectTimeout: tun.External.Http.ExternalConnectTimeout,
 	}
-
-	pyEnv := workerPythonEnv(repoRoot)
 	visionClient := visionworker.New(visionworker.Options{
-		WorkDir:       repoRoot,
-		Env:           pyEnv,
-		ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit:   int(tun.External.Process.StderrRing),
-		RPCTimeout:    tun.External.Worker.RpcTimeout,
+		WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
+		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
 	colabClient := colab.New(colab.Options{
-		WorkDir:       repoRoot,
-		Env:           pyEnv,
-		ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit:   int(tun.External.Process.StderrRing),
-		RPCTimeout:    tun.External.Worker.RpcTimeout,
+		WorkDir: repoRoot, Env: pyEnv, ShutdownGrace: tun.Work.ShutdownGrace,
+		StderrLimit: int(tun.External.Process.StderrRing), RPCTimeout: tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
-	comfyClient := comfyui.New(httpOpts)
-	llmClient := llm.New(httpOpts)
+	comfyClient, llmClient := comfyui.New(httpOpts), llm.New(httpOpts)
 
 	dictSvc, err := dictionary.New(rt.DB, rt.Work, rt.Config, rt.DataDir, repoRoot)
 	if err != nil {
 		return err
 	}
 	modelsSvc, err := models.New(rt.DB, rt.Work, rt.Config, rt.ExternalHTTP, models.SecretReaderFunc(rt.Keyring.Get), models.Options{
-		DataDir:   rt.DataDir,
-		RepoRoot:  repoRoot,
-		ComfyRoot: comfyRoot,
-		VisionDir: visionDir,
+		DataDir: rt.DataDir, RepoRoot: repoRoot, ComfyRoot: comfyRoot, VisionDir: visionDir,
 	})
 	if err != nil {
 		return err
 	}
-
 	safetyBridge := &hostSafetyBridge{auth: rt.Auth}
 	assetsSvc, err := assets.New(rt.DB, rt.Work, rt.Blobs, rt.Config, safetyBridge, assets.Options{
-		DataDir:   rt.DataDir,
-		ComfyRoot: comfyRoot,
-		Vision:    safetyBridge,
+		DataDir: rt.DataDir, ComfyRoot: comfyRoot, Vision: safetyBridge,
 	})
 	if err != nil {
 		return err
 	}
-
 	computeSvc := compute.New(rt.DataDir, rt.DB, rt.Work, rt.Config, colabClient, compute.Deps{
 		Models: &hostComputeModelsBridge{models: modelsSvc},
 	})
 	assetPort := &hostAssetPortBridge{assets: assetsSvc}
 	visionSvc := vision.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, visionClient, vision.Deps{
-		Assets: assetPort,
-		Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir},
-		Cloud:  computeSvc,
+		Assets: assetPort, Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir}, Cloud: computeSvc,
 	})
 	safetyBridge.vision = visionSvc
 
 	wfSvc, err := workflows.New(workflows.Options{
-		DB:           rt.DB,
-		Work:         rt.Work,
-		Config:       rt.Config,
-		LLM:          llmClient,
-		Linter:       dictSvc,
-		Secrets:      rt.Keyring,
-		ObjectInfo:   &hostObjectInfoBridge{comfy: comfyClient, compute: computeSvc},
-		WorkflowsDir: filepath.Join(repoRoot, "workflows"),
+		DB: rt.DB, Work: rt.Work, Config: rt.Config, LLM: llmClient, Linter: dictSvc, Secrets: rt.Keyring,
+		ObjectInfo: &hostObjectInfoBridge{comfy: comfyClient, compute: computeSvc}, WorkflowsDir: filepath.Join(repoRoot, "workflows"),
 	})
 	if err != nil {
 		return err
 	}
-
 	genSvc, err := generation.New(generation.Options{
-		DB:       rt.DB,
-		Blobs:    rt.Blobs,
-		Work:     rt.Work,
-		Config:   rt.Config,
-		Comfy:    comfyClient,
-		Compiler: wfSvc,
-		Targets:  computeSvc,
-		Assets:   &hostGenerationAssetBridge{assets: assetsSvc, blobs: rt.Blobs},
+		DB: rt.DB, Blobs: rt.Blobs, Work: rt.Work, Config: rt.Config, Comfy: comfyClient,
+		Compiler: wfSvc, Targets: computeSvc, Assets: &hostGenerationAssetBridge{assets: assetsSvc, blobs: rt.Blobs},
 	})
 	if err != nil {
 		return err
 	}
-
 	trainSvc := training.New(rt.DataDir, repoRoot, rt.DB, rt.Blobs, rt.Work, rt.Config, training.Deps{
-		Assets: assetPort,
-		Vision: visionSvc,
-		Models: &hostTrainingModelsBridge{models: modelsSvc},
-		Colab:  computeSvc,
+		Assets: assetPort, Vision: visionSvc, Models: &hostTrainingModelsBridge{models: modelsSvc}, Colab: computeSvc,
 	})
 
-	rt.Catalog.SetActiveTargetProvider(func() string {
-		if tgt, tErr := computeSvc.ActiveTarget(context.Background()); tErr == nil && tgt.Kind != "" {
-			return tgt.Kind
-		}
-		return "local"
-	})
+	rt.Catalog.SetActiveTargetProvider(func() string { return computeSvc.ActiveTargetKind(context.Background()) })
 	rt.Auth.RegisterSnapshotter(contract.ResAsset, assetsSvc.Snapshotter())
 	rt.Auth.RegisterSnapshotter(contract.ResCollection, wfSvc.CollectionSnapshotter())
 	rt.Auth.RegisterSnapshotter(contract.ResLoraProject, trainSvc.Snapshotter())
@@ -251,6 +199,19 @@ func (b *hostSafetyBridge) EvaluateAssetSafety(ctx context.Context, sha256 strin
 	return b.vision.ResolveSafety(ctx, sha256)
 }
 
+func (b *hostSafetyBridge) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[string]contract.SafetyView, error) {
+	if b.vision == nil {
+		out := make(map[string]contract.SafetyView, len(shas))
+		for _, raw := range shas {
+			if sha := strings.ToLower(strings.TrimSpace(raw)); sha != "" {
+				out[sha] = contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}
+			}
+		}
+		return out, nil
+	}
+	return b.vision.EvaluateAssetsSafety(ctx, shas)
+}
+
 func (b *hostSafetyBridge) MediaPolicyBlocked(ctx context.Context, sha256 string) (bool, contract.SafetyView, error) {
 	if b.vision == nil {
 		return true, contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}, nil
@@ -283,37 +244,26 @@ func (b *hostSafetyBridge) IsNSFWTag(tag string) bool {
 	return b.vision != nil && b.vision.IsNSFWTag(tag)
 }
 
-type hostAssetPortBridge struct {
-	assets *assets.Service
-}
+type hostAssetPortBridge struct{ assets *assets.Service }
 
 func (b *hostAssetPortBridge) ResolveBlobPath(_ context.Context, sha256 string) (string, error) {
 	return b.assets.BlobPath(sha256)
 }
-
 func (b *hostAssetPortBridge) ReadUserTags(ctx context.Context, sha256 string) ([]contract.AssetUserTag, error) {
 	tv, err := b.assets.GetTags(ctx, sha256)
-	if err != nil {
-		return nil, err
-	}
-	return tv.UserTags, nil
+	return tv.UserTags, err
 }
-
 func (b *hostAssetPortBridge) ReadTags(ctx context.Context, sha256 string) (contract.AssetTagsView, error) {
 	return b.assets.GetTags(ctx, sha256)
 }
-
 func (b *hostAssetPortBridge) SyncAutoTags(ctx context.Context, sha256 string, tags []contract.AssetTagScore) error {
 	return b.assets.SaveAutoTags(ctx, sha256, tags)
 }
-
 func (b *hostAssetPortBridge) SyncPalettes(ctx context.Context, sha256 string, palettes []contract.AssetPalette) error {
 	return b.assets.SavePalettes(ctx, sha256, palettes)
 }
 
-type hostComputeModelsBridge struct {
-	models *models.Service
-}
+type hostComputeModelsBridge struct{ models *models.Service }
 
 func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name string) (contract.StageProfileView, error) {
 	profiles, err := b.models.StageProfiles(ctx)
@@ -322,8 +272,7 @@ func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name 
 	}
 	for _, p := range profiles {
 		if strings.EqualFold(p.Name, name) {
-			specs, sErr := b.models.ResolveStageProfile(ctx, p.Name, nil, nil)
-			if sErr == nil {
+			if specs, sErr := b.models.ResolveStageProfile(ctx, p.Name, nil, nil); sErr == nil {
 				p.Models = specs
 			}
 			return p, nil
@@ -331,22 +280,18 @@ func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name 
 	}
 	return contract.StageProfileView{}, diag.NewFault(contract.ErrNotFound, "stage profile not found", map[string]any{"profile": name})
 }
-
 func (b *hostComputeModelsBridge) ListVisionModels(ctx context.Context) ([]contract.VisionModelSpec, error) {
 	return b.models.VisionSpecs(ctx)
 }
 
 type hostVisionModelsBridge struct {
-	models    *models.Service
-	dataDir   string
-	visionDir string
+	models             *models.Service
+	dataDir, visionDir string
 }
 
 var visionModelKeyAliases = map[string]string{
-	"pixai_onnx":         "pixai-tagger",
-	"pixai_config":       "pixai-config",
-	"watermark_detector": "yolo11-watermark",
-	"u2net":              "u2net",
+	"pixai_onnx": "pixai-tagger", "pixai_config": "pixai-config",
+	"watermark_detector": "yolo11-watermark", "u2net": "u2net",
 }
 
 func (b *hostVisionModelsBridge) ResolveVisionModel(ctx context.Context, key string) (contract.VisionModelSpec, string, error) {
@@ -376,9 +321,7 @@ func (b *hostVisionModelsBridge) ResolveVisionModel(ctx context.Context, key str
 	return contract.VisionModelSpec{}, "", diag.NewFault(contract.ErrNotFound, "vision model spec not found", map[string]any{"key": key})
 }
 
-type hostTrainingModelsBridge struct {
-	models *models.Service
-}
+type hostTrainingModelsBridge struct{ models *models.Service }
 
 func (b *hostTrainingModelsBridge) ListBaseModels(ctx context.Context) ([]contract.ModelSpec, error) {
 	entries, err := b.models.ListModels(ctx, "checkpoints", "", false)
@@ -417,7 +360,6 @@ func (b *hostGenerationAssetBridge) IngestAsset(ctx context.Context, data []byte
 	}
 	return det.Summary.SHA256, nil
 }
-
 func (b *hostGenerationAssetBridge) ReadAsset(_ context.Context, sha256Hex string) ([]byte, error) {
 	rc, err := b.blobs.Open(sha256Hex)
 	if err != nil {

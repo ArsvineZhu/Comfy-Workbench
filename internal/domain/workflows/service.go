@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +64,16 @@ type Options struct {
 	WorkflowsDir string
 }
 
+type workflowFileStatKey struct {
+	mtimeNano int64
+	size      int64
+}
+
+type cachedWorkflowFile struct {
+	key    workflowFileStatKey
+	parsed *parsedWorkflow
+}
+
 type Service struct {
 	db            *store.DB
 	work          *work.Engine
@@ -72,6 +85,7 @@ type Service struct {
 	workflowsDir  string
 	specs         *compiledSpecs
 	mu            sync.RWMutex
+	fileCache     map[string]cachedWorkflowFile
 	workflowsByID map[string]*parsedWorkflow
 	workflowNames []string
 }
@@ -84,15 +98,17 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	wfMap, wfNames, err := loadWorkflowsFromDir(opts.WorkflowsDir, specs)
-	if err != nil {
-		return nil, err
-	}
-	return &Service{
+	svc := &Service{
 		db: opts.DB, work: opts.Work, cfg: opts.Config, llmClient: opts.LLM,
 		linter: opts.Linter, secrets: opts.Secrets, objectInfo: opts.ObjectInfo,
-		workflowsDir: opts.WorkflowsDir, specs: specs, workflowsByID: wfMap, workflowNames: wfNames,
-	}, nil
+		workflowsDir: opts.WorkflowsDir, specs: specs,
+		fileCache:     make(map[string]cachedWorkflowFile),
+		workflowsByID: make(map[string]*parsedWorkflow),
+	}
+	if err := svc.ReloadWorkflows(); err != nil {
+		return nil, err
+	}
+	return svc, nil
 }
 
 type collectionSnapshotter struct{ svc *Service }
@@ -123,10 +139,16 @@ func (cs *collectionSnapshotter) Restore(ctx context.Context, id string, snapsho
 }
 
 func (s *Service) ReloadWorkflows() error {
-	wfMap, wfNames, err := loadWorkflowsFromDir(s.workflowsDir, s.specs)
+	s.mu.RLock()
+	prevCache := make(map[string]cachedWorkflowFile, len(s.fileCache))
+	for k, v := range s.fileCache {
+		prevCache[k] = v
+	}
+	s.mu.RUnlock()
+	wfMap, wfNames, nextCache, err := loadWorkflowsFromDirCached(s.workflowsDir, s.specs, prevCache)
 	if err == nil {
 		s.mu.Lock()
-		s.workflowsByID, s.workflowNames = wfMap, wfNames
+		s.workflowsByID, s.workflowNames, s.fileCache = wfMap, wfNames, nextCache
 		s.mu.Unlock()
 	}
 	return err
@@ -140,7 +162,11 @@ func (s *Service) ListWorkflows(_ context.Context) ([]contract.WorkflowSummary, 
 	for _, name := range names {
 		if wf := byID[name]; wf != nil {
 			metas, modeInputs, outputNodes := extractWorkflowControls(wf, s.specs, nil)
-			out = append(out, contract.WorkflowSummary{Name: wf.Name, WorkflowID: wf.WorkflowID, HasModes: wf.HasModes, SubgraphCount: wf.SubgraphCount, ControlCount: len(metas), ModeInputs: modeInputs, OutputNodes: outputNodes})
+			out = append(out, contract.WorkflowSummary{
+				Name: wf.Name, WorkflowID: wf.WorkflowID, HasModes: wf.HasModes,
+				SubgraphCount: wf.SubgraphCount, ControlCount: len(metas),
+				ModeInputs: slices.Clone(modeInputs), OutputNodes: slices.Clone(outputNodes),
+			})
 		}
 	}
 	return out, nil
@@ -158,26 +184,66 @@ func (s *Service) WorkflowDetail(ctx context.Context, name string) (contract.Wor
 	metas, modeInputs, outputNodes := extractWorkflowControls(wf, s.specs, objInfo)
 	controls := make([]contract.ControlField, len(metas))
 	for i, m := range metas {
-		controls[i] = m.field
+		cf := m.field
+		cf.Default = deepCloneAny(cf.Default)
+		cf.Choices = slices.Clone(cf.Choices)
+		controls[i] = cf
 	}
-	return contract.WorkflowDetail{Name: wf.Name, Controls: controls, ModeInputs: modeInputs, OutputNodes: outputNodes}, nil
+	return contract.WorkflowDetail{Name: wf.Name, Controls: controls, ModeInputs: slices.Clone(modeInputs), OutputNodes: slices.Clone(outputNodes)}, nil
+}
+
+func (s *Service) lookupCachedWorkflow(clean string) (*parsedWorkflow, bool) {
+	s.mu.RLock()
+	if clean == "" && len(s.workflowNames) > 0 {
+		clean = s.workflowNames[0]
+	}
+	wf := s.workflowsByID[clean]
+	if wf == nil && clean != "" {
+		wf = s.workflowsByID[strings.TrimSuffix(clean, ".json")]
+	}
+	if wf == nil || wf.sourcePath == "" {
+		s.mu.RUnlock()
+		return wf, false
+	}
+	cached, hasCached := s.fileCache[wf.sourcePath]
+	s.mu.RUnlock()
+	if !hasCached {
+		return wf, false
+	}
+	st, err := os.Stat(wf.sourcePath)
+	if err != nil || st.ModTime().UnixNano() != cached.key.mtimeNano || st.Size() != cached.key.size {
+		return nil, true
+	}
+	return wf, false
 }
 
 func (s *Service) lookupWorkflow(name string) (*parsedWorkflow, error) {
 	clean := strings.TrimSpace(name)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if clean == "" && len(s.workflowNames) > 0 {
-		clean = s.workflowNames[0]
+	wf, stale := s.lookupCachedWorkflow(clean)
+	if wf != nil && !stale {
+		return wf, nil
 	}
-	if clean == "" {
+	if stale || (wf == nil && strings.TrimSpace(s.workflowsDir) != "") {
+		_ = s.ReloadWorkflows()
+		wf, _ = s.lookupCachedWorkflow(clean)
+		if wf != nil {
+			return wf, nil
+		}
+	}
+	s.mu.RLock()
+	hasAny := len(s.workflowNames) > 0
+	s.mu.RUnlock()
+	if clean == "" && !hasAny {
 		return nil, diag.NewFault(contract.ErrNotFound, "no workflows loaded", nil)
 	}
-	if wf, ok := s.workflowsByID[clean]; ok {
-		return wf, nil
-	}
-	if wf, ok := s.workflowsByID[strings.TrimSuffix(clean, ".json")]; ok {
-		return wf, nil
+	if filepath.Ext(clean) == "" && strings.TrimSpace(s.workflowsDir) != "" {
+		cand := filepath.Join(s.workflowsDir, clean+".json")
+		if _, err := os.Stat(cand); err == nil {
+			_ = s.ReloadWorkflows()
+			if wf2, _ := s.lookupCachedWorkflow(clean); wf2 != nil {
+				return wf2, nil
+			}
+		}
 	}
 	return nil, diag.NewFault(contract.ErrNotFound, fmt.Sprintf("workflow %q not found", name), map[string]any{"workflow": name})
 }
@@ -395,7 +461,7 @@ func (s *Service) RegisterOps(cat *catalog.Catalog) {
 		func(ctx context.Context, _ *catalog.CallCtx, in contract.WorkflowCompileRequest) (contract.CompiledWorkflowPlan, error) {
 			return s.CompileWorkflow(ctx, in)
 		})
-	catalog.Register[PreviewCompileInput, contract.PreviewCompileOutput](cat, catalog.Descriptor{Name: "scene.previewCompile", Summary: "Compile 3-layer prompt inheritance, token provenance, effective controls, and lint diagnostics", Req: studioR, Risk: catalog.RiskNormal, Resource: func(in any) *contract.ResourceRef { return collectionRef(in.(PreviewCompileInput).CollectionID) }},
+	catalog.Register[PreviewCompileInput, contract.PreviewCompileOutput](cat, catalog.Descriptor{Name: "scene.previewCompile", Summary: "Compile 3-layer prompt inheritance, token provenance, effective controls, and lint diagnostics", Req: studioR, Risk: catalog.RiskRead, Resource: func(in any) *contract.ResourceRef { return collectionRef(in.(PreviewCompileInput).CollectionID) }},
 		func(ctx context.Context, x *catalog.CallCtx, in PreviewCompileInput) (contract.PreviewCompileOutput, error) {
 			return s.PreviewCompile(ctx, x.Access, in)
 		})

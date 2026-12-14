@@ -52,10 +52,13 @@ export function TerminalDrawer({ open, onOpenChange, selectedJobId, onSelectJobI
 
   const liveLines = useLiveJobOutputs(activeJobId);
   const lines = liveLines.length > 0 ? liveLines : (initialOutputQuery.data ?? EMPTY_OUTPUT_LINES);
+  const lineCount = lines.length;
 
   useEffect(() => {
-    if (open && followTail && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [followTail, lines.length, open]);
+    if (open && followTail && lineCount > 0 && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [followTail, lineCount, open]);
 
   const cancelMut = useOpMutation("job.cancel", { invalidateDomains: ["jobs"] });
   if (!open) return null;

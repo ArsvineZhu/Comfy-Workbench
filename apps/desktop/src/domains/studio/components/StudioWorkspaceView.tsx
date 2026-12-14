@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, FolderPlus, History, Loader2, PanelLeft, RefreshCw, Settings, Sparkles, X } from "lucide-react";
 import type { SceneTagGroups } from "@comfy-workbench/protocol";
 import type { WorkspaceTab } from "../../../infra/navigation";
@@ -14,15 +14,35 @@ import {
   resetControlOverrideAtLayer, resolveEffectiveInputAssets,
 } from "../model/workflowBindings";
 import { CollectionHierarchyRail } from "./CollectionHierarchyRail";
-import { CollectionSharedDrawer } from "./CollectionSharedDrawer";
 import { LivePreviewStage } from "./LivePreviewStage";
 import { ScenePromptEditor } from "./ScenePromptEditor";
-import { BundleImportExportModal, LintRulesModal, PresetLibraryModal } from "./StudioModals";
-import { TagDiscoveryView } from "./TagDiscoveryView";
 import { WorkflowInspectorPanel } from "./WorkflowInspectorPanel";
 import "@/styles/domains/studio.css";
 
+const LazyCollectionSharedDrawer = lazy(() =>
+  import("./CollectionSharedDrawer").then((m) => ({ default: m.CollectionSharedDrawer })),
+);
+const LazyTagDiscoveryView = lazy(() =>
+  import("./TagDiscoveryView").then((m) => ({ default: m.TagDiscoveryView })),
+);
+const LazyPresetLibraryModal = lazy(() =>
+  import("./StudioModals").then((m) => ({ default: m.PresetLibraryModal })),
+);
+const LazyBundleImportExportModal = lazy(() =>
+  import("./StudioModals").then((m) => ({ default: m.BundleImportExportModal })),
+);
+const LazyLintRulesModal = lazy(() =>
+  import("./StudioModals").then((m) => ({ default: m.LintRulesModal })),
+);
+
 type StudioSubView = "compose" | "discover";
+
+interface StudioModalVisibilityState {
+  readonly sharedDrawerOpen: boolean;
+  readonly presetsOpen: boolean;
+  readonly bundleOpen: boolean;
+  readonly lintRulesOpen: boolean;
+}
 
 export interface StudioWorkspaceViewProps {
   onOpenSettings?: () => void;
@@ -33,14 +53,18 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
   const { onOpenSettings, onNavigateTab } = props;
   const { locale, tr } = useStudioText();
   const [subView, setSubView] = useState<StudioSubView>("compose");
-  const [railOpen, setRailOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [redactNsfw, setRedactNsfw] = useState(false);
-  const [sharedDrawerOpen, setSharedDrawerOpen] = useState(false);
-  const [presetsOpen, setPresetsOpen] = useState(false);
-  const [bundleOpen, setBundleOpen] = useState(false);
-  const [lintRulesOpen, setLintRulesOpen] = useState(false);
+  const [layoutUi, setLayoutUi] = useState({ railOpen: true, inspectorOpen: true, redactNsfw: false });
+  const [modals, setModals] = useState<StudioModalVisibilityState>({
+    sharedDrawerOpen: false,
+    presetsOpen: false,
+    bundleOpen: false,
+    lintRulesOpen: false,
+  });
   const [notice, setNotice] = useState<StudioNotice | null>(null);
+  const [workflowHint, setWorkflowHint] = useState("");
+
+  const { railOpen, inspectorOpen, redactNsfw } = layoutUi;
+
   const noticeSeqRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((message: string, tone: "default" | "error" = "default") => {
@@ -52,11 +76,13 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
       noticeTimerRef.current = null;
     }, 4200);
   }, []);
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
     };
   }, []);
+
   const defaultSectionTitles = useMemo(
     () =>
       locale === "zh-CN"
@@ -70,7 +96,7 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
     starterSceneTitle: tr("studio.starterScene", "Main scene"),
     defaultSectionTitles,
   });
-  const [workflowHint, setWorkflowHint] = useState("");
+
   const targetWorkflowName = hierarchy.activeCollection?.workflowName ?? workflowHint;
   const compiler = usePreviewCompiler({
     collection: hierarchy.activeCollection,
@@ -87,11 +113,11 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
     compiled: compiler.compiled,
     onNotify: notify,
   });
-  useEffect(() => {
-    if (generation.effectiveWorkflowName && generation.effectiveWorkflowName !== workflowHint) {
-      setWorkflowHint(generation.effectiveWorkflowName);
-    }
-  }, [generation.effectiveWorkflowName, workflowHint]);
+
+  if (generation.effectiveWorkflowName && generation.effectiveWorkflowName !== workflowHint) {
+    setWorkflowHint(generation.effectiveWorkflowName);
+  }
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
@@ -119,6 +145,7 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [generation, hierarchy]);
+
   const inputAssets = useMemo(
     () => resolveEffectiveInputAssets(hierarchy.activeCollection, hierarchy.activeScene, generation.controls),
     [generation.controls, hierarchy.activeCollection, hierarchy.activeScene],
@@ -275,9 +302,9 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
             }}
             onDeleteScene={hierarchy.deleteScene}
             onReorderScene={hierarchy.reorderScene}
-            onOpenSharedDrawer={() => setSharedDrawerOpen(true)}
-            onOpenPresets={() => setPresetsOpen(true)}
-            onOpenBundle={() => setBundleOpen(true)}
+            onOpenSharedDrawer={() => setModals((prev) => ({ ...prev, sharedDrawerOpen: true }))}
+            onOpenPresets={() => setModals((prev) => ({ ...prev, presetsOpen: true }))}
+            onOpenBundle={() => setModals((prev) => ({ ...prev, bundleOpen: true }))}
           />
         ) : null}
         <main className="studio-center-column">
@@ -288,7 +315,7 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
                 variant={railOpen ? "secondary" : "ghost"}
                 aria-label={tr("shell.toggleSidebar", "Toggle Sidebar")}
                 aria-pressed={railOpen}
-                onClick={() => setRailOpen((v) => !v)}
+                onClick={() => setLayoutUi((prev) => ({ ...prev, railOpen: !prev.railOpen }))}
               >
                 <PanelLeft className="h-3.5 w-3.5" />
               </Button>
@@ -343,13 +370,13 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
                   canRedo={hierarchy.canRedo}
                   revisionConflict={hierarchy.revisionConflict}
                   onToggleLint={compiler.setLintEnabled}
-                  onToggleRedactNsfw={setRedactNsfw}
+                  onToggleRedactNsfw={(next) => setLayoutUi((prev) => ({ ...prev, redactNsfw: next }))}
                   onUndo={hierarchy.undo}
                   onRedo={hierarchy.redo}
                   onReloadFromServer={() => void hierarchy.reloadFromServer()}
                   onForceSaveOverwrite={() => void hierarchy.forceSaveOverwrite()}
-                  onOpenSharedDrawer={() => setSharedDrawerOpen(true)}
-                  onOpenRulesModal={() => setLintRulesOpen(true)}
+                  onOpenSharedDrawer={() => setModals((prev) => ({ ...prev, sharedDrawerOpen: true }))}
+                  onOpenRulesModal={() => setModals((prev) => ({ ...prev, lintRulesOpen: true }))}
                   onUpdateScene={hierarchy.updateActiveScene}
                   onApplyServerCollection={hierarchy.applyServerCollection}
                   onWhitelistTag={(tag) => {
@@ -390,13 +417,21 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
                 </div>
               )
             ) : (
-              <TagDiscoveryView
-                onInsertPositiveTags={handleInsertPositiveTags}
-                onInsertNegativeTags={handleInsertNegativeTags}
-                onApplySceneTagGroups={handleApplySceneTagGroups}
-                onCustomTagsChanged={compiler.refreshCompile}
-                onNotify={notify}
-              />
+              <Suspense
+                fallback={
+                  <div className="studio-loading-screen">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </div>
+                }
+              >
+                <LazyTagDiscoveryView
+                  onInsertPositiveTags={handleInsertPositiveTags}
+                  onInsertNegativeTags={handleInsertNegativeTags}
+                  onApplySceneTagGroups={handleApplySceneTagGroups}
+                  onCustomTagsChanged={compiler.refreshCompile}
+                  onNotify={notify}
+                />
+              </Suspense>
             )}
           </div>
         </main>
@@ -420,7 +455,7 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
           lastNodeFailure={generation.lastNodeFailure}
           onClearNodeFailure={generation.clearNodeFailure}
           onChangeBatchCount={generation.setBatchCount}
-          onToggleInspector={() => setInspectorOpen((v) => !v)}
+          onToggleInspector={() => setLayoutUi((prev) => ({ ...prev, inspectorOpen: !prev.inspectorOpen }))}
           onRun={() => void generation.submitSingleOrQuickSweep()}
           onCancel={() => void generation.cancelActiveGeneration()}
           onNavigateTab={onNavigateTab}
@@ -434,7 +469,7 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
             effectiveControls={compiler.compiled.effectiveControls}
             controlProvenance={compiler.compiled.controlProvenance}
             inputAssets={inputAssets}
-              collection={hierarchy.activeCollection}
+            collection={hierarchy.activeCollection}
             scene={hierarchy.activeScene}
             checkpointChoices={generation.checkpointChoices}
             loraChoices={generation.loraChoices}
@@ -450,56 +485,70 @@ export function StudioWorkspaceView(props: StudioWorkspaceViewProps): React.JSX.
             onChangePinnedSeed={generation.setPinnedSeed}
             onPatchControl={handlePatchControl}
             onPatchImage={handlePatchImage}
-              onPromoteToCollection={handlePromoteControl}
+            onPromoteToCollection={handlePromoteControl}
             onResetOverride={handleResetOverride}
             onSaveSamplingDefaults={handleSaveSamplingDefaults}
             onNotify={notify}
           />
         ) : null}
-        {hierarchy.activeCollection ? (
-          <CollectionSharedDrawer
-            open={sharedDrawerOpen}
-            onOpenChange={setSharedDrawerOpen}
-            collection={hierarchy.activeCollection}
-            presets={hierarchy.storedPresets}
-            workflows={generation.workflows}
-            controls={generation.controls}
-            checkpointChoices={generation.checkpointChoices}
-            loraChoices={generation.loraChoices}
-            translations={compiler.translations}
-            onChangeCollection={hierarchy.updateCollection}
-            onOpenPresets={() => setPresetsOpen(true)}
-          />
+        {hierarchy.activeCollection && modals.sharedDrawerOpen ? (
+          <Suspense fallback={null}>
+            <LazyCollectionSharedDrawer
+              open={modals.sharedDrawerOpen}
+              onOpenChange={(open) => setModals((prev) => ({ ...prev, sharedDrawerOpen: open }))}
+              collection={hierarchy.activeCollection}
+              presets={hierarchy.storedPresets}
+              workflows={generation.workflows}
+              controls={generation.controls}
+              checkpointChoices={generation.checkpointChoices}
+              loraChoices={generation.loraChoices}
+              translations={compiler.translations}
+              onChangeCollection={hierarchy.updateCollection}
+              onOpenPresets={() => setModals((prev) => ({ ...prev, presetsOpen: true }))}
+            />
+          </Suspense>
         ) : null}
-        <PresetLibraryModal
-          open={presetsOpen}
-          onOpenChange={setPresetsOpen}
-          presets={hierarchy.storedPresets}
-          activePresetId={hierarchy.activeCollection?.basePresetId}
-          loraChoices={generation.loraChoices}
-          onApplyPresetToCollection={(presetId) =>
-            hierarchy.updateCollection((col) => ({ ...col, basePresetId: presetId }))
-          }
-          onSavePreset={hierarchy.savePreset}
-          onDeletePreset={hierarchy.deletePreset}
-          onNotify={notify}
-        />
-        <BundleImportExportModal
-          open={bundleOpen}
-          onOpenChange={setBundleOpen}
-          collections={hierarchy.collections}
-          presetsCount={hierarchy.storedPresets.length}
-          onExportBundle={hierarchy.exportBundle}
-          onImportBundle={hierarchy.importBundle}
-          onNotify={notify}
-        />
-        <LintRulesModal
-          open={lintRulesOpen}
-          onOpenChange={setLintRulesOpen}
-          lintRules={compiler.lintRules}
-          onSaveLintRules={compiler.saveLintRules}
-          onNotify={notify}
-        />
+        {modals.presetsOpen ? (
+          <Suspense fallback={null}>
+            <LazyPresetLibraryModal
+              open={modals.presetsOpen}
+              onOpenChange={(open) => setModals((prev) => ({ ...prev, presetsOpen: open }))}
+              presets={hierarchy.storedPresets}
+              activePresetId={hierarchy.activeCollection?.basePresetId}
+              loraChoices={generation.loraChoices}
+              onApplyPresetToCollection={(presetId) =>
+                hierarchy.updateCollection((col) => ({ ...col, basePresetId: presetId }))
+              }
+              onSavePreset={hierarchy.savePreset}
+              onDeletePreset={hierarchy.deletePreset}
+              onNotify={notify}
+            />
+          </Suspense>
+        ) : null}
+        {modals.bundleOpen ? (
+          <Suspense fallback={null}>
+            <LazyBundleImportExportModal
+              open={modals.bundleOpen}
+              onOpenChange={(open) => setModals((prev) => ({ ...prev, bundleOpen: open }))}
+              collections={hierarchy.collections}
+              presetsCount={hierarchy.storedPresets.length}
+              onExportBundle={hierarchy.exportBundle}
+              onImportBundle={hierarchy.importBundle}
+              onNotify={notify}
+            />
+          </Suspense>
+        ) : null}
+        {modals.lintRulesOpen ? (
+          <Suspense fallback={null}>
+            <LazyLintRulesModal
+              open={modals.lintRulesOpen}
+              onOpenChange={(open) => setModals((prev) => ({ ...prev, lintRulesOpen: open }))}
+              lintRules={compiler.lintRules}
+              onSaveLintRules={compiler.saveLintRules}
+              onNotify={notify}
+            />
+          </Suspense>
+        ) : null}
       </div>
     </TooltipProvider>
   );

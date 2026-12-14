@@ -27,6 +27,38 @@ import "@/styles/domains/lora.css";
 
 const EMPTY_PROJECTS: readonly LoraProjectSummary[] = [];
 
+interface LoraCaptionEditorState {
+  readonly editingSha: string | null;
+  readonly order: readonly string[];
+}
+
+interface LoraProjectArtifactsState {
+  readonly projectName: string;
+  readonly auditReport: DatasetAuditReport | null;
+  readonly calibrationReport: ColorCalibrationReport | null;
+  readonly preparedView: LoraPreparedDatasetView | null;
+  readonly planView: TrainingPlanView | null;
+  readonly syncOutput: LoraColabSyncOutput | null;
+  readonly fetchOutput: RemoteExecOutput | null;
+}
+
+interface LoraJobMonitorState {
+  readonly activeJob: JobView | null;
+  readonly lines: readonly JobOutputLine[];
+}
+
+function emptyProjectArtifacts(projectName: string): LoraProjectArtifactsState {
+  return {
+    projectName,
+    auditReport: null,
+    calibrationReport: null,
+    preparedView: null,
+    planView: null,
+    syncOutput: null,
+    fetchOutput: null,
+  };
+}
+
 export function LoraWorkspaceView(): React.JSX.Element {
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
@@ -36,18 +68,17 @@ export function LoraWorkspaceView(): React.JSX.Element {
   const [section, setSection] = useState<LoraSectionTab>("samples");
   const [preferredProject, setPreferredProject] = useState<string>("");
   const [createOpen, setCreateOpen] = useState(false);
-  const [editingSha, setEditingSha] = useState<string | null>(null);
-  const [editorOrder, setEditorOrder] = useState<readonly string[]>([]);
-
-  const [auditReport, setAuditReport] = useState<DatasetAuditReport | null>(null);
-  const [calibrationReport, setCalibrationReport] = useState<ColorCalibrationReport | null>(null);
-  const [preparedView, setPreparedView] = useState<LoraPreparedDatasetView | null>(null);
-  const [planView, setPlanView] = useState<TrainingPlanView | null>(null);
-  const [syncOutput, setSyncOutput] = useState<LoraColabSyncOutput | null>(null);
-  const [fetchOutput, setFetchOutput] = useState<RemoteExecOutput | null>(null);
-
-  const [activeJob, setActiveJob] = useState<JobView | null>(null);
-  const [jobLines, setJobLines] = useState<JobOutputLine[]>([]);
+  const [captionEditor, setCaptionEditor] = useState<LoraCaptionEditorState>({
+    editingSha: null,
+    order: [],
+  });
+  const [projectArtifacts, setProjectArtifacts] = useState<LoraProjectArtifactsState>(() =>
+    emptyProjectArtifacts(""),
+  );
+  const [jobMonitor, setJobMonitor] = useState<LoraJobMonitorState>({
+    activeJob: null,
+    lines: [],
+  });
   const [toast, setToast] = useState<LoraToast | null>(null);
 
   const pushToast = useCallback((message: string, tone: "default" | "error" = "default", traceId?: string) => {
@@ -79,17 +110,26 @@ export function LoraWorkspaceView(): React.JSX.Element {
       }
       if (ev.event.kind === "jobUpdated") {
         const incoming = ev.event.job;
-        setActiveJob((prev) => (prev && prev.id === incoming.id) || incoming.resource?.kind === "loraProject" ? incoming : prev);
+        setJobMonitor((prev) =>
+          (prev.activeJob && prev.activeJob.id === incoming.id) || incoming.resource?.kind === "loraProject"
+            ? { ...prev, activeJob: incoming }
+            : prev,
+        );
         invalidateLoraQueries();
       } else if (ev.event.kind === "jobOutput") {
         const line = ev.event.output;
-        setActiveJob((prev) => {
-          if (prev && prev.id === line.jobId) setJobLines((cur) => [...cur.slice(-199), line]);
-          return prev;
-        });
+        setJobMonitor((prev) =>
+          prev.activeJob && prev.activeJob.id === line.jobId
+            ? { ...prev, lines: [...prev.lines.slice(-199), line] }
+            : prev,
+        );
       } else if (ev.event.kind === "jobPrompt") {
         const { jobId, prompt } = ev.event;
-        setActiveJob((prev) => (prev && prev.id === jobId ? { ...prev, status: "waitingInput", pendingPrompt: prompt } : prev));
+        setJobMonitor((prev) =>
+          prev.activeJob && prev.activeJob.id === jobId
+            ? { ...prev, activeJob: { ...prev.activeJob, status: "waitingInput", pendingPrompt: prompt } }
+            : prev,
+        );
       }
     });
   }, [invalidateLoraQueries]);
@@ -104,14 +144,17 @@ export function LoraWorkspaceView(): React.JSX.Element {
     [preferredProject, projects],
   );
 
-  useEffect(() => {
-    setAuditReport(null);
-    setCalibrationReport(null);
-    setPreparedView(null);
-    setPlanView(null);
-    setSyncOutput(null);
-    setFetchOutput(null);
-  }, [activeProjectName]);
+  const currentArtifacts =
+    projectArtifacts.projectName === activeProjectName
+      ? projectArtifacts
+      : emptyProjectArtifacts(activeProjectName);
+
+  const patchArtifacts = (patch: Partial<Omit<LoraProjectArtifactsState, "projectName">>) => {
+    setProjectArtifacts((prev) => ({
+      ...(prev.projectName === activeProjectName ? prev : emptyProjectArtifacts(activeProjectName)),
+      ...patch,
+    }));
+  };
 
   const detailQuery = useOpQuery("lora.projects.get", { projectName: activeProjectName }, { enabled: Boolean(activeProjectName) });
   const readinessQuery = useOpQuery("lora.colab.readiness", { projectName: activeProjectName }, { enabled: Boolean(activeProjectName) && section === "train" });
@@ -153,8 +196,8 @@ export function LoraWorkspaceView(): React.JSX.Element {
 
   const detail = detailQuery.data;
   const items = detail?.items ?? [];
-  const editingItem = items.find((i) => i.sha256 === editingSha) ?? null;
-  const editingIdx = editingSha ? editorOrder.indexOf(editingSha) : -1;
+  const editingItem = items.find((i) => i.sha256 === captionEditor.editingSha) ?? null;
+  const editingIdx = captionEditor.editingSha ? captionEditor.order.indexOf(captionEditor.editingSha) : -1;
 
   const handleOutcome = (res: unknown, okMessage: string) => {
     invalidateLoraQueries();
@@ -241,7 +284,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
           <LoraProjectHeader
             detail={detail}
             baseModels={baseModelsQuery.data ?? []}
-            plan={planView}
+            plan={currentArtifacts.planView}
             createOpen={createOpen}
             busy={anyBusy}
             onCreateOpenChange={setCreateOpen}
@@ -375,16 +418,16 @@ export function LoraWorkspaceView(): React.JSX.Element {
                       reportError(err);
                     }
                   }}
-                  onOpenItemEditor={(sha, order) => { setEditorOrder(order); setEditingSha(sha); }}
+                  onOpenItemEditor={(sha, order) => setCaptionEditor({ editingSha: sha, order })}
                 />
               ) : null}
               {section === "audit" ? (
                 <LoraAuditSection
-                  audit={auditReport}
+                  audit={currentArtifacts.auditReport}
                   busy={anyBusy}
                   onRunAudit={async () => {
                     try {
-                      setAuditReport(await auditMut.mutateAsync({ projectName: detail.summary.name }));
+                      patchArtifacts({ auditReport: await auditMut.mutateAsync({ projectName: detail.summary.name }) });
                     } catch (err) {
                       reportError(err);
                     }
@@ -400,12 +443,12 @@ export function LoraWorkspaceView(): React.JSX.Element {
               ) : null}
               {section === "calibration" ? (
                 <LoraCalibrationSection
-                  calibration={calibrationReport}
+                  calibration={currentArtifacts.calibrationReport}
                   persistedOverride={detail.calibrationOverride}
                   busy={anyBusy}
                   onRunCalibrate={async () => {
                     try {
-                      setCalibrationReport(await calibrateMut.mutateAsync({ projectName: detail.summary.name }));
+                      patchArtifacts({ calibrationReport: await calibrateMut.mutateAsync({ projectName: detail.summary.name }) });
                     } catch (err) {
                       reportError(err);
                     }
@@ -413,7 +456,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
                   onSaveOverride={async (override) => {
                     try {
                       const res = await calOverrideMut.mutateAsync({ projectName: detail.summary.name, override });
-                      if (!isProposalIntercept(res)) setCalibrationReport(res);
+                      if (!isProposalIntercept(res)) patchArtifacts({ calibrationReport: res });
                       handleOutcome(res, "Updated CIE Lab calibration override");
                     } catch (err) {
                       reportError(err);
@@ -425,18 +468,18 @@ export function LoraWorkspaceView(): React.JSX.Element {
                 <LoraTrainAndColabPanel
                   projectName={detail.summary.name}
                   predictionType={detail.summary.predictionType}
-                  prepared={preparedView}
-                  plan={planView}
+                  prepared={currentArtifacts.preparedView}
+                  plan={currentArtifacts.planView}
                   readiness={readinessQuery.data}
-                  syncOutput={syncOutput}
-                  fetchOutput={fetchOutput}
-                  activeJob={activeJob}
-                  jobLines={jobLines}
+                  syncOutput={currentArtifacts.syncOutput}
+                  fetchOutput={currentArtifacts.fetchOutput}
+                  activeJob={jobMonitor.activeJob}
+                  jobLines={[...jobMonitor.lines]}
                   busy={anyBusy}
                   onPrepareDataset={async (vramMib, outputDir) => {
                     try {
                       const prep = await prepareMut.mutateAsync({ projectName: detail.summary.name, vramMib, ...(outputDir ? { outputDir } : {}) });
-                      setPreparedView(prep);
+                      patchArtifacts({ preparedView: prep });
                       pushToast(`Prepared ${prep.activeImages} images`);
                     } catch (err) {
                       reportError(err);
@@ -444,7 +487,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
                   }}
                   onGeneratePlan={async (vramMib) => {
                     try {
-                      setPlanView(await planMut.mutateAsync({ projectName: detail.summary.name, vramMib }));
+                      patchArtifacts({ planView: await planMut.mutateAsync({ projectName: detail.summary.name, vramMib }) });
                     } catch (err) {
                       reportError(err);
                     }
@@ -453,8 +496,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
                   onStartColabTrain={async ({ sessionName, vramMib, resume }) => {
                     try {
                       const job = await colabTrainMut.mutateAsync({ projectName: detail.summary.name, ...(sessionName ? { sessionName } : {}), vramMib, resume });
-                      setActiveJob(job);
-                      setJobLines([]);
+                      setJobMonitor({ activeJob: job, lines: [] });
                       pushToast(job.status === "awaitingApproval" ? tx(locale, "云端训练作业待批准", "Cloud training awaiting approval") : "Started detached Colab training");
                     } catch (err) {
                       reportError(err);
@@ -462,7 +504,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
                   }}
                   onSyncColab={async (sessionName) => {
                     try {
-                      setSyncOutput(await colabSyncMut.mutateAsync({ projectName: detail.summary.name, ...(sessionName ? { sessionName } : {}) }));
+                      patchArtifacts({ syncOutput: await colabSyncMut.mutateAsync({ projectName: detail.summary.name, ...(sessionName ? { sessionName } : {}) }) });
                       invalidateLoraQueries();
                     } catch (err) {
                       reportError(err);
@@ -470,23 +512,38 @@ export function LoraWorkspaceView(): React.JSX.Element {
                   }}
                   onFetchCheckpoints={async (sessionName, modelNames) => {
                     try {
-                      setFetchOutput(await colabFetchMut.mutateAsync({ projectName: detail.summary.name, ...(sessionName ? { sessionName } : {}), ...(modelNames ? { modelNames } : {}) }));
+                      patchArtifacts({ fetchOutput: await colabFetchMut.mutateAsync({ projectName: detail.summary.name, ...(sessionName ? { sessionName } : {}), ...(modelNames ? { modelNames } : {}) }) });
                       pushToast("Fetched remote checkpoints");
                     } catch (err) {
                       reportError(err);
                     }
                   }}
                   onApproveJob={async (jobId) => {
-                    try { setActiveJob(await jobApproveMut.mutateAsync({ id: jobId })); } catch (err) { reportError(err); }
+                    try {
+                      const updated = await jobApproveMut.mutateAsync({ id: jobId });
+                      setJobMonitor((prev) => ({ ...prev, activeJob: updated }));
+                    } catch (err) {
+                      reportError(err);
+                    }
                   }}
                   onRejectJob={async (jobId) => {
-                    try { setActiveJob(await jobRejectMut.mutateAsync({ id: jobId })); } catch (err) { reportError(err); }
+                    try {
+                      const updated = await jobRejectMut.mutateAsync({ id: jobId });
+                      setJobMonitor((prev) => ({ ...prev, activeJob: updated }));
+                    } catch (err) {
+                      reportError(err);
+                    }
                   }}
                   onSubmitJobInput={async (jobId, promptId, value) => {
                     try { await jobInputMut.mutateAsync({ id: jobId, ...(promptId ? { promptId } : {}), value }); } catch (err) { reportError(err); }
                   }}
                   onCancelJob={async (jobId) => {
-                    try { setActiveJob(await jobCancelMut.mutateAsync({ id: jobId })); } catch (err) { reportError(err); }
+                    try {
+                      const updated = await jobCancelMut.mutateAsync({ id: jobId });
+                      setJobMonitor((prev) => ({ ...prev, activeJob: updated }));
+                    } catch (err) {
+                      reportError(err);
+                    }
                   }}
                 />
               ) : null}
@@ -495,11 +552,14 @@ export function LoraWorkspaceView(): React.JSX.Element {
                 projectName={detail.summary.name}
                 item={editingItem}
                 itemIndex={editingIdx}
-                totalCount={editorOrder.length}
+                totalCount={captionEditor.order.length}
                 quickTagGroups={detail.config.quickTagGroups ?? []}
                 busy={anyBusy}
-                onOpenChange={(open) => !open && setEditingSha(null)}
-                onNavigate={(delta) => { const next = editorOrder[editingIdx + delta]; if (next) setEditingSha(next); }}
+                onOpenChange={(open) => !open && setCaptionEditor((prev) => ({ ...prev, editingSha: null }))}
+                onNavigate={(delta) => {
+                  const next = captionEditor.order[editingIdx + delta];
+                  if (next) setCaptionEditor((prev) => ({ ...prev, editingSha: next }));
+                }}
                 onSaveItem={async (payload) => {
                   try {
                     const res = await updateItemMut.mutateAsync({
@@ -511,7 +571,7 @@ export function LoraWorkspaceView(): React.JSX.Element {
                       maskRects: payload.maskRects,
                       replaceMasks: true,
                     });
-                    setEditingSha(null);
+                    setCaptionEditor((prev) => ({ ...prev, editingSha: null }));
                     handleOutcome(res, "Saved sample caption and masks");
                   } catch (err) {
                     reportError(err);

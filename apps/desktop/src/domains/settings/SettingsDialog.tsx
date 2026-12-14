@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { ConfigDescriptor, ConfigEntryView } from "@comfy-workbench/protocol";
 import { CheckCircle2, RotateCcw, Settings2, Sparkles } from "lucide-react";
 import { MONO_FONT_PRESETS, UI_FONT_PRESETS } from "@/infra/appearance";
@@ -56,10 +56,13 @@ function ConfigFieldRow({
   });
   const disabled = busy || unmetDep;
 
-  const [draftText, setDraftText] = useState<string>(() => (Array.isArray(value) ? value.join(", ") : String(value ?? "")));
-  useEffect(() => { setDraftText(Array.isArray(value) ? value.join(", ") : String(value ?? "")); }, [value]);
+  const formattedValue = Array.isArray(value) ? value.join(", ") : String(value ?? "");
+  const [editingText, setEditingText] = useState<string | null>(null);
+  const draftText = editingText ?? formattedValue;
 
   const commitText = () => {
+    if (editingText === null) return;
+    setEditingText(null);
     if (descriptor.kind === "list") {
       onSet(descriptor.key, draftText.split(",").map((s) => s.trim()).filter(Boolean));
     } else if (descriptor.kind === "int" || descriptor.kind === "bytes") {
@@ -68,7 +71,7 @@ function ConfigFieldRow({
     } else if (descriptor.kind === "float") {
       const n = Number.parseFloat(draftText);
       if (Number.isFinite(n)) onSet(descriptor.key, n);
-    } else if (String(value ?? "") !== draftText) {
+    } else if (formattedValue !== draftText) {
       onSet(descriptor.key, draftText);
     }
   };
@@ -118,16 +121,24 @@ function ConfigFieldRow({
             <span className="tabular-mono w-12 text-right text-[11px] text-[var(--fg-secondary)]">{typeof value === "number" ? value : String(value ?? "")}</span>
           </div>
         ) : (
-          <Input aria-label={descriptor.key} value={draftText} disabled={disabled} onChange={(e) => setDraftText(e.target.value)} onBlur={commitText} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitText(); } }} className="w-52" />
+          <Input aria-label={descriptor.key} value={draftText} disabled={disabled} onChange={(e) => setEditingText(e.target.value)} onBlur={commitText} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitText(); } }} className="w-52" />
         )}
         {!isDefault ? (
-          <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={`${t("common.reset")} ${descriptor.key}`} title={t("common.reset")} onClick={() => onReset(descriptor.key)}>
+          <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={`${t("common.reset")} ${descriptor.key}`} title={t("common.reset")} onClick={() => { setEditingText(null); onReset(descriptor.key); }}>
             <RotateCcw className="h-3.5 w-3.5" />
           </Button>
         ) : null}
       </div>
     </div>
   );
+}
+
+interface LLMDraftOverrides {
+  readonly enabled?: boolean;
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly timeoutSeconds?: number;
+  readonly temperature?: number;
 }
 
 function LLMSettingsPane() {
@@ -137,36 +148,41 @@ function LLMSettingsPane() {
   const testMut = useOpMutation("llm.testConnection");
   const cur = llmQuery.data;
 
-  const [enabled, setEnabled] = useState(false);
-  const [endpoint, setEndpoint] = useState("");
-  const [model, setModel] = useState("");
-  const [timeoutSeconds, setTimeoutSeconds] = useState(30);
-  const [temperature, setTemperature] = useState(0.3);
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [overrides, setOverrides] = useState<LLMDraftOverrides>({});
+  const [actionUi, setActionUi] = useState<{ apiKeyDraft: string; testResult: string | null }>({
+    apiKeyDraft: "",
+    testResult: null,
+  });
 
-  useEffect(() => {
-    if (!cur) return;
-    setEnabled(cur.enabled);
-    setEndpoint(cur.endpoint);
-    setModel(cur.model);
-    setTimeoutSeconds(cur.timeoutSeconds);
-    setTemperature(cur.temperature);
-  }, [cur]);
+  const enabled = overrides.enabled ?? cur?.enabled ?? false;
+  const endpoint = overrides.endpoint ?? cur?.endpoint ?? "";
+  const model = overrides.model ?? cur?.model ?? "";
+  const timeoutSeconds = overrides.timeoutSeconds ?? cur?.timeoutSeconds ?? 30;
+  const temperature = overrides.temperature ?? cur?.temperature ?? 0.3;
 
   const handleSave = () => {
-    setTestResult(null);
-    updateMut.mutate({ enabled, endpoint, model, timeoutSeconds, temperature, ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}) });
-    setApiKeyDraft("");
+    const trimmedKey = actionUi.apiKeyDraft.trim();
+    setActionUi({ apiKeyDraft: "", testResult: null });
+    updateMut.mutate(
+      { enabled, endpoint, model, timeoutSeconds, temperature, ...(trimmedKey ? { apiKey: trimmedKey } : {}) },
+      { onSuccess: () => setOverrides({}) },
+    );
   };
 
   const handleTest = async () => {
-    setTestResult(null);
+    setActionUi((prev) => ({ ...prev, testResult: null }));
     try {
-      const res = await testMut.mutateAsync({ endpoint: endpoint || undefined, model: model || undefined, apiKey: apiKeyDraft.trim() || undefined });
-      setTestResult(res.ok ? t("llm.testOk", { model: res.model }) : t("llm.testFail"));
+      const res = await testMut.mutateAsync({
+        endpoint: endpoint || undefined,
+        model: model || undefined,
+        apiKey: actionUi.apiKeyDraft.trim() || undefined,
+      });
+      setActionUi((prev) => ({
+        ...prev,
+        testResult: res.ok ? t("llm.testOk", { model: res.model }) : t("llm.testFail"),
+      }));
     } catch {
-      setTestResult(t("llm.testFail"));
+      setActionUi((prev) => ({ ...prev, testResult: t("llm.testFail") }));
     }
   };
 
@@ -176,25 +192,30 @@ function LLMSettingsPane() {
       {updateMut.error ? <ErrorCard error={updateMut.error} /> : null}
       <div className="settings-row">
         <div className="settings-row__meta"><span className="text-xs font-medium">{t("llm.enabled")}</span></div>
-        <Switch aria-label={t("llm.enabled")} checked={enabled} onCheckedChange={setEnabled} />
+        <Switch aria-label={t("llm.enabled")} checked={enabled} onCheckedChange={(next) => setOverrides((prev) => ({ ...prev, enabled: next }))} />
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.endpoint")}</span><Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} /></label>
-        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.model")}</span><Input value={model} onChange={(e) => setModel(e.target.value)} /></label>
-        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.timeoutSeconds")}</span><Input type="number" min={1} max={300} value={String(timeoutSeconds)} onChange={(e) => setTimeoutSeconds(Number(e.target.value) || 30)} /></label>
-        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.temperature")}</span><Input type="number" step="0.05" min={0} max={2} value={String(temperature)} onChange={(e) => setTemperature(Number(e.target.value) || 0)} /></label>
+        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.endpoint")}</span><Input value={endpoint} onChange={(e) => setOverrides((prev) => ({ ...prev, endpoint: e.target.value }))} /></label>
+        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.model")}</span><Input value={model} onChange={(e) => setOverrides((prev) => ({ ...prev, model: e.target.value }))} /></label>
+        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.timeoutSeconds")}</span><Input type="number" min={1} max={300} value={String(timeoutSeconds)} onChange={(e) => setOverrides((prev) => ({ ...prev, timeoutSeconds: Number(e.target.value) || 30 }))} /></label>
+        <label className="space-y-1 text-xs"><span className="text-[var(--fg-secondary)]">{t("llm.temperature")}</span><Input type="number" step="0.05" min={0} max={2} value={String(temperature)} onChange={(e) => setOverrides((prev) => ({ ...prev, temperature: Number(e.target.value) || 0 }))} /></label>
       </div>
       <div className="space-y-1 text-xs">
         <div className="flex items-center justify-between">
           <span className="text-[var(--fg-secondary)]">{t("llm.apiKey")}</span>
           {cur?.hasApiKey ? <Button size="sm" variant="ghost" disabled={updateMut.isPending} onClick={() => updateMut.mutate({ clearApiKey: true })}>{t("llm.clearApiKey")}</Button> : null}
         </div>
-        <Input type="password" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)} placeholder={cur?.hasApiKey ? t("llm.apiKeySavedPlaceholder") : t("llm.apiKeyEmptyPlaceholder")} />
+        <Input
+          type="password"
+          value={actionUi.apiKeyDraft}
+          onChange={(e) => setActionUi((prev) => ({ ...prev, apiKeyDraft: e.target.value }))}
+          placeholder={cur?.hasApiKey ? t("llm.apiKeySavedPlaceholder") : t("llm.apiKeyEmptyPlaceholder")}
+        />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" disabled={testMut.isPending} onClick={() => void handleTest()}><Sparkles className="h-3.5 w-3.5" /><span>{t("llm.testConnection")}</span></Button>
-          {testResult ? <span className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)]"><CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" /><span>{testResult}</span></span> : null}
+          {actionUi.testResult ? <span className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)]"><CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" /><span>{actionUi.testResult}</span></span> : null}
         </div>
         <Button size="sm" variant="primary" disabled={updateMut.isPending} onClick={handleSave}>{t("llm.save")}</Button>
       </div>

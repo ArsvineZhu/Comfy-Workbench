@@ -189,6 +189,67 @@ def _verify_staged_file(part_path: pathlib.Path, expected_bytes: int, expected_s
     return actual_bytes
 
 
+def _write_stream_to_path(stream: IO[bytes], part_path: pathlib.Path, io_block_bytes: int) -> None:
+    with open(part_path, "wb") as out_fh:
+        while blk := stream.read(io_block_bytes):
+            out_fh.write(blk)
+
+
+@dataclass(slots=True)
+class _RangeSegmentFetcher:
+    opener: urllib.request.OpenerDirector
+    url: str
+    origin: tuple[str, str]
+    hf_token: str
+    timeout: float
+    io_block_bytes: int
+    fd: int
+    cdn_url: str
+    url_lock: threading.Lock = field(default_factory=threading.Lock)
+    write_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def refresh_cdn(self) -> None:
+        r_req = urllib.request.Request(
+            self.url, headers=_headers(self.url, origin=self.origin, hf_token=self.hf_token, byte_range="bytes=0-0")
+        )
+        with self.opener.open(r_req, timeout=self.timeout) as resp:
+            if int(getattr(resp, "status", 200)) != 206:
+                raise RuntimeError("Refreshed URL does not support HTTP Range 206")
+            _ = resp.read(1)
+            self.cdn_url = str(resp.geturl())
+
+    def fetch_segment(self, start: int, end: int) -> None:
+        seg_len = end - start + 1
+        for attempt in range(2):
+            with self.url_lock:
+                cur_url = self.cdn_url
+            hdrs = _headers(cur_url, origin=self.origin, hf_token=self.hf_token, byte_range=f"bytes={start}-{end}")
+            try:
+                with self.opener.open(urllib.request.Request(cur_url, headers=hdrs), timeout=self.timeout) as resp:
+                    if int(getattr(resp, "status", 0)) != 206:
+                        raise RuntimeError(f"Expected HTTP 206 for Range {start}-{end}")
+                    copied = 0
+                    while blk := cast("bytes", resp.read(self.io_block_bytes)):
+                        _pwrite_all(self.fd, blk, start + copied, self.write_lock)
+                        copied += len(blk)
+                    if copied != seg_len:
+                        raise RuntimeError(f"Truncated range {start}-{end}: {copied} != {seg_len}")
+                    return
+            except urllib.error.HTTPError as exc:
+                with contextlib.suppress(OSError):
+                    exc.close()
+                if exc.code in (401, 429) or attempt == 1:
+                    raise
+                if exc.code in (403, 410):
+                    with self.url_lock:
+                        if self.cdn_url == cur_url:
+                            self.refresh_cdn()
+            except (OSError, RuntimeError):
+                if attempt == 1:
+                    raise
+                time.sleep(0.5)
+
+
 def download_hf_multistream(
     url: str,
     part_path: pathlib.Path,
@@ -212,67 +273,21 @@ def download_hf_multistream(
         with opener.open(probe, timeout=timeout) as pr:
             cdn_url = str(pr.geturl())
             if int(getattr(pr, "status", 200)) != 206:
-                with open(part_path, "wb") as out_fh:
-                    while blk := cast("bytes", pr.read(io_block_bytes)):
-                        out_fh.write(blk)
+                _write_stream_to_path(cast("IO[bytes]", pr), part_path, io_block_bytes)
                 return _verify_staged_file(part_path, expected_bytes, expected_sha256)
             _ = pr.read(1)
         if expected_bytes <= 0 or streams <= 1 or expected_bytes <= chunk_bytes:
             req = urllib.request.Request(cdn_url, headers=_headers(cdn_url, origin=origin, hf_token=hf_token))
-            with opener.open(req, timeout=timeout) as resp, open(part_path, "wb") as out_fh:
-                while blk := cast("bytes", resp.read(io_block_bytes)):
-                    out_fh.write(blk)
+            with opener.open(req, timeout=timeout) as resp:
+                _write_stream_to_path(cast("IO[bytes]", resp), part_path, io_block_bytes)
             return _verify_staged_file(part_path, expected_bytes, expected_sha256)
         fd = os.open(part_path, os.O_CREAT | os.O_RDWR | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o644)
-        url_lock, write_lock, cdn_state = threading.Lock(), threading.Lock(), {"url": cdn_url}
+        fetcher = _RangeSegmentFetcher(opener, url, origin, hf_token, timeout, io_block_bytes, fd, cdn_url)
         ranges = [(s, min(s + chunk_bytes - 1, expected_bytes - 1)) for s in range(0, expected_bytes, chunk_bytes)]
-
-        def _refresh_cdn() -> None:
-            r_req = urllib.request.Request(
-                url, headers=_headers(url, origin=origin, hf_token=hf_token, byte_range="bytes=0-0")
-            )
-            with opener.open(r_req, timeout=timeout) as resp:
-                if int(getattr(resp, "status", 200)) != 206:
-                    raise RuntimeError("Refreshed URL does not support HTTP Range 206")
-                _ = resp.read(1)
-                cdn_state["url"] = str(resp.geturl())
-
-        def _fetch_seg(start: int, end: int) -> None:
-            seg_len = end - start + 1
-            for attempt in range(2):
-                with url_lock:
-                    cur_url = cdn_state["url"]
-                hdrs = _headers(cur_url, origin=origin, hf_token=hf_token, byte_range=f"bytes={start}-{end}")
-                try:
-                    with opener.open(urllib.request.Request(cur_url, headers=hdrs), timeout=timeout) as resp:
-                        if int(getattr(resp, "status", 0)) != 206:
-                            raise RuntimeError(f"Expected HTTP 206 for Range {start}-{end}")
-                        off = copied = 0
-                        while blk := cast("bytes", resp.read(io_block_bytes)):
-                            _pwrite_all(fd, blk, start + off, write_lock)
-                            off += len(blk)
-                            copied += len(blk)
-                        if copied != seg_len:
-                            raise RuntimeError(f"Truncated range {start}-{end}: {copied} != {seg_len}")
-                        return
-                except urllib.error.HTTPError as exc:
-                    with contextlib.suppress(OSError):
-                        exc.close()
-                    if exc.code in (401, 429) or attempt == 1:
-                        raise
-                    if exc.code in (403, 410):
-                        with url_lock:
-                            if cdn_state["url"] == cur_url:
-                                _refresh_cdn()
-                except (OSError, RuntimeError):
-                    if attempt == 1:
-                        raise
-                    time.sleep(0.5)
-
         try:
             os.ftruncate(fd, expected_bytes)
             with ThreadPoolExecutor(max_workers=min(streams, len(ranges))) as pool:
-                for fut in as_completed([pool.submit(_fetch_seg, s, e) for s, e in ranges]):
+                for fut in as_completed([pool.submit(fetcher.fetch_segment, s, e) for s, e in ranges]):
                     fut.result()
         finally:
             os.close(fd)

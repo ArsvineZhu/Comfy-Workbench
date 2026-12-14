@@ -14,6 +14,8 @@ const CATEGORY_LABELS: Readonly<Record<number, string>> = {
   5: "Meta",
 };
 
+const EMPTY_CANDIDATES: readonly TagEntry[] = [];
+
 export interface TagQuickAddInputProps {
   readonly placeholder?: string;
   readonly hideNsfw?: boolean;
@@ -29,7 +31,7 @@ export function TagQuickAddInput({
 }: TagQuickAddInputProps): React.JSX.Element {
   const { tr } = useStudioText();
   const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<readonly TagEntry[]>([]);
+  const [candidates, setCandidates] = useState<readonly TagEntry[]>(EMPTY_CANDIDATES);
   const [activeIndex, setActiveIndex] = useState(0);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -38,12 +40,11 @@ export function TagQuickAddInput({
   const singleTermQuery = Boolean(
     trimmed && !trimmed.includes(",") && !trimmed.includes("，") && !trimmed.includes("\n"),
   );
+  const visibleCandidates = singleTermQuery ? candidates : EMPTY_CANDIDATES;
+  const dropdownOpen = open && visibleCandidates.length > 0;
+
   useEffect(() => {
-    if (!singleTermQuery) {
-      setCandidates([]);
-      setOpen(false);
-      return;
-    }
+    if (!singleTermQuery) return;
     const seq = ++reqSeqRef.current;
     const timer = setTimeout(() => {
       void callOp("dictionary.search", {
@@ -59,7 +60,7 @@ export function TagQuickAddInput({
         })
         .catch(() => {
           if (seq !== reqSeqRef.current) return;
-          setCandidates([]);
+          setCandidates(EMPTY_CANDIDATES);
           setOpen(false);
         });
     }, 85);
@@ -67,6 +68,7 @@ export function TagQuickAddInput({
       clearTimeout(timer);
     };
   }, [hideNsfw, singleTermQuery, trimmed]);
+
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
       if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
@@ -78,36 +80,37 @@ export function TagQuickAddInput({
       document.removeEventListener("mousedown", handleOutside);
     };
   }, []);
+
   const commitRawInput = () => {
     const clean = query.trim();
     if (!clean) return;
     onAddRaw(clean);
     setQuery("");
-    setCandidates([]);
+    setCandidates(EMPTY_CANDIDATES);
     setOpen(false);
   };
   const commitCandidate = (entry: TagEntry) => {
     const formatted = entry.tag.replace(/_/g, " ");
     onAddRaw(formatted, entry);
     setQuery("");
-    setCandidates([]);
+    setCandidates(EMPTY_CANDIDATES);
     setOpen(false);
   };
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (open && candidates.length > 0) {
+    if (dropdownOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActiveIndex((idx) => (idx + 1) % candidates.length);
+        setActiveIndex((idx) => (idx + 1) % visibleCandidates.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActiveIndex((idx) => (idx - 1 + candidates.length) % candidates.length);
+        setActiveIndex((idx) => (idx - 1 + visibleCandidates.length) % visibleCandidates.length);
         return;
       }
       if (event.key === "Tab") {
-        const picked = candidates[activeIndex];
+        const picked = visibleCandidates[activeIndex];
         if (picked) {
           event.preventDefault();
           commitCandidate(picked);
@@ -122,10 +125,10 @@ export function TagQuickAddInput({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (open && candidates.length > 0 && !query.includes(",") && !query.includes(":")) {
+      if (dropdownOpen && !query.includes(",") && !query.includes(":")) {
         const needle = canonicalTagName(query);
-        const exact = candidates.find((c) => c.tag.toLowerCase() === needle);
-        const chosen = exact ?? candidates[activeIndex];
+        const exact = visibleCandidates.find((c) => c.tag.toLowerCase() === needle);
+        const chosen = exact ?? visibleCandidates[activeIndex];
         if (chosen && (event.ctrlKey || event.metaKey || Boolean(exact))) {
           commitCandidate(chosen);
           return;
@@ -142,10 +145,16 @@ export function TagQuickAddInput({
         <input
           type="text"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            setQuery(next);
+            if (!next.trim() || next.includes(",") || next.includes("，")) {
+              setOpen(false);
+            }
+          }}
           onKeyDown={handleKeyDown}
           onFocus={() => {
-            if (candidates.length > 0) setOpen(true);
+            if (visibleCandidates.length > 0) setOpen(true);
           }}
           placeholder={
             placeholder ??
@@ -166,13 +175,13 @@ export function TagQuickAddInput({
           </button>
         ) : null}
       </div>
-      {open && candidates.length > 0 ? (
+      {dropdownOpen ? (
         <div
           role="listbox"
           aria-label={tr("studio.offlineDictionary", "Tag suggestions")}
           className="studio-quick-add__dropdown"
         >
-          {candidates.map((item, idx) => (
+          {visibleCandidates.map((item, idx) => (
             <button
               key={item.tag}
               type="button"
@@ -191,8 +200,8 @@ export function TagQuickAddInput({
                 <span className="studio-quick-add__option-tag">
                   {item.redacted ? "•••" : item.tag.replace(/_/g, " ")}
                 </span>
-                {item.zh && !item.redacted ?<span className="studio-quick-add__option-zh">{item.zh}</span> : null}
-                {item.custom ?<span className="studio-quick-add__option-custom">Custom</span> : null}
+                {item.zh && !item.redacted ? <span className="studio-quick-add__option-zh">{item.zh}</span> : null}
+                {item.custom ? <span className="studio-quick-add__option-custom">Custom</span> : null}
               </span>
               <span className="studio-quick-add__option-meta">
                 <span>{CATEGORY_LABELS[item.category] ?? "Tag"}</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Check, Eye, EyeOff, Lock, Trash2, Unlock } from "lucide-react";
 import type { LintDiagnostic, LintRule, TagEntry, TagToken } from "@comfy-workbench/protocol";
@@ -62,12 +62,15 @@ export function TokenChipPopover({
     },
     [setDragRef, setDropRef],
   );
-  useEffect(() => {
-    if (open) {
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
       setDraftRaw(token.raw);
       setWeightValue(parseTagWeight(token.raw).weight ?? 1.0);
     }
-  }, [open, token.raw]);
+    setOpen(nextOpen);
+  };
+
   const hasError = diagnostics.some((d) => d.severity === "error");
   const hasWarning = diagnostics.some((d) => d.severity === "warning");
   const diagnosticTooltip =
@@ -91,7 +94,7 @@ export function TokenChipPopover({
   const otherDestinations = destinations.filter((d) => d.list !== list);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -202,7 +205,7 @@ export function TokenChipPopover({
               <span>{token.enabled ? tr("studio.disable", "Disable") : tr("studio.enable", "Enable")}</span>
             </Button>
             <Button size="sm" variant="ghost" onClick={() => onUpdate({ redacted: !token.redacted })}>
-              {token.redacted ?<Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              {token.redacted ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
               <span>{token.redacted ? tr("studio.unredact", "Unhide") : tr("studio.redact", "Hide")}</span>
             </Button>
           </div>

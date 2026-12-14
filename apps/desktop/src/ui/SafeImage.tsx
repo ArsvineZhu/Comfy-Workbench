@@ -2,7 +2,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
   type ImgHTMLAttributes,
@@ -91,11 +90,11 @@ export function SafeImage({
   const { policy: contextPolicy } = useSafetyShield();
   const effectivePolicy = policyOverride ?? contextPolicy;
   const resolvedSrc = src ?? (sha256 ? mediaUrl(variant, sha256, cacheKey) : "");
-  const [revealed, setRevealed] = useState(false);
+  const shieldIdentityKey = `${resolvedSrc}|${sha256 ?? ""}|${safety?.level ?? "unknown"}|${effectivePolicy}`;
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [overridePending, setOverridePending] = useState(false);
 
-  useEffect(() => { setRevealed(false); }, [resolvedSrc, sha256, safety?.level, effectivePolicy]);
-
+  const revealed = revealedKey === shieldIdentityKey;
   const evalState = evaluateFailClosedShield(safety, effectivePolicy, explicitHint);
   const activelyShielded = evalState.requiresShield && !revealed;
   const isHidden = activelyShielded && evalState.mode === "hide";
@@ -128,7 +127,7 @@ export function SafeImage({
             <span className="text-xs font-medium">{evalState.level === "unknown" ? t("nsfw.unknownWarning") : t("nsfw.imageWarning")}</span>
             <div className="flex items-center gap-2">
               {allowReveal ? (
-                <button type="button" onClick={(e) => { e.stopPropagation(); setRevealed(true); }} className="rounded-full border border-white/40 bg-black/40 px-3 py-1 text-xs font-medium text-white hover:bg-white/15">
+                <button type="button" onClick={(e) => { e.stopPropagation(); setRevealedKey(shieldIdentityKey); }} className="rounded-full border border-white/40 bg-black/40 px-3 py-1 text-xs font-medium text-white hover:bg-white/15">
                   {t("nsfw.showShort")}
                 </button>
               ) : null}
@@ -148,7 +147,10 @@ export function SafeImage({
       {allowReveal && evalState.requiresShield && (presentation === "compact" || revealed) ? (
         <button
           type="button"
-          onClick={(e) => { e.stopPropagation(); setRevealed((v) => !v); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setRevealedKey((prev) => (prev === shieldIdentityKey ? null : shieldIdentityKey));
+          }}
           aria-label={revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
           title={revealed ? t("nsfw.rehide") : t("nsfw.reveal")}
           className="safe-media__toggle"

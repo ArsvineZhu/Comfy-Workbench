@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   GrantSpec, ImageLevel, MintedTokenView, PermissionArea, PermissionLevel, ResourceScope, TokenView,
 } from "@comfy-workbench/protocol";
@@ -31,57 +31,101 @@ function presetPermissions(preset: RolePreset): Partial<Record<PermissionArea, P
   return { studio: "write", runs: "write", assets: "write", lora: "write", compute: "write", models: "read", settings: "none" };
 }
 
+interface MintFormDraft {
+  readonly sessionKey: string;
+  readonly name: string;
+  readonly note: string;
+  readonly preset: RolePreset;
+  readonly scope: ResourceScope;
+  readonly images: ImageLevel;
+  readonly expiresIn: string;
+  readonly permissions: Partial<Record<PermissionArea, PermissionLevel>>;
+  readonly minted: MintedTokenView | null;
+  readonly copied: boolean;
+}
+
+function buildMintDraft(sessionKey: string, editToken: TokenView | null): MintFormDraft {
+  if (editToken) {
+    return {
+      sessionKey,
+      name: editToken.name,
+      note: editToken.note,
+      preset: "collaborator",
+      scope: editToken.scope,
+      images: editToken.images,
+      expiresIn: "24h",
+      permissions: editToken.permissions,
+      minted: null,
+      copied: false,
+    };
+  }
+  return {
+    sessionKey,
+    name: "",
+    note: "",
+    preset: "collaborator",
+    scope: "selected",
+    images: "safeImages",
+    expiresIn: "24h",
+    permissions: presetPermissions("collaborator"),
+    minted: null,
+    copied: false,
+  };
+}
+
 export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: AgentMintTokenDialogProps) {
   const { t } = useI18n();
-  const [name, setName] = useState("");
-  const [note, setNote] = useState("");
-  const [preset, setPreset] = useState<RolePreset>("collaborator");
-  const [scope, setScope] = useState<ResourceScope>("selected");
-  const [images, setImages] = useState<ImageLevel>("safeImages");
-  const [expiresIn, setExpiresIn] = useState<string>("24h");
-  const [permissions, setPermissions] = useState<Partial<Record<PermissionArea, PermissionLevel>>>(() => presetPermissions("collaborator"));
-  const [minted, setMinted] = useState<MintedTokenView | null>(null);
-  const [copied, setCopied] = useState(false);
+  const sessionKey = open ? `${editToken?.id ?? "new"}:${editToken?.name ?? ""}` : "closed";
+  const [draftState, setDraftState] = useState<MintFormDraft>(() => buildMintDraft(sessionKey, editToken));
 
-  useEffect(() => {
-    if (!open) return;
-    setMinted(null);
-    setCopied(false);
-    if (editToken) {
-      setName(editToken.name);
-      setNote(editToken.note);
-      setScope(editToken.scope);
-      setImages(editToken.images);
-      setPermissions(editToken.permissions);
-    } else {
-      setName("");
-      setNote("");
-      setPreset("collaborator");
-      setScope("selected");
-      setImages("safeImages");
-      setExpiresIn("24h");
-      setPermissions(presetPermissions("collaborator"));
-    }
-  }, [editToken, open]);
+  const form = draftState.sessionKey === sessionKey ? draftState : buildMintDraft(sessionKey, editToken);
+  const patchForm = (patch: Partial<Omit<MintFormDraft, "sessionKey">>) => {
+    setDraftState((prev) => ({
+      ...(prev.sessionKey === sessionKey ? prev : buildMintDraft(sessionKey, editToken)),
+      ...patch,
+    }));
+  };
 
-  const createMut = useOpMutation("token.create", { invalidateDomains: ["auth"], onSuccess: setMinted });
+  const createMut = useOpMutation("token.create", {
+    invalidateDomains: ["auth"],
+    onSuccess: (minted) => patchForm({ minted, copied: false }),
+  });
   const editMut = useOpMutation("token.edit", { invalidateDomains: ["auth"], onSuccess: () => onOpenChange(false) });
-  const regenMut = useOpMutation("token.regenerate", { invalidateDomains: ["auth"], onSuccess: setMinted });
+  const regenMut = useOpMutation("token.regenerate", {
+    invalidateDomains: ["auth"],
+    onSuccess: (minted) => patchForm({ minted, copied: false }),
+  });
 
   const handleSubmit = () => {
-    const trimmedName = name.trim();
+    const trimmedName = form.name.trim();
     if (!trimmedName) return;
-    const ttl = expiresIn === "never" ? undefined : expiresIn;
+    const ttl = form.expiresIn === "never" ? undefined : form.expiresIn;
     if (editToken) {
-      editMut.mutate({ id: editToken.id, name: trimmedName, note: note.trim(), scope, images, permissions, expiresIn: ttl });
+      editMut.mutate({
+        id: editToken.id,
+        name: trimmedName,
+        note: form.note.trim(),
+        scope: form.scope,
+        images: form.images,
+        permissions: form.permissions,
+        expiresIn: ttl,
+      });
       return;
     }
-    const grant: GrantSpec = { ownerLevel: false, scope, permissions, images, resources: [] };
-    createMut.mutate({ name: trimmedName, note: note.trim() || undefined, grant, expiresIn: ttl });
+    const grant: GrantSpec = {
+      ownerLevel: false,
+      scope: form.scope,
+      permissions: form.permissions,
+      images: form.images,
+      resources: [],
+    };
+    createMut.mutate({ name: trimmedName, note: form.note.trim() || undefined, grant, expiresIn: ttl });
   };
 
   const handleCopyPlaintext = async () => {
-    if (minted && (await copyToClipboard(minted.plaintext))) setCopied(true);
+    if (form.minted && (await copyToClipboard(form.minted.plaintext))) {
+      patchForm({ copied: true });
+    }
   };
 
   return (
@@ -97,14 +141,14 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
         {editMut.error ? <ErrorCard error={editMut.error} className="mt-2" /> : null}
         {regenMut.error ? <ErrorCard error={regenMut.error} className="mt-2" /> : null}
 
-        {minted ? (
+        {form.minted ? (
           <div className="mt-3 space-y-3" data-testid="minted-token-view">
             <p className="text-xs text-[var(--geist-amber)]">{t("agent.prefs.copyOnceHint")}</p>
             <div className="ui-code-row">
-              <code className="ui-code-box" data-testid="minted-token-plaintext">{minted.plaintext}</code>
+              <code className="ui-code-box" data-testid="minted-token-plaintext">{form.minted.plaintext}</code>
               <Button size="sm" variant="primary" onClick={() => void handleCopyPlaintext()}>
-                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{t(copied ? "common.copied" : "common.copy")}</span>
+                {form.copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{t(form.copied ? "common.copied" : "common.copy")}</span>
               </Button>
             </div>
             <DialogFooter>
@@ -115,17 +159,28 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
           <div className="mt-3 space-y-3 text-xs">
             <label className="block space-y-1">
               <span className="text-[var(--fg-secondary)]">{t("agent.prefs.tokenName")}</span>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("agent.newTokenPlaceholder")} aria-label={t("agent.prefs.tokenName")} />
+              <Input
+                value={form.name}
+                onChange={(e) => patchForm({ name: e.target.value })}
+                placeholder={t("agent.newTokenPlaceholder")}
+                aria-label={t("agent.prefs.tokenName")}
+              />
             </label>
             {!editToken ? (
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("agent.prefs.mintPresetLabel")}</span>
                 <div>
-                  <SegmentedControl size="sm" kind="selection" value={preset} onValueChange={(next) => { setPreset(next); setPermissions(presetPermissions(next)); }} options={[
-                    { value: "reviewer", label: t("agent.preset.reviewer.label") },
-                    { value: "collaborator", label: t("agent.preset.collaborator.label") },
-                    { value: "operator", label: t("agent.preset.operator.label") },
-                  ]} />
+                  <SegmentedControl
+                    size="sm"
+                    kind="selection"
+                    value={form.preset}
+                    onValueChange={(next) => patchForm({ preset: next, permissions: presetPermissions(next) })}
+                    options={[
+                      { value: "reviewer", label: t("agent.preset.reviewer.label") },
+                      { value: "collaborator", label: t("agent.preset.collaborator.label") },
+                      { value: "operator", label: t("agent.preset.operator.label") },
+                    ]}
+                  />
                 </div>
               </div>
             ) : null}
@@ -133,7 +188,7 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
             <div className="grid gap-2.5 sm:grid-cols-3">
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("agent.mediaPolicy")}</span>
-                <Select value={images} onValueChange={(v) => setImages(v as ImageLevel)}>
+                <Select value={form.images} onValueChange={(v) => patchForm({ images: v as ImageLevel })}>
                   <SelectTrigger aria-label={t("agent.mediaPolicy")}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="metadataOnly">{t("agent.media.metadataOnly")}</SelectItem>
@@ -144,7 +199,7 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
               </div>
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">Scope</span>
-                <Select value={scope} onValueChange={(v) => setScope(v as ResourceScope)}>
+                <Select value={form.scope} onValueChange={(v) => patchForm({ scope: v as ResourceScope })}>
                   <SelectTrigger aria-label="Scope"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="selected">selected</SelectItem>
@@ -155,7 +210,7 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
               </div>
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("agent.ttl")}</span>
-                <Select value={expiresIn} onValueChange={setExpiresIn}>
+                <Select value={form.expiresIn} onValueChange={(expiresIn) => patchForm({ expiresIn })}>
                   <SelectTrigger aria-label={t("agent.ttl")}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="15m">{t("agent.ttl.15m")}</SelectItem>
@@ -171,11 +226,21 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
               <span className="font-medium text-[var(--fg-secondary)]">{t("agent.prefs.capabilities")}</span>
               <div className="grid grid-cols-2 gap-1.5">
                 {ALL_AREAS.map((area) => {
-                  const cur = permissions[area] ?? "none";
+                  const cur = form.permissions[area] ?? "none";
                   return (
                     <div key={area} className="flex items-center justify-between gap-2 rounded bg-[var(--bg-app)] px-2 py-1">
                       <span className="capitalize">{area}</span>
-                      <button type="button" onClick={() => setPermissions((prev) => ({ ...prev, [area]: cur === "none" ? "read" : cur === "read" ? "write" : "none" }))}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchForm({
+                            permissions: {
+                              ...form.permissions,
+                              [area]: cur === "none" ? "read" : cur === "read" ? "write" : "none",
+                            },
+                          })
+                        }
+                      >
                         <Badge variant={cur === "write" ? "amber" : cur === "read" ? "blue" : "outline"}>{cur}</Badge>
                       </button>
                     </div>
@@ -186,12 +251,22 @@ export function AgentMintTokenDialog({ open, onOpenChange, editToken = null }: A
 
             <DialogFooter>
               {editToken ? (
-                <Button size="sm" variant="outline" disabled={regenMut.isPending} onClick={() => regenMut.mutate({ id: editToken.id, expiresIn: expiresIn === "never" ? undefined : expiresIn })}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={regenMut.isPending}
+                  onClick={() =>
+                    regenMut.mutate({
+                      id: editToken.id,
+                      expiresIn: form.expiresIn === "never" ? undefined : form.expiresIn,
+                    })
+                  }
+                >
                   <RefreshCw className="h-3.5 w-3.5" /><span>{t("agent.tokenRegenerate")}</span>
                 </Button>
               ) : null}
               <Button size="sm" variant="ghost" onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
-              <Button size="sm" variant="primary" disabled={createMut.isPending || editMut.isPending || !name.trim()} onClick={handleSubmit}>
+              <Button size="sm" variant="primary" disabled={createMut.isPending || editMut.isPending || !form.name.trim()} onClick={handleSubmit}>
                 {editToken ? t("common.save") : t("agent.prefs.mintButton")}
               </Button>
             </DialogFooter>

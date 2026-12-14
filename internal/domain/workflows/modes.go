@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
@@ -74,7 +75,9 @@ type compiledSpecs struct {
 	primaryKeyRank                                   map[string]int
 }
 
-func loadEmbeddedSpecs() (*compiledSpecs, error) {
+var loadEmbeddedSpecs = sync.OnceValues(parseEmbeddedSpecs)
+
+func parseEmbeddedSpecs() (*compiledSpecs, error) {
 	rawNodes, err := embeddedSpecsFS.ReadFile("spec/node_specs.json")
 	if err != nil {
 		return nil, diag.Wrap(err, contract.ErrInternal, "failed reading embedded node_specs.json", nil)
@@ -155,7 +158,7 @@ func NormalizeProductionPrompt(prompt map[string]any, partialTargets []string) (
 	return nodeMapToAny(normalized), nil
 }
 
-func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[string]any, partialTargets []string) (map[string]map[string]any, map[string]any, error) {
+func findSingleModeNode(spec *workflowModesSpec, prompt map[string]map[string]any) (string, bool, error) {
 	var modeIDs []string
 	for nodeID, node := range prompt {
 		if jsonString(node["class_type"]) == spec.ModeClass {
@@ -163,12 +166,15 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 		}
 	}
 	if len(modeIDs) == 0 {
-		return deepClonePromptMap(prompt), nil, nil
+		return "", false, nil
 	}
 	if len(modeIDs) != 1 {
-		return nil, nil, diag.NewFault(contract.ErrValidation, "WORKFLOW_MODES_AMBIGUOUS: multiple workflow mode nodes found", nil)
+		return "", false, diag.NewFault(contract.ErrValidation, "WORKFLOW_MODES_AMBIGUOUS: multiple workflow mode nodes found", nil)
 	}
-	modeID := modeIDs[0]
+	return modeIDs[0], true, nil
+}
+
+func resolveModeSwitches(spec *workflowModesSpec, prompt map[string]map[string]any, modeID string) ([]any, map[string]any, map[string]bool, map[string]bool, error) {
 	modeInputs, _ := deepCloneAny(nodeInputs(prompt[modeID])).(map[string]any)
 	controlled, resolvedSwitches := make(map[string]int), make(map[string]bool)
 	for nodeID, node := range prompt {
@@ -186,18 +192,18 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 		if edge, ok := parsePromptLink(modeInputs[field]); ok {
 			prim, exists := prompt[edge.NodeID]
 			if edge.Slot != 0 || !exists || jsonString(prim["class_type"]) != spec.PrimitiveFloatClass {
-				return nil, nil, modeInvalidFault(field, "expected literal or PrimitiveFloat slot 0 output")
+				return nil, nil, nil, nil, modeInvalidFault(field, "expected literal or PrimitiveFloat slot 0 output")
 			}
 			modeInputs[field], candidateRoots[edge.NodeID] = nodeInputs(prim)["value"], true
 		}
 	}
 	outputs, computedByName, err := evaluateModeOutputs(spec, modeInputs)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	for nodeID, slot := range controlled {
 		if !spec.boolSlots[slot] {
-			return nil, nil, modeInvalidFault(nodeID+".switch", "switch requires boolean mode output slot")
+			return nil, nil, nil, nil, modeInvalidFault(nodeID+".switch", "switch requires boolean mode output slot")
 		}
 		resolvedSwitches[nodeID], _ = outputs[slot].(bool)
 	}
@@ -209,7 +215,7 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 		}
 		selEdge, ok := parsePromptLink(inMap[selected])
 		if !ok || prompt[selEdge.NodeID] == nil {
-			return nil, nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("WORKFLOW_MODE_INPUT_MISSING: %s.%s invalid", nodeID, selected), map[string]any{"field": nodeID + "." + selected})
+			return nil, nil, nil, nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("WORKFLOW_MODE_INPUT_MISSING: %s.%s invalid", nodeID, selected), map[string]any{"field": nodeID + "." + selected})
 		}
 		for _, branch := range []string{"on_true", "on_false"} {
 			if edge, isEdge := parsePromptLink(inMap[branch]); isEdge {
@@ -217,6 +223,10 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 			}
 		}
 	}
+	return outputs, computedByName, resolvedSwitches, candidateRoots, nil
+}
+
+func foldModeOutputsAndRules(spec *workflowModesSpec, prompt map[string]map[string]any, modeID string, outputs []any, candidateRoots map[string]bool) (map[string]map[string]any, error) {
 	normalized := deepClonePromptMap(prompt)
 	for nodeID, node := range normalized {
 		nodeIn, ok := node["inputs"].(map[string]any)
@@ -226,7 +236,7 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 		for inName, val := range nodeIn {
 			if edge, isEdge := parsePromptLink(val); isEdge && edge.NodeID == modeID {
 				if edge.Slot < 0 || edge.Slot >= len(outputs) {
-					return nil, nil, modeInvalidFault(nodeID+"."+inName, "mode output slot out of range")
+					return nil, modeInvalidFault(nodeID+"."+inName, "mode output slot out of range")
 				}
 				nodeIn[inName] = outputs[edge.Slot]
 			}
@@ -245,6 +255,10 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 			}
 		}
 	}
+	return normalized, nil
+}
+
+func pruneModeCandidates(spec *workflowModesSpec, prompt, normalized map[string]map[string]any, modeID string, resolvedSwitches, candidateRoots map[string]bool, partialTargets []string) map[string]map[string]any {
 	candidates := collectPromptAncestors(prompt, candidateRoots)
 	for nodeID, active := range resolvedSwitches {
 		if nodeIn, ok := normalized[nodeID]["inputs"].(map[string]any); ok {
@@ -274,11 +288,30 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 			out[nodeID] = node
 		}
 	}
-	return out, computedByName, nil
+	return out
+}
+
+func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[string]any, partialTargets []string) (map[string]map[string]any, map[string]any, error) {
+	modeID, found, err := findSingleModeNode(spec, prompt)
+	if err != nil || !found {
+		if !found && err == nil {
+			return deepClonePromptMap(prompt), nil, nil
+		}
+		return nil, nil, err
+	}
+	outputs, computedByName, resolvedSwitches, candidateRoots, err := resolveModeSwitches(spec, prompt, modeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	normalized, err := foldModeOutputsAndRules(spec, prompt, modeID, outputs, candidateRoots)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pruneModeCandidates(spec, prompt, normalized, modeID, resolvedSwitches, candidateRoots, partialTargets), computedByName, nil
 }
 
 func sanitizeCompiledGraph(spec *workflowModesSpec, graph map[string]map[string]any, computedModes map[string]any, outputStages map[string]string) map[string]map[string]any {
-	cleaned, hasSaveImage := deepClonePromptMap(graph), false
+	cleaned, hasSaveImage := graph, false
 	for _, node := range cleaned {
 		hasSaveImage = hasSaveImage || jsonString(node["class_type"]) == "SaveImage"
 	}

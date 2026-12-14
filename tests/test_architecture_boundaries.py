@@ -217,108 +217,110 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         )
 
     def test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources(self) -> None:
-        with self.subTest("test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources"):
-            for rel, path in _all_tracked_files():
-                if not rel.startswith(PROD_SCAN_ROOTS) or not _is_prod_source(rel):
-                    continue
-                if path.suffix == ".py":
-                    text = path.read_text(encoding="utf-8")
-                    for marker in FORBIDDEN_PY_MARKERS:
-                        self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
-                    self.assertIsNone(
-                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
-                    )
-                elif path.suffix in {".ts", ".tsx"}:
-                    text = path.read_text(encoding="utf-8")
-                    for marker in FORBIDDEN_TS_MARKERS:
-                        self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
-                    self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
-                    self.assertIsNone(
-                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
-                    )
-                elif path.suffix in {".go", ".rs", ".ps1", ".sh", ".cmd"} or path.name in {
-                    "go.mod",
-                    "Cargo.toml",
-                    "package.json",
-                    "pyproject.toml",
-                }:
-                    text = path.read_text(encoding="utf-8")
-                    self.assertIsNone(
-                        FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                        f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
-                    )
-        with self.subTest("test_frontend_styles_and_tests_separated_from_src"):
-            for rel, path in _all_tracked_files():
-                if not rel.startswith(("apps/desktop/src/", "packages/client/src/")):
-                    continue
-                self.assertFalse(
-                    rel.endswith((".test.ts", ".test.tsx")),
-                    f"Frontend test file must live under tests/ rather than src/: {rel}",
+        for rel, path in _all_tracked_files():
+            if not rel.startswith(PROD_SCAN_ROOTS) or not _is_prod_source(rel):
+                continue
+            if path.suffix == ".py":
+                text = path.read_text(encoding="utf-8")
+                for marker in FORBIDDEN_PY_MARKERS:
+                    self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
                 )
-                if rel.startswith("apps/desktop/src/") and path.suffix == ".css":
-                    self.assertTrue(
-                        rel.startswith("apps/desktop/src/styles/"),
-                        f"Stylesheet must live under apps/desktop/src/styles/: {rel}",
-                    )
-        with self.subTest("test_root_launchers_are_thin_shims_with_no_ps1"):
-            ps1_at_root = [rel for rel, path in _all_tracked_files() if path.parent == ROOT and path.suffix == ".ps1"]
-            self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
-            for stem in ("bootstrap", "start", "studio"):
-                for ext in (".cmd", ".sh"):
-                    shim = ROOT / f"{stem}{ext}"
-                    self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
-                    lines = shim.read_text(encoding="utf-8").splitlines()
-                    self.assertGreater(len(lines), 0, f"Root launcher shim {shim.name} must not be empty")
-                    self.assertLessEqual(
-                        len(lines), 25, f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})"
-                    )
-        with self.subTest("test_manifest_vision_models_integrity"):
-            manifest_path = ROOT / "manifest.toml"
-            manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-            for key in (
-                "repo",
-                "runtime",
-                "vision_models",
-                "local_defaults",
-                "comfyui",
-                "sync",
-                "verify",
-                "colab_defaults",
-                "models",
-            ):
-                self.assertIn(key, manifest, f"manifest.toml missing section [{key}]")
-            models = cast("list[object]", manifest["models"])
-            self.assertGreater(len(models), 0)
-            vision_models = cast("dict[str, dict[str, object]]", manifest["vision_models"])
-            for model_key in EXPECTED_VISION_MODELS:
-                self.assertIn(model_key, vision_models, f"manifest.toml missing [vision_models.{model_key}]")
-                entry = vision_models[model_key]
-                for field in ("name", "path", "url"):
-                    val = entry.get(field)
-                    self.assertIsInstance(val, str, f"manifest.toml [vision_models.{model_key}].{field} must be string")
-                    self.assertTrue(
-                        str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
-                    )
-                rel_path = str(entry["path"])
-                self.assertFalse(rel_path.startswith("/") or ".." in rel_path)
-                self.assertTrue(str(entry["url"]).startswith("https://"))
-                if model_key in BINARY_VISION_MODELS:
-                    sha = entry.get("sha256")
-                    self.assertIsInstance(sha, str, f"manifest.toml [vision_models.{model_key}].sha256 required")
-                    self.assertIsNotNone(SHA256_HEX_RE.fullmatch(str(sha)))
-                if "size_bytes" in entry:
-                    size_val = entry["size_bytes"]
-                    self.assertIsInstance(size_val, int)
-                    self.assertFalse(isinstance(size_val, bool))
-                    self.assertGreater(cast("int", size_val), 0)
-            parsed_assets = smoke_vision.load_manifest_vision_models(manifest_path)
-            self.assertEqual(set(parsed_assets), set(EXPECTED_VISION_MODELS))
-            registry_toml = ROOT / "config" / "registry.toml"
-            if registry_toml.is_file():
-                registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
-                self.assertIsInstance(registry_doc, dict)
+            elif path.suffix in {".ts", ".tsx"}:
+                text = path.read_text(encoding="utf-8")
+                for marker in FORBIDDEN_TS_MARKERS:
+                    self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
+                self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                )
+            elif path.suffix in {".go", ".rs", ".ps1", ".sh", ".cmd"} or path.name in {
+                "go.mod",
+                "Cargo.toml",
+                "package.json",
+                "pyproject.toml",
+            }:
+                text = path.read_text(encoding="utf-8")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                )
+
+    def test_frontend_styles_and_tests_separated_from_src(self) -> None:
+        for rel, path in _all_tracked_files():
+            if not rel.startswith(("apps/desktop/src/", "packages/client/src/")):
+                continue
+            self.assertFalse(
+                rel.endswith((".test.ts", ".test.tsx")),
+                f"Frontend test file must live under tests/ rather than src/: {rel}",
+            )
+            if rel.startswith("apps/desktop/src/") and path.suffix == ".css":
+                self.assertTrue(
+                    rel.startswith("apps/desktop/src/styles/"),
+                    f"Stylesheet must live under apps/desktop/src/styles/: {rel}",
+                )
+
+    def test_root_launchers_are_thin_shims_with_no_ps1(self) -> None:
+        ps1_at_root = [rel for rel, path in _all_tracked_files() if path.parent == ROOT and path.suffix == ".ps1"]
+        self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
+        for stem in ("bootstrap", "start", "studio"):
+            for ext in (".cmd", ".sh"):
+                shim = ROOT / f"{stem}{ext}"
+                self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
+                lines = shim.read_text(encoding="utf-8").splitlines()
+                self.assertGreater(len(lines), 0, f"Root launcher shim {shim.name} must not be empty")
+                self.assertLessEqual(
+                    len(lines), 25, f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})"
+                )
+
+    def test_manifest_vision_models_integrity(self) -> None:
+        manifest_path = ROOT / "manifest.toml"
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        for key in (
+            "repo",
+            "runtime",
+            "vision_models",
+            "local_defaults",
+            "comfyui",
+            "sync",
+            "verify",
+            "colab_defaults",
+            "models",
+        ):
+            self.assertIn(key, manifest, f"manifest.toml missing section [{key}]")
+        models = cast("list[object]", manifest["models"])
+        self.assertGreater(len(models), 0)
+        vision_models = cast("dict[str, dict[str, object]]", manifest["vision_models"])
+        for model_key in EXPECTED_VISION_MODELS:
+            self.assertIn(model_key, vision_models, f"manifest.toml missing [vision_models.{model_key}]")
+            entry = vision_models[model_key]
+            for field in ("name", "path", "url"):
+                val = entry.get(field)
+                self.assertIsInstance(val, str, f"manifest.toml [vision_models.{model_key}].{field} must be string")
+                self.assertTrue(
+                    str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
+                )
+            rel_path = str(entry["path"])
+            self.assertFalse(rel_path.startswith("/") or ".." in rel_path)
+            self.assertTrue(str(entry["url"]).startswith("https://"))
+            if model_key in BINARY_VISION_MODELS:
+                sha = entry.get("sha256")
+                self.assertIsInstance(sha, str, f"manifest.toml [vision_models.{model_key}].sha256 required")
+                self.assertIsNotNone(SHA256_HEX_RE.fullmatch(str(sha)))
+            if "size_bytes" in entry:
+                size_val = entry["size_bytes"]
+                self.assertIsInstance(size_val, int)
+                self.assertFalse(isinstance(size_val, bool))
+                self.assertGreater(cast("int", size_val), 0)
+        parsed_assets = smoke_vision.load_manifest_vision_models(manifest_path)
+        self.assertEqual(set(parsed_assets), set(EXPECTED_VISION_MODELS))
+        registry_toml = ROOT / "config" / "registry.toml"
+        if registry_toml.is_file():
+            registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
+            self.assertIsInstance(registry_doc, dict)
 
     def test_smoke_vision_resumable_range_download_and_stdio_rpc_harness(self) -> None:
         payload = b"onnx-smoke-payload-" * 128

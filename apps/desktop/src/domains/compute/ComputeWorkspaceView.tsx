@@ -24,24 +24,48 @@ import "@/styles/domains/compute.css";
 
 const EMPTY_INSTANCES: readonly ComputeInstanceView[] = [];
 
+interface ComputeModelFilterState {
+  readonly groupFilter: string;
+  readonly tierFilter: string;
+  readonly installedOnly: boolean;
+}
+
+interface ColabRuntimeViewState {
+  readonly sessionState: RemoteSessionState | null;
+  readonly sshKeyView: ComputeSshKeyView | null;
+  readonly tunnelView: ComputeColabTunnelView | null;
+  readonly shareExecOutput: RemoteExecOutput | null;
+}
+
+interface ComputeJobMonitorState {
+  readonly trackedJob: JobView | null;
+  readonly lines: readonly JobOutputLine[];
+}
+
 export function ComputeWorkspaceView(): React.JSX.Element {
   const { locale, t } = useI18n();
   const queryClient = useQueryClient();
   const toastSeqRef = useRef(0);
 
   const [section, setSection] = useState<ComputeSectionTab>("overview");
-  const [groupFilter, setGroupFilter] = useState("all");
-  const [tierFilter, setTierFilter] = useState("all");
-  const [installedOnly, setInstalledOnly] = useState(false);
-
-  const [sessionState, setSessionState] = useState<RemoteSessionState | null>(null);
-  const [sshKeyView, setSshKeyView] = useState<ComputeSshKeyView | null>(null);
-  const [tunnelView, setTunnelView] = useState<ComputeColabTunnelView | null>(null);
-  const [shareExecOutput, setShareExecOutput] = useState<RemoteExecOutput | null>(null);
-
-  const [trackedJob, setTrackedJob] = useState<JobView | null>(null);
-  const [jobLines, setJobLines] = useState<JobOutputLine[]>([]);
+  const [modelFilters, setModelFilters] = useState<ComputeModelFilterState>({
+    groupFilter: "all",
+    tierFilter: "all",
+    installedOnly: false,
+  });
+  const [colabRuntime, setColabRuntime] = useState<ColabRuntimeViewState>({
+    sessionState: null,
+    sshKeyView: null,
+    tunnelView: null,
+    shareExecOutput: null,
+  });
+  const [jobMonitor, setJobMonitor] = useState<ComputeJobMonitorState>({
+    trackedJob: null,
+    lines: [],
+  });
   const [toast, setToast] = useState<ComputeToast | null>(null);
+
+  const { groupFilter, tierFilter, installedOnly } = modelFilters;
 
   const pushToast = useCallback((message: string, tone: "default" | "error" = "default", traceId?: string) => {
     toastSeqRef.current += 1;
@@ -68,21 +92,30 @@ export function ComputeWorkspaceView(): React.JSX.Element {
       }
       if (ev.event.kind === "jobUpdated") {
         const incoming = ev.event.job;
-        setTrackedJob((prev) => {
-          if (prev && prev.id === incoming.id) return incoming;
-          if (incoming.domain === "remoteSession" || incoming.domain === "network") return incoming;
+        setJobMonitor((prev) => {
+          if (prev.trackedJob && prev.trackedJob.id === incoming.id) {
+            return { ...prev, trackedJob: incoming };
+          }
+          if (incoming.domain === "remoteSession" || incoming.domain === "network") {
+            return { trackedJob: incoming, lines: prev.trackedJob?.id === incoming.id ? prev.lines : [] };
+          }
           return prev;
         });
         invalidateComputeAndModels();
       } else if (ev.event.kind === "jobOutput") {
         const line = ev.event.output;
-        setTrackedJob((prev) => {
-          if (prev && prev.id === line.jobId) setJobLines((cur) => [...cur.slice(-199), line]);
-          return prev;
-        });
+        setJobMonitor((prev) =>
+          prev.trackedJob && prev.trackedJob.id === line.jobId
+            ? { ...prev, lines: [...prev.lines.slice(-199), line] }
+            : prev,
+        );
       } else if (ev.event.kind === "jobPrompt") {
         const { jobId, prompt } = ev.event;
-        setTrackedJob((prev) => (prev && prev.id === jobId ? { ...prev, status: "waitingInput", pendingPrompt: prompt } : prev));
+        setJobMonitor((prev) =>
+          prev.trackedJob && prev.trackedJob.id === jobId
+            ? { ...prev, trackedJob: { ...prev.trackedJob, status: "waitingInput", pendingPrompt: prompt } }
+            : prev,
+        );
       }
     });
   }, [invalidateComputeAndModels]);
@@ -137,8 +170,7 @@ export function ComputeWorkspaceView(): React.JSX.Element {
   const colabInstances = useMemo(() => instances.filter((inst) => inst.kind === "colab"), [instances]);
 
   const registerJob = (job: JobView, msg: string) => {
-    setTrackedJob(job);
-    setJobLines([]);
+    setJobMonitor({ trackedJob: job, lines: [] });
     pushToast(job.status === "awaitingApproval" ? `${msg} — awaiting owner approval` : msg);
   };
 
@@ -179,14 +211,15 @@ export function ComputeWorkspaceView(): React.JSX.Element {
       ) : null}
       <div className="compute-scroll">
         <div className="compute-container">
-          {trackedJob ? (
+          {jobMonitor.trackedJob ? (
             <ComputeJobMonitorCard
-              job={trackedJob}
-              lines={jobLines}
+              job={jobMonitor.trackedJob}
+              lines={[...jobMonitor.lines]}
               busy={anyBusy}
               onApprove={async (jobId) => {
                 try {
-                  setTrackedJob(await jobApproveMut.mutateAsync({ id: jobId }));
+                  const updated = await jobApproveMut.mutateAsync({ id: jobId });
+                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
                   invalidateComputeAndModels();
                   pushToast(t("agent.approvedToast"));
                 } catch (err) {
@@ -195,7 +228,8 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               }}
               onReject={async (jobId) => {
                 try {
-                  setTrackedJob(await jobRejectMut.mutateAsync({ id: jobId }));
+                  const updated = await jobRejectMut.mutateAsync({ id: jobId });
+                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
                   invalidateComputeAndModels();
                   pushToast(t("agent.rejectedToast"));
                 } catch (err) {
@@ -211,13 +245,14 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               }}
               onCancel={async (jobId) => {
                 try {
-                  setTrackedJob(await jobCancelMut.mutateAsync({ id: jobId }));
+                  const updated = await jobCancelMut.mutateAsync({ id: jobId });
+                  setJobMonitor((prev) => ({ ...prev, trackedJob: updated }));
                   invalidateComputeAndModels();
                 } catch (err) {
                   reportError(err);
                 }
               }}
-              onDismiss={() => { setTrackedJob(null); setJobLines([]); }}
+              onDismiss={() => setJobMonitor({ trackedJob: null, lines: [] })}
             />
           ) : null}
           {section === "overview" ? (
@@ -276,10 +311,10 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               colabAuthed={Boolean(preflight?.colabAuthed)}
               colabInstances={colabInstances}
               stageProfiles={stageProfilesQuery.data?.profiles ?? []}
-              sessionState={sessionState}
-              sshKeyView={sshKeyView}
-              tunnelView={tunnelView}
-              shareExecOutput={shareExecOutput}
+              sessionState={colabRuntime.sessionState}
+              sshKeyView={colabRuntime.sshKeyView}
+              tunnelView={colabRuntime.tunnelView}
+              shareExecOutput={colabRuntime.shareExecOutput}
               busy={anyBusy}
               onAuthStart={async () => {
                 try {
@@ -291,7 +326,8 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               }}
               onAuthComplete={async (flowId, code) => {
                 try {
-                  setSessionState(await authCompleteMut.mutateAsync({ flowId, code }));
+                  const sessionState = await authCompleteMut.mutateAsync({ flowId, code });
+                  setColabRuntime((prev) => ({ ...prev, sessionState }));
                   invalidateComputeAndModels();
                   pushToast(t("auth.success"));
                 } catch (err) {
@@ -300,7 +336,8 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               }}
               onCreateSshKey={async (keyName, overwrite) => {
                 try {
-                  setSshKeyView(await createSshKeyMut.mutateAsync({ keyName, overwrite }));
+                  const sshKeyView = await createSshKeyMut.mutateAsync({ keyName, overwrite });
+                  setColabRuntime((prev) => ({ ...prev, sshKeyView }));
                   pushToast(t("compute.sshCreated"));
                 } catch (err) {
                   reportError(err);
@@ -326,17 +363,18 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               }}
               onColabTunnel={async (input) => {
                 try {
-                  const view = await colabTunnelMut.mutateAsync(input);
-                  setTunnelView(view);
+                  const tunnelView = await colabTunnelMut.mutateAsync(input);
+                  setColabRuntime((prev) => ({ ...prev, tunnelView }));
                   invalidateComputeAndModels();
-                  pushToast(t("compute.tunnelOnline", { url: view.baseUrl }));
+                  pushToast(t("compute.tunnelOnline", { url: tunnelView.baseUrl }));
                 } catch (err) {
                   reportError(err);
                 }
               }}
               onColabShare={async (sessionName, shareUrl) => {
                 try {
-                  setShareExecOutput(await colabShareMut.mutateAsync({ ...(sessionName ? { sessionName } : {}), shareUrl }));
+                  const shareExecOutput = await colabShareMut.mutateAsync({ ...(sessionName ? { sessionName } : {}), shareUrl });
+                  setColabRuntime((prev) => ({ ...prev, shareExecOutput }));
                   pushToast(t("compute.shareCreated"));
                 } catch (err) {
                   reportError(err);
@@ -363,9 +401,9 @@ export function ComputeWorkspaceView(): React.JSX.Element {
               tierFilter={tierFilter}
               installedOnly={installedOnly}
               busy={anyBusy}
-              onGroupFilterChange={setGroupFilter}
-              onTierFilterChange={setTierFilter}
-              onInstalledOnlyChange={setInstalledOnly}
+              onGroupFilterChange={(next) => setModelFilters((prev) => ({ ...prev, groupFilter: next }))}
+              onTierFilterChange={(next) => setModelFilters((prev) => ({ ...prev, tierFilter: next }))}
+              onInstalledOnlyChange={(next) => setModelFilters((prev) => ({ ...prev, installedOnly: next }))}
               onScanInventory={async () => {
                 try {
                   const out = await scanModelsMut.mutateAsync({});

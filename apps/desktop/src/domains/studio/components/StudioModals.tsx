@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Download, Plus, Trash2, Upload } from "lucide-react";
 import type {
   CollectionBundle, CollectionSummary, LintRule, LintRulesDocument, PromptBasePreset, StoredCollection,
@@ -10,6 +10,36 @@ import {
 } from "../../../ui";
 import { createBasePreset, mintStudioId, tokensFromCommaList } from "../model/studioDocument";
 import { formatWorkbenchErrorMessage, shortModelLabel, useStudioText } from "../model/studioText";
+
+interface PresetFormDraft {
+  readonly presetKey: string;
+  readonly title: string;
+  readonly styleRaw: string;
+  readonly negativeRaw: string;
+  readonly styleLoraName: string;
+  readonly styleLoraStrength: number;
+}
+
+function buildPresetFormDraft(presetKey: string, stored: StoredPreset | null): PresetFormDraft {
+  if (stored) {
+    return {
+      presetKey,
+      title: stored.preset.title,
+      styleRaw: stored.preset.styleTokens.map((t) => t.raw).join(", "),
+      negativeRaw: stored.preset.negativeTokens.map((t) => t.raw).join(", "),
+      styleLoraName: stored.preset.styleLora?.name ?? "",
+      styleLoraStrength: stored.preset.styleLora?.strength ?? 1.0,
+    };
+  }
+  return {
+    presetKey,
+    title: "",
+    styleRaw: "masterpiece, best quality",
+    negativeRaw: "lowres, bad anatomy, worst quality",
+    styleLoraName: "",
+    styleLoraStrength: 1.0,
+  };
+}
 
 export function PresetLibraryModal({
   open,
@@ -35,29 +65,22 @@ export function PresetLibraryModal({
   const { tr } = useStudioText();
   const [selectedId, setSelectedId] = useState<string | null>(activePresetId ?? presets[0]?.preset.id ?? null);
   const selectedStored = presets.find((p) => p.preset.id === selectedId) ?? null;
-  const [title, setTitle] = useState("");
-  const [styleRaw, setStyleRaw] = useState("masterpiece, best quality");
-  const [negativeRaw, setNegativeRaw] = useState("lowres, bad anatomy, worst quality");
-  const [styleLoraName, setStyleLoraName] = useState("");
-  const [styleLoraStrength, setStyleLoraStrength] = useState(1.0);
+  const presetKey = selectedStored ? `${selectedStored.preset.id}:${selectedStored.revision}` : "__new__";
+
+  const [editedDraft, setEditedDraft] = useState<PresetFormDraft | null>(null);
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (selectedStored) {
-      setTitle(selectedStored.preset.title);
-      setStyleRaw(selectedStored.preset.styleTokens.map((t) => t.raw).join(", "));
-      setNegativeRaw(selectedStored.preset.negativeTokens.map((t) => t.raw).join(", "));
-      setStyleLoraName(selectedStored.preset.styleLora?.name ?? "");
-      setStyleLoraStrength(selectedStored.preset.styleLora?.strength ?? 1.0);
-    } else {
-      setTitle("");
-      setStyleRaw("masterpiece, best quality");
-      setNegativeRaw("lowres, bad anatomy, worst quality");
-      setStyleLoraName("");
-      setStyleLoraStrength(1.0);
-    }
-  }, [selectedStored]);
+
+  const draft =
+    editedDraft?.presetKey === presetKey
+      ? editedDraft
+      : buildPresetFormDraft(presetKey, selectedStored);
+
+  const patchDraft = (patch: Partial<Omit<PresetFormDraft, "presetKey">>) => {
+    setEditedDraft({ ...draft, ...patch });
+  };
+
   const handleSave = async () => {
-    const cleanTitle = title.trim();
+    const cleanTitle = draft.title.trim();
     if (!cleanTitle) {
       onNotify(tr("studio.presetNameRequired", "Enter a preset name"), "error");
       return;
@@ -69,13 +92,14 @@ export function PresetLibraryModal({
         kind: "prompt-ide.preset",
         id: base.id,
         title: cleanTitle,
-        styleTokens: tokensFromCommaList(styleRaw),
-        negativeTokens: tokensFromCommaList(negativeRaw),
-        ...(styleLoraName.trim()
-          ? { styleLora: { name: styleLoraName.trim(), strength: styleLoraStrength } }
+        styleTokens: tokensFromCommaList(draft.styleRaw),
+        negativeTokens: tokensFromCommaList(draft.negativeRaw),
+        ...(draft.styleLoraName.trim()
+          ? { styleLora: { name: draft.styleLoraName.trim(), strength: draft.styleLoraStrength } }
           : {}),
       };
       const saved = await onSavePreset(payload, selectedStored?.revision);
+      setEditedDraft(null);
       setSelectedId(saved.preset.id);
       onNotify(tr("studio.presetSaved", "Base preset saved"));
     } catch (err) {
@@ -96,7 +120,7 @@ export function PresetLibraryModal({
         </DialogHeader>
         <div className="studio-preset-dialog__grid">
           <div className="studio-preset-dialog__list">
-            <Button size="sm" variant="secondary" onClick={() => setSelectedId(null)}>
+            <Button size="sm" variant="secondary" onClick={() => { setEditedDraft(null); setSelectedId(null); }}>
               <Plus className="h-3.5 w-3.5" />
               <span>{tr("studio.newPreset", "New preset")}</span>
             </Button>
@@ -104,7 +128,7 @@ export function PresetLibraryModal({
               <button
                 key={sp.preset.id}
                 type="button"
-                onClick={() => setSelectedId(sp.preset.id)}
+                onClick={() => { setEditedDraft(null); setSelectedId(sp.preset.id); }}
                 className={cn("studio-preset-row", selectedId === sp.preset.id && "studio-preset-row--active")}
               >
                 <span className="truncate">{sp.preset.title}</span>
@@ -115,20 +139,20 @@ export function PresetLibraryModal({
             <div className="studio-form-field">
               <span>{tr("studio.presetName", "Preset name")}</span>
               <Input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                value={draft.title}
+                onChange={(e) => patchDraft({ title: e.target.value })}
                 placeholder={tr("studio.presetNameExample", "e.g. NoobAI V-Pred Base")}
               />
             </div>
             <div className="studio-form-field">
               <div className="studio-form-field__head">
                 <span>{tr("studio.styleLora", "Optional Style LoRA")}</span>
-                {styleLoraName ? <span className="font-mono text-[11px]">{styleLoraStrength.toFixed(2)}×</span> : null}
+                {draft.styleLoraName ? <span className="font-mono text-[11px]">{draft.styleLoraStrength.toFixed(2)}×</span> : null}
               </div>
               {loraChoices.length > 0 ? (
                 <Select
-                  value={styleLoraName || "__none__"}
-                  onValueChange={(v) => setStyleLoraName(v === "__none__" ? "" : v)}
+                  value={draft.styleLoraName || "__none__"}
+                  onValueChange={(v) => patchDraft({ styleLoraName: v === "__none__" ? "" : v })}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -142,20 +166,20 @@ export function PresetLibraryModal({
                 </Select>
               ) : (
                 <Input
-                  value={styleLoraName}
-                  onChange={(e) => setStyleLoraName(e.target.value)}
+                  value={draft.styleLoraName}
+                  onChange={(e) => patchDraft({ styleLoraName: e.target.value })}
                   placeholder="style_lora.safetensors (optional)"
                   className="font-mono text-xs"
                 />
               )}
-              {styleLoraName ? (
+              {draft.styleLoraName ? (
                 <Slider
-                  value={styleLoraStrength}
+                  value={draft.styleLoraStrength}
                   min={-1.5}
                   max={2.0}
                   step={0.05}
                   aria-label="Preset style LoRA weight"
-                  onValueChange={setStyleLoraStrength}
+                  onValueChange={(styleLoraStrength) => patchDraft({ styleLoraStrength })}
                 />
               ) : null}
             </div>
@@ -163,8 +187,8 @@ export function PresetLibraryModal({
               <span>{tr("studio.positiveStyle", "Positive style & quality tags")}</span>
               <textarea
                 rows={3}
-                value={styleRaw}
-                onChange={(e) => setStyleRaw(e.target.value)}
+                value={draft.styleRaw}
+                onChange={(e) => patchDraft({ styleRaw: e.target.value })}
                 className="studio-textarea font-mono"
               />
             </div>
@@ -172,8 +196,8 @@ export function PresetLibraryModal({
               <span>{tr("studio.baseNegative", "Base negative prompt")}</span>
               <textarea
                 rows={3}
-                value={negativeRaw}
-                onChange={(e) => setNegativeRaw(e.target.value)}
+                value={draft.negativeRaw}
+                onChange={(e) => patchDraft({ negativeRaw: e.target.value })}
                 className="studio-textarea font-mono"
               />
             </div>
@@ -186,7 +210,7 @@ export function PresetLibraryModal({
                     disabled={saving}
                     onClick={() =>
                       void onDeletePreset(selectedStored.preset.id)
-                        .then(() => setSelectedId(null))
+                        .then(() => { setEditedDraft(null); setSelectedId(null); })
                         .catch((err) => onNotify(formatWorkbenchErrorMessage(err), "error"))
                     }
                   >
@@ -253,7 +277,7 @@ export function BundleImportExportModal({
         URL.revokeObjectURL(url);
       }
       onNotify(
-        tr("studio.bundleExported", "Exported {collections} collections and {presets} presets", { collections: bundle.collections.length, presets: bundle.presets?.length ?? 0, }),
+        tr("studio.bundleExported", "Exported {collections} collections and {presets} presets", { collections: bundle.collections.length, presets: bundle.presets?.length ?? 0 }),
       );
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -268,7 +292,7 @@ export function BundleImportExportModal({
       const parsed = JSON.parse(rawText) as CollectionBundle;
       const res = await onImportBundle(parsed);
       onNotify(
-        tr("studio.bundleImported", "Imported {added} collections", { added: res.collections.length, skipped: 0, }),
+        tr("studio.bundleImported", "Imported {added} collections", { added: res.collections.length, skipped: 0 }),
       );
       onOpenChange(false);
     } catch (err) {
@@ -322,6 +346,18 @@ export function BundleImportExportModal({
   );
 }
 
+interface LintRulesDocDraft {
+  readonly exemptRaw: string;
+  readonly rules: readonly LintRule[];
+}
+
+interface NewRuleFormDraft {
+  readonly label: string;
+  readonly kind: "mutuallyExclusive" | "contradiction";
+  readonly leftRaw: string;
+  readonly rightRaw: string;
+}
+
 export function LintRulesModal({
   open,
   onOpenChange,
@@ -336,55 +372,67 @@ export function LintRulesModal({
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
   const { tr } = useStudioText();
-  const [exemptRaw, setExemptRaw] = useState("");
-  const [rules, setRules] = useState<readonly LintRule[]>([]);
-  const [newLabel, setNewLabel] = useState("");
-  const [newKind, setNewKind] = useState<"mutuallyExclusive" | "contradiction">("mutuallyExclusive");
-  const [leftRaw, setLeftRaw] = useState("");
-  const [rightRaw, setRightRaw] = useState("");
+  const [editedDoc, setEditedDoc] = useState<LintRulesDocDraft | null>(null);
+  const [newRule, setNewRule] = useState<NewRuleFormDraft>({
+    label: "",
+    kind: "mutuallyExclusive",
+    leftRaw: "",
+    rightRaw: "",
+  });
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (open && lintRules) {
-      setExemptRaw(lintRules.exemptPatterns.join(", "));
-      setRules([...lintRules.rules]);
-    }
-  }, [lintRules, open]);
+
+  const docDraft: LintRulesDocDraft = editedDoc ?? {
+    exemptRaw: lintRules ? lintRules.exemptPatterns.join(", ") : "",
+    rules: lintRules ? [...lintRules.rules] : [],
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setEditedDoc(null);
+    onOpenChange(nextOpen);
+  };
+
   const handleAddRule = () => {
-    const cleanLabel = newLabel.trim();
+    const cleanLabel = newRule.label.trim();
     if (!cleanLabel) {
       onNotify(tr("studio.ruleNameRequired", "Enter a rule name"), "error");
       return;
     }
-    const leftList = leftRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    const rightList = rightRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    if (newKind === "mutuallyExclusive") {
+    const leftList = newRule.leftRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const rightList = newRule.rightRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (newRule.kind === "mutuallyExclusive") {
       if (leftList.length < 2) {
         onNotify(tr("studio.exclusiveRuleMin", "An exclusion rule needs at least two comma-separated tags"), "error");
         return;
       }
-      setRules((prev) => [
-        ...prev,
-        { id: mintStudioId("rule"), kind: "mutuallyExclusive", label: cleanLabel, severity: "warning", tags: leftList, enabled: true },
-      ]);
+      setEditedDoc({
+        ...docDraft,
+        rules: [
+          ...docDraft.rules,
+          { id: mintStudioId("rule"), kind: "mutuallyExclusive", label: cleanLabel, severity: "warning", tags: leftList, enabled: true },
+        ],
+      });
     } else {
       if (leftList.length === 0 || rightList.length === 0) {
         onNotify(tr("studio.contradictionRuleRequired", "Enter tags on both sides of the contradiction rule"), "error");
         return;
       }
-      setRules((prev) => [
-        ...prev,
-        { id: mintStudioId("rule"), kind: "contradiction", label: cleanLabel, severity: "warning", left: leftList, right: rightList, enabled: true },
-      ]);
+      setEditedDoc({
+        ...docDraft,
+        rules: [
+          ...docDraft.rules,
+          { id: mintStudioId("rule"), kind: "contradiction", label: cleanLabel, severity: "warning", left: leftList, right: rightList, enabled: true },
+        ],
+      });
     }
-    setNewLabel("");
-    setLeftRaw("");
-    setRightRaw("");
+    setNewRule((prev) => ({ ...prev, label: "", leftRaw: "", rightRaw: "" }));
   };
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const exemptPatterns = exemptRaw.split(",").map((s) => s.trim()).filter(Boolean);
-      await onSaveLintRules({ exemptPatterns, rules });
+      const exemptPatterns = docDraft.exemptRaw.split(",").map((s) => s.trim()).filter(Boolean);
+      await onSaveLintRules({ exemptPatterns, rules: docDraft.rules });
+      setEditedDoc(null);
       onNotify(tr("studio.rulesSaved", "Conflict rules saved"));
       onOpenChange(false);
     } catch (err) {
@@ -395,7 +443,7 @@ export function LintRulesModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="studio-rules-dialog">
         <DialogHeader>
           <DialogTitle>{tr("studio.lintRules", "Semantic conflict rules")}</DialogTitle>
@@ -407,14 +455,14 @@ export function LintRulesModal({
           <div className="studio-form-field">
             <span>{tr("studio.exceptionPatterns", "Exempt regex patterns")}</span>
             <Input
-              value={exemptRaw}
-              onChange={(e) => setExemptRaw(e.target.value)}
+              value={docDraft.exemptRaw}
+              onChange={(e) => setEditedDoc({ ...docDraft, exemptRaw: e.target.value })}
               placeholder="^lora:, ^score_"
               className="font-mono text-xs"
             />
           </div>
           <div className="studio-rules-list">
-            {rules.map((rule) => (
+            {docDraft.rules.map((rule) => (
               <div key={rule.id} className="studio-rule-row">
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium">{rule.label}</div>
@@ -429,14 +477,22 @@ export function LintRulesModal({
                     checked={rule.enabled}
                     aria-label={`Enable ${rule.label}`}
                     onCheckedChange={(checked) =>
-                      setRules((prev) => prev.map((r) => (r.id === rule.id ? { ...r, enabled: checked } : r)))
+                      setEditedDoc({
+                        ...docDraft,
+                        rules: docDraft.rules.map((r) => (r.id === rule.id ? { ...r, enabled: checked } : r)),
+                      })
                     }
                   />
                   <Button
                     size="icon-sm"
                     variant="ghost"
                     aria-label={`Delete ${rule.label}`}
-                    onClick={() => setRules((prev) => prev.filter((r) => r.id !== rule.id))}
+                    onClick={() =>
+                      setEditedDoc({
+                        ...docDraft,
+                        rules: docDraft.rules.filter((r) => r.id !== rule.id),
+                      })
+                    }
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -448,11 +504,14 @@ export function LintRulesModal({
             <div className="text-xs font-semibold">{tr("studio.addCustomRule", "Add custom rule")}</div>
             <div className="studio-llm-grid">
               <Input
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
+                value={newRule.label}
+                onChange={(e) => setNewRule((prev) => ({ ...prev, label: e.target.value }))}
                 placeholder={tr("studio.ruleName", "Rule name")}
               />
-              <Select value={newKind} onValueChange={(v) => setNewKind(v as "mutuallyExclusive" | "contradiction")}>
+              <Select
+                value={newRule.kind}
+                onValueChange={(v) => setNewRule((prev) => ({ ...prev, kind: v as "mutuallyExclusive" | "contradiction" }))}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -462,19 +521,19 @@ export function LintRulesModal({
                 </SelectContent>
               </Select>
               <Input
-                value={leftRaw}
-                onChange={(e) => setLeftRaw(e.target.value)}
+                value={newRule.leftRaw}
+                onChange={(e) => setNewRule((prev) => ({ ...prev, leftRaw: e.target.value }))}
                 placeholder={
-                  newKind === "mutuallyExclusive"
+                  newRule.kind === "mutuallyExclusive"
                     ? tr("studio.exclusiveRuleInput", "Tags, comma-separated")
                     : tr("studio.leftRuleInput", "Left tags, comma-separated")
                 }
                 className="font-mono text-xs"
               />
-              {newKind === "contradiction" ? (
+              {newRule.kind === "contradiction" ? (
                 <Input
-                  value={rightRaw}
-                  onChange={(e) => setRightRaw(e.target.value)}
+                  value={newRule.rightRaw}
+                  onChange={(e) => setNewRule((prev) => ({ ...prev, rightRaw: e.target.value }))}
                   placeholder={tr("studio.rightRuleInput", "Right tags, comma-separated")}
                   className="font-mono text-xs"
                 />
@@ -487,7 +546,7 @@ export function LintRulesModal({
           </div>
         </div>
         <DialogFooter>
-          <Button size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button size="sm" variant="ghost" onClick={() => handleOpenChange(false)}>
             {tr("studio.cancel", "Cancel")}
           </Button>
           <Button size="sm" variant="primary" shape="pill" disabled={saving} onClick={() => void handleSave()}>

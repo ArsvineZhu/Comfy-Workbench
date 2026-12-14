@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable
 from importlib import import_module, resources
 from operator import attrgetter
-from typing import Any, Protocol, cast
+from typing import IO, Any, Protocol, cast
 from urllib.parse import urljoin
 
 from workbench_worker.process_utils import child_session, stop_child
@@ -166,6 +166,49 @@ def _cancelled_error(message: str) -> ColabCliError:
     return err
 
 
+def _raise_if_cancelled(cancel_event: threading.Event | None, proc: subprocess.Popen[bytes] | None = None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        if proc is not None:
+            stop_child(proc)
+        raise _cancelled_error("Interactive drivemount cancelled.")
+
+
+def _start_cancel_watcher(proc: subprocess.Popen[bytes], cancel_event: threading.Event | None) -> threading.Event:
+    done_ev = threading.Event()
+    if cancel_event is not None:
+
+        def _watch(src: threading.Event = cancel_event, done: threading.Event = done_ev) -> None:
+            while not done.is_set():
+                if src.is_set():
+                    stop_child(proc)
+                    return
+                done.wait(0.05)
+
+        threading.Thread(target=_watch, name="drivemount-cancel", daemon=True).start()
+    return done_ev
+
+
+def _process_drivemount_output(
+    text: str,
+    tail: str,
+    last_url: str | None,
+    *,
+    stdin: IO[bytes],
+    handler: InteractivePromptHandler,
+    on_output: Callable[[str], None] | None,
+) -> tuple[str, str | None]:
+    if on_output is not None:
+        on_output(text)
+    tail = (tail + text)[-4096:]
+    if urls := _URL_RE.findall(tail):
+        last_url = urls[-1]
+    if "Press Enter" in tail:
+        tail, reply = "", handler("Google Drive access confirmation needed.", last_url)
+        stdin.write((reply.rstrip("\r\n") + "\n").encode("utf-8"))
+        stdin.flush()
+    return tail, last_url
+
+
 def run_drivemount_interactive(
     exe: str,
     session: str,
@@ -175,8 +218,7 @@ def run_drivemount_interactive(
     on_output: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> int:
-    if cancel_event is not None and cancel_event.is_set():
-        raise _cancelled_error("Interactive drivemount cancelled.")
+    _raise_if_cancelled(cancel_event)
     proc = subprocess.Popen(
         [exe, "drivemount", "-s", session],
         env=env,
@@ -189,43 +231,25 @@ def run_drivemount_interactive(
     if proc.stdout is None or proc.stdin is None:
         stop_child(proc)
         raise ColabCliError("Failed to open pipes for interactive drivemount.")
+    stdin, stdout = proc.stdin, proc.stdout
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    tail, last_url, fd, done_ev = "", cast("str | None", None), proc.stdout.fileno(), threading.Event()
-    if cancel_event is not None:
-
-        def _watch(src: threading.Event = cancel_event, done: threading.Event = done_ev) -> None:
-            while not done.is_set():
-                if src.is_set():
-                    stop_child(proc)
-                    return
-                done.wait(0.05)
-
-        threading.Thread(target=_watch, name="drivemount-cancel", daemon=True).start()
+    tail, last_url, fd = "", cast("str | None", None), stdout.fileno()
+    done_ev = _start_cancel_watcher(proc, cancel_event)
     try:
         while True:
-            if cancel_event is not None and cancel_event.is_set():
-                stop_child(proc)
-                raise _cancelled_error("Interactive drivemount cancelled.")
+            _raise_if_cancelled(cancel_event, proc)
             try:
                 chunk = os.read(fd, 4096)
             except OSError:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _cancelled_error("Interactive drivemount cancelled.") from None
+                _raise_if_cancelled(cancel_event)
                 raise
             if not chunk:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _cancelled_error("Interactive drivemount cancelled.")
+                _raise_if_cancelled(cancel_event)
                 break
             if text := decoder.decode(chunk, final=False):
-                if on_output is not None:
-                    on_output(text)
-                tail = (tail + text)[-4096:]
-                if urls := _URL_RE.findall(tail):
-                    last_url = urls[-1]
-                if "Press Enter" in tail:
-                    tail, reply = "", handler("Google Drive access confirmation needed.", last_url)
-                    proc.stdin.write((reply.rstrip("\r\n") + "\n").encode("utf-8"))
-                    proc.stdin.flush()
+                tail, last_url = _process_drivemount_output(
+                    text, tail, last_url, stdin=stdin, handler=handler, on_output=on_output
+                )
         if (rem := decoder.decode(b"", final=True)) and on_output is not None:
             on_output(rem)
         return proc.wait(timeout=30.0)
@@ -234,7 +258,7 @@ def run_drivemount_interactive(
         raise
     finally:
         done_ev.set()
-        for pipe in (proc.stdin, proc.stdout):
+        for pipe in (stdin, stdout):
             with contextlib.suppress(OSError):
                 pipe.close()
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BookMarked, Check, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { CustomTagEntry, SceneTagGroups, TagEntry } from "@comfy-workbench/protocol";
 import { callOp } from "../../../infra/ipc";
@@ -38,6 +38,16 @@ const SCENE_GROUP_SPECS: ReadonlyArray<{
   { key: "negative", enTitle: "Negative", zhTitle: "负面词", negative: true },
 ];
 
+const EMPTY_DICT_RESULTS: readonly TagEntry[] = [];
+
+async function fetchCustomTagItems(q: string): Promise<readonly CustomTagEntry[]> {
+  const res = await callOp("dictionary.customTags.list", {
+    ...(q.trim() ? { query: q.trim() } : {}),
+    limit: 60,
+  });
+  return res.items;
+}
+
 export interface TagDiscoveryViewProps {
   readonly onInsertPositiveTags: (tags: readonly string[], sectionTitle?: string) => void;
   readonly onInsertNegativeTags: (tags: readonly string[]) => void;
@@ -54,97 +64,121 @@ export function TagDiscoveryView({
   onNotify,
 }: TagDiscoveryViewProps): React.JSX.Element {
   const { locale, tr } = useStudioText();
-  const [description, setDescription] = useState("");
-  const [decomposing, setDecomposing] = useState(false);
-  const [tagGroups, setTagGroups] = useState<SceneTagGroups | null>(null);
-  const [dictQuery, setDictQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<"all" | number>("all");
-  const [hideNsfw, setHideNsfw] = useState(false);
-  const [dictResults, setDictResults] = useState<readonly TagEntry[]>([]);
-  const [customTags, setCustomTags] = useState<readonly CustomTagEntry[]>([]);
-  const [customQuery, setCustomQuery] = useState("");
-  const [newCustomTag, setNewCustomTag] = useState("");
-  const [newCustomZh, setNewCustomZh] = useState("");
-  const [newCustomCat, setNewCustomCat] = useState("0");
-  const loadCustomTags = useCallback(async (q: string) => {
-    try {
-      const res = await callOp("dictionary.customTags.list", {
-        ...(q.trim() ? { query: q.trim() } : {}),
-        limit: 60,
-      });
-      setCustomTags(res.items);
-    } catch {
-      // Non-fatal in isolated environments.
-    }
-  }, []);
+  const [sceneDecompose, setSceneDecompose] = useState<{
+    description: string;
+    decomposing: boolean;
+    tagGroups: SceneTagGroups | null;
+  }>({
+    description: "",
+    decomposing: false,
+    tagGroups: null,
+  });
+  const [dictSearch, setDictSearch] = useState<{
+    query: string;
+    categoryFilter: "all" | number;
+    hideNsfw: boolean;
+    results: readonly TagEntry[];
+  }>({
+    query: "",
+    categoryFilter: "all",
+    hideNsfw: false,
+    results: EMPTY_DICT_RESULTS,
+  });
+  const [customState, setCustomState] = useState<{
+    query: string;
+    items: readonly CustomTagEntry[];
+  }>({
+    query: "",
+    items: [],
+  });
+  const [newCustomForm, setNewCustomForm] = useState({
+    tag: "",
+    zh: "",
+    category: "0",
+  });
+
+  const { description, decomposing, tagGroups } = sceneDecompose;
+  const { query: dictQuery, categoryFilter, hideNsfw } = dictSearch;
+  const cleanDictQuery = dictQuery.trim();
+  const dictResults = cleanDictQuery ? dictSearch.results : EMPTY_DICT_RESULTS;
+
   useEffect(() => {
-    void loadCustomTags(customQuery);
-  }, [customQuery, loadCustomTags]);
+    let cancelled = false;
+    void fetchCustomTagItems(customState.query)
+      .then((items) => {
+        if (!cancelled) setCustomState((prev) => ({ ...prev, items }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [customState.query]);
+
   useEffect(() => {
-    const clean = dictQuery.trim();
-    if (!clean) {
-      setDictResults([]);
-      return;
-    }
+    if (!cleanDictQuery) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       void callOp("dictionary.search", {
-        query: clean,
+        query: cleanDictQuery,
         ...(categoryFilter !== "all" ? { category: categoryFilter } : {}),
         limit: 48,
         hideNsfw,
       })
         .then((res) => {
-          if (!cancelled) setDictResults(res.items);
+          if (!cancelled) setDictSearch((prev) => ({ ...prev, results: res.items }));
         })
         .catch(() => {
-          if (!cancelled) setDictResults([]);
+          if (!cancelled) setDictSearch((prev) => ({ ...prev, results: EMPTY_DICT_RESULTS }));
         });
     }, 95);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [categoryFilter, dictQuery, hideNsfw]);
+  }, [categoryFilter, cleanDictQuery, hideNsfw]);
+
   const handleSceneToTags = async () => {
     const clean = description.trim();
     if (!clean) {
       onNotify(tr("studio.describeSceneFirst", "Describe the scene you want to create"), "error");
       return;
     }
-    setDecomposing(true);
+    setSceneDecompose((prev) => ({ ...prev, decomposing: true }));
     try {
       const groups = await callOp("studio.sceneToTags", { description: clean });
-      setTagGroups(groups);
+      setSceneDecompose((prev) => ({ ...prev, tagGroups: groups }));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     } finally {
-      setDecomposing(false);
+      setSceneDecompose((prev) => ({ ...prev, decomposing: false }));
     }
   };
+
   const handleUpsertCustomTag = async () => {
-    const tag = newCustomTag.trim();
+    const tag = newCustomForm.tag.trim();
     if (!tag) return;
     try {
       await callOp("dictionary.customTags.upsert", {
         tag,
-        category: Number(newCustomCat) || 0,
-        ...(newCustomZh.trim() ? { zh: newCustomZh.trim() } : {}),
+        category: Number(newCustomForm.category) || 0,
+        ...(newCustomForm.zh.trim() ? { zh: newCustomForm.zh.trim() } : {}),
         whitelisted: true,
       });
-      setNewCustomTag("");
-      setNewCustomZh("");
-      await loadCustomTags(customQuery);
+      setNewCustomForm((prev) => ({ ...prev, tag: "", zh: "" }));
+      const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
+      setCustomState((prev) => ({ ...prev, items }));
       onCustomTagsChanged();
       onNotify(tr("studio.tagAllowlisted", "Saved custom tag: {tag}", { tag }));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     }
   };
+
   const handleDeleteCustomTag = async (tag: string) => {
     try {
       await callOp("dictionary.customTags.delete", { tag });
-      await loadCustomTags(customQuery);
+      const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
+      setCustomState((prev) => ({ ...prev, items }));
       onCustomTagsChanged();
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -163,7 +197,7 @@ export function TagDiscoveryView({
         <textarea
           rows={3}
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => setSceneDecompose((prev) => ({ ...prev, description: e.target.value }))}
           placeholder={tr("studio.sceneToTagsExample", "Example: A girl in a white shirt and pleated skirt looking back on a rooftop at sunset…")}
           className="studio-textarea"
         />
@@ -236,14 +270,18 @@ export function TagDiscoveryView({
           </span>
           <div className="inline-flex items-center gap-1.5 text-xs">
             <span>Hide NSFW</span>
-            <Switch checked={hideNsfw} onCheckedChange={setHideNsfw} aria-label="Hide NSFW" />
+            <Switch
+              checked={hideNsfw}
+              onCheckedChange={(next) => setDictSearch((prev) => ({ ...prev, hideNsfw: next }))}
+              aria-label="Hide NSFW"
+            />
           </div>
         </div>
         <div className="studio-dict-toolbar">
           <div className="min-w-[220px] flex-1">
             <SearchInput
               value={dictQuery}
-              onValueChange={setDictQuery}
+              onValueChange={(query) => setDictSearch((prev) => ({ ...prev, query }))}
               placeholder={tr("studio.dictionarySearch", "Search tags, aliases, artist handles, or Chinese glosses…")}
             />
           </div>
@@ -252,7 +290,7 @@ export function TagDiscoveryView({
               <button
                 key={String(cat.id)}
                 type="button"
-                onClick={() => setCategoryFilter(cat.id)}
+                onClick={() => setDictSearch((prev) => ({ ...prev, categoryFilter: cat.id }))}
                 className={cn("studio-cat-pill", categoryFilter === cat.id && "studio-cat-pill--active")}
               >
                 {tr(cat.key, cat.en)}
@@ -294,25 +332,32 @@ export function TagDiscoveryView({
             <span>{tr("studio.allowlistTag", "Custom Tags & Whitelist")}</span>
           </div>
           <div className="w-52">
-            <SearchInput value={customQuery} onValueChange={setCustomQuery} placeholder="Filter custom tags…" />
+            <SearchInput
+              value={customState.query}
+              onValueChange={(query) => setCustomState((prev) => ({ ...prev, query }))}
+              placeholder="Filter custom tags…"
+            />
           </div>
         </div>
         <div className="studio-custom-tag-form">
           <Input
-            value={newCustomTag}
-            onChange={(e) => setNewCustomTag(e.target.value)}
+            value={newCustomForm.tag}
+            onChange={(e) => setNewCustomForm((prev) => ({ ...prev, tag: e.target.value }))}
             placeholder="Custom trigger or artist tag…"
             aria-label="Custom tag name"
             className="font-mono text-xs"
           />
           <Input
-            value={newCustomZh}
-            onChange={(e) => setNewCustomZh(e.target.value)}
+            value={newCustomForm.zh}
+            onChange={(e) => setNewCustomForm((prev) => ({ ...prev, zh: e.target.value }))}
             placeholder="中文备注 / Gloss (optional)"
             aria-label="Custom tag gloss"
             className="text-xs"
           />
-          <Select value={newCustomCat} onValueChange={setNewCustomCat}>
+          <Select
+            value={newCustomForm.category}
+            onValueChange={(category) => setNewCustomForm((prev) => ({ ...prev, category }))}
+          >
             <SelectTrigger className="w-32">
               <SelectValue />
             </SelectTrigger>
@@ -329,9 +374,9 @@ export function TagDiscoveryView({
             <span>{tr("common.add", "Add")}</span>
           </Button>
         </div>
-        {customTags.length > 0 ? (
+        {customState.items.length > 0 ? (
           <div className="studio-section-card__tokens">
-            {customTags.map((item) => (
+            {customState.items.map((item) => (
               <span key={item.tag} className="studio-shared-token">
                 <button
                   type="button"

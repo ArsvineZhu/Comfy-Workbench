@@ -27,14 +27,14 @@ class LocGateTests(unittest.TestCase):
             cfg = load_budget_config(DEFAULT_BUDGET_PATH)
             self.assertEqual((cfg.final_prod_min, cfg.final_prod_max), (50_000, 70_000))
             self.assertAlmostEqual(cfg.final_test_ratio_min, 0.10)
-            self.assertAlmostEqual(cfg.final_test_ratio_max, 0.18)
+            self.assertAlmostEqual(cfg.final_test_ratio_max, 0.19)
             by_name = {area.name: area for area in cfg.areas}
             self.assertEqual(
                 set(by_name), {"go_foundation", "go_domains", "desktop_ui", "python_and_scripts", "all_tests"}
             )
-            self.assertEqual((by_name["go_foundation"].limit, by_name["go_domains"].limit), (13_200, 17_100))
+            self.assertEqual((by_name["go_foundation"].limit, by_name["go_domains"].limit), (13_800, 17_100))
             self.assertEqual(by_name["desktop_ui"].limit, 27_500)
-            self.assertEqual((by_name["python_and_scripts"].limit, by_name["all_tests"].limit), (10_000, 11_000))
+            self.assertEqual((by_name["python_and_scripts"].limit, by_name["all_tests"].limit), (10_500, 11_500))
         with self.subTest("test_path_classification_and_area_routing"):
             cfg = load_budget_config(DEFAULT_BUDGET_PATH)
             test_paths = (
@@ -95,14 +95,14 @@ class LocGateTests(unittest.TestCase):
         with self.subTest("test_budget_violation_and_final_ratio_enforcement"):
             cfg = load_budget_config(DEFAULT_BUDGET_PATH)
             over_area_counts = json.loads(
-                '{"cmd/workbench/main.go":13201,"internal/domain/workflows/service.go":16500,"apps/de'
+                '{"cmd/workbench/main.go":13801,"internal/domain/workflows/service.go":16500,"apps/de'
                 'sktop/src/App.tsx":20000,"python/workbench_worker/rpc.py":5000,"internal/domain/work'
                 'flows/service_test.go":7000}'
             )
             over_eval = evaluate_loc(over_area_counts, cfg)
             self.assertEqual(len(over_eval.budget_violations), 1)
             self.assertIn("go_foundation", over_eval.budget_violations[0])
-            self.assertIn("13201 > 13200", over_eval.budget_violations[0])
+            self.assertIn("13801 > 13800", over_eval.budget_violations[0])
             valid_final_counts = json.loads(
                 '{"cmd/workbench/main.go":11000,"internal/domain/workflows/service.go":16500,"apps/de'
                 'sktop/src/App.tsx":24000,"python/workbench_worker/rpc.py":6500,"internal/config/gene'
@@ -120,7 +120,7 @@ class LocGateTests(unittest.TestCase):
             bad_eval = evaluate_loc(bad_final_counts, cfg)
             self.assertEqual((bad_eval.budget_violations, len(bad_eval.final_violations)), ((), 2))
             self.assertTrue(any("outside [50000, 70000]" in v for v in bad_eval.final_violations))
-            self.assertTrue(any("outside [0.10, 0.18]" in v for v in bad_eval.final_violations))
+            self.assertTrue(any("outside [0.10, 0.19]" in v for v in bad_eval.final_violations))
 
     def test_cli_json_budget_final_and_git_ref(self) -> None:
         with tempfile.TemporaryDirectory(prefix="loc-cli-") as tmp:

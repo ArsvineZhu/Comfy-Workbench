@@ -62,7 +62,11 @@ func (c *Catalog) Dispatch(ctx context.Context, caller auth.Caller, via, op stri
 	}
 	var access auth.Access
 	if c.auth != nil {
-		if access, err = c.auth.Authorize(ctx, caller, entry.desc.Req, resRef, via); err != nil {
+		authCtx := ctx
+		if entry.desc.Risk == RiskRead {
+			authCtx = auth.WithSkipAllowAudit(ctx)
+		}
+		if access, err = c.auth.Authorize(authCtx, caller, entry.desc.Req, resRef, via); err != nil {
 			return c.fail(ctx, op, err)
 		}
 	}

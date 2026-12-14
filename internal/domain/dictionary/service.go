@@ -69,6 +69,8 @@ type indexedTag struct {
 	Category, Count int
 	Zh              string
 	Aliases         []string
+	zhLow           string
+	aliasesLow      []string
 }
 type cachedSnapshot struct {
 	Digest  [sha256.Size]byte
@@ -79,10 +81,14 @@ type staticIndex struct {
 	byTag                                    map[string]int
 	byAlias, prefix2, spellDeletes, trigrams map[string][]int
 	prefix1                                  map[byte][]int
+	gram3                                    map[uint32][]int32
+	gram2                                    map[uint16][]int32
+	zhRunes                                  map[rune][]int32
 }
 type customOverlay struct {
-	list  []contract.CustomTagEntry
-	byTag map[string]contract.CustomTagEntry
+	list    []contract.CustomTagEntry
+	indexed []indexedTag
+	byTag   map[string]contract.CustomTagEntry
 }
 type nsfwMatcher struct {
 	exact    map[string]bool
@@ -108,6 +114,11 @@ type Service struct {
 	customMu          sync.RWMutex
 	custom            customOverlay
 	lintMu            sync.RWMutex
+	lintCacheLoaded   bool
+	lintCacheMtime    int64
+	lintCacheSize     int64
+	lintCacheDoc      contract.LintRulesDocument
+	lintCacheExempt   []*regexp.Regexp
 }
 
 // New constructs the dictionary domain service, loading or caching the Danbooru + Chinese CSV corpus.
@@ -421,15 +432,45 @@ func parseZhPackCSV(raw []byte, dst map[string]*indexedTag) {
 		}
 	}
 }
+func hydrateIndexedTag(rec *indexedTag) {
+	if rec.Zh != "" {
+		rec.zhLow = strings.ToLower(rec.Zh)
+	}
+	if len(rec.Aliases) > 0 {
+		rec.aliasesLow = make([]string, len(rec.Aliases))
+		for j, al := range rec.Aliases {
+			rec.aliasesLow[j] = strings.ToLower(al)
+		}
+	}
+}
+
+func indexByteGrams(s string, idx32 int32, gram2 map[uint16][]int32, gram3 map[uint32][]int32) {
+	for j := 0; j+2 <= len(s); j++ {
+		k2 := (uint16(s[j]) << 0x08) | uint16(s[j+1])
+		if cur := gram2[k2]; len(cur) == 0 || cur[len(cur)-1] != idx32 {
+			gram2[k2] = append(cur, idx32)
+		}
+		if j+0x03 <= len(s) {
+			k3 := (uint32(s[j]) << 0x10) | (uint32(s[j+1]) << 0x08) | uint32(s[j+2])
+			if cur := gram3[k3]; len(cur) == 0 || cur[len(cur)-1] != idx32 {
+				gram3[k3] = append(cur, idx32)
+			}
+		}
+	}
+}
+
 func buildMemoryStructures(records []indexedTag) *staticIndex {
 	idx := &staticIndex{
 		records: records, byTag: make(map[string]int, len(records)), byAlias: make(map[string][]int, len(records)),
 		prefix1: make(map[byte][]int, 0x40), prefix2: make(map[string][]int, 1<<10),
 		spellDeletes: make(map[string][]int, 1<<16), trigrams: make(map[string][]int, 1<<15),
+		gram3: make(map[uint32][]int32, 1<<15), gram2: make(map[uint16][]int32, 1<<11),
+		zhRunes: make(map[rune][]int32, 1<<12),
 	}
 	spellCap := min(len(records), 1<<14)
 	for i := range records {
-		rec := &records[i]
+		rec, idx32 := &records[i], int32(i)
+		hydrateIndexedTag(rec)
 		idx.byTag[rec.Tag] = i
 		if len(rec.Tag) >= 1 {
 			idx.prefix1[rec.Tag[0]] = append(idx.prefix1[rec.Tag[0]], i)
@@ -437,8 +478,15 @@ func buildMemoryStructures(records []indexedTag) *staticIndex {
 		if len(rec.Tag) >= 2 {
 			idx.prefix2[rec.Tag[:2]] = append(idx.prefix2[rec.Tag[:2]], i)
 		}
-		for _, al := range rec.Aliases {
+		indexByteGrams(rec.Tag, idx32, idx.gram2, idx.gram3)
+		for j, al := range rec.Aliases {
 			idx.byAlias[al] = append(idx.byAlias[al], i)
+			indexByteGrams(rec.aliasesLow[j], idx32, idx.gram2, idx.gram3)
+		}
+		for _, r := range rec.zhLow {
+			if cur := idx.zhRunes[r]; len(cur) == 0 || cur[len(cur)-1] != idx32 {
+				idx.zhRunes[r] = append(cur, idx32)
+			}
 		}
 		if i < spellCap && len(rec.Tag) >= 0x03 && len(rec.Tag) <= 0x20 {
 			for _, d1 := range generateSingleDeletes(rec.Tag) {
@@ -454,6 +502,83 @@ func buildMemoryStructures(records []indexedTag) *staticIndex {
 		}
 	}
 	return idx
+}
+
+func intersectSorted32(a, b []int32) []int32 {
+	out := make([]int32, 0, min(len(a), len(b)))
+	for ia, ib := 0, 0; ia < len(a) && ib < len(b); {
+		switch {
+		case a[ia] == b[ib]:
+			out = append(out, a[ia])
+			ia++
+			ib++
+		case a[ia] < b[ib]:
+			ia++
+		default:
+			ib++
+		}
+	}
+	return out
+}
+
+func (idx *staticIndex) lookupBytePostings(q string) ([]int32, bool) {
+	if len(q) >= 0x03 {
+		var best1, best2 []int32
+		var key1 uint32
+		has1 := false
+		for j := 0; j+0x03 <= len(q); j++ {
+			k := (uint32(q[j]) << 0x10) | (uint32(q[j+1]) << 0x08) | uint32(q[j+2])
+			post := idx.gram3[k]
+			if len(post) == 0 {
+				return nil, true
+			}
+			if !has1 {
+				best1, key1, has1 = post, k, true
+			} else if k != key1 {
+				if len(post) < len(best1) {
+					best2, best1, key1 = best1, post, k
+				} else if best2 == nil || len(post) < len(best2) {
+					best2 = post
+				}
+			}
+		}
+		if best2 != nil {
+			return intersectSorted32(best1, best2), true
+		}
+		return best1, true
+	}
+	if len(q) == 2 {
+		return idx.gram2[(uint16(q[0])<<0x08)|uint16(q[1])], true
+	}
+	return nil, false
+}
+
+func (idx *staticIndex) lookupZhPostings(qLow string) []int32 {
+	if qLow == "" {
+		return nil
+	}
+	var best1, best2 []int32
+	var rune1 rune
+	has1 := false
+	for _, r := range qLow {
+		post := idx.zhRunes[r]
+		if len(post) == 0 {
+			return nil
+		}
+		if !has1 {
+			best1, rune1, has1 = post, r, true
+		} else if r != rune1 {
+			if len(post) < len(best1) {
+				best2, best1, rune1 = best1, post, r
+			} else if best2 == nil || len(post) < len(best2) {
+				best2 = post
+			}
+		}
+	}
+	if best2 != nil {
+		return intersectSorted32(best1, best2)
+	}
+	return best1
 }
 func canonicalTagKey(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -532,14 +657,14 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 			return
 		}
 		tier := matchTier(rec, qNorm, qRawLower)
-		if qNorm != "" && qRawLower != "" && tier == 0 {
+		if (qNorm != "" || qRawLower != "") && tier == 0 {
 			return
 		}
 		seen[rec.Tag] = true
 		hits = append(hits, scoredCandidate{entry: s.toTagEntry(rec, custom, opts.IncludeZh, opts.RedactOnly), tier: tier, count: rec.Count})
 	}
-	for _, ct := range s.customOverlay().list {
-		tryAdd(indexedTag{Tag: ct.Tag, Category: ct.Category, Count: ct.Count, Zh: ct.Zh, Aliases: ct.Aliases}, true)
+	for _, rec := range s.customOverlay().indexed {
+		tryAdd(rec, true)
 	}
 	if qNorm == "" && qRawLower == "" {
 		for i := range min(len(s.idx.records), limit*2) {
@@ -553,20 +678,36 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 	for _, alIdx := range s.idx.byAlias[qNorm] {
 		tryAdd(s.idx.records[alIdx], false)
 	}
-	if len(qNorm) >= 2 {
-		for _, pIdx := range s.idx.prefix2[qNorm[:2]] {
-			tryAdd(s.idx.records[pIdx], false)
+	if postNorm, ok := s.idx.lookupBytePostings(qNorm); ok {
+		for _, idx32 := range postNorm {
+			tryAdd(s.idx.records[idx32], false)
 		}
-	} else if len(qNorm) == 1 {
+		if qRawLower != qNorm {
+			if postRaw, okRaw := s.idx.lookupBytePostings(qRawLower); okRaw {
+				for _, idx32 := range postRaw {
+					tryAdd(s.idx.records[idx32], false)
+				}
+			}
+		}
+		for _, idx32 := range s.idx.lookupZhPostings(qRawLower) {
+			tryAdd(s.idx.records[idx32], false)
+		}
+		return finalizeRankedHits(hits, limit)
+	}
+	if len(qNorm) == 1 {
 		for _, pIdx := range s.idx.prefix1[qNorm[0]][:min(len(s.idx.prefix1[qNorm[0]]), singleCharCap)] {
 			tryAdd(s.idx.records[pIdx], false)
 		}
 	}
-	maxScan := len(s.idx.records)
-	if len(qNorm) == 1 && ((qNorm[0] >= 'a' && qNorm[0] <= 'z') || (qNorm[0] >= '0' && qNorm[0] <= '9')) {
-		maxScan = min(maxScan, singleCharCap)
+	if postRaw, okRaw := s.idx.lookupBytePostings(qRawLower); okRaw {
+		for _, idx32 := range postRaw {
+			tryAdd(s.idx.records[idx32], false)
+		}
 	}
-	for i := range maxScan {
+	for _, idx32 := range s.idx.lookupZhPostings(qRawLower) {
+		tryAdd(s.idx.records[idx32], false)
+	}
+	for i := range min(len(s.idx.records), singleCharCap) {
 		tryAdd(s.idx.records[i], false)
 	}
 	return finalizeRankedHits(hits, limit)
@@ -581,13 +722,17 @@ func matchTier(rec indexedTag, qNorm, qRawLower string) int {
 		}
 	}
 	bestAlias := 0
-	for _, al := range rec.Aliases {
-		if (qNorm != "" && al == qNorm) || (qRawLower != "" && strings.ToLower(al) == qRawLower) {
+	for i, al := range rec.Aliases {
+		alLow := al
+		if i < len(rec.aliasesLow) {
+			alLow = rec.aliasesLow[i]
+		}
+		if (qNorm != "" && al == qNorm) || (qRawLower != "" && alLow == qRawLower) {
 			return 1 << 22
 		}
 		if qNorm != "" && strings.HasPrefix(al, qNorm) {
 			bestAlias = max(bestAlias, 1<<20)
-		} else if (qNorm != "" && strings.Contains(al, qNorm)) || (qRawLower != "" && strings.Contains(strings.ToLower(al), qRawLower)) {
+		} else if (qNorm != "" && strings.Contains(al, qNorm)) || (qRawLower != "" && strings.Contains(alLow, qRawLower)) {
 			bestAlias = max(bestAlias, 1<<18)
 		}
 	}
@@ -598,7 +743,11 @@ func matchTier(rec indexedTag, qNorm, qRawLower string) int {
 		return 1 << 18
 	}
 	if rec.Zh != "" && qRawLower != "" {
-		switch zhLow := strings.ToLower(rec.Zh); {
+		zhLow := rec.zhLow
+		if zhLow == "" {
+			zhLow = strings.ToLower(rec.Zh)
+		}
+		switch {
 		case zhLow == qRawLower:
 			return 1 << 17
 		case strings.HasPrefix(zhLow, qRawLower):
@@ -790,11 +939,15 @@ func (s *Service) reloadCustomTagsFromDB(ctx context.Context) error {
 		return err
 	}
 	byTag := make(map[string]contract.CustomTagEntry, len(loaded))
-	for _, ct := range loaded {
+	indexed := make([]indexedTag, len(loaded))
+	for i, ct := range loaded {
 		byTag[ct.Tag] = ct
+		rec := indexedTag{Tag: ct.Tag, Category: ct.Category, Count: ct.Count, Zh: ct.Zh, Aliases: ct.Aliases}
+		hydrateIndexedTag(&rec)
+		indexed[i] = rec
 	}
 	s.customMu.Lock()
-	s.custom = customOverlay{list: loaded, byTag: byTag}
+	s.custom = customOverlay{list: loaded, indexed: indexed, byTag: byTag}
 	s.customMu.Unlock()
 	return nil
 }
@@ -960,11 +1113,47 @@ func (s *Service) readLintRulesFromDisk() (contract.LintRulesDocument, error) {
 	return doc, nil
 }
 
+func (s *Service) loadCachedLintRules() (contract.LintRulesDocument, []*regexp.Regexp, error) {
+	p := s.lintRulesPath()
+	var mtime, size int64 = -1, -1
+	if st, err := os.Stat(p); err == nil {
+		mtime, size = st.ModTime().UnixNano(), st.Size()
+	}
+	s.lintMu.RLock()
+	if s.lintCacheLoaded && s.lintCacheMtime == mtime && s.lintCacheSize == size {
+		doc, ex := s.lintCacheDoc, s.lintCacheExempt
+		s.lintMu.RUnlock()
+		return doc, ex, nil
+	}
+	s.lintMu.RUnlock()
+	s.lintMu.Lock()
+	defer s.lintMu.Unlock()
+	if st, err := os.Stat(p); err == nil {
+		mtime, size = st.ModTime().UnixNano(), st.Size()
+	} else {
+		mtime, size = -1, -1
+	}
+	if s.lintCacheLoaded && s.lintCacheMtime == mtime && s.lintCacheSize == size {
+		return s.lintCacheDoc, s.lintCacheExempt, nil
+	}
+	doc, err := s.readLintRulesFromDisk()
+	if err != nil {
+		return contract.LintRulesDocument{}, nil, err
+	}
+	var ex []*regexp.Regexp
+	for _, pat := range doc.ExemptPatterns {
+		if re, cErr := regexp.Compile(pat); cErr == nil {
+			ex = append(ex, re)
+		}
+	}
+	s.lintCacheLoaded, s.lintCacheMtime, s.lintCacheSize, s.lintCacheDoc, s.lintCacheExempt = true, mtime, size, doc, ex
+	return doc, ex, nil
+}
+
 // GetLintRules returns the active prompt lint rules document.
 func (s *Service) GetLintRules(_ context.Context) (contract.LintRulesDocument, error) {
-	s.lintMu.RLock()
-	defer s.lintMu.RUnlock()
-	return s.readLintRulesFromDisk()
+	doc, _, err := s.loadCachedLintRules()
+	return doc, err
 }
 
 // UpdateLintRules validates and atomically persists user lint rules via work.Engine.CommitFile.
@@ -1005,6 +1194,7 @@ func (s *Service) UpdateLintRules(ctx context.Context, doc contract.LintRulesDoc
 	}
 	s.lintMu.Lock()
 	defer s.lintMu.Unlock()
+	s.lintCacheLoaded = false
 	resRef := contract.ResourceRef{Kind: resKindDictionary, ID: "lint_rules"}
 	if s.work != nil {
 		return doc, s.work.CommitFile(ctx, s.lintRulesPath(), encoded, contract.StagedEvent{
@@ -1067,42 +1257,33 @@ func ParseRawPromptTokens(prompt, idPrefix string) []contract.TagToken {
 func (s *Service) LintPrompt(ctx context.Context, positive, negative []contract.TagToken) ([]contract.LintDiagnostic, error) {
 	return s.lintPromptWithPolicy(ctx, positive, negative, false)
 }
-func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative []contract.TagToken, hideNSFW bool) ([]contract.LintDiagnostic, error) {
-	doc, err := s.GetLintRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var compiledExempt []*regexp.Regexp
-	for _, pat := range doc.ExemptPatterns {
-		if re, cErr := regexp.Compile(pat); cErr == nil {
-			compiledExempt = append(compiledExempt, re)
+
+type activeLintTok struct{ id, raw, norm string }
+
+func collectActiveLintSide(side string, list []contract.TagToken, nextID func(string) string) ([]activeLintTok, map[string][]string, []contract.LintDiagnostic) {
+	var active []activeLintTok
+	var diags []contract.LintDiagnostic
+	byNorm := make(map[string][]string, len(list))
+	for idx, tok := range list {
+		raw := strings.TrimSpace(tok.Raw)
+		if !tok.Enabled || raw == "" {
+			continue
+		}
+		tokID := cmp.Or(tok.ID, fmt.Sprintf("%s_%d", side, idx+1))
+		if synCode := checkTokenSyntax(raw); synCode != "" {
+			diags = append(diags, contract.LintDiagnostic{ID: nextID("diag_syntax"), Kind: "syntax", Severity: contract.SeverityError, Code: synCode, Tags: []string{raw}, TokenIDs: []string{tokID}})
+			continue
+		}
+		if norm := canonicalTagKey(raw); norm != "" && !strings.EqualFold(norm, "break") && !strings.EqualFold(norm, "and") {
+			active, byNorm[norm] = append(active, activeLintTok{id: tokID, raw: raw, norm: norm}), append(byNorm[norm], tokID)
 		}
 	}
-	customMap, diags, seq := s.customOverlay().byTag, []contract.LintDiagnostic{}, 0
-	nextID := func(prefix string) string { seq++; return fmt.Sprintf("%s_%d", prefix, seq) }
-	type activeTok struct{ id, raw, norm string }
-	collectSide := func(side string, list []contract.TagToken) ([]activeTok, map[string][]string) {
-		var active []activeTok
-		byNorm := make(map[string][]string, len(list))
-		for idx, tok := range list {
-			raw := strings.TrimSpace(tok.Raw)
-			if !tok.Enabled || raw == "" {
-				continue
-			}
-			tokID := cmp.Or(tok.ID, fmt.Sprintf("%s_%d", side, idx+1))
-			if synCode := checkTokenSyntax(raw); synCode != "" {
-				diags = append(diags, contract.LintDiagnostic{ID: nextID("diag_syntax"), Kind: "syntax", Severity: contract.SeverityError, Code: synCode, Tags: []string{raw}, TokenIDs: []string{tokID}})
-				continue
-			}
-			if norm := canonicalTagKey(raw); norm != "" && !strings.EqualFold(norm, "break") && !strings.EqualFold(norm, "and") {
-				active, byNorm[norm] = append(active, activeTok{id: tokID, raw: raw, norm: norm}), append(byNorm[norm], tokID)
-			}
-		}
-		return active, byNorm
-	}
-	posActive, posByNorm := collectSide("pos", positive)
-	negActive, negByNorm := collectSide("neg", negative)
-	emitDups := func(code string, active []activeTok, byNorm map[string][]string) {
+	return active, byNorm, diags
+}
+
+func collectDuplicateAndPolarityDiags(posActive, negActive []activeLintTok, posByNorm, negByNorm map[string][]string, nextID func(string) string) []contract.LintDiagnostic {
+	var diags []contract.LintDiagnostic
+	emitDups := func(code string, active []activeLintTok, byNorm map[string][]string) {
 		seen := make(map[string]bool)
 		for _, item := range active {
 			if ids := byNorm[item.norm]; len(ids) > 1 && !seen[item.norm] {
@@ -1120,6 +1301,11 @@ func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative [
 			diags = append(diags, contract.LintDiagnostic{ID: nextID("diag_cross"), Kind: "crossPolarity", Severity: contract.SeverityWarning, Code: "CROSS_POLARITY_TAG", Tags: []string{item.norm}, TokenIDs: append(slices.Clone(posByNorm[item.norm]), negIDs...)})
 		}
 	}
+	return diags
+}
+
+func collectConflictRuleDiags(rules []contract.LintRule, posByNorm map[string][]string, nextID func(string) string) []contract.LintDiagnostic {
+	var diags []contract.LintDiagnostic
 	matchPosSet := func(candidates []string) ([]string, []string) {
 		var tags, ids []string
 		for _, rt := range candidates {
@@ -1129,7 +1315,7 @@ func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative [
 		}
 		return tags, ids
 	}
-	for _, rule := range doc.Rules {
+	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
 		}
@@ -1152,7 +1338,12 @@ func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative [
 			}
 		}
 	}
-	for _, active := range [][]activeTok{posActive, negActive} {
+	return diags
+}
+
+func (s *Service) collectUnknownTagDiags(sides [][]activeLintTok, customMap map[string]contract.CustomTagEntry, exempt []*regexp.Regexp, hideNSFW bool, nextID func(string) string) []contract.LintDiagnostic {
+	var diags []contract.LintDiagnostic
+	for _, active := range sides {
 		checked := make(map[string]bool)
 		for _, item := range active {
 			if checked[item.norm] {
@@ -1161,7 +1352,7 @@ func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative [
 			checked[item.norm] = true
 			_, inCustom := customMap[item.norm]
 			_, inDict := s.idx.byTag[item.norm]
-			if inCustom || inDict || len(s.idx.byAlias[item.norm]) > 0 || slices.ContainsFunc(compiledExempt, func(re *regexp.Regexp) bool { return re.MatchString(item.raw) || re.MatchString(item.norm) }) {
+			if inCustom || inDict || len(s.idx.byAlias[item.norm]) > 0 || slices.ContainsFunc(exempt, func(re *regexp.Regexp) bool { return re.MatchString(item.raw) || re.MatchString(item.norm) }) {
 				continue
 			}
 			diags = append(diags, contract.LintDiagnostic{
@@ -1170,6 +1361,22 @@ func (s *Service) lintPromptWithPolicy(ctx context.Context, positive, negative [
 			})
 		}
 	}
+	return diags
+}
+
+func (s *Service) lintPromptWithPolicy(_ context.Context, positive, negative []contract.TagToken, hideNSFW bool) ([]contract.LintDiagnostic, error) {
+	doc, compiledExempt, err := s.loadCachedLintRules()
+	if err != nil {
+		return nil, err
+	}
+	seq := 0
+	nextID := func(prefix string) string { seq++; return fmt.Sprintf("%s_%d", prefix, seq) }
+	posActive, posByNorm, posSyn := collectActiveLintSide("pos", positive, nextID)
+	negActive, negByNorm, negSyn := collectActiveLintSide("neg", negative, nextID)
+	diags := append(append([]contract.LintDiagnostic{}, posSyn...), negSyn...)
+	diags = append(diags, collectDuplicateAndPolarityDiags(posActive, negActive, posByNorm, negByNorm, nextID)...)
+	diags = append(diags, collectConflictRuleDiags(doc.Rules, posByNorm, nextID)...)
+	diags = append(diags, s.collectUnknownTagDiags([][]activeLintTok{posActive, negActive}, s.customOverlay().byTag, compiledExempt, hideNSFW, nextID)...)
 	return diags, nil
 }
 func checkTokenSyntax(raw string) string {

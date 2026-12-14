@@ -79,17 +79,23 @@ export function LivePreviewStage({
   const { tr } = useStudioText();
   const [selectedPosition, setSelectedPosition] = useState<number>(0);
   const [lightboxSrc, setLightboxSrc] = useState<{ src: string; alt: string } | null>(null);
-  const [previewPalette, setPreviewPalette] = useState<PreviewPalette | null>(null);
-  const [textureId, setTextureId] = useState(0);
+  const [sampledFrame, setSampledFrame] = useState<{
+    palette: PreviewPalette | null;
+    textureId: number;
+  }>({
+    palette: null,
+    textureId: 0,
+  });
   const colorCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const lastSampleTsRef = useRef(-Infinity);
   const sampleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isLiveSampling = Boolean(isRunning && livePreviewUrl);
+  const previewPalette = isLiveSampling ? sampledFrame.palette : null;
+  const textureId = isLiveSampling ? sampledFrame.textureId : 0;
+
   useEffect(() => {
     if (!isLiveSampling) {
       lastSampleTsRef.current = -Infinity;
-      setPreviewPalette(null);
-      setTextureId(0);
     }
     return () => {
       if (sampleTimerRef.current !== null) {
@@ -98,6 +104,7 @@ export function LivePreviewStage({
       }
     };
   }, [isLiveSampling]);
+
   const handleLiveImageLoaded = (img: HTMLImageElement) => {
     if (!isLiveSampling) return;
     if (sampleTimerRef.current !== null) clearTimeout(sampleTimerRef.current);
@@ -110,8 +117,7 @@ export function LivePreviewStage({
       try {
         const next = extractDominantPreviewPalette(ctx, img);
         if (next) {
-          setPreviewPalette(next);
-          setTextureId((v) => v + 1);
+          setSampledFrame((prev) => ({ palette: next, textureId: prev.textureId + 1 }));
         }
       } catch {
         // Ignore canvas security exceptions in restricted environments.

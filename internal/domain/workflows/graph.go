@@ -60,6 +60,7 @@ type inputTarget struct{ NodeID, InputName string }
 
 type parsedWorkflow struct {
 	Name, WorkflowID                     string
+	sourcePath                           string
 	HasModes                             bool
 	SubgraphCount                        int
 	PromptGraph                          map[string]map[string]any
@@ -68,6 +69,9 @@ type parsedWorkflow struct {
 	CallTargets                          map[string][]inputTarget
 	CallDefaults                         map[string]any
 	CallTypes, CallLabels, CallNodeTypes map[string]string
+	baseControls                         []resolvedControlMeta
+	baseControlIdx                       map[string]resolvedControlMeta
+	baseModeInputs, baseOutputNodes      []string
 }
 
 type resolvedWire struct {
@@ -116,39 +120,51 @@ func isFileWithinDir(root, candidate string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func loadWorkflowsFromDir(dir string, specs *compiledSpecs) (map[string]*parsedWorkflow, []string, error) {
+func loadWorkflowsFromDirCached(dir string, specs *compiledSpecs, prevCache map[string]cachedWorkflowFile) (map[string]*parsedWorkflow, []string, map[string]cachedWorkflowFile, error) {
 	if strings.TrimSpace(dir) == "" {
-		return map[string]*parsedWorkflow{}, []string{}, nil
+		return map[string]*parsedWorkflow{}, []string{}, map[string]cachedWorkflowFile{}, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return map[string]*parsedWorkflow{}, []string{}, nil
+			return map[string]*parsedWorkflow{}, []string{}, map[string]cachedWorkflowFile{}, nil
 		}
-		return nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed reading workflows directory", map[string]any{"dir": dir})
+		return nil, nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed reading workflows directory", map[string]any{"dir": dir})
 	}
-	byName, names := make(map[string]*parsedWorkflow), []string{}
+	byName, names, nextCache := make(map[string]*parsedWorkflow), []string{}, make(map[string]cachedWorkflowFile, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
 		}
 		fullPath := filepath.Join(dir, entry.Name())
 		if !isFileWithinDir(dir, fullPath) {
-			return nil, nil, diag.NewFault(contract.ErrValidation, "workflow file escapes workflows directory", map[string]any{"file": entry.Name()})
+			return nil, nil, nil, diag.NewFault(contract.ErrValidation, "workflow file escapes workflows directory", map[string]any{"file": entry.Name()})
 		}
-		raw, err := os.ReadFile(fullPath)
+		st, err := os.Stat(fullPath)
 		if err != nil {
-			return nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed reading workflow file", map[string]any{"file": entry.Name()})
+			return nil, nil, nil, diag.Wrap(err, contract.ErrDataDirUnusable, "failed statting workflow file", map[string]any{"file": entry.Name()})
 		}
+		statKey := workflowFileStatKey{mtimeNano: st.ModTime().UnixNano(), size: st.Size()}
 		wfName := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		parsed, err := parseWorkflowBytes(wfName, raw, specs)
-		if err != nil {
-			return nil, nil, err
+		var parsed *parsedWorkflow
+		if hit, ok := prevCache[fullPath]; ok && hit.key == statKey && hit.parsed != nil {
+			parsed = hit.parsed
+		} else {
+			raw, rErr := os.ReadFile(fullPath)
+			if rErr != nil {
+				return nil, nil, nil, diag.Wrap(rErr, contract.ErrDataDirUnusable, "failed reading workflow file", map[string]any{"file": entry.Name()})
+			}
+			parsed, err = parseWorkflowBytes(wfName, raw, specs)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			parsed.sourcePath = fullPath
 		}
+		nextCache[fullPath] = cachedWorkflowFile{key: statKey, parsed: parsed}
 		byName[wfName], byName[entry.Name()], names = parsed, parsed, append(names, wfName)
 	}
 	sort.Strings(names)
-	return byName, names, nil
+	return byName, names, nextCache, nil
 }
 
 func parseWorkflowBytes(name string, raw []byte, specs *compiledSpecs) (*parsedWorkflow, error) {
@@ -158,10 +174,20 @@ func parseWorkflowBytes(name string, raw []byte, specs *compiledSpecs) (*parsedW
 	if err := dec.Decode(&root); err != nil {
 		return nil, diag.Wrap(err, contract.ErrValidation, "invalid workflow json", map[string]any{"workflow": name})
 	}
+	var wf *parsedWorkflow
+	var err error
 	if _, hasNodes := root["nodes"].([]any); hasNodes {
-		return parseLiteGraphWorkflow(name, root, specs)
+		wf, err = parseLiteGraphWorkflow(name, root, specs)
+	} else {
+		wf, err = parseAPIPromptWorkflow(name, root, specs)
 	}
-	return parseAPIPromptWorkflow(name, root, specs)
+	if err != nil {
+		return nil, err
+	}
+	metas, modeInputs, outputNodes := computeWorkflowControls(wf, specs, nil)
+	wf.baseControls, wf.baseControlIdx = metas, indexControlMetas(metas)
+	wf.baseModeInputs, wf.baseOutputNodes = modeInputs, outputNodes
+	return wf, nil
 }
 
 func parseAPIPromptWorkflow(name string, root map[string]any, specs *compiledSpecs) (*parsedWorkflow, error) {
@@ -223,95 +249,126 @@ func parseLiteGraphWorkflow(name string, root map[string]any, specs *compiledSpe
 	return &parsedWorkflow{Name: name, WorkflowID: jsonString(root["id"]), HasModes: hasModes, SubgraphCount: len(subgraphs), PromptGraph: st.prompt, NodeTitles: st.titles, Bindings: bindings, OutputStages: outputStages, CallTargets: st.callTargets, CallDefaults: st.callDefaults, CallTypes: st.callTypes, CallLabels: st.callLabels, CallNodeTypes: st.callNodeTypes}, nil
 }
 
+type scopeWireResolver struct {
+	prefix, inputNodeID string
+	boundaryIn          map[int]resolvedWire
+	nodesByID           map[string]lgNode
+	linkByID            map[int]linkEdge
+	inEdgeByTarget      map[string]map[int]linkEdge
+	subOutputs          map[string]map[int]resolvedWire
+}
+
+func newScopeWireResolver(prefix, inputNodeID string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire) *scopeWireResolver {
+	r := &scopeWireResolver{
+		prefix: prefix, inputNodeID: inputNodeID, boundaryIn: boundaryIn,
+		nodesByID: make(map[string]lgNode, len(nodes)), linkByID: make(map[int]linkEdge, len(links)),
+		inEdgeByTarget: make(map[string]map[int]linkEdge), subOutputs: make(map[string]map[int]resolvedWire),
+	}
+	for _, n := range nodes {
+		r.nodesByID[n.ID] = n
+	}
+	for _, l := range links {
+		r.linkByID[l.ID] = l
+		if r.inEdgeByTarget[l.TargetID] == nil {
+			r.inEdgeByTarget[l.TargetID] = map[int]linkEdge{}
+		}
+		r.inEdgeByTarget[l.TargetID][l.TargetSlot] = l
+	}
+	return r
+}
+
+func (r *scopeWireResolver) resolveInputSlot(n lgNode, slotIdx int, seen map[string]bool) (resolvedWire, bool) {
+	if slotIdx < len(n.Inputs) && n.Inputs[slotIdx].LinkID != nil {
+		if edge, ok := r.linkByID[*n.Inputs[slotIdx].LinkID]; ok {
+			return r.resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
+		}
+	}
+	if edge, hasEdge := r.inEdgeByTarget[n.ID][slotIdx]; hasEdge {
+		return r.resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
+	}
+	return resolvedWire{}, false
+}
+
+func (r *scopeWireResolver) resolveOrigin(originID string, originSlot int, seen map[string]bool) resolvedWire {
+	visitKey := originID + "#" + strconv.Itoa(originSlot)
+	if seen[visitKey] {
+		return resolvedWire{}
+	}
+	nextSeen := make(map[string]bool, len(seen)+1)
+	for k, v := range seen {
+		nextSeen[k] = v
+	}
+	nextSeen[visitKey] = true
+	if r.inputNodeID != "" && originID == r.inputNodeID {
+		return r.boundaryIn[originSlot]
+	}
+	srcNode, exists := r.nodesByID[originID]
+	if !exists || srcNode.Mode == lgModeMuted {
+		return resolvedWire{}
+	}
+	if srcNode.Mode == lgModeBypassed {
+		if s := findBypassSlot(srcNode, originSlot); s >= 0 {
+			w, _ := r.resolveInputSlot(srcNode, s, nextSeen)
+			return w
+		}
+		return resolvedWire{}
+	}
+	switch srcNode.Type {
+	case "Reroute":
+		w, _ := r.resolveInputSlot(srcNode, 0, nextSeen)
+		return w
+	case "PrimitiveNode":
+		if len(srcNode.WidgetsValues) > 0 {
+			return resolvedWire{hasLiteral: true, literal: deepCloneAny(srcNode.WidgetsValues[0])}
+		}
+		return resolvedWire{}
+	}
+	if sgOut, isSG := r.subOutputs[originID]; isSG {
+		return sgOut[originSlot]
+	}
+	return resolvedWire{isLink: true, nodeID: qualifyNodeID(r.prefix, originID), slot: originSlot}
+}
+
+func isNonExecutableLGNode(n lgNode) bool {
+	if n.Mode == lgModeMuted || n.Mode == lgModeBypassed {
+		return true
+	}
+	switch n.Type {
+	case "Note", "MarkdownNote", "Reroute", "PrimitiveNode":
+		return true
+	default:
+		return false
+	}
+}
+
 func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []linkEdge, boundaryIn map[int]resolvedWire, inputNodeID, outputNodeID string, depth int, activeSubgraphs map[string]bool) (map[int]resolvedWire, error) {
 	if depth > maxSubgraphDepth {
 		return nil, diag.NewFault(contract.ErrValidation, "subgraph nesting exceeds maximum depth", nil)
 	}
-	nodesByID, linkByID, inEdgeByTarget := make(map[string]lgNode, len(nodes)), make(map[int]linkEdge, len(links)), make(map[string]map[int]linkEdge)
-	for _, n := range nodes {
-		nodesByID[n.ID] = n
-	}
-	for _, l := range links {
-		linkByID[l.ID] = l
-		if inEdgeByTarget[l.TargetID] == nil {
-			inEdgeByTarget[l.TargetID] = map[int]linkEdge{}
-		}
-		inEdgeByTarget[l.TargetID][l.TargetSlot] = l
-	}
-	subOutputs := make(map[string]map[int]resolvedWire)
-	var resolveOrigin func(originID string, originSlot int, seen map[string]bool) resolvedWire
-	resolveInputSlot := func(n lgNode, slotIdx int, seen map[string]bool) (resolvedWire, bool) {
-		if slotIdx < len(n.Inputs) && n.Inputs[slotIdx].LinkID != nil {
-			if edge, ok := linkByID[*n.Inputs[slotIdx].LinkID]; ok {
-				return resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
-			}
-		}
-		if edge, hasEdge := inEdgeByTarget[n.ID][slotIdx]; hasEdge {
-			return resolveOrigin(edge.OriginID, edge.OriginSlot, seen), true
-		}
-		return resolvedWire{}, false
-	}
-	resolveOrigin = func(originID string, originSlot int, seen map[string]bool) resolvedWire {
-		visitKey := originID + "#" + strconv.Itoa(originSlot)
-		if seen[visitKey] {
-			return resolvedWire{}
-		}
-		nextSeen := make(map[string]bool, len(seen)+1)
-		for k, v := range seen {
-			nextSeen[k] = v
-		}
-		nextSeen[visitKey] = true
-		if inputNodeID != "" && originID == inputNodeID {
-			return boundaryIn[originSlot]
-		}
-		srcNode, exists := nodesByID[originID]
-		if !exists || srcNode.Mode == lgModeMuted {
-			return resolvedWire{}
-		}
-		if srcNode.Mode == lgModeBypassed {
-			if s := findBypassSlot(srcNode, originSlot); s >= 0 {
-				w, _ := resolveInputSlot(srcNode, s, nextSeen)
-				return w
-			}
-			return resolvedWire{}
-		}
-		switch srcNode.Type {
-		case "Reroute":
-			w, _ := resolveInputSlot(srcNode, 0, nextSeen)
-			return w
-		case "PrimitiveNode":
-			if len(srcNode.WidgetsValues) > 0 {
-				return resolvedWire{hasLiteral: true, literal: deepCloneAny(srcNode.WidgetsValues[0])}
-			}
-			return resolvedWire{}
-		}
-		if sgOut, isSG := subOutputs[originID]; isSG {
-			return sgOut[originSlot]
-		}
-		return resolvedWire{isLink: true, nodeID: qualifyNodeID(prefix, originID), slot: originSlot}
-	}
+	resolver := newScopeWireResolver(prefix, inputNodeID, nodes, links, boundaryIn)
 	for _, n := range topoSortScopeNodes(nodes, links) {
-		if n.Mode == lgModeMuted || n.Mode == lgModeBypassed || n.Type == "Note" || n.Type == "MarkdownNote" || n.Type == "Reroute" || n.Type == "PrimitiveNode" {
+		if isNonExecutableLGNode(n) {
 			continue
 		}
 		fullID := qualifyNodeID(prefix, n.ID)
-		pinFn := func(slotIdx int) (resolvedWire, bool) { return resolveInputSlot(n, slotIdx, map[string]bool{}) }
+		pinFn := func(slotIdx int) (resolvedWire, bool) {
+			return resolver.resolveInputSlot(n, slotIdx, map[string]bool{})
+		}
 		if sg, isSubgraph := st.subgraphs[n.Type]; isSubgraph {
 			if activeSubgraphs[sg.ID] || activeSubgraphs[n.Type] {
 				return nil, diag.NewFault(contract.ErrValidation, "cyclic LiteGraph subgraph reference detected", map[string]any{"subgraph": n.Type})
 			}
-			nextActive := make(map[string]bool, len(activeSubgraphs)+1)
+			nextActive := make(map[string]bool, len(activeSubgraphs)+2)
 			for k, v := range activeSubgraphs {
 				nextActive[k] = v
 			}
-			nextActive[sg.ID] = true
-			nextActive[n.Type] = true
+			nextActive[sg.ID], nextActive[n.Type] = true, true
 			st.callNodeTypes[fullID] = sg.Name
 			childOut, err := st.flattenScope(fullID, sg.Nodes, sg.Links, st.buildSubgraphBoundary(fullID, n, sg, pinFn), sg.InputNodeID, sg.OutputNodeID, depth+1, nextActive)
 			if err != nil {
 				return nil, err
 			}
-			subOutputs[n.ID] = childOut
+			resolver.subOutputs[n.ID] = childOut
 			continue
 		}
 		nodeObj := map[string]any{"class_type": n.Type, "inputs": st.extractStandardNodeInputs(fullID, n, pinFn)}
@@ -323,7 +380,7 @@ func (st *flattenState) flattenScope(prefix string, nodes []lgNode, links []link
 	outWires := make(map[int]resolvedWire)
 	for _, l := range links {
 		if outputNodeID != "" && l.TargetID == outputNodeID {
-			outWires[l.TargetSlot] = resolveOrigin(l.OriginID, l.OriginSlot, map[string]bool{})
+			outWires[l.TargetSlot] = resolver.resolveOrigin(l.OriginID, l.OriginSlot, map[string]bool{})
 		}
 	}
 	return outWires, nil
@@ -657,6 +714,13 @@ type resolvedControlMeta struct {
 }
 
 func extractWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInfo map[string]any) ([]resolvedControlMeta, []string, []string) {
+	if len(objectInfo) == 0 && wf.baseControls != nil {
+		return wf.baseControls, wf.baseModeInputs, wf.baseOutputNodes
+	}
+	return computeWorkflowControls(wf, specs, objectInfo)
+}
+
+func computeWorkflowControls(wf *parsedWorkflow, specs *compiledSpecs, objectInfo map[string]any) ([]resolvedControlMeta, []string, []string) {
 	bindByLoc := make(map[string]promptBindingSpec, len(wf.Bindings))
 	for _, b := range wf.Bindings {
 		bindByLoc[b.NodeLocatorID+":"+b.InputName] = b

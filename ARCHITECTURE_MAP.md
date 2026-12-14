@@ -25,18 +25,18 @@
 | `internal/contract` | `kernel` | 12 |
 | `internal/diag` | `kernel` | 6 |
 | `internal/domain/assets` | `domain` | 1 |
-| `internal/domain/compute` | `domain` | 4 |
+| `internal/domain/compute` | `domain` | 5 |
 | `internal/domain/dictionary` | `domain` | 1 |
 | `internal/domain/generation` | `domain` | 3 |
 | `internal/domain/models` | `domain` | 1 |
 | `internal/domain/training` | `domain` | 8 |
-| `internal/domain/vision` | `domain` | 5 |
+| `internal/domain/vision` | `domain` | 7 |
 | `internal/domain/workflows` | `domain` | 5 |
 | `internal/external` | `kernel` | 9 |
 | `internal/host` | `kernel` | 7 |
 | `internal/store` | `kernel` | 4 |
-| `internal/work` | `kernel` | 6 |
-| `tools/archgate` | `tool` | 2 |
+| `internal/work` | `kernel` | 7 |
+| `tools/archgate` | `tool` | 3 |
 | `tools/configgen` | `tool` | 1 |
 | `tools/contractgen` | `tool` | 1 |
 

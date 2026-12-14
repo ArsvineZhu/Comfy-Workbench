@@ -9,7 +9,7 @@ import re
 import tarfile
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -130,6 +130,27 @@ def _write_bytes_atomic(destination: Path, data: bytes) -> None:
             tmp_path.unlink(missing_ok=True)
 
 
+def _normalize_vision_results(
+    raw_results: Mapping[str, object], output_mask_dir: Path | None
+) -> dict[str, dict[str, object]]:
+    normalized: dict[str, dict[str, object]] = {}
+    for item_id, entry_obj in raw_results.items():
+        if not isinstance(entry_obj, dict):
+            continue
+        entry = {str(k): v for k, v in cast("dict[object, object]", entry_obj).items()}
+        mask_path: str | None = None
+        if isinstance(mask_b64 := entry.get("maskPngBase64"), str) and mask_b64 and output_mask_dir is not None:
+            target = output_mask_dir / f"{hashlib.sha256(item_id.encode('utf-8')).hexdigest()[:24]}.png"
+            _write_bytes_atomic(target, base64.b64decode(mask_b64))
+            mask_path = str(target)
+        normalized[item_id] = {
+            "categories": entry.get("categories") or {},
+            "palette": entry.get("palette"),
+            "maskPath": mask_path,
+        }
+    return normalized
+
+
 def run_colab_vision_batch(
     items: list[tuple[str, Path]],
     *,
@@ -218,19 +239,4 @@ def run_colab_vision_batch(
     if rc != 0 or has_remote_traceback(output):
         raise ColabCliError(f"Colab vision failed on '{selected.name}' (exit {rc}):\n{output}")
     raw_results = parse_marker_json(output, "WORKBENCH_VISION_BEGIN", "WORKBENCH_VISION_END", label="Colab vision")
-    normalized: dict[str, dict[str, object]] = {}
-    for item_id, entry_obj in raw_results.items():
-        if not isinstance(entry_obj, dict):
-            continue
-        entry = {str(k): v for k, v in cast("dict[object, object]", entry_obj).items()}
-        mask_path: str | None = None
-        if isinstance(mask_b64 := entry.get("maskPngBase64"), str) and mask_b64 and output_mask_dir is not None:
-            target = output_mask_dir / f"{hashlib.sha256(item_id.encode('utf-8')).hexdigest()[:24]}.png"
-            _write_bytes_atomic(target, base64.b64decode(mask_b64))
-            mask_path = str(target)
-        normalized[item_id] = {
-            "categories": entry.get("categories") or {},
-            "palette": entry.get("palette"),
-            "maskPath": mask_path,
-        }
-    return selected.name, normalized
+    return selected.name, _normalize_vision_results(raw_results, output_mask_dir)

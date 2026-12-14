@@ -66,6 +66,79 @@ function orderOutputs(outputs: readonly RunOutputItem[]): RunOutputItem[] {
   });
 }
 
+interface StudioCatalogSnapshot {
+  readonly workflows?: readonly WorkflowSummary[];
+  readonly checkpointChoices: readonly string[];
+  readonly loraChoices: readonly string[];
+  readonly computeInstances?: readonly ComputeInstanceView[];
+  readonly activeComputeId?: string;
+}
+
+async function fetchStudioCatalogSnapshot(): Promise<StudioCatalogSnapshot> {
+  const [wfRes, mediaModelsRes, modelCatalogRes, computeRes] = await Promise.allSettled([
+    callOp("workflows.list", {}),
+    callOp("assets.studioMedia.models", {}),
+    callOp("models.list", {}),
+    callOp("compute.status", {}),
+  ]);
+  const ckpts = new Set<string>();
+  const loras = new Set<string>();
+  if (mediaModelsRes.status === "fulfilled") {
+    for (const c of mediaModelsRes.value?.checkpoints ?? []) ckpts.add(c);
+    for (const l of mediaModelsRes.value?.loras ?? []) loras.add(l);
+  }
+  if (modelCatalogRes.status === "fulfilled") {
+    for (const item of modelCatalogRes.value?.items ?? []) {
+      const dest = item.spec.dest.toLowerCase();
+      if (dest.includes("checkpoint")) {
+        ckpts.add(item.spec.saveAs);
+      } else if (dest.includes("lora")) {
+        loras.add(item.spec.saveAs);
+      }
+    }
+  }
+  return {
+    ...(wfRes.status === "fulfilled"
+      ? { workflows: Array.isArray(wfRes.value?.workflows) ? wfRes.value.workflows : [] }
+      : {}),
+    checkpointChoices: [...ckpts].sort(),
+    loraChoices: [...loras].sort(),
+    ...(computeRes.status === "fulfilled"
+      ? {
+          computeInstances: Array.isArray(computeRes.value?.instances) ? computeRes.value.instances : [],
+          activeComputeId: computeRes.value?.activeId ?? "",
+        }
+      : {}),
+  };
+}
+
+interface StudioCatalogState {
+  readonly workflows: readonly WorkflowSummary[];
+  readonly controlsByWorkflow: Readonly<Record<string, readonly ControlField[]>>;
+  readonly checkpointChoices: readonly string[];
+  readonly loraChoices: readonly string[];
+  readonly computeInstances: readonly ComputeInstanceView[];
+  readonly activeComputeId: string;
+}
+
+interface StudioRunParamsState {
+  readonly selectedWorkflowOverride: string;
+  readonly randomSeed: boolean;
+  readonly pinnedSeed: number | null;
+  readonly batchCount: number;
+}
+
+interface StudioExecutionState {
+  readonly submitting: boolean;
+  readonly activeSubmissionId: string | null;
+  readonly activeBatchId: string | null;
+  readonly liveJob: JobView | null;
+  readonly liveProgress: JobProgress | null;
+  readonly livePreviewSha: string | null;
+  readonly latestRun: RunView | null;
+  readonly lastNodeFailure: StudioNodeFailure | null;
+}
+
 export function useStudioGeneration(options: {
   collection: PromptCollection | null;
   scene: PromptScene | null;
@@ -76,30 +149,63 @@ export function useStudioGeneration(options: {
   const { collection, scene, preset, compiled, onNotify } = options;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
-  const [workflows, setWorkflows] = useState<readonly WorkflowSummary[]>([]);
-  const [selectedWorkflowOverride, setSelectedWorkflowOverride] = useState<string>("");
-  const [controlsByWorkflow, setControlsByWorkflow] = useState<
-    Readonly<Record<string, readonly ControlField[]>>
-  >({});
-  const [checkpointChoices, setCheckpointChoices] = useState<readonly string[]>([]);
-  const [loraChoices, setLoraChoices] = useState<readonly string[]>([]);
-  const [computeInstances, setComputeInstances] = useState<readonly ComputeInstanceView[]>([]);
-  const [activeComputeId, setActiveComputeId] = useState<string>("");
-  const [randomSeed, setRandomSeed] = useState(true);
-  const [pinnedSeed, setPinnedSeed] = useState<number | null>(null);
-  const [batchCount, setBatchCount] = useState<number>(1);
-  const [submitting, setSubmitting] = useState(false);
-  const [activeSubmissionId, setActiveSubmissionId] = useState<string | null>(null);
-  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
-  const [liveJob, setLiveJob] = useState<JobView | null>(null);
-  const [liveProgress, setLiveProgress] = useState<JobProgress | null>(null);
-  const [livePreviewSha, setLivePreviewSha] = useState<string | null>(null);
-  const [latestRun, setLatestRun] = useState<RunView | null>(null);
-  const [lastNodeFailure, setLastNodeFailure] = useState<StudioNodeFailure | null>(null);
+
+  const [catalog, setCatalog] = useState<StudioCatalogState>({
+    workflows: [],
+    controlsByWorkflow: {},
+    checkpointChoices: [],
+    loraChoices: [],
+    computeInstances: [],
+    activeComputeId: "",
+  });
+  const [runParams, setRunParams] = useState<StudioRunParamsState>({
+    selectedWorkflowOverride: "",
+    randomSeed: true,
+    pinnedSeed: null,
+    batchCount: 1,
+  });
+  const [execution, setExecution] = useState<StudioExecutionState>({
+    submitting: false,
+    activeSubmissionId: null,
+    activeBatchId: null,
+    liveJob: null,
+    liveProgress: null,
+    livePreviewSha: null,
+    latestRun: null,
+    lastNodeFailure: null,
+  });
+
+  const { workflows, controlsByWorkflow, checkpointChoices, loraChoices, computeInstances, activeComputeId } = catalog;
+  const { selectedWorkflowOverride, randomSeed, pinnedSeed, batchCount } = runParams;
+  const {
+    submitting,
+    activeSubmissionId,
+    activeBatchId,
+    liveJob,
+    liveProgress,
+    livePreviewSha,
+    latestRun,
+    lastNodeFailure,
+  } = execution;
+
   const activeSubIdRef = useRef<string | null>(null);
   activeSubIdRef.current = activeSubmissionId;
   const activeBatchIdRef = useRef<string | null>(null);
   activeBatchIdRef.current = activeBatchId;
+
+  const setSelectedWorkflowOverride = useCallback((next: string) => {
+    setRunParams((prev) => ({ ...prev, selectedWorkflowOverride: next }));
+  }, []);
+  const setRandomSeed = useCallback((next: boolean) => {
+    setRunParams((prev) => ({ ...prev, randomSeed: next }));
+  }, []);
+  const setPinnedSeed = useCallback((next: number | null) => {
+    setRunParams((prev) => ({ ...prev, pinnedSeed: next }));
+  }, []);
+  const setBatchCount = useCallback((next: number) => {
+    setRunParams((prev) => ({ ...prev, batchCount: next }));
+  }, []);
+
   const effectiveWorkflowName = useMemo(() => {
     if (collection?.workflowName) return collection.workflowName;
     if (selectedWorkflowOverride && workflows.some((w) => w.name === selectedWorkflowOverride)) {
@@ -107,83 +213,92 @@ export function useStudioGeneration(options: {
     }
     return workflows[0]?.name ?? "";
   }, [collection?.workflowName, selectedWorkflowOverride, workflows]);
+
   const loadWorkflowsAndModels = useCallback(async () => {
-    const [wfRes, mediaModelsRes, modelCatalogRes, computeRes] = await Promise.allSettled([
-      callOp("workflows.list", {}),
-      callOp("assets.studioMedia.models", {}),
-      callOp("models.list", {}),
-      callOp("compute.status", {}),
-    ]);
-    if (wfRes.status === "fulfilled") setWorkflows(Array.isArray(wfRes.value?.workflows) ? wfRes.value.workflows : []);
-    const ckpts = new Set<string>();
-    const loras = new Set<string>();
-    if (mediaModelsRes.status === "fulfilled") {
-      for (const c of mediaModelsRes.value?.checkpoints ?? []) ckpts.add(c);
-      for (const l of mediaModelsRes.value?.loras ?? []) loras.add(l);
-    }
-    if (modelCatalogRes.status === "fulfilled") {
-      for (const item of modelCatalogRes.value?.items ?? []) {
-        const dest = item.spec.dest.toLowerCase();
-        if (dest.includes("checkpoint")) {
-          ckpts.add(item.spec.saveAs);
-        } else if (dest.includes("lora")) {
-          loras.add(item.spec.saveAs);
-        }
-      }
-    }
-    setCheckpointChoices([...ckpts].sort());
-    setLoraChoices([...loras].sort());
-    if (computeRes.status === "fulfilled") {
-      setComputeInstances(Array.isArray(computeRes.value?.instances) ? computeRes.value.instances : []);
-      setActiveComputeId(computeRes.value?.activeId ?? "");
-    }
+    const snapshot = await fetchStudioCatalogSnapshot();
+    setCatalog((prev) => ({ ...prev, ...snapshot }));
   }, []);
+
   useEffect(() => {
-    void loadWorkflowsAndModels();
-  }, [loadWorkflowsAndModels]);
+    let cancelled = false;
+    void fetchStudioCatalogSnapshot().then((snapshot) => {
+      if (!cancelled) {
+        setCatalog((prev) => ({ ...prev, ...snapshot }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const fetchControlsForWorkflow = useCallback(
     async (name: string): Promise<readonly ControlField[]> => {
       if (!name) return [];
       const cached = controlsByWorkflow[name];
       if (cached) return cached;
       const detail = await callOp("workflows.detail", { name });
-      setControlsByWorkflow((prev) => ({ ...prev, [name]: detail.controls }));
+      setCatalog((prev) => ({
+        ...prev,
+        controlsByWorkflow: { ...prev.controlsByWorkflow, [name]: detail.controls },
+      }));
       return detail.controls;
     },
     [controlsByWorkflow],
   );
+
+  const hasControlsForActive = Boolean(effectiveWorkflowName && controlsByWorkflow[effectiveWorkflowName]);
+
   useEffect(() => {
-    if (!effectiveWorkflowName || controlsByWorkflow[effectiveWorkflowName]) return;
-    void fetchControlsForWorkflow(effectiveWorkflowName).catch(() => undefined);
-  }, [controlsByWorkflow, effectiveWorkflowName, fetchControlsForWorkflow]);
+    if (!effectiveWorkflowName || hasControlsForActive) return;
+    let cancelled = false;
+    void callOp("workflows.detail", { name: effectiveWorkflowName })
+      .then((detail) => {
+        if (!cancelled) {
+          setCatalog((prev) => ({
+            ...prev,
+            controlsByWorkflow: { ...prev.controlsByWorkflow, [effectiveWorkflowName]: detail.controls },
+          }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveWorkflowName, hasControlsForActive]);
+
   const controls = useMemo(
     () => (effectiveWorkflowName ? controlsByWorkflow[effectiveWorkflowName] ?? [] : []),
     [controlsByWorkflow, effectiveWorkflowName],
   );
+
   const fetchAndApplyRunSnapshot = useCallback(async (submissionId: string, terminalJob?: JobView) => {
     try {
       const run = await callOp("runs.get", { submissionId });
-      setLatestRun(run);
       const failure = extractJobNodeFailure(terminalJob ?? null, run);
-      if (failure) setLastNodeFailure(failure);
-      if (run.state === "succeeded" || run.state === "failed" || run.state === "cancelled") {
-        if (activeSubIdRef.current === submissionId) {
-          setActiveSubmissionId(null);
-          setLiveProgress(null);
-          setLivePreviewSha(null);
-        }
-      }
+      const isTerminalRun = run.state === "succeeded" || run.state === "failed" || run.state === "cancelled";
+      setExecution((prev) => ({
+        ...prev,
+        latestRun: run,
+        ...(failure ? { lastNodeFailure: failure } : {}),
+        ...(isTerminalRun && activeSubIdRef.current === submissionId
+          ? { activeSubmissionId: null, liveProgress: null, livePreviewSha: null }
+          : {}),
+      }));
     } catch {
       // Run record may have been deleted.
     }
   }, []);
+
   useEffect(() => {
     return subscribeEvents((ev) => {
       if (ev.event.kind === "computeUpdated") {
         void callOp("compute.status", {})
           .then((res) => {
-            setComputeInstances(res.instances);
-            setActiveComputeId(res.activeId);
+            setCatalog((prev) => ({
+              ...prev,
+              computeInstances: res.instances,
+              activeComputeId: res.activeId,
+            }));
           })
           .catch(() => undefined);
         return;
@@ -204,31 +319,36 @@ export function useStudioGeneration(options: {
             activeBatchIdRef.current === null &&
             (job.status === "running" || job.status === "queued"));
         if (!matchesActive) return;
-        setLiveJob(job);
-        if (job.progress) {
-          setLiveProgress(job.progress);
-          if (job.progress.previewSha) setLivePreviewSha(job.progress.previewSha);
-        }
+
         const isTerminal =
           job.status === "succeeded" ||
           job.status === "failed" ||
           job.status === "cancelled" ||
           job.status === "interrupted";
+        const nodeFail = isTerminal && job.status === "failed" ? extractJobNodeFailure(job, null) : null;
+        const clearActiveBatch = Boolean(
+          isTerminal && activeBatchIdRef.current && resId === activeBatchIdRef.current,
+        );
+
+        setExecution((prev) => ({
+          ...prev,
+          liveJob: job,
+          ...(job.progress ? { liveProgress: job.progress } : {}),
+          ...(job.progress?.previewSha ? { livePreviewSha: job.progress.previewSha } : {}),
+          ...(nodeFail ? { lastNodeFailure: nodeFail } : {}),
+          ...(clearActiveBatch
+            ? { activeBatchId: null, liveProgress: null, livePreviewSha: null }
+            : {}),
+        }));
+
         if (isTerminal) {
-          if (job.status === "failed") {
-            const nodeFail = extractJobNodeFailure(job, null);
-            if (nodeFail) setLastNodeFailure(nodeFail);
-            if (job.error?.message) onNotifyRef.current(job.error.message, "error");
+          if (job.status === "failed" && job.error?.message) {
+            onNotifyRef.current(job.error.message, "error");
           }
           if (resId && resId.startsWith("run")) {
             void fetchAndApplyRunSnapshot(resId, job);
           } else if (activeSubIdRef.current) {
             void fetchAndApplyRunSnapshot(activeSubIdRef.current, job);
-          }
-          if (activeBatchIdRef.current && resId === activeBatchIdRef.current) {
-            setActiveBatchId(null);
-            setLiveProgress(null);
-            setLivePreviewSha(null);
           }
         }
         return;
@@ -241,15 +361,19 @@ export function useStudioGeneration(options: {
       }
     });
   }, [fetchAndApplyRunSnapshot]);
+
   const submitSingleOrQuickSweep = useCallback(async () => {
     if (!effectiveWorkflowName) {
       onNotifyRef.current("Select a workflow before generating.", "error");
       return null;
     }
-    setSubmitting(true);
-    setLastNodeFailure(null);
-    setLivePreviewSha(null);
-    setLiveProgress(null);
+    setExecution((prev) => ({
+      ...prev,
+      submitting: true,
+      lastNodeFailure: null,
+      livePreviewSha: null,
+      liveProgress: null,
+    }));
     try {
       const overrides = resolveMergedOverridesForSubmit(collection, scene);
       const inputAssets = resolveEffectiveInputAssets(collection, scene, controls);
@@ -281,7 +405,7 @@ export function useStudioGeneration(options: {
           inputAssets,
           count: batchCount,
         });
-        setActiveBatchId(batch.id);
+        setExecution((prev) => ({ ...prev, activeBatchId: batch.id }));
         return batch;
       }
       const run = await callOp("runs.submit", {
@@ -296,14 +420,17 @@ export function useStudioGeneration(options: {
         inputAssets,
         ...(explicitSeed !== undefined ? { seed: explicitSeed } : {}),
       });
-      setActiveSubmissionId(run.submissionId);
-      setLatestRun(run);
+      setExecution((prev) => ({
+        ...prev,
+        activeSubmissionId: run.submissionId,
+        latestRun: run,
+      }));
       return run;
     } catch (err) {
       onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
       return null;
     } finally {
-      setSubmitting(false);
+      setExecution((prev) => ({ ...prev, submitting: false }));
     }
   }, [
     batchCount,
@@ -318,22 +445,34 @@ export function useStudioGeneration(options: {
     randomSeed,
     scene,
   ]);
+
   const cancelActiveGeneration = useCallback(async () => {
     try {
       if (activeBatchId) {
         await callOp("runs.cancelBatch", { id: activeBatchId });
-        setActiveBatchId(null);
+        setExecution((prev) => ({
+          ...prev,
+          activeBatchId: null,
+          liveProgress: null,
+          livePreviewSha: null,
+        }));
       } else if (activeSubmissionId) {
         const cancelled = await callOp("runs.cancel", { submissionId: activeSubmissionId });
-        setLatestRun(cancelled);
-        setActiveSubmissionId(null);
+        setExecution((prev) => ({
+          ...prev,
+          latestRun: cancelled,
+          activeSubmissionId: null,
+          liveProgress: null,
+          livePreviewSha: null,
+        }));
+      } else {
+        setExecution((prev) => ({ ...prev, liveProgress: null, livePreviewSha: null }));
       }
-      setLiveProgress(null);
-      setLivePreviewSha(null);
     } catch (err) {
       onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
     }
   }, [activeBatchId, activeSubmissionId]);
+
   const completedOutputs = useMemo(
     () => (latestRun ? orderOutputs(latestRun.outputs).filter((o) => Boolean(o.assetSha256)) : []),
     [latestRun],
@@ -354,6 +493,7 @@ export function useStudioGeneration(options: {
       activeBatchId ||
       (liveJob && (liveJob.status === "running" || liveJob.status === "queued")),
   );
+
   return {
     workflows,
     effectiveWorkflowName,
@@ -381,7 +521,7 @@ export function useStudioGeneration(options: {
     latestRun,
     completedOutputs,
     lastNodeFailure,
-    clearNodeFailure: () => setLastNodeFailure(null),
+    clearNodeFailure: () => setExecution((prev) => ({ ...prev, lastNodeFailure: null })),
     submitSingleOrQuickSweep,
     cancelActiveGeneration,
   };

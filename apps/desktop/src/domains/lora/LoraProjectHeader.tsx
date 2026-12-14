@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   LoraCreateProjectInput,
+  LoraProjectConfig,
   LoraProjectDetail,
+  LoraProjectSummary,
   LoraUpdateConfigInput,
   ModelSpec,
   TrainingPlanView,
@@ -23,6 +25,54 @@ interface LoraProjectHeaderProps {
   readonly onDeleteProject: (projectName: string) => Promise<void>;
 }
 
+interface CreateProjectFormDraft {
+  readonly name: string;
+  readonly preset: LoraPresetKind;
+  readonly baseModel: string;
+  readonly predType: LoraPredictionKind;
+  readonly trigger: string;
+}
+
+interface ProjectConfigFormDraft {
+  readonly revisionKey: string;
+  readonly preset: LoraPresetKind;
+  readonly baseModel: string;
+  readonly predType: LoraPredictionKind;
+  readonly trigger: string;
+  readonly targetSteps: string;
+  readonly batch: string;
+  readonly dim: string;
+  readonly alpha: string;
+  readonly convDim: string;
+  readonly convAlpha: string;
+  readonly unetLr: string;
+  readonly blacklist: string;
+  readonly keepTags: string;
+}
+
+function buildProjectConfigDraft(
+  revisionKey: string,
+  summary: LoraProjectSummary,
+  config: LoraProjectConfig,
+): ProjectConfigFormDraft {
+  return {
+    revisionKey,
+    preset: summary.preset === "lora" ? "lora" : "locon",
+    baseModel: summary.baseModel,
+    predType: summary.predictionType === "vpred" ? "vpred" : "eps",
+    trigger: summary.triggerWord,
+    targetSteps: String(config.targetSteps),
+    batch: String(config.effectiveBatch),
+    dim: String(config.networkDim ?? 32),
+    alpha: String(config.networkAlpha ?? 16),
+    convDim: String(config.convDim ?? 16),
+    convAlpha: String(config.convAlpha ?? 8),
+    unetLr: String(config.unetLr ?? (summary.preset === "locon" ? 0.0002 : 0.0001)),
+    blacklist: (config.extraBlacklist ?? []).join(", "),
+    keepTags: (config.keepTags ?? []).join(", "),
+  };
+}
+
 export function LoraProjectHeader({
   detail,
   baseModels,
@@ -37,90 +87,72 @@ export function LoraProjectHeader({
   const { locale, t } = useI18n();
 
   const fallbackModel = baseModels[0]?.saveAs ?? "NoobAI-XL-vpred-v1.0.safetensors";
-  const [newName, setNewName] = useState("");
-  const [newPreset, setNewPreset] = useState<LoraPresetKind>("locon");
-  const [newBaseModel, setNewBaseModel] = useState(fallbackModel);
-  const [newPredType, setNewPredType] = useState<LoraPredictionKind>(
-    isVPredModelName(fallbackModel) ? "vpred" : "eps",
-  );
-  const [newTrigger, setNewTrigger] = useState("");
+  const [createForm, setCreateForm] = useState<CreateProjectFormDraft>(() => ({
+    name: "",
+    preset: "locon",
+    baseModel: fallbackModel,
+    predType: isVPredModelName(fallbackModel) ? "vpred" : "eps",
+    trigger: "",
+  }));
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const summary = detail?.summary;
   const config = detail?.config;
+  const revisionKey = summary && config ? `${summary.name}:${summary.revision}:${summary.updatedAt}` : "";
+  const [editedConfig, setEditedConfig] = useState<ProjectConfigFormDraft | null>(null);
 
-  const [presetDraft, setPresetDraft] = useState<LoraPresetKind>("locon");
-  const [baseModelDraft, setBaseModelDraft] = useState("");
-  const [predDraft, setPredDraft] = useState<LoraPredictionKind>("eps");
-  const [triggerDraft, setTriggerDraft] = useState("");
-  const [targetStepsDraft, setTargetStepsDraft] = useState("1800");
-  const [batchDraft, setBatchDraft] = useState("4");
-  const [dimDraft, setDimDraft] = useState("32");
-  const [alphaDraft, setAlphaDraft] = useState("16");
-  const [convDimDraft, setConvDimDraft] = useState("16");
-  const [convAlphaDraft, setConvAlphaDraft] = useState("8");
-  const [unetLrDraft, setUnetLrDraft] = useState("0.0002");
-  const [blacklistDraft, setBlacklistDraft] = useState("");
-  const [keepTagsDraft, setKeepTagsDraft] = useState("");
+  const activeDraft =
+    summary && config
+      ? editedConfig?.revisionKey === revisionKey
+        ? editedConfig
+        : buildProjectConfigDraft(revisionKey, summary, config)
+      : null;
 
-  useEffect(() => {
-    if (!summary || !config) return;
-    setPresetDraft(summary.preset === "lora" ? "lora" : "locon");
-    setBaseModelDraft(summary.baseModel);
-    setPredDraft(summary.predictionType === "vpred" ? "vpred" : "eps");
-    setTriggerDraft(summary.triggerWord);
-    setTargetStepsDraft(String(config.targetSteps));
-    setBatchDraft(String(config.effectiveBatch));
-    setDimDraft(String(config.networkDim ?? 32));
-    setAlphaDraft(String(config.networkAlpha ?? 16));
-    setConvDimDraft(String(config.convDim ?? 16));
-    setConvAlphaDraft(String(config.convAlpha ?? 8));
-    setUnetLrDraft(String(config.unetLr ?? (summary.preset === "locon" ? 0.0002 : 0.0001)));
-    setBlacklistDraft((config.extraBlacklist ?? []).join(", "));
-    setKeepTagsDraft((config.keepTags ?? []).join(", "));
-  }, [config, summary]);
+  const patchConfig = (patch: Partial<Omit<ProjectConfigFormDraft, "revisionKey">>) => {
+    if (!activeDraft) return;
+    setEditedConfig({ ...activeDraft, ...patch });
+  };
 
-  const vpredFlags = resolveVPredFlags(predDraft, plan);
+  const vpredFlags = resolveVPredFlags(activeDraft?.predType ?? "eps", plan);
 
   const handleSaveConfig = async () => {
-    if (!summary || !config) return;
+    if (!summary || !config || !activeDraft) return;
     await onUpdateConfig({
       projectName: summary.name,
-      preset: presetDraft,
-      baseModel: baseModelDraft,
-      predictionType: predDraft,
-      triggerWord: triggerDraft.trim(),
+      preset: activeDraft.preset,
+      baseModel: activeDraft.baseModel,
+      predictionType: activeDraft.predType,
+      triggerWord: activeDraft.trigger.trim(),
       config: {
         ...config,
-        targetSteps: Math.max(100, Number.parseInt(targetStepsDraft, 10) || 1800),
-        effectiveBatch: Math.max(1, Number.parseInt(batchDraft, 10) || 4),
-        networkDim: Math.max(4, Number.parseInt(dimDraft, 10) || 32),
-        networkAlpha: Math.max(1, Number.parseInt(alphaDraft, 10) || 16),
-        ...(presetDraft === "locon"
+        targetSteps: Math.max(100, Number.parseInt(activeDraft.targetSteps, 10) || 1800),
+        effectiveBatch: Math.max(1, Number.parseInt(activeDraft.batch, 10) || 4),
+        networkDim: Math.max(4, Number.parseInt(activeDraft.dim, 10) || 32),
+        networkAlpha: Math.max(1, Number.parseInt(activeDraft.alpha, 10) || 16),
+        ...(activeDraft.preset === "locon"
           ? {
-              convDim: Math.max(1, Number.parseInt(convDimDraft, 10) || 16),
-              convAlpha: Math.max(1, Number.parseInt(convAlphaDraft, 10) || 8),
+              convDim: Math.max(1, Number.parseInt(activeDraft.convDim, 10) || 16),
+              convAlpha: Math.max(1, Number.parseInt(activeDraft.convAlpha, 10) || 8),
             }
           : {}),
-        unetLr: Number.parseFloat(unetLrDraft) || 0.0001,
-        extraBlacklist: splitCaptionTags(blacklistDraft),
-        keepTags: splitCaptionTags(keepTagsDraft),
+        unetLr: Number.parseFloat(activeDraft.unetLr) || 0.0001,
+        extraBlacklist: splitCaptionTags(activeDraft.blacklist),
+        keepTags: splitCaptionTags(activeDraft.keepTags),
       },
     });
   };
 
   const handleCreateSubmit = async () => {
-    if (!newName.trim()) return;
+    if (!createForm.name.trim()) return;
     await onCreateProject({
-      name: newName.trim(),
-      preset: newPreset,
-      baseModel: newBaseModel,
-      predictionType: newPredType,
-      triggerWord: newTrigger.trim(),
-      config: defaultProjectConfig(newPreset),
+      name: createForm.name.trim(),
+      preset: createForm.preset,
+      baseModel: createForm.baseModel,
+      predictionType: createForm.predType,
+      triggerWord: createForm.trigger.trim(),
+      config: defaultProjectConfig(createForm.preset),
     });
-    setNewName("");
-    setNewTrigger("");
+    setCreateForm((prev) => ({ ...prev, name: "", trigger: "" }));
     onCreateOpenChange(false);
   };
 
@@ -135,15 +167,15 @@ export function LoraProjectHeader({
 
   return (
     <>
-      {summary && config ? (
+      {summary && config && activeDraft ? (
         <Card className="p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <SlidersHorizontal className="h-4 w-4 text-[var(--fg-secondary)]" />
               <strong className="text-xs">{summary.name}</strong>
-              <Badge variant="blue">{presetDraft.toUpperCase()}</Badge>
-              <Badge variant={predDraft === "vpred" ? "amber" : "outline"}>
-                {predDraft === "vpred" ? "V-Pred" : "EPS"}
+              <Badge variant="blue">{activeDraft.preset.toUpperCase()}</Badge>
+              <Badge variant={activeDraft.predType === "vpred" ? "amber" : "outline"}>
+                {activeDraft.predType === "vpred" ? "V-Pred" : "EPS"}
               </Badge>
               {summary.triggerWord ? (
                 <Badge variant="green">trigger: {summary.triggerWord}</Badge>
@@ -197,8 +229,8 @@ export function LoraProjectHeader({
                 <div className="space-y-1">
                   <span className="text-[var(--fg-secondary)]">{t("lora.config.structure")}</span>
                   <Select
-                    value={presetDraft}
-                    onValueChange={(v) => setPresetDraft(v as LoraPresetKind)}
+                    value={activeDraft.preset}
+                    onValueChange={(v) => patchConfig({ preset: v as LoraPresetKind })}
                   >
                     <SelectTrigger aria-label={t("lora.config.structure")}>
                       <SelectValue />
@@ -212,8 +244,8 @@ export function LoraProjectHeader({
                 <div className="space-y-1">
                   <span className="text-[var(--fg-secondary)]">{t("lora.config.predType")}</span>
                   <Select
-                    value={predDraft}
-                    onValueChange={(v) => setPredDraft(v as LoraPredictionKind)}
+                    value={activeDraft.predType}
+                    onValueChange={(v) => patchConfig({ predType: v as LoraPredictionKind })}
                   >
                     <SelectTrigger aria-label={t("lora.config.predType")}>
                       <SelectValue />
@@ -227,17 +259,19 @@ export function LoraProjectHeader({
                 <div className="space-y-1">
                   <span className="text-[var(--fg-secondary)]">{t("lora.config.baseModel")}</span>
                   <Select
-                    value={baseModelDraft}
-                    onValueChange={(val) => {
-                      setBaseModelDraft(val);
-                      setPredDraft(isVPredModelName(val) ? "vpred" : "eps");
-                    }}
+                    value={activeDraft.baseModel}
+                    onValueChange={(val) =>
+                      patchConfig({
+                        baseModel: val,
+                        predType: isVPredModelName(val) ? "vpred" : "eps",
+                      })
+                    }
                   >
                     <SelectTrigger aria-label={t("lora.config.baseModel")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {Array.from(new Set([baseModelDraft, ...modelChoices]))
+                      {Array.from(new Set([activeDraft.baseModel, ...modelChoices]))
                         .filter(Boolean)
                         .map((m) => (
                           <SelectItem key={m} value={m}>
@@ -250,8 +284,8 @@ export function LoraProjectHeader({
                 <div className="space-y-1">
                   <span className="text-[var(--fg-secondary)]">Trigger Word</span>
                   <Input
-                    value={triggerDraft}
-                    onChange={(e) => setTriggerDraft(e.currentTarget.value)}
+                    value={activeDraft.trigger}
+                    onChange={(e) => patchConfig({ trigger: e.currentTarget.value })}
                     aria-label="Trigger word"
                   />
                 </div>
@@ -261,8 +295,8 @@ export function LoraProjectHeader({
                   <span className="text-[var(--fg-secondary)]">{t("lora.config.targetSteps")}</span>
                   <Input
                     type="number"
-                    value={targetStepsDraft}
-                    onChange={(e) => setTargetStepsDraft(e.currentTarget.value)}
+                    value={activeDraft.targetSteps}
+                    onChange={(e) => patchConfig({ targetSteps: e.currentTarget.value })}
                     aria-label="Target steps"
                     className="font-mono"
                   />
@@ -271,8 +305,8 @@ export function LoraProjectHeader({
                   <span className="text-[var(--fg-secondary)]">Effective Batch</span>
                   <Input
                     type="number"
-                    value={batchDraft}
-                    onChange={(e) => setBatchDraft(e.currentTarget.value)}
+                    value={activeDraft.batch}
+                    onChange={(e) => patchConfig({ batch: e.currentTarget.value })}
                     aria-label="Effective batch"
                     className="font-mono"
                   />
@@ -282,35 +316,35 @@ export function LoraProjectHeader({
                   <div className="flex gap-1">
                     <Input
                       type="number"
-                      value={dimDraft}
-                      onChange={(e) => setDimDraft(e.currentTarget.value)}
+                      value={activeDraft.dim}
+                      onChange={(e) => patchConfig({ dim: e.currentTarget.value })}
                       aria-label="Network dim"
                       className="font-mono"
                     />
                     <Input
                       type="number"
-                      value={alphaDraft}
-                      onChange={(e) => setAlphaDraft(e.currentTarget.value)}
+                      value={activeDraft.alpha}
+                      onChange={(e) => patchConfig({ alpha: e.currentTarget.value })}
                       aria-label="Network alpha"
                       className="font-mono"
                     />
                   </div>
                 </div>
-                {presetDraft === "locon" ? (
+                {activeDraft.preset === "locon" ? (
                   <div className="space-y-1">
                     <span className="text-[var(--fg-secondary)]">Conv Dim / Alpha</span>
                     <div className="flex gap-1">
                       <Input
                         type="number"
-                        value={convDimDraft}
-                        onChange={(e) => setConvDimDraft(e.currentTarget.value)}
+                        value={activeDraft.convDim}
+                        onChange={(e) => patchConfig({ convDim: e.currentTarget.value })}
                         aria-label="Conv dim"
                         className="font-mono"
                       />
                       <Input
                         type="number"
-                        value={convAlphaDraft}
-                        onChange={(e) => setConvAlphaDraft(e.currentTarget.value)}
+                        value={activeDraft.convAlpha}
+                        onChange={(e) => patchConfig({ convAlpha: e.currentTarget.value })}
                         aria-label="Conv alpha"
                         className="font-mono"
                       />
@@ -320,8 +354,8 @@ export function LoraProjectHeader({
                 <div className="space-y-1">
                   <span className="text-[var(--fg-secondary)]">{t("lora.capacity.unetLr")}</span>
                   <Input
-                    value={unetLrDraft}
-                    onChange={(e) => setUnetLrDraft(e.currentTarget.value)}
+                    value={activeDraft.unetLr}
+                    onChange={(e) => patchConfig({ unetLr: e.currentTarget.value })}
                     aria-label="UNet learning rate"
                     className="font-mono"
                   />
@@ -333,8 +367,8 @@ export function LoraProjectHeader({
                     {tx(locale, "额外黑名单标签 (自动剔除)", "Extra Blacklist Tags")}
                   </span>
                   <Input
-                    value={blacklistDraft}
-                    onChange={(e) => setBlacklistDraft(e.currentTarget.value)}
+                    value={activeDraft.blacklist}
+                    onChange={(e) => patchConfig({ blacklist: e.currentTarget.value })}
                     placeholder="watermark, username, text"
                     aria-label="Extra blacklist tags"
                   />
@@ -344,8 +378,8 @@ export function LoraProjectHeader({
                     {tx(locale, "前置锁定标签 (Keep Tags)", "Pinned Keep Tags")}
                   </span>
                   <Input
-                    value={keepTagsDraft}
-                    onChange={(e) => setKeepTagsDraft(e.currentTarget.value)}
+                    value={activeDraft.keepTags}
+                    onChange={(e) => patchConfig({ keepTags: e.currentTarget.value })}
                     placeholder="1girl, solo"
                     aria-label="Keep tags"
                   />
@@ -375,8 +409,8 @@ export function LoraProjectHeader({
             <div className="block space-y-1">
               <span className="text-[var(--fg-secondary)]">{t("lora.create.name")}</span>
               <Input
-                value={newName}
-                onChange={(e) => setNewName(e.currentTarget.value)}
+                value={createForm.name}
+                onChange={(e) => setCreateForm((prev) => ({ ...prev, name: e.currentTarget.value }))}
                 placeholder="style_noobai_locon"
                 aria-label={t("lora.create.name")}
               />
@@ -385,8 +419,8 @@ export function LoraProjectHeader({
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("lora.create.preset")}</span>
                 <Select
-                  value={newPreset}
-                  onValueChange={(v) => setNewPreset(v as LoraPresetKind)}
+                  value={createForm.preset}
+                  onValueChange={(v) => setCreateForm((prev) => ({ ...prev, preset: v as LoraPresetKind }))}
                 >
                   <SelectTrigger aria-label="New project preset">
                     <SelectValue />
@@ -400,8 +434,8 @@ export function LoraProjectHeader({
               <div className="space-y-1">
                 <span className="text-[var(--fg-secondary)]">{t("lora.config.predType")}</span>
                 <Select
-                  value={newPredType}
-                  onValueChange={(v) => setNewPredType(v as LoraPredictionKind)}
+                  value={createForm.predType}
+                  onValueChange={(v) => setCreateForm((prev) => ({ ...prev, predType: v as LoraPredictionKind }))}
                 >
                   <SelectTrigger aria-label="New project prediction type">
                     <SelectValue />
@@ -416,11 +450,14 @@ export function LoraProjectHeader({
             <div className="block space-y-1">
               <span className="text-[var(--fg-secondary)]">{t("lora.config.baseModel")}</span>
               <Select
-                value={newBaseModel}
-                onValueChange={(val) => {
-                  setNewBaseModel(val);
-                  setNewPredType(isVPredModelName(val) ? "vpred" : "eps");
-                }}
+                value={createForm.baseModel}
+                onValueChange={(val) =>
+                  setCreateForm((prev) => ({
+                    ...prev,
+                    baseModel: val,
+                    predType: isVPredModelName(val) ? "vpred" : "eps",
+                  }))
+                }
               >
                 <SelectTrigger aria-label="New project base model">
                   <SelectValue />
@@ -437,8 +474,8 @@ export function LoraProjectHeader({
             <div className="block space-y-1">
               <span className="text-[var(--fg-secondary)]">Trigger Word</span>
               <Input
-                value={newTrigger}
-                onChange={(e) => setNewTrigger(e.currentTarget.value)}
+                value={createForm.trigger}
+                onChange={(e) => setCreateForm((prev) => ({ ...prev, trigger: e.currentTarget.value }))}
                 placeholder="arsvine_style"
                 aria-label="New project trigger word"
               />
@@ -451,7 +488,7 @@ export function LoraProjectHeader({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || !newName.trim()}
+              disabled={busy || !createForm.name.trim()}
               onClick={() => void handleCreateSubmit()}
             >
               {t("lora.newProject")}

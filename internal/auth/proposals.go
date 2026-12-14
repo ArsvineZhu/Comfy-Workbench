@@ -127,6 +127,21 @@ func queryProposalQ(ctx context.Context, q store.Querier, idOrNumber string) (co
 	}
 	return pv, snap, rev, err
 }
+func (s *Service) ActiveCounts(ctx context.Context) (int, int) {
+	var openProps, pendingLogins int
+	_ = s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
+		return q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_proposals WHERE status = ?`, string(contract.ProposalOpen)).Scan(&openProps)
+	})
+	now := time.Now().UTC()
+	s.loginMu.Lock()
+	for _, entry := range s.logins {
+		if entry.state == contract.LoginPending && now.Before(entry.req.ExpiresAt) {
+			pendingLogins++
+		}
+	}
+	s.loginMu.Unlock()
+	return openProps, pendingLogins
+}
 func (s *Service) ViewProposal(ctx context.Context, id string) (contract.ProposalView, error) {
 	var out contract.ProposalView
 	return out, s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {

@@ -3,7 +3,6 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any, cast
 
@@ -68,63 +67,78 @@ def _parse_existing_parts(raw: object) -> dict[str, int] | set[str] | None:
     raise _bad("Parameter 'existingParts' must be a list of strings or an object.")
 
 
-def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None = None) -> r.JsonRpcServer:
-    flows = _OAuthFlowStore()
-    server = r.JsonRpcServer(stdin=stdin, stdout=stdout, on_shutdown=flows.clear)
+def _parse_vision_items(raw_items: list[object]) -> list[tuple[str, Path]]:
+    items: list[tuple[str, Path]] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise _bad("Each item must be an object.")
+        tbl = {str(k): v for k, v in cast("dict[object, object]", entry).items()}
+        if not (img := Path(r.require_str(tbl, "imagePath"))).is_file():
+            raise _bad(f"Image not found: {img}")
+        items.append((r.require_str(tbl, "id"), img))
+    return items
 
-    def op(name: str) -> Callable[[r.RpcHandler], r.RpcHandler]:
-        def _reg(fn: r.RpcHandler) -> r.RpcHandler:
-            def _wrapped(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
-                try:
-                    return fn(p, ctx)
-                except sdk_adapter.ColabCliError as exc:
-                    raise r.WorkerRpcError(str(exc), error_code=exc.error_code) from exc
 
-            server.register(name, _wrapped)
-            return _wrapped
+def _parse_vision_model_specs(raw_specs: dict[object, object]) -> dict[str, list[str | None]]:
+    specs: dict[str, list[str | None]] = {}
+    for k, v in raw_specs.items():
+        if (
+            not isinstance(k, str)
+            or not isinstance(v, list)
+            or len(tr := cast("list[object]", v)) != 3
+            or not isinstance(tr[0], str)
+            or not isinstance(tr[1], str)
+            or not (tr[2] is None or isinstance(tr[2], str))
+        ):
+            raise _bad("Each modelSpec must map key -> [string, string, string|null].")
+        specs[k] = [cloud_vision.validate_model_rel_path(tr[0]), tr[1], tr[2]]
+    return specs
 
-        return _reg
 
-    @op("colab.auth.status")
-    def _auth_status(_p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+def _wrap_colab_handler(fn: r.RpcHandler) -> r.RpcHandler:
+    def _wrapped(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+        try:
+            return fn(p, ctx)
+        except sdk_adapter.ColabCliError as exc:
+            raise r.WorkerRpcError(str(exc), error_code=exc.error_code) from exc
+
+    return _wrapped
+
+
+class _ColabRpcHandlers:
+    def __init__(self, flows: _OAuthFlowStore) -> None:
+        self._flows = flows
+
+    def auth_status(self, _p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         return sdk_adapter.get_oauth_status()
 
-    @op("colab.auth.start")
-    def _auth_start(_p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+    def auth_start(self, _p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         flow, auth_url = sdk_adapter.start_oauth_flow()
-        return {"flowId": flows.put(flow), "authUrl": auth_url}
+        return {"flowId": self._flows.put(flow), "authUrl": auth_url}
 
-    @op("colab.auth.complete")
-    def _auth_complete(p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
-        sdk_adapter.complete_oauth_flow(flows.pop(r.require_str(p, "flowId")), r.require_str(p, "code").strip())
+    def auth_complete(self, p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+        sdk_adapter.complete_oauth_flow(self._flows.pop(r.require_str(p, "flowId")), r.require_str(p, "code").strip())
         return {"ok": True}
 
-    @op("colab.auth.logout")
-    def _auth_logout(_p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+    def auth_logout(self, _p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         sdk_adapter.clear_oauth_state()
-        flows.clear()
+        self._flows.clear()
         return {"ok": True}
 
-    @op("colab.sessions.list")
-    def _sessions_list(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def sessions_list(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         return {"sessions": [s.to_dict() for s in runner.list_sessions(query_timeout=qt, cancel_event=ctx.cancelled)]}
 
-    @op("colab.sessions.create")
-    def _sessions_create(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def sessions_create(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         name, gpu = r.require_str(p, "session"), r.optional_str(p, "gpu")
         at, qt = r.require_float(p, "assignTimeout", min_value=0.1), r.require_float(p, "queryTimeout", min_value=0.1)
-
-        def out_cb(ln: str) -> None:
-            ctx.output(ln, stream="stdout")
-
         runner.create_session(
             name,
             assign_timeout=at,
             gpu=gpu,
             retries=r.optional_int_none(p, "retries", min_value=0),
             cancel_event=ctx.cancelled,
-            on_output=out_cb,
+            on_output=lambda ln: ctx.output(ln, stream="stdout"),
         )
         var = "GPU" if (gpu and gpu.upper() != "CPU") else "DEFAULT"
         fb = runner.SessionInfo(name, "", (gpu or "CPU").upper(), "STANDARD", var)
@@ -134,8 +148,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         ctx.log("info", "colab.session.created", {"session": matched.name, "hardware": matched.hardware})
         return {"session": matched.to_dict()}
 
-    @op("colab.sessions.stop")
-    def _sessions_stop(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def sessions_stop(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         name, ep = r.optional_str(p, "session"), r.optional_str(p, "endpoint")
         if name is None and ep is None:
             raise _bad("Either 'session' or 'endpoint' must be provided.")
@@ -151,14 +164,12 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         )
         return {"stopped": True}
 
-    @op("colab.sessions.usage")
-    def _sessions_usage(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def sessions_usage(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         return runner.get_usage(
             query_timeout=r.require_float(p, "queryTimeout", min_value=0.1), cancel_event=ctx.cancelled
         ).to_dict()
 
-    @op("colab.drive.check")
-    def _drive_check(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def drive_check(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         return {
             "mounted": runner.check_drive_mounted(
@@ -166,8 +177,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             )
         }
 
-    @op("colab.drive.mount")
-    def _drive_mount(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def drive_mount(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session, drive_root = r.require_str(p, "session"), r.require_str(p, "driveRoot")
         qt, pt = (
             r.require_float(p, "queryTimeout", min_value=0.1),
@@ -197,15 +207,13 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         )
         return {"mounted": True}
 
-    @op("colab.exec")
-    def _exec(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def exec_script(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         st, qt = r.optional_bool(p, "stream", True), r.optional_float_none(p, "queryTimeout", min_value=0.1)
         tm, mr = r.optional_float(p, "timeoutS", 0.0), r.optional_int(p, "maxRetries", 2)
 
         def _out_cb(ln: str) -> None:
             ctx.output(ln, stream="stdout")
 
-        cb = _out_cb if st else None
         rc, out = runner.exec_script(
             r.require_str(p, "session"),
             r.require_str(p, "script"),
@@ -214,13 +222,12 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             env=_parse_str_dict(p.get("env"), "env"),
             max_retries=mr,
             stream=st,
-            on_output=cb,
+            on_output=_out_cb if st else None,
             cancel_event=ctx.cancelled,
         )
         return {"exitCode": rc, "output": out}
 
-    @op("colab.upload_chunked")
-    def _upload_chunked(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def upload_chunked(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session, local_path = r.require_str(p, "session"), Path(r.require_str(p, "localPath"))
         if not local_path.is_file():
             raise _bad(f"Upload file not found: {local_path}")
@@ -230,13 +237,6 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             r.optional_float_none(p, "uploadTimeoutS", min_value=0.1),
             _parse_existing_parts(p.get("existingParts")),
         )
-
-        def pcb(idx: int, tot: int, sz: int) -> None:
-            ctx.progress("upload_chunk", idx, tot, f"Uploading part {idx}/{tot} ({sz} bytes)")
-
-        def lcb(msg: str) -> None:
-            ctx.log("info", "colab.upload_chunked", {"session": session, "detail": msg})
-
         parts, used_ssh = remote_io.upload_chunked_or_ssh(
             session,
             local_path,
@@ -247,13 +247,14 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             existing_parts=ex,
             cancel_event=ctx.cancelled,
             ssh_key_path=ssh_p,
-            progress_cb=pcb,
-            log_cb=lcb,
+            progress_cb=lambda idx, tot, sz: ctx.progress(
+                "upload_chunk", idx, tot, f"Uploading part {idx}/{tot} ({sz} bytes)"
+            ),
+            log_cb=lambda msg: ctx.log("info", "colab.upload_chunked", {"session": session, "detail": msg}),
         )
         return {"partPaths": parts, "usedSshFallback": used_ssh}
 
-    @op("colab.kernel.list")
-    def _kernel_list(p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+    def kernel_list(self, p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         ks = kernel.list_kernels(
             r.require_str(p, "session"), query_timeout=r.require_float(p, "queryTimeout", min_value=0.1)
         )
@@ -268,8 +269,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             ]
         }
 
-    @op("colab.kernel.delete")
-    def _kernel_delete(p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+    def kernel_delete(self, p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         kernel.delete_kernel(
             r.require_str(p, "session"),
             r.require_str(p, "kernelId"),
@@ -277,8 +277,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         )
         return {"deleted": True}
 
-    @op("colab.kernel.start_bg")
-    def _kernel_start_bg(p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
+    def kernel_start_bg(self, p: r.JsonDict, _ctx: r.RequestContext) -> r.JsonDict:
         kid, out = kernel.start_background_kernel_job(
             r.require_str(p, "session"),
             r.require_str(p, "code"),
@@ -288,31 +287,12 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         )
         return {"kernelId": kid, "output": out}
 
-    @op("colab.vision_batch")
-    def _vision_batch(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def vision_batch(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         raw_items, raw_specs = p.get("items"), p.get("modelSpecs")
         if not isinstance(raw_items, list) or not isinstance(raw_specs, dict):
             raise _bad("Parameters 'items' (list) and 'modelSpecs' (object) are required.")
-        items: list[tuple[str, Path]] = []
-        for entry in cast("list[object]", raw_items):
-            if not isinstance(entry, dict):
-                raise _bad("Each item must be an object.")
-            tbl = {str(k): v for k, v in cast("dict[object, object]", entry).items()}
-            if not (img := Path(r.require_str(tbl, "imagePath"))).is_file():
-                raise _bad(f"Image not found: {img}")
-            items.append((r.require_str(tbl, "id"), img))
-        specs: dict[str, list[str | None]] = {}
-        for k, v in cast("dict[object, object]", raw_specs).items():
-            if (
-                not isinstance(k, str)
-                or not isinstance(v, list)
-                or len(tr := cast("list[object]", v)) != 3
-                or not isinstance(tr[0], str)
-                or not isinstance(tr[1], str)
-                or not (tr[2] is None or isinstance(tr[2], str))
-            ):
-                raise _bad("Each modelSpec must map key -> [string, string, string|null].")
-            specs[k] = [cloud_vision.validate_model_rel_path(tr[0]), tr[1], tr[2]]
+        items = _parse_vision_items(cast("list[object]", raw_items))
+        specs = _parse_vision_model_specs(cast("dict[object, object]", raw_specs))
         wp, out_dir = r.optional_bool(p, "withPalette", False), r.optional_str(p, "outputMaskDir")
         th = (
             r.require_float(p, "threshold", min_value=0.0, max_value=1.0)
@@ -346,8 +326,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
         )
         return {"session": sess, "results": res}
 
-    @op("colab.clear_ssh_sessions")
-    def _clear_ssh(p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
+    def clear_ssh_sessions(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         return {
             "cleared": remote_io.clear_remote_ssh_sessions(
                 r.require_str(p, "session"),
@@ -356,6 +335,32 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             )
         }
 
+
+def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None = None) -> r.JsonRpcServer:
+    flows = _OAuthFlowStore()
+    handlers = _ColabRpcHandlers(flows)
+    server = r.JsonRpcServer(stdin=stdin, stdout=stdout, on_shutdown=flows.clear)
+    routes: tuple[tuple[str, r.RpcHandler], ...] = (
+        ("colab.auth.status", handlers.auth_status),
+        ("colab.auth.start", handlers.auth_start),
+        ("colab.auth.complete", handlers.auth_complete),
+        ("colab.auth.logout", handlers.auth_logout),
+        ("colab.sessions.list", handlers.sessions_list),
+        ("colab.sessions.create", handlers.sessions_create),
+        ("colab.sessions.stop", handlers.sessions_stop),
+        ("colab.sessions.usage", handlers.sessions_usage),
+        ("colab.drive.check", handlers.drive_check),
+        ("colab.drive.mount", handlers.drive_mount),
+        ("colab.exec", handlers.exec_script),
+        ("colab.upload_chunked", handlers.upload_chunked),
+        ("colab.kernel.list", handlers.kernel_list),
+        ("colab.kernel.delete", handlers.kernel_delete),
+        ("colab.kernel.start_bg", handlers.kernel_start_bg),
+        ("colab.vision_batch", handlers.vision_batch),
+        ("colab.clear_ssh_sessions", handlers.clear_ssh_sessions),
+    )
+    for method, handler in routes:
+        server.register(method, _wrap_colab_handler(handler))
     return server
 
 

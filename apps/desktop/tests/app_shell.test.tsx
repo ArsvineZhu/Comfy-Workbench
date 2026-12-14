@@ -7,14 +7,31 @@ import { BootFailureScreen } from "@/app/BootFailureScreen";
 import { I18nProvider } from "@/infra/i18n";
 import { configureTestTransport } from "@/infra/ipc";
 import { createWorkbenchQueryClient, liveJobStreamStore } from "@/infra/query";
+
 const READY_STATUS: HostStatus = { kind: "ready", build: "20261214", dataDir: "D:/wb-data", activeTarget: "local-gpu", runningJobs: 2, openProposals: 1, pendingApprovals: 1, pendingLogins: 0 };
 const TEST_SCHEMA: readonly ConfigDescriptor[] = [
   { key: "appearance.locale", kind: "enum", default: "en-US", choices: ["zh-CN", "en-US"], carrier: "preferences", audience: "owner", effect: "immediate", impact: "Display language" },
   { key: "compute.maxWorkers", kind: "bool", default: false, carrier: "tuning", audience: "owner", effect: "restart", impact: "Requires host restart" },
   { key: "internal.secretKnob", kind: "bool", default: true, carrier: "tuning", audience: "internal", effect: "immediate", impact: "Hidden internal knob" },
 ];
+
+async function waitForCondition<T>(probe: () => T | null | undefined | false, timeoutMs = 1500): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const hit = probe();
+    if (hit) return hit;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  const last = probe();
+  if (last) return last;
+  throw new Error("Timed out waiting for async UI condition");
+}
+
 beforeEach(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
 afterEach(() => { configureTestTransport(undefined); liveJobStreamStore.reset(); document.body.innerHTML = ""; });
+
 describe("App boot failure classes, 5-tab shell, interactive prompts, settings, and agent flows", () => {
   it("renders all 4 boot failure classes and recovers on retry", async () => {
     const cases: ReadonlyArray<{ err: APIError; expectedClass: string }> = [
@@ -43,12 +60,17 @@ describe("App boot failure classes, 5-tab shell, interactive prompts, settings, 
       },
       callOp: async (name) => (name === "status" ? READY_STATUS : name === "config.list" || name === "job.list" ? [] : {}),
     }); const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); await act(async () => { root.render(<App queryClient={createWorkbenchQueryClient()} />); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 15)); }); const failEl = host.querySelector("[data-testid='boot-failure-screen']"); expect(failEl?.getAttribute("data-failure-class")).toBe("DATA_DIR_LOCKED"); expect(failEl?.textContent).toContain("trace-locked-1");
+    const failEl = await waitForCondition(() => host.querySelector("[data-testid='boot-failure-screen']"));
+    expect(failEl.getAttribute("data-failure-class")).toBe("DATA_DIR_LOCKED"); expect(failEl.textContent).toContain("trace-locked-1");
     await act(async () => {
-      (failEl?.querySelectorAll("button")[2] as HTMLButtonElement | undefined)?.click(); await new Promise((r) => setTimeout(r, 15));
-    }); expect(host.querySelector("[data-testid='app-shell']")).not.toBeNull(); await act(async () => root.unmount());
+      (failEl.querySelectorAll("button")[2] as HTMLButtonElement | undefined)?.click();
+    });
+    const shellEl = await waitForCondition(() => host.querySelector("[data-testid='app-shell']"));
+    expect(shellEl).not.toBeNull();
+    await act(async () => root.unmount());
   });
-  it("navigates all 5 tabs, approves/inputs interactive jobs, and updates schema settings", async () => {
+
+  it("navigates all 5 lazy/keep-alive tabs, approves/inputs interactive jobs, and updates schema settings", async () => {
     const recordedCalls: Array<{ name: string; input: unknown }> = []; const entries: ConfigEntryView[] = [{ descriptor: TEST_SCHEMA[0]!, value: "en-US", isDefault: true, pendingRestart: false }, { descriptor: TEST_SCHEMA[1]!, value: false, isDefault: true, pendingRestart: false }];
     const jobs: readonly JobView[] = [
       { id: "job-approve-1", kind: "lora.colab.train", domain: "remoteSession", label: "Colab Training", status: "awaitingApproval", callerId: "tok-1", traceId: "tr-j1", createdAt: "2026-12-14T00:00:00Z", updatedAt: "2026-12-14T00:00:00Z" },
@@ -75,21 +97,63 @@ describe("App boot failure classes, 5-tab shell, interactive prompts, settings, 
         }
         return {};
       },
-    }); const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); await act(async () => { root.render(<App queryClient={createWorkbenchQueryClient()} />); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); const tabs = host.querySelectorAll(".app-toolbar [role='tab']"); expect(tabs.length).toBe(5);
+    });
+    const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host);
+    await act(async () => { root.render(<App queryClient={createWorkbenchQueryClient()} />); });
+    await waitForCondition(() => host.querySelector("[data-testid='app-shell']"));
+
+    // Before visiting secondary tabs, only Studio is mounted; secondary lazy workspaces stay unmounted.
+    expect(host.querySelector("[data-workspace-panel='studio']")).not.toBeNull();
+    expect(host.querySelector("[data-workspace-panel='runs']")).toBeNull();
+    expect(host.querySelector("[data-workspace-panel='vision']")).toBeNull();
+    expect(host.querySelector("[data-workspace-panel='compute']")).toBeNull();
+    expect(host.querySelector("[data-workspace-panel='lora']")).toBeNull();
+
+    const tabs = host.querySelectorAll(".app-toolbar [role='tab']"); expect(tabs.length).toBe(5);
     for (const [idx, tabId] of ["studio", "runs", "vision", "compute", "lora"].entries()) {
       await act(async () => { (tabs[idx] as HTMLButtonElement).click(); });
-      expect(host.querySelector(`[data-testid='workspace-${tabId}']`)).not.toBeNull();
+      const activePanel = await waitForCondition(() => {
+        const panel = host.querySelector<HTMLElement>(`[data-testid='workspace-${tabId}']`);
+        if (!panel) return null;
+        if (panel.querySelector(`[data-testid='workspace-loading-${tabId}']`)) return null;
+        return panel;
+      });
+      expect(activePanel.hidden).toBe(false);
     }
-    const approvalBanner = host.querySelector("[data-testid='job-approval-banner']") as HTMLElement | null; expect(approvalBanner).not.toBeNull();
+
+    // Keep-alive invariant: once visited, all 5 workspace panels remain mounted with inactive ones hidden.
+    for (const tabId of ["studio", "runs", "vision", "compute"] as const) {
+      const preserved = host.querySelector<HTMLElement>(`[data-workspace-panel='${tabId}']`);
+      expect(preserved).not.toBeNull();
+      expect(preserved?.hidden).toBe(true);
+    }
+    expect(host.querySelector<HTMLElement>("[data-workspace-panel='lora']")?.hidden).toBe(false);
+
+    const approvalBanner = await waitForCondition(() => host.querySelector<HTMLElement>("[data-testid='job-approval-banner']"));
     await act(async () => {
-      (approvalBanner!.querySelectorAll("button")[1] as HTMLButtonElement).click(); await new Promise((r) => setTimeout(r, 10));
-    }); expect(recordedCalls.some((c) => c.name === "job.approve")).toBe(true); expect((host.querySelector("[data-testid='interactive-prompt-banner'] input") as HTMLInputElement).type).toBe("password");
+      (approvalBanner.querySelectorAll("button")[1] as HTMLButtonElement).click();
+    });
+    await waitForCondition(() => recordedCalls.some((c) => c.name === "job.approve"));
+    expect((host.querySelector("[data-testid='interactive-prompt-banner'] input") as HTMLInputElement).type).toBe("password");
+
     await act(async () => {
-      (host.querySelector("[data-testid='open-settings-button']") as HTMLButtonElement).click(); await new Promise((r) => setTimeout(r, 20));
-    }); expect(document.body.querySelector("[data-config-key='internal.secretKnob']")).toBeNull(); const computeNavBtn = Array.from(document.body.querySelectorAll(".settings-dialog__nav-btn")).find((b) => b.textContent?.includes("Compute")) as HTMLButtonElement; await act(async () => { computeNavBtn.click(); });
+      (host.querySelector("[data-testid='open-settings-button']") as HTMLButtonElement).click();
+    });
+    const computeNavBtn = await waitForCondition(() =>
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>(".settings-dialog__nav-btn")).find((b) =>
+        b.textContent?.includes("Compute"),
+      ),
+    );
+    expect(document.body.querySelector("[data-config-key='internal.secretKnob']")).toBeNull();
+    await act(async () => { computeNavBtn.click(); });
+    const maxWorkersSwitch = await waitForCondition(() =>
+      document.body.querySelector<HTMLInputElement>("[data-config-key='compute.maxWorkers'] input[role='switch']"),
+    );
     await act(async () => {
-      (document.body.querySelector("[data-config-key='compute.maxWorkers'] input[role='switch']") as HTMLInputElement).click(); await new Promise((r) => setTimeout(r, 15));
-    }); expect(recordedCalls.some((c) => c.name === "config.set")).toBe(true); expect(document.body.querySelector("[data-testid='pending-restart-compute.maxWorkers']")).not.toBeNull(); await act(async () => root.unmount());
+      maxWorkersSwitch.click();
+    });
+    await waitForCondition(() => document.body.querySelector("[data-testid='pending-restart-compute.maxWorkers']"));
+    expect(recordedCalls.some((c) => c.name === "config.set")).toBe(true);
+    await act(async () => root.unmount());
   });
 });

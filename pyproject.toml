@@ -40,8 +40,11 @@ src = ["scripts", "tests", "e2e/sim"]
 extend-exclude = ["custom_nodes", "runtime", "python"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID", "ARG", "PERF", "PIE"]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLW", "S", "FURB", "RUF", "TID", "ARG", "PERF", "PIE", "C90"]
 ignore = ["S603", "S607", "S310"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 18
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["S101", "S105", "S106", "S108", "PLW1510"]

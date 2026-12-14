@@ -178,7 +178,7 @@ def _pos_toml_int(sec: dict[str, object], key: str) -> int | None:
     return val if isinstance(val := sec.get(key), int) and not isinstance(val, bool) and val > 0 else None
 
 
-def main() -> None:
+def _parse_train_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     for f in ("--project-dir", "--drive-root", "--train-config"):
         p.add_argument(f, required=True, type=pathlib.Path)
@@ -197,7 +197,36 @@ def main() -> None:
         p.add_argument(f, required=(f == "--base-model"))
     p.add_argument("--sync-interval-s", type=float)
     p.add_argument("--resume", action="store_true")
-    args = p.parse_args()
+    return p.parse_args()
+
+
+def _resolve_resume_target(
+    args: argparse.Namespace,
+    train_sec: dict[str, object],
+    drive_ckpts: pathlib.Path,
+    drive_state: pathlib.Path,
+) -> tuple[pathlib.Path, int, int, int, int] | None:
+    if not args.resume:
+        return None
+    steps_ep = args.steps_per_epoch
+    max_ep = args.max_train_epochs or _pos_toml_int(train_sec, "max_train_epochs")
+    tot_st = args.total_steps or _pos_toml_int(train_sec, "max_train_steps")
+    if not steps_ep or steps_ep <= 0 or max_ep is None or tot_st is None:
+        raise ValueError("--steps-per-epoch, --max-train-epochs, and --total-steps are required for --resume.")
+    if (latest := find_latest_resume_state(drive_ckpts, drive_state, steps_per_epoch=steps_ep)) is None:
+        return None
+    c_ep, c_st = read_resume_progress(latest, steps_per_epoch=steps_ep)
+    if c_st >= tot_st or c_ep >= max_ep:
+        print(
+            f"[run_train] Already completed step {c_st}/{tot_st} (epoch {c_ep}/{max_ep}) in {latest.name}.",
+            flush=True,
+        )
+        raise SystemExit(2)
+    return (latest, c_ep, c_st, max_ep, tot_st)
+
+
+def main() -> None:
+    args = _parse_train_args()
     tuning = load_remote_tuning(args.tuning_config)
     min_free_vram_mib = resolve_tuning_int(
         tuning, "min_free_vram_mib", "minFreeVramMib", explicit=args.min_free_vram_mib
@@ -228,22 +257,7 @@ def main() -> None:
         print(
             f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_mib} tier={tier} model={model_path} {pt}", flush=True
         )
-        resume_target: tuple[pathlib.Path, int, int, int, int] | None = None
-        if args.resume:
-            steps_ep = args.steps_per_epoch
-            max_ep = args.max_train_epochs or _pos_toml_int(train_sec, "max_train_epochs")
-            tot_st = args.total_steps or _pos_toml_int(train_sec, "max_train_steps")
-            if not steps_ep or steps_ep <= 0 or max_ep is None or tot_st is None:
-                raise ValueError("--steps-per-epoch, --max-train-epochs, and --total-steps are required for --resume.")
-            if (latest := find_latest_resume_state(drive_ckpts, drive_state, steps_per_epoch=steps_ep)) is not None:
-                c_ep, c_st = read_resume_progress(latest, steps_per_epoch=steps_ep)
-                if c_st >= tot_st or c_ep >= max_ep:
-                    print(
-                        f"[run_train] Already completed step {c_st}/{tot_st} (epoch {c_ep}/{max_ep}) in {latest.name}.",
-                        flush=True,
-                    )
-                    raise SystemExit(2)
-                resume_target = (latest, c_ep, c_st, max_ep, tot_st)
+        resume_target = _resolve_resume_target(args, train_sec, drive_ckpts, drive_state)
         work_root = (args.work_dir or pathlib.Path("/content/lora_work")) / proj_dir.name
         local_subset, local_out = work_root / "dataset" / "1_subject", work_root / "output"
         for sub in ("checkpoints", "logs", "state"):

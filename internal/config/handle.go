@@ -226,6 +226,8 @@ func (h *Handle) entryViewLocked(cs compiledSetting) contract.ConfigEntryView {
 		PendingRestart: cs.desc.Effect == contract.EffectRestart && !valuesEqual(cs.desc.Kind, val, h.boot[cs.desc.Key]),
 	}
 }
+
+//nolint:gocyclo // flat config kind validator
 func validateAndNormalizeValue(filePath string, cs compiledSetting, rawVal any, strictInt bool) (any, error) {
 	desc, key, loc := cs.desc, cs.desc.Key, cs.desc.Key
 	if filePath != "" {
