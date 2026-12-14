@@ -245,7 +245,9 @@ func TestLiveRepositoryPassesArchgate(t *testing.T) {
 }
 
 func TestCleanSyntheticArchitecturePasses(t *testing.T) {
-	root := writeFixtureWorkspace(t, nil)
+	root := writeFixtureWorkspace(t, map[string]string{
+		"internal/domain/lora/parse.go": "package lora\nimport \"strconv\"\nfunc ParseStep(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }\n",
+	})
 	code, out := runArchgate(t, root)
 	if code != 0 {
 		t.Fatalf("clean synthetic fixture failed archgate (exit=%d):\n%s", code, out)
@@ -442,6 +444,13 @@ func ComputeThreshold() float64 {
 	return 0.42
 }
 `,
+			},
+		},
+		{
+			name:     "AG-03 sql.DB.BeginTx inside domain",
+			wantRule: "[AG-03]",
+			files: map[string]string{
+				"internal/domain/lora/bad_tx.go": "package lora\nimport (\"context\"; \"database/sql\")\nfunc OpenTx(d *sql.DB) { _, _ = d.BeginTx(context.Background(), nil) }\n",
 			},
 		},
 		{

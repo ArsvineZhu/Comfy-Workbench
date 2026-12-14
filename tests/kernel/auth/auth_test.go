@@ -261,9 +261,20 @@ func TestTokensAuthorizeLoginAndProposals(t *testing.T) {
 		t.Fatal("expected EventResourceDeleted to auto-remove resource grant from token")
 	}
 
-	// Revoke token rejects subsequent authentication.
+	// Non-object proposal JSON must be rejected with VALIDATION.
+	if _, err := svc.OpenProposal(ctx, auth.OpenProposalReq{
+		TokenID: approvedTok.ID, TokenName: approvedTok.Name, Op: "collection.rename",
+		Input: json.RawMessage(`["not-an-object"]`), Resource: colRef,
+	}); diag.CodeOf(err) != contract.ErrValidation {
+		t.Fatalf("expected VALIDATION for non-object proposal input, got %v", err)
+	}
+
+	// Revoke token rejects BOTH subsequent AuthenticateToken AND already-authenticated live Caller!
 	if _, err := svc.RevokeToken(ctx, approvedTok.ID); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
+	}
+	if _, err := svc.Authorize(ctx, caller, auth.Metadata(), nil, "cli"); diag.CodeOf(err) != contract.ErrUnauthorized {
+		t.Fatalf("expected UNAUTHORIZED for mid-session revoked caller, got %v", err)
 	}
 	if _, err := svc.AuthenticateToken(ctx, poll1.Plaintext); diag.CodeOf(err) != contract.ErrUnauthorized {
 		t.Fatalf("expected UNAUTHORIZED after revocation, got %v", err)

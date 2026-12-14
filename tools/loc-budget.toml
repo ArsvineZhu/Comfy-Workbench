@@ -7,7 +7,7 @@ final_test_ratio_max = 0.15
 
 [areas.go_foundation]
 kind = "prod"
-limit = 10800
+limit = 13200
 extensions = [".go"]
 globs = [
     "cmd/**",
@@ -17,7 +17,7 @@ globs = [
 
 [areas.go_domains]
 kind = "prod"
-limit = 19500
+limit = 17100
 extensions = [".go"]
 globs = [
     "internal/domain/**",

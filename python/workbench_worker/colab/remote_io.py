@@ -6,7 +6,9 @@ import contextlib
 import io
 import json
 import math
+import posixpath
 import re
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -20,6 +22,7 @@ from .sdk_adapter import ColabCliError
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _IPYTHON_TRACEBACK_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
+_PART_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _CLEAR_REMOTE_SSH_SCRIPT = """import os, signal, subprocess, time
 out = subprocess.check_output(["ps", "-eo", "pid=,ppid=,comm=,args="], text=True)
@@ -62,6 +65,25 @@ if workers:
             pass
 print(f"CLEARED_SSHD_WORKERS {len(workers)}")
 """
+
+
+def _validate_part_prefix(raw: str) -> str:
+    clean = raw.strip()
+    if not clean or clean in {".", ".."} or ".." in clean or _PART_PREFIX_RE.fullmatch(clean) is None:
+        raise ValueError(f"Invalid partPrefix '{raw}': must match [A-Za-z0-9._-]+ without '..'")
+    return clean
+
+
+def _validate_remote_tmp_path(raw: str) -> str:
+    if not raw or any(ch in raw for ch in ("\x00", "\r", "\n", "\\")):
+        raise ValueError(f"Invalid remoteTmpPath '{raw}'.")
+    parts = raw.split("/")
+    if any(seg == ".." for seg in parts):
+        raise ValueError(f"Path traversal forbidden in remoteTmpPath '{raw}'.")
+    norm = posixpath.normpath(raw if raw.startswith("/") else f"/{raw}")
+    if not norm.startswith("/content/") or norm == "/content":
+        raise ValueError(f"remoteTmpPath must reside under /content/: '{raw}'")
+    return norm
 
 
 def strip_ansi(text: str) -> str:
@@ -172,6 +194,9 @@ def upload_chunked_or_ssh(
     """Stream binary payload in resumable `.partNNNN` chunks, falling back to SSH stdin."""
     if upload_part_bytes <= 0:
         raise ValueError("uploadPartBytes must be positive.")
+    clean_prefix = _validate_part_prefix(part_prefix)
+    clean_remote_tmp = _validate_remote_tmp_path(remote_tmp_path)
+    remote_cat_cmd = f"cat > {shlex.quote(clean_remote_tmp)}"
     do_upload: UploadFn = (
         (lambda s, lp, rp: runner.upload_file(s, lp, rp, timeout=upload_timeout, cancel_event=cancel_event))
         if upload_fn is None
@@ -189,7 +214,7 @@ def upload_chunked_or_ssh(
                     err.error_code = "CANCELLED"
                     raise err
                 chunk = stream.read(upload_part_bytes) if total_size > 0 else b""
-                part_name = f"{part_prefix}.part{idx:04d}"
+                part_name = f"{clean_prefix}.part{idx:04d}"
                 part_fs_paths.append(f"/content/{part_name}")
                 already_present = (
                     (part_name in existing_parts or f"/content/{part_name}" in existing_parts)
@@ -219,11 +244,11 @@ def upload_chunked_or_ssh(
         try:
             if ssh_run_fn is not None:
                 raw_bytes = payload.read_bytes() if isinstance(payload, Path) else payload
-                ssh_res = ssh_run_fn(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=raw_bytes)
+                ssh_res = ssh_run_fn(session, ssh_key_path, remote_cat_cmd, stdin_bytes=raw_bytes)
             elif isinstance(payload, Path):
-                ssh_res = runner.ssh_run(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_path=payload)
+                ssh_res = runner.ssh_run(session, ssh_key_path, remote_cat_cmd, stdin_path=payload)
             else:
-                ssh_res = runner.ssh_run(session, ssh_key_path, f"cat > {remote_tmp_path}", stdin_bytes=payload)
+                ssh_res = runner.ssh_run(session, ssh_key_path, remote_cat_cmd, stdin_bytes=payload)
         except (OSError, subprocess.SubprocessError) as ssh_exc:
             raise ColabCliError(
                 f"Upload failed via colab upload ({upload_exc}) and SSH fallback ({ssh_exc})."

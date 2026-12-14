@@ -1,27 +1,25 @@
 package external
 
 import (
+	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	gokeyring "github.com/zalando/go-keyring"
 	"os"
 	"path/filepath"
 	"sync"
-
-	gokeyring "github.com/zalando/go-keyring"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 var ErrSecretNotFound = errors.New("secret not found")
 
 type Keyring struct {
-	mu           sync.Mutex
-	service      string
-	fallbackPath string
-	useFallback  bool
+	mu                sync.Mutex
+	service, filePath string
+	fileOnly          bool
 }
 
 func NewKeyring(dataDir string, ephemeralSecrets bool) *Keyring {
@@ -30,80 +28,61 @@ func NewKeyring(dataDir string, ephemeralSecrets bool) *Keyring {
 		abs = dataDir
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(abs)))
-	return &Keyring{
-		service:      fmt.Sprintf("comfy-workbench-%x", sum[:6]),
-		fallbackPath: filepath.Join(abs, ".secrets.json"),
-		useFallback:  ephemeralSecrets,
-	}
+	return &Keyring{service: fmt.Sprintf("comfy-workbench-%x", sum[:6]), filePath: filepath.Join(abs, ".secrets.json"), fileOnly: ephemeralSecrets}
 }
-
 func (k *Keyring) Set(key, value string) error {
 	if key == "" {
 		return diag.NewFault(contract.ErrValidation, "secret key cannot be empty", nil)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-
-	if !k.useFallback {
-		if err := gokeyring.Set(k.service, key, value); err == nil {
+	if !k.fileOnly {
+		if gokeyring.Set(k.service, key, value) == nil {
 			return nil
 		}
-		k.useFallback = true
+		k.fileOnly = true
 	}
-
-	m, err := k.readFallbackLocked()
+	m, err := k.readFileLocked()
 	if err != nil {
 		return err
 	}
 	m[key] = value
-	return k.writeFallbackLocked(m)
+	return k.writeFileLocked(m)
 }
-
 func (k *Keyring) Get(key string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-
-	if !k.useFallback {
-		val, err := gokeyring.Get(k.service, key)
-		if err == nil {
+	if !k.fileOnly {
+		if val, err := gokeyring.Get(k.service, key); err == nil {
 			return val, nil
-		}
-		if errors.Is(err, gokeyring.ErrNotFound) {
-			// Also check fallback file if previously written in headless environment.
-			m, ferr := k.readFallbackLocked()
-			if ferr == nil {
+		} else if errors.Is(err, gokeyring.ErrNotFound) {
+			if m, ferr := k.readFileLocked(); ferr == nil {
 				if v, ok := m[key]; ok {
 					return v, nil
 				}
 			}
 			return "", ErrSecretNotFound
 		}
-		k.useFallback = true
+		k.fileOnly = true
 	}
-
-	m, err := k.readFallbackLocked()
+	m, err := k.readFileLocked()
 	if err != nil {
 		return "", err
 	}
-	val, ok := m[key]
-	if !ok {
-		return "", ErrSecretNotFound
+	if val, ok := m[key]; ok {
+		return val, nil
 	}
-	return val, nil
+	return "", ErrSecretNotFound
 }
-
 func (k *Keyring) Delete(key string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-
-	if !k.useFallback {
-		err := gokeyring.Delete(k.service, key)
-		if err != nil && !errors.Is(err, gokeyring.ErrNotFound) {
-			k.useFallback = true
+	if !k.fileOnly {
+		if err := gokeyring.Delete(k.service, key); err != nil && !errors.Is(err, gokeyring.ErrNotFound) {
+			k.fileOnly = true
 		}
 	}
-
-	m, err := k.readFallbackLocked()
+	m, err := k.readFileLocked()
 	if err != nil {
 		return err
 	}
@@ -111,11 +90,10 @@ func (k *Keyring) Delete(key string) error {
 		return nil
 	}
 	delete(m, key)
-	return k.writeFallbackLocked(m)
+	return k.writeFileLocked(m)
 }
-
-func (k *Keyring) readFallbackLocked() (map[string]string, error) {
-	raw, err := os.ReadFile(k.fallbackPath)
+func (k *Keyring) readFileLocked() (map[string]string, error) {
+	raw, err := os.ReadFile(k.filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]string{}, nil
@@ -134,13 +112,12 @@ func (k *Keyring) readFallbackLocked() (map[string]string, error) {
 	}
 	return m, nil
 }
-
-func (k *Keyring) writeFallbackLocked(m map[string]string) error {
+func (k *Keyring) writeFileLocked(m map[string]string) error {
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(k.fallbackPath)
+	dir := filepath.Dir(k.filePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create secrets directory", nil)
 	}
@@ -149,17 +126,20 @@ func (k *Keyring) writeFallbackLocked(m map[string]string) error {
 		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create temporary secrets file", nil)
 	}
 	tmpPath := tmp.Name()
+	chmodErr := tmp.Chmod(0o600)
 	_, writeErr := tmp.Write(raw)
-	syncErr := tmp.Sync()
-	closeErr := tmp.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
+	if cmp.Or(chmodErr, writeErr, tmp.Sync(), tmp.Close()) != nil {
+		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return diag.NewFault(contract.ErrDataDirUnusable, "cannot flush temporary secrets file", nil)
 	}
-	_ = os.Chmod(tmpPath, 0o600)
-	if err := os.Rename(tmpPath, k.fallbackPath); err != nil {
+	if err := os.Rename(tmpPath, k.filePath); err != nil {
 		_ = os.Remove(tmpPath)
 		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot commit secrets file", nil)
 	}
-	return os.Chmod(k.fallbackPath, 0o600)
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
+	return os.Chmod(k.filePath, 0o600)
 }

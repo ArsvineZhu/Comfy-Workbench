@@ -199,7 +199,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
     def handle_drive_mount(params: JsonDict, ctx: RequestContext) -> JsonDict:
         session, drive_root = require_str(params, "session"), require_str(params, "driveRoot")
         query_timeout = require_float(params, "queryTimeout", min_value=0.1)
-        prompt_timeout_s = optional_float(params, "promptTimeoutS", 300.0)
+        prompt_timeout_s = optional_float_none(params, "promptTimeoutS", min_value=0.1) or 300.0
         seq = 0
 
         def _prompt_bridge(message: str, url: str | None) -> str:
@@ -324,7 +324,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
                 or not (triple[2] is None or isinstance(triple[2], str))
             ):
                 raise _bad("Each modelSpec entry must be [string, string, string|null].")
-            model_specs[k] = [triple[0], triple[1], triple[2]]
+            model_specs[k] = [cloud_vision.validate_model_rel_path(triple[0]), triple[1], triple[2]]
 
         with_palette = optional_bool(params, "withPalette", False)
         out_dir_raw = optional_str(params, "outputMaskDir")
@@ -334,7 +334,7 @@ def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | No
             raw_threshold=require_float(params, "rawThreshold", min_value=0.0, max_value=1.0),
             general_threshold=require_float(params, "generalThreshold", min_value=0.0, max_value=1.0),
             query_timeout=require_float(params, "queryTimeout", min_value=0.1),
-            exec_timeout=optional_float(params, "execTimeoutS", 300.0),
+            exec_timeout=optional_float_none(params, "execTimeoutS", min_value=0.1) or 300.0,
             session_name=optional_str(params, "session"),
             input_side=optional_int_none(params, "inputSide", min_value=1),
             num_classes=optional_int_none(params, "numClasses", min_value=1),

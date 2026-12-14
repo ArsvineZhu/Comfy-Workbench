@@ -36,7 +36,8 @@ class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
             return None
-        if urlparse(req.full_url).netloc.lower() != urlparse(newurl).netloc.lower():
+        old_u, new_u = urlparse(req.full_url), urlparse(newurl)
+        if (old_u.scheme.lower(), old_u.netloc.lower()) != (new_u.scheme.lower(), new_u.netloc.lower()):
             for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
                 for key in list(hdr_dict.keys()):
                     if key.lower() == "authorization":
@@ -57,6 +58,15 @@ def _as_str(val: object, ctx: str = "value") -> str:
     if not isinstance(val, str):
         raise TypeError(f"Expected string for {ctx}")
     return val
+
+
+def _safe_rel(raw: str, ctx: str = "path", *, single_segment: bool = False) -> str:
+    clean = raw.strip()
+    if not clean or clean.startswith("/") or "\\" in clean or any(p in {"", ".", ".."} for p in clean.split("/")):
+        raise ValueError(f"Invalid {ctx}: '{raw}'")
+    if single_segment and "/" in clean:
+        raise ValueError(f"Expected single filename for {ctx}: '{raw}'")
+    return clean
 
 
 def _as_int(val: object, ctx: str = "value") -> int:
@@ -102,7 +112,7 @@ def main() -> int:
         dict.fromkeys([*(_as_str(m["dest"], "dest") for m in hf_models), *_DEFAULT_DRIVE_SUBDIRS])
     )
     for sub in drive_subdirs:
-        (drive_root / sub).mkdir(parents=True, exist_ok=True)
+        (drive_root / _safe_rel(sub, "drive_subdir")).mkdir(parents=True, exist_ok=True)
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     headers: dict[str, str] = {"User-Agent": _GOOGLE_AGENT_UA}
@@ -112,8 +122,8 @@ def main() -> int:
 
     for item in hf_models:
         item_id = _as_str(item["id"], "id")
-        dest_rel = _as_str(item["dest"], "dest")
-        save_as = _as_str(item["save_as"], "save_as")
+        dest_rel = _safe_rel(_as_str(item["dest"], "dest"), "dest")
+        save_as = _safe_rel(_as_str(item["save_as"], "save_as"), "save_as", single_segment=True)
         url = _as_str(item["url"], "url")
         expected_bytes = _as_int(item["bytes"], "bytes")
         expected_sha = _as_str(item["sha256"], "sha256").lower()
@@ -177,16 +187,18 @@ def main() -> int:
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
     required_paths = _as_str_list(cfg.get("required_check_paths")) or [
-        f"{_as_str(m['dest'])}/{_as_str(m['save_as'])}" for m in hf_models
+        f"{_safe_rel(_as_str(m['dest']), 'dest')}/{_safe_rel(_as_str(m['save_as']), 'save_as', single_segment=True)}"
+        for m in hf_models
     ]
     missing_count = 0
     for rel in required_paths:
-        p = drive_root / rel
+        clean_rel = _safe_rel(rel, "required_check_paths")
+        p = drive_root / clean_rel
         ok = p.exists()
         if not ok:
             missing_count += 1
         size_str = f"({p.stat().st_size / (1024**2):.2f} MB)" if ok else "(MISSING)"
-        print(f"  {'OK  ' if ok else 'MISS'} {rel} {size_str}", flush=True)
+        print(f"  {'OK  ' if ok else 'MISS'} {clean_rel} {size_str}", flush=True)
 
     if missing_count == 0:
         print("\nALL_ASSETS_READY", flush=True)

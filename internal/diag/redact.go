@@ -1,33 +1,33 @@
 package diag
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
+	"time"
 )
 
 const redactedPlaceholder = "[REDACTED]"
 
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)bearer\s+\S+`),
-	regexp.MustCompile(`cw_ag_[A-Za-z0-9_-]+`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{12,}`),
-	regexp.MustCompile(`hf_[A-Za-z0-9]{12,}`),
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{12,}`),
-}
+var (
+	timeType, rawMessageType = reflect.TypeOf(time.Time{}), reflect.TypeOf(json.RawMessage(nil))
+	secretPatterns           = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)bearer\s+\S+`), regexp.MustCompile(`cw_ag_[A-Za-z0-9_-]+`),
+		regexp.MustCompile(`sk-[A-Za-z0-9_-]{12,}`), regexp.MustCompile(`hf_[A-Za-z0-9]{12,}`), regexp.MustCompile(`ghp_[A-Za-z0-9]{12,}`),
+	}
+)
 
-// RedactString masks recognized bearer credentials and API tokens with [REDACTED].
 func RedactString(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	out := raw
 	for _, pat := range secretPatterns {
-		out = pat.ReplaceAllString(out, redactedPlaceholder)
+		if raw == "" {
+			break
+		}
+		raw = pat.ReplaceAllString(raw, redactedPlaceholder)
 	}
-	return out
+	return raw
 }
-
 func redactMap(in map[string]any) map[string]any {
 	if len(in) == 0 {
 		return nil
@@ -38,7 +38,6 @@ func redactMap(in map[string]any) map[string]any {
 	}
 	return out
 }
-
 func redactValue(v any) any {
 	if v == nil {
 		return nil
@@ -46,6 +45,17 @@ func redactValue(v any) any {
 	switch val := v.(type) {
 	case string:
 		return RedactString(val)
+	case time.Time:
+		return val
+	case json.RawMessage:
+		if len(val) == 0 {
+			return nil
+		}
+		var decoded any
+		if json.Unmarshal(val, &decoded) == nil {
+			return redactValue(decoded)
+		}
+		return RedactString(string(val))
 	case []byte:
 		return RedactString(string(val))
 	case error:
@@ -53,39 +63,10 @@ func redactValue(v any) any {
 	case fmt.Stringer:
 		return RedactString(val.String())
 	case map[string]any:
-		if val == nil {
-			return nil
-		}
-		out := make(map[string]any, len(val))
-		for k, elem := range val {
-			out[RedactString(k)] = redactValue(elem)
-		}
-		return out
-	case map[string]string:
-		if val == nil {
-			return nil
-		}
-		out := make(map[string]string, len(val))
-		for k, elem := range val {
-			out[RedactString(k)] = RedactString(elem)
-		}
-		return out
-	case []string:
-		out := make([]string, len(val))
-		for i, elem := range val {
-			out[i] = RedactString(elem)
-		}
-		return out
-	case []any:
-		out := make([]any, len(val))
-		for i, elem := range val {
-			out[i] = redactValue(elem)
-		}
-		return out
+		return redactMap(val)
 	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return val
 	}
-
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Pointer:
@@ -94,9 +75,11 @@ func redactValue(v any) any {
 		}
 		return redactValue(rv.Elem().Interface())
 	case reflect.Slice, reflect.Array:
-		n := rv.Len()
-		out := make([]any, n)
-		for i := range n {
+		if rv.Type() == rawMessageType {
+			return redactValue(json.RawMessage(rv.Bytes()))
+		}
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
 			out[i] = redactValue(rv.Index(i).Interface())
 		}
 		return out
@@ -105,10 +88,25 @@ func redactValue(v any) any {
 			return nil
 		}
 		out := make(map[string]any, rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			keyStr := RedactString(fmt.Sprint(iter.Key().Interface()))
-			out[keyStr] = redactValue(iter.Value().Interface())
+		for iter := rv.MapRange(); iter.Next(); {
+			out[RedactString(fmt.Sprint(iter.Key().Interface()))] = redactValue(iter.Value().Interface())
+		}
+		return out
+	case reflect.Struct:
+		if rv.Type() == timeType {
+			return v
+		}
+		rt := rv.Type()
+		out := make(map[string]any, rt.NumField())
+		for i := range rt.NumField() {
+			sf := rt.Field(i)
+			if tag := sf.Tag.Get("json"); !sf.IsExported() || tag == "-" {
+				continue
+			} else if head, _, _ := strings.Cut(tag, ","); head != "" {
+				out[RedactString(head)] = redactValue(rv.Field(i).Interface())
+			} else {
+				out[RedactString(sf.Name)] = redactValue(rv.Field(i).Interface())
+			}
 		}
 		return out
 	case reflect.String:

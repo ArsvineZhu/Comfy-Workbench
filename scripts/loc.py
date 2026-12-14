@@ -18,6 +18,8 @@ DEFAULT_BUDGET_PATH = ROOT / "tools" / "loc-budget.toml"
 COUNTED_EXTENSIONS: frozenset[str] = frozenset({".go", ".rs", ".ts", ".tsx", ".py", ".css", ".ps1", ".sh", ".cmd"})
 EXCLUDED_LOCKFILES: frozenset[str] = frozenset({"pnpm-lock.yaml", "Cargo.lock", "uv.lock", "go.sum"})
 EXCLUDED_EXACT_PATHS: frozenset[str] = frozenset({"internal/config/generated.go", "local.toml"})
+GENERATED_HEADER_RE: re.Pattern[str] = re.compile(r"Code generated .* DO NOT EDIT\.")
+GENERATED_HEADER_SCAN_LINES = 5
 EXCLUDED_PREFIXES: tuple[str, ...] = (
     "data/",
     "workflows/",
@@ -131,6 +133,13 @@ def normalize_rel_path(raw: str) -> str:
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned.lstrip("/")
+
+
+def has_generated_header(payload: bytes) -> bool:
+    if b"\x00" in payload[:1024]:
+        return False
+    head = payload[:4096].decode("utf-8", errors="replace").splitlines()[:GENERATED_HEADER_SCAN_LINES]
+    return any(GENERATED_HEADER_RE.search(line) is not None for line in head)
 
 
 def is_counted_path(rel_path: str) -> bool:
@@ -272,11 +281,15 @@ def _collect_working_tree(root: Path) -> dict[str, int]:
             dirnames[:] = [d for d in dirnames if d not in WALK_SKIP_DIRS]
             cur = Path(dirpath)
             candidates.extend((cur / fname).relative_to(root).as_posix() for fname in filenames)
-    return {
-        rel: count_lines_bytes((root / rel).read_bytes())
-        for rel in sorted(set(candidates))
-        if is_counted_path(rel) and not (root / rel).is_symlink() and (root / rel).is_file()
-    }
+    counts: dict[str, int] = {}
+    for rel in sorted(set(candidates)):
+        path = root / rel
+        if not is_counted_path(rel) or path.is_symlink() or not path.is_file():
+            continue
+        payload = path.read_bytes()
+        if not has_generated_header(payload):
+            counts[rel] = count_lines_bytes(payload)
+    return counts
 
 
 def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
@@ -304,7 +317,9 @@ def _collect_git_ref(root: Path, ref: str) -> dict[str, int]:
         if nl < 0 or len(header) < 3 or header[1] != "blob":
             raise RuntimeError(f"Unexpected git cat-file header for {rel}")
         size = int(header[2])
-        counts[rel] = count_lines_bytes(bytes(buf[nl + 1 : nl + 1 + size]))
+        payload = bytes(buf[nl + 1 : nl + 1 + size])
+        if not has_generated_header(payload):
+            counts[rel] = count_lines_bytes(payload)
         pos = nl + 2 + size
     return dict(sorted(counts.items()))
 

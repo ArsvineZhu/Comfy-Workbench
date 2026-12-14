@@ -34,6 +34,13 @@ def _as_str(val: object, ctx: str = "value") -> str:
     return val
 
 
+def _safe_node_name(raw: str, ctx: str = "node_name") -> str:
+    clean = raw.strip()
+    if not clean or "/" in clean or "\\" in clean or clean in {".", ".."} or ".." in clean:
+        raise ValueError(f"Invalid {ctx}: '{raw}'")
+    return clean
+
+
 def _as_str_list(val: object) -> list[str]:
     return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
 
@@ -74,7 +81,8 @@ def _stage_local_plugins_first(
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
     staged: dict[str, bool] = {}
-    for name in bundled_nodes:
+    for raw_name in bundled_nodes:
+        name = _safe_node_name(raw_name, "bundled_node")
         drive_node = drive_root / "local_custom_nodes" / name
         if has_node := (drive_node / "__init__.py").exists():
             sync_local_node(drive_node, stage_dir / name)
@@ -186,7 +194,12 @@ def main() -> int:
         _as_str(cfg["comfyui_commit"], "comfyui_commit"),
     )
     custom_nodes = _as_node_list(cfg.get("custom_nodes"))
-    bundled_nodes = _as_str_list(cfg.get("bundled_nodes")) or ["ComfyUI-Prompt-IDE"]
+    for spec in custom_nodes:
+        spec["name"] = _safe_node_name(_as_str(spec["name"], "name"), "custom_node")
+    bundled_nodes = [
+        _safe_node_name(n, "bundled_node")
+        for n in (_as_str_list(cfg.get("bundled_nodes")) or ["ComfyUI-Prompt-IDE"])
+    ]
     if not drive_root.exists():
         print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
         return 1

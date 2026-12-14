@@ -1,0 +1,275 @@
+package training
+
+import (
+	"bytes"
+	"cmp"
+	"comfy-workbench/internal/auth"
+	"comfy-workbench/internal/contract"
+	"context"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"math"
+	"math/bits"
+	"os"
+	"slices"
+	"strings"
+)
+
+const (
+	dhashRows = 1 << 3
+	dhashCols = 1 + (1 << 3)
+)
+
+func ComputeDHash(img image.Image) uint64 {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	var grid [dhashRows][dhashCols]uint64
+	for row := range dhashRows {
+		y0 := b.Min.Y + (row*h)/dhashRows
+		y1 := max(y0+1, b.Min.Y+((row+1)*h)/dhashRows)
+		for col := range dhashCols {
+			x0 := b.Min.X + (col*w)/dhashCols
+			x1 := max(x0+1, b.Min.X+((col+1)*w)/dhashCols)
+			var sum, cnt uint64
+			stepY, stepX := max(1, (y1-y0)>>2), max(1, (x1-x0)>>2)
+			for y := y0; y < y1; y += stepY {
+				for x := x0; x < x1; x += stepX {
+					r16, g16, b16, _ := img.At(x, y).RGBA()
+					sum += (0x4d*uint64(r16>>8) + 0x96*uint64(g16>>8) + 0x1d*uint64(b16>>8)) >> 8
+					cnt++
+				}
+			}
+			if cnt > 0 {
+				grid[row][col] = sum / cnt
+			}
+		}
+	}
+	var hash uint64
+	for row := range dhashRows {
+		for col := range dhashRows {
+			if grid[row][col] > grid[row][col+1] {
+				hash |= 1 << uint((row<<3)|col)
+			}
+		}
+	}
+	return hash
+}
+func HammingDistance64(a, b uint64) int { return bits.OnesCount64(a ^ b) }
+
+func AssignSDXLBucket(width, height, targetArea, minSide, maxSide, step int) (int, int) {
+	if width <= 0 || height <= 0 {
+		return minSide, minSide
+	}
+	if step <= 0 {
+		step = 1 << 6
+	}
+	if minSide <= 0 {
+		minSide = 1 << 9
+	}
+	maxSide = max(minSide, maxSide)
+	if targetArea <= 0 {
+		targetArea = 1 << 20
+	}
+	targetAspect := float64(width) / float64(height)
+	bestW, bestH, bestDiff := minSide, minSide, math.MaxFloat64
+	for bw := minSide; bw <= maxSide; bw += step {
+		rawH := int(math.Floor(float64(targetArea)/float64(bw)/float64(step))) * step
+		bh := min(maxSide, max(minSide, rawH))
+		if bw*bh > targetArea+(step*bw) {
+			continue
+		}
+		if diff := math.Abs(math.Log((float64(bw) / float64(bh)) / targetAspect)); diff < bestDiff {
+			bestDiff, bestW, bestH = diff, bw, bh
+		}
+	}
+	return bestW, bestH
+}
+func decodeTrainingImage(path string) (image.Image, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if isPNGHeader(raw) {
+		return png.Decode(bytes.NewReader(raw))
+	}
+	if len(raw) >= 2 && raw[0] == 0xff && raw[1] == 0xd8 {
+		return jpeg.Decode(bytes.NewReader(raw))
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	return img, err
+}
+
+type hashedSample struct {
+	sha  string
+	hash uint64
+}
+
+func auditFinding(code string, sev contract.LintSeverity, sha string, params map[string]any) contract.AuditFinding {
+	return contract.AuditFinding{Code: code, Severity: sev, SHA256: sha, Params: params}
+}
+
+// Audit evaluates dataset health: dHash near-duplicates, SDXL resolution buckets, corrupt/low-res checks,
+func (s *Service) Audit(ctx context.Context, access auth.Access, projectName string) (contract.DatasetAuditReport, error) {
+	detail, err := s.GetProject(ctx, access, projectName)
+	if err != nil {
+		return contract.DatasetAuditReport{}, err
+	}
+	auditPrefs, bucketPrefs := s.cfg.Prefs().Lora.Audit, s.cfg.Prefs().Lora.Bucket
+	blacklist := s.buildBlacklistSet(detail.Config)
+	report := contract.DatasetAuditReport{ProjectName: detail.Summary.Name, BucketCounts: map[string]int{}, Findings: []contract.AuditFinding{}}
+	tagFreq, folderCounts := map[string]int{}, map[string]int{}
+	var hashes []hashedSample
+	triggerNorm := normalizeTagToken(detail.Summary.TriggerWord)
+	for _, item := range detail.Items {
+		if item.Excluded {
+			report.ExcludedItems++
+			continue
+		}
+		report.ActiveItems++
+		if len(item.MaskRects) > 0 {
+			report.MaskedItems++
+		}
+		folder := item.GroupFolder
+		if folder == "" {
+			folder = "default"
+		}
+		folderCounts[folder]++
+		imgPath, pathErr := s.resolveImagePath(ctx, item.SHA256)
+		if pathErr != nil {
+			report.Findings = append(report.Findings, auditFinding("IMAGE_MISSING", contract.SeverityError, item.SHA256, nil))
+			continue
+		}
+		img, decErr := decodeTrainingImage(imgPath)
+		if decErr != nil {
+			report.Findings = append(report.Findings, auditFinding("IMAGE_CORRUPT", contract.SeverityError, item.SHA256, nil))
+			continue
+		}
+		w, h := img.Bounds().Dx(), img.Bounds().Dy()
+		if shortSide := min(w, h); shortSide < auditPrefs.MinShortSideWarn {
+			report.Findings = append(report.Findings, auditFinding("LOW_RESOLUTION", contract.SeverityError, item.SHA256, map[string]any{"width": w, "height": h, "minShortSide": auditPrefs.MinShortSideWarn}))
+		} else if shortSide < auditPrefs.RecommendedShortSide {
+			report.Findings = append(report.Findings, auditFinding("SUBOPTIMAL_RESOLUTION", contract.SeverityWarning, item.SHA256, map[string]any{"width": w, "height": h, "recommendedShortSide": auditPrefs.RecommendedShortSide}))
+		}
+		bw, bh := AssignSDXLBucket(w, h, bucketPrefs.Area, bucketPrefs.MinSide, bucketPrefs.MaxSide, bucketPrefs.Step)
+		report.BucketCounts[fmt.Sprintf("%dx%d", bw, bh)]++
+		dh := ComputeDHash(img)
+		for _, prev := range hashes {
+			if dist := HammingDistance64(prev.hash, dh); dist <= auditPrefs.DhashMaxDistance {
+				report.Findings = append(report.Findings, auditFinding("NEAR_DUPLICATE", contract.SeverityWarning, item.SHA256,
+					map[string]any{"otherSha256": prev.sha, "distance": dist, "maxDistance": auditPrefs.DhashMaxDistance}))
+				break
+			}
+		}
+		hashes = append(hashes, hashedSample{sha: item.SHA256, hash: dh})
+		var blacklistedHits []string
+		hasTrigger, cleanedCount := triggerNorm == "", 0
+		for _, tok := range itemCaptionTokens(item) {
+			norm := normalizeTagToken(tok)
+			if norm == "" {
+				continue
+			}
+			if norm == triggerNorm {
+				hasTrigger = true
+			}
+			if blacklist[norm] {
+				blacklistedHits = append(blacklistedHits, tok)
+				continue
+			}
+			cleanedCount++
+			tagFreq[norm]++
+		}
+		if len(blacklistedHits) > 0 {
+			report.Findings = append(report.Findings, auditFinding("BLACKLISTED_TAGS_PRESENT", contract.SeverityWarning, item.SHA256, map[string]any{"tags": blacklistedHits}))
+		}
+		if !hasTrigger {
+			report.Findings = append(report.Findings, auditFinding("MISSING_TRIGGER_WORD", contract.SeverityWarning, item.SHA256, map[string]any{"triggerWord": detail.Summary.TriggerWord}))
+		}
+		if cleanedCount < auditPrefs.CleanedTagMin {
+			report.Findings = append(report.Findings, auditFinding("TOO_FEW_TAGS", contract.SeverityWarning, item.SHA256, map[string]any{"count": cleanedCount, "min": auditPrefs.CleanedTagMin}))
+		} else if cleanedCount > auditPrefs.CleanedTagMax {
+			report.Findings = append(report.Findings, auditFinding("TOO_MANY_TAGS", contract.SeverityInfo, item.SHA256, map[string]any{"count": cleanedCount, "max": auditPrefs.CleanedTagMax}))
+		}
+	}
+	if report.ActiveItems > 1 && len(folderCounts) > 1 {
+		for folder, cnt := range folderCounts {
+			if pct := (float64(cnt) * 100.0) / float64(report.ActiveItems); pct > auditPrefs.CharQuotaWarnPct {
+				report.Findings = append(report.Findings, auditFinding("GROUP_QUOTA_SKEW", contract.SeverityInfo, "", map[string]any{"groupFolder": folder, "percent": pct}))
+			}
+		}
+	}
+	topTags := make([]contract.AssetTagScore, 0, len(tagFreq))
+	if report.ActiveItems > 0 {
+		for tag, cnt := range tagFreq {
+			topTags = append(topTags, contract.AssetTagScore{Category: "general", Tag: tag, Score: float64(cnt) / float64(report.ActiveItems)})
+		}
+	}
+	slices.SortFunc(topTags, func(a, b contract.AssetTagScore) int {
+		if a.Score != b.Score {
+			return cmp.Compare(b.Score, a.Score)
+		}
+		return strings.Compare(a.Tag, b.Tag)
+	})
+	if auditPrefs.TopTagLimit > 0 && len(topTags) > auditPrefs.TopTagLimit {
+		topTags = topTags[:auditPrefs.TopTagLimit]
+	}
+	report.TopTags = topTags
+	return report, nil
+}
+func (s *Service) Calibrate(ctx context.Context, access auth.Access, projectName string) (contract.ColorCalibrationReport, error) {
+	detail, err := s.GetProject(ctx, access, projectName)
+	if err != nil {
+		return contract.ColorCalibrationReport{}, err
+	}
+	calPrefs := s.cfg.Prefs().Lora.Calibration
+	nightSet, sunsetSet, lightingSet := s.loadWordSet(calPrefs.NightTagsFile), s.loadWordSet(calPrefs.SunsetTagsFile), s.loadWordSet("data/training/lighting_tags.txt")
+	regimes := map[string]int{"daylight": 0, "sunset": 0, "night": 0, "studio": 0}
+	var sumL, sumA, sumB float64
+	var analyzed int
+	for _, item := range detail.Items {
+		if item.Excluded {
+			continue
+		}
+		imgPath, pErr := s.resolveImagePath(ctx, item.SHA256)
+		if pErr != nil {
+			continue
+		}
+		img, dErr := decodeTrainingImage(imgPath)
+		if dErr != nil {
+			continue
+		}
+		stats := ComputeImageLab(img)
+		sumL, sumA, sumB, analyzed = sumL+stats.L, sumA+stats.A, sumB+stats.B, analyzed+1
+		regimes[ClassifyLightingRegime(stats, itemCaptionTokens(item), nightSet, sunsetSet, lightingSet)]++
+	}
+	report := contract.ColorCalibrationReport{ProjectName: detail.Summary.Name, RegimeCounts: regimes, Override: detail.CalibrationOverride, Findings: []contract.AuditFinding{}}
+	if analyzed > 0 {
+		inv := 1.0 / float64(analyzed)
+		report.MeanL, report.MeanA, report.MeanB = sumL*inv, sumA*inv, sumB*inv
+		if math.Abs(report.MeanL-calPrefs.TargetLMean) > calPrefs.LTolerance {
+			report.Findings = append(report.Findings, auditFinding("LUMINANCE_DRIFT", contract.SeverityWarning, "",
+				map[string]any{"meanL": report.MeanL, "targetL": calPrefs.TargetLMean, "toleranceL": calPrefs.LTolerance}))
+		}
+		if castMag := math.Hypot(report.MeanA, report.MeanB); castMag > calPrefs.AbCastWarn {
+			report.Findings = append(report.Findings, auditFinding("CHROMATIC_CAST", contract.SeverityWarning, "",
+				map[string]any{"meanA": report.MeanA, "meanB": report.MeanB, "castNorm": castMag}))
+		}
+	}
+	return report, nil
+}
+func itemCaptionTokens(item contract.LoraProjectItemView) []string {
+	if strings.TrimSpace(item.CaptionOverride) == "" {
+		return item.EffectiveTags
+	}
+	var out []string
+	for _, p := range strings.Split(item.CaptionOverride, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

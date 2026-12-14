@@ -70,20 +70,30 @@ def sync_latent_caches(local_subset: pathlib.Path, drive_subset: pathlib.Path) -
 def resolve_model(
     drive_root: pathlib.Path, model_name: str, model_url: str | None = None, model_sha256: str | None = None
 ) -> pathlib.Path:
+    clean_name = model_name.strip()
+    if (
+        not clean_name
+        or clean_name.startswith("/")
+        or "\\" in clean_name
+        or any(p in {"", ".", ".."} for p in clean_name.split("/"))
+    ):
+        raise ValueError(f"Invalid base checkpoint name: '{model_name}'")
     nvme_dir, drive_dir = pathlib.Path("/content/models_nvme/checkpoints"), drive_root / "models" / "checkpoints"
     for root in (nvme_dir, drive_dir):
-        if (cand := root / model_name).is_file():
+        if (cand := root / clean_name).is_file():
             return cand
     if not model_url:
-        raise FileNotFoundError(f"Base checkpoint '{model_name}' not found under {nvme_dir} or {drive_dir}")
-    drive_target = drive_dir / model_name
+        raise FileNotFoundError(f"Base checkpoint '{clean_name}' not found under {nvme_dir} or {drive_dir}")
+    drive_target = drive_dir / clean_name
     drive_target.parent.mkdir(parents=True, exist_ok=True)
     part = drive_target.with_name(f"{drive_target.name}.part")
     headers = {"User-Agent": _GOOGLE_AGENT_UA}
-    if (tok := os.environ.get("HF_TOKEN", "").strip()) and urllib.parse.urlsplit(model_url).hostname in {
-        "huggingface.co",
-        "hf-mirror.com",
-    }:
+    parsed_url = urllib.parse.urlsplit(model_url)
+    if (
+        (tok := os.environ.get("HF_TOKEN", "").strip())
+        and parsed_url.scheme == "https"
+        and parsed_url.hostname in {"huggingface.co", "hf-mirror.com"}
+    ):
         headers["Authorization"] = f"Bearer {tok}"
     digest = hashlib.sha256()
     with (
@@ -97,8 +107,8 @@ def resolve_model(
         part.unlink(missing_ok=True)
         raise RuntimeError(f"SHA256 mismatch for downloaded base model {drive_target.name}")
     os.replace(part, drive_target)
-    nvme_dir.mkdir(parents=True, exist_ok=True)
-    nvme_target = nvme_dir / model_name
+    nvme_target = nvme_dir / clean_name
+    nvme_target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(drive_target, nvme_target)
     return nvme_target
 

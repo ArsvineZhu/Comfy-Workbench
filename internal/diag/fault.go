@@ -1,56 +1,38 @@
 package diag
 
 import (
+	"cmp"
+	"comfy-workbench/internal/contract"
 	"context"
 	"errors"
 	"fmt"
-
-	"comfy-workbench/internal/contract"
 )
 
-// Fault attaches structured API error classification and safe user-facing context to an error chain.
 type Fault struct {
-	code        contract.ErrorCode
-	msg         string
-	params      map[string]any
-	retryable   bool
-	missingPerm string
-	suggestion  string
-	cause       error
+	code                         contract.ErrorCode
+	msg, missingPerm, suggestion string
+	params                       map[string]any
+	retryable                    bool
+	cause                        error
 }
 
-// Error formats the fault for internal diagnostics while preserving the full cause text.
 func (f *Fault) Error() string {
-	code := f.code
-	if code == "" {
-		code = contract.ErrInternal
-	}
-	if f.cause != nil {
-		if f.msg != "" {
-			return fmt.Sprintf("%s: %s: %v", code, f.msg, f.cause)
-		}
+	code := cmp.Or(f.code, contract.ErrInternal)
+	switch {
+	case f.cause != nil && f.msg != "":
+		return fmt.Sprintf("%s: %s: %v", code, f.msg, f.cause)
+	case f.cause != nil:
 		return fmt.Sprintf("%s: %v", code, f.cause)
-	}
-	if f.msg != "" {
+	case f.msg != "":
 		return fmt.Sprintf("%s: %s", code, f.msg)
+	default:
+		return string(code)
 	}
-	return string(code)
 }
-
-// Unwrap returns the underlying error in the chain.
-func (f *Fault) Unwrap() error {
-	return f.cause
-}
-
-// NewFault constructs a root Fault with a structured ErrorCode, safe message, and optional parameters.
+func (f *Fault) Unwrap() error { return f.cause }
 func NewFault(code contract.ErrorCode, msg string, params map[string]any) error {
-	return &Fault{
-		code:   code,
-		msg:    msg,
-		params: redactMap(params),
-	}
+	return &Fault{code: code, msg: msg, params: redactMap(params)}
 }
-
 func extractAPIError(err error) (contract.APIError, bool) {
 	var apiVal contract.APIError
 	if errors.As(err, &apiVal) {
@@ -62,56 +44,31 @@ func extractAPIError(err error) (contract.APIError, bool) {
 	}
 	return contract.APIError{}, false
 }
-
-// Wrap wraps err in a Fault with the given ErrorCode, safe message, and optional parameters.
 func Wrap(err error, code contract.ErrorCode, msg string, params map[string]any) error {
-	out := &Fault{
-		code:   code,
-		msg:    msg,
-		params: redactMap(params),
-		cause:  err,
-	}
+	out := &Fault{code: code, msg: msg, params: redactMap(params), cause: err}
 	var inner *Fault
 	if err != nil && errors.As(err, &inner) {
-		out.retryable = inner.retryable
-		out.missingPerm = inner.missingPerm
-		out.suggestion = inner.suggestion
+		out.retryable, out.missingPerm, out.suggestion = inner.retryable, inner.missingPerm, inner.suggestion
 	} else if apiErr, ok := extractAPIError(err); ok {
-		out.retryable = apiErr.Retryable
-		out.missingPerm = apiErr.MissingPermission
-		out.suggestion = apiErr.Suggestion
+		out.retryable, out.missingPerm, out.suggestion = apiErr.Retryable, apiErr.MissingPermission, apiErr.Suggestion
 	}
 	return out
 }
-
-// WithSuggestion annotates err with missing permission, remediation guidance, and retryability metadata.
 func WithSuggestion(err error, missingPerm, suggestion string, retryable bool) error {
 	if err == nil {
 		return nil
 	}
-	out := &Fault{
-		retryable:   retryable,
-		missingPerm: RedactString(missingPerm),
-		suggestion:  RedactString(suggestion),
-		cause:       err,
-	}
+	out := &Fault{retryable: retryable, missingPerm: RedactString(missingPerm), suggestion: RedactString(suggestion), cause: err}
 	var inner *Fault
 	if errors.As(err, &inner) {
-		out.code = inner.code
-		out.msg = inner.msg
-		out.params = redactMap(inner.params)
+		out.code, out.msg, out.params = inner.code, inner.msg, redactMap(inner.params)
 	} else if apiErr, ok := extractAPIError(err); ok {
-		out.code = apiErr.Code
-		out.msg = apiErr.Message
-		out.params = redactMap(apiErr.Params)
+		out.code, out.msg, out.params = apiErr.Code, apiErr.Message, redactMap(apiErr.Params)
 	} else {
-		out.code = CodeOf(err)
-		out.msg = "internal error"
+		out.code, out.msg = CodeOf(err), "internal error"
 	}
 	return out
 }
-
-// CodeOf extracts the ErrorCode from the nearest Fault or APIError in err, or maps standard context errors.
 func CodeOf(err error) contract.ErrorCode {
 	if err == nil {
 		return ""
@@ -131,68 +88,30 @@ func CodeOf(err error) contract.ErrorCode {
 	}
 	return contract.ErrInternal
 }
-
-// Project converts err into a safe wire contract.APIError bound to the active context trace ID.
 func Project(ctx context.Context, err error) contract.APIError {
 	traceID := TraceFrom(ctx).ID
 	if err == nil {
-		return contract.APIError{
-			Code:    contract.ErrInternal,
-			Message: "internal error",
-			TraceID: traceID,
-		}
+		return contract.APIError{Code: contract.ErrInternal, Message: "internal error", TraceID: traceID}
 	}
 	var f *Fault
 	if errors.As(err, &f) {
-		code := f.code
-		msg := RedactString(f.msg)
+		code, msg := f.code, RedactString(f.msg)
 		if code == "" {
-			code = contract.ErrInternal
-			if msg == "" {
-				msg = "internal error"
-			}
+			code, msg = contract.ErrInternal, cmp.Or(msg, "internal error")
 		}
-		return contract.APIError{
-			Code:              code,
-			Message:           msg,
-			Params:            redactMap(f.params),
-			Retryable:         f.retryable,
-			TraceID:           traceID,
-			MissingPermission: RedactString(f.missingPerm),
-			Suggestion:        RedactString(f.suggestion),
-		}
+		return contract.APIError{Code: code, Message: msg, Params: redactMap(f.params), Retryable: f.retryable, TraceID: traceID, MissingPermission: RedactString(f.missingPerm), Suggestion: RedactString(f.suggestion)}
 	}
 	if apiErr, ok := extractAPIError(err); ok {
-		if apiErr.Code == "" {
-			apiErr.Code = contract.ErrInternal
-		}
-		apiErr.Message = RedactString(apiErr.Message)
-		apiErr.Params = redactMap(apiErr.Params)
-		apiErr.MissingPermission = RedactString(apiErr.MissingPermission)
-		apiErr.Suggestion = RedactString(apiErr.Suggestion)
-		if apiErr.TraceID == "" {
-			apiErr.TraceID = traceID
-		}
+		apiErr.Code, apiErr.TraceID = cmp.Or(apiErr.Code, contract.ErrInternal), cmp.Or(apiErr.TraceID, traceID)
+		apiErr.Message, apiErr.Params = RedactString(apiErr.Message), redactMap(apiErr.Params)
+		apiErr.MissingPermission, apiErr.Suggestion = RedactString(apiErr.MissingPermission), RedactString(apiErr.Suggestion)
 		return apiErr
 	}
 	if errors.Is(err, context.Canceled) {
-		return contract.APIError{
-			Code:    contract.ErrCancelled,
-			Message: "operation cancelled",
-			TraceID: traceID,
-		}
+		return contract.APIError{Code: contract.ErrCancelled, Message: "operation cancelled", TraceID: traceID}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return contract.APIError{
-			Code:      contract.ErrTimeout,
-			Message:   "operation timed out",
-			Retryable: true,
-			TraceID:   traceID,
-		}
+		return contract.APIError{Code: contract.ErrTimeout, Message: "operation timed out", Retryable: true, TraceID: traceID}
 	}
-	return contract.APIError{
-		Code:    contract.ErrInternal,
-		Message: "internal error",
-		TraceID: traceID,
-	}
+	return contract.APIError{Code: contract.ErrInternal, Message: "internal error", TraceID: traceID}
 }

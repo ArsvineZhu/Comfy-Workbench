@@ -1,10 +1,9 @@
 package catalog
 
 import (
-	"reflect"
-
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
+	"reflect"
 )
 
 type RiskLevel string
@@ -16,20 +15,15 @@ const (
 )
 
 type ProposableSpec struct {
-	Title   func(in any) string
-	Summary func(in any) string
+	Title, Summary func(in any) string
 }
-
 type Descriptor struct {
-	Name       string
-	Summary    string
-	Req        auth.Requirement
-	Risk       RiskLevel
-	Positional []string
-	Resource   func(in any) *contract.ResourceRef
-	Proposable *ProposableSpec
-	JobKind    string
-
-	InputType  reflect.Type
-	OutputType reflect.Type
+	Name, Summary         string
+	Req                   auth.Requirement
+	Risk                  RiskLevel
+	Positional            []string
+	Resource              func(in any) *contract.ResourceRef
+	Proposable            *ProposableSpec
+	JobKind               string
+	InputType, OutputType reflect.Type
 }

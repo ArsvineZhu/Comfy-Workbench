@@ -16,7 +16,7 @@ from .rpc import (
     RequestContext,
     WorkerRpcError,
     optional_bool,
-    optional_float,
+    optional_float_none,
     optional_int_none,
     optional_str,
     require_float,
@@ -202,7 +202,10 @@ def build_vision_server(
         max_regions = require_int(params, "maxRegions", min_value=1)
         full_side = optional_int_none(params, "fullSide", min_value=1)
         crop_side = optional_int_none(params, "cropSide", min_value=1)
-        iou_threshold = optional_float(params, "nmsIou", optional_float(params, "iouThreshold", 0.45))
+        nms_iou = optional_float_none(params, "nmsIou", min_value=0.0, max_value=1.0)
+        if nms_iou is None:
+            nms_iou = optional_float_none(params, "iouThreshold", min_value=0.0, max_value=1.0)
+        iou_threshold = 0.45 if nms_iou is None else nms_iou
         prefer_gpu = optional_bool(params, "preferGpu", True)
         allow_directml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()

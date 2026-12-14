@@ -1,0 +1,42 @@
+package training
+
+import (
+	"context"
+
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/work"
+)
+
+// AssetVault resolves content-addressed image paths without importing domain/assets.
+type AssetVault interface {
+	ResolveBlobPath(ctx context.Context, sha256 string) (string, error)
+}
+
+// DatasetVision reads effective tags, watermark masks, safety views, and triggers batch vision scans without importing domain/vision.
+type DatasetVision interface {
+	ReadEffectiveTags(ctx context.Context, sha256 string) ([]string, error)
+	ReadWatermarkRects(ctx context.Context, sha256 string) ([]contract.WatermarkRect, error)
+	ResolveSafety(ctx context.Context, sha256 string) (contract.SafetyView, error)
+	AnalyzeBatch(ctx context.Context, shas []string, preferGPU bool) error
+	DetectWatermarksBatch(ctx context.Context, shas []string, preferGPU bool) error
+}
+
+// ModelCatalog lists available SDXL base checkpoints without importing domain/models.
+type ModelCatalog interface {
+	ListBaseModels(ctx context.Context) ([]contract.ModelSpec, error)
+}
+
+// ColabRunner executes remote session probes, chunked archive uploads, and detached training scripts without importing domain/compute.
+type ColabRunner interface {
+	ColabSessionState(ctx context.Context, preferredSession string) (contract.RemoteSessionState, error)
+	ExecRemote(ctx context.Context, req contract.RemoteExecRequest, job *work.Job) (contract.RemoteExecOutput, error)
+	UploadChunked(ctx context.Context, req contract.RemoteChunkUploadRequest, job *work.Job) (contract.RemoteChunkUploadOutput, error)
+}
+
+// Deps bundles cross-domain consumer ports injected into training.Service.
+type Deps struct {
+	Assets AssetVault
+	Vision DatasetVision
+	Models ModelCatalog
+	Colab  ColabRunner
+}

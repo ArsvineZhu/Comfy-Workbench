@@ -2,6 +2,188 @@
 
 import type * as Contracts from "./contracts.js";
 
+export interface DeleteAssetInput {
+  readonly sha256: string;
+  readonly deleteBlob?: boolean;
+}
+
+export interface AckOutput {
+  readonly ok: boolean;
+}
+
+export interface AssetSHAInput {
+  readonly sha256: string;
+}
+
+export interface SafetyView {
+  readonly level: Contracts.SafetyLevel;
+  readonly blurred: boolean;
+  readonly score: number;
+  readonly source: Contracts.SafetySource;
+}
+
+export interface AssetSummary {
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly originKind: string;
+  readonly blobMissing: boolean;
+  readonly safety: SafetyView;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AssetTagScore {
+  readonly category: string;
+  readonly tag: string;
+  readonly score: number;
+}
+
+export interface AssetUserTag {
+  readonly tag: string;
+  readonly state: string;
+}
+
+export interface PaletteSwatch {
+  readonly hex: string;
+  readonly ratio: number;
+}
+
+export interface AssetPalette {
+  readonly isSubject: boolean;
+  readonly coverage: number;
+  readonly averageHex: string;
+  readonly selectedAverageHex: string;
+  readonly swatches: readonly (PaletteSwatch)[];
+}
+
+export interface CharacterColor {
+  readonly role: string;
+  readonly hex: string;
+  readonly ratio: number;
+}
+
+export interface WatermarkRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly confidence?: number;
+  readonly label?: string;
+}
+
+export interface AssetDetail {
+  readonly summary: AssetSummary;
+  readonly autoTags: readonly (AssetTagScore)[];
+  readonly userTags: readonly (AssetUserTag)[];
+  readonly effectiveTags: readonly (string)[];
+  readonly palettes: readonly (AssetPalette)[];
+  readonly characterColors: readonly (CharacterColor)[];
+  readonly watermarks: readonly (WatermarkRect)[];
+  readonly watermarkCandidates: readonly (WatermarkRect)[];
+  readonly hasMask: boolean;
+  readonly promptMeta?: Record<string, unknown>;
+}
+
+export interface ImportAssetsInput {
+  readonly path?: string;
+  readonly paths?: readonly (string)[];
+  readonly originKind?: string;
+}
+
+export interface ImportAssetsOutput {
+  readonly items: readonly (AssetDetail)[];
+}
+
+export interface ListAssetsInput {
+  readonly originKind?: string;
+  readonly tag?: string;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface ListAssetsOutput {
+  readonly items: readonly (AssetSummary)[];
+}
+
+export interface EmptyInput {
+}
+
+export interface PurgeOrphansOutput {
+  readonly removedBlobs: number;
+  readonly removedThumbs: number;
+  readonly reclaimedBytes: number;
+}
+
+export interface StudioMediaListInput {
+  readonly folder?: string;
+}
+
+export interface StudioMediaItem {
+  readonly folder: string;
+  readonly relPath: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly width: number;
+  readonly height: number;
+  readonly sha256?: string;
+  readonly modifiedAt: string;
+  readonly promptMeta?: Record<string, unknown>;
+}
+
+export interface StudioMediaListOutput {
+  readonly items: readonly (StudioMediaItem)[];
+}
+
+export interface StudioMediaMetadataInput {
+  readonly folder: string;
+  readonly relPath: string;
+}
+
+export interface StudioMediaModels {
+  readonly checkpoints: readonly (string)[];
+  readonly loras: readonly (string)[];
+}
+
+export interface SyncStudioMediaInput {
+  readonly folder?: string;
+  readonly ingest?: boolean;
+}
+
+export interface BatchTagsInput {
+  readonly sha256s: readonly (string)[];
+  readonly add?: readonly (string)[];
+  readonly remove?: readonly (string)[];
+  readonly clear?: readonly (string)[];
+}
+
+export interface AssetTagsView {
+  readonly sha256: string;
+  readonly autoTags: readonly (AssetTagScore)[];
+  readonly userTags: readonly (AssetUserTag)[];
+  readonly effectiveTags: readonly (string)[];
+}
+
+export interface BatchTagsOutput {
+  readonly items: readonly (AssetTagsView)[];
+}
+
+export interface UpdateTagsInput {
+  readonly sha256: string;
+  readonly add?: readonly (string)[];
+  readonly remove?: readonly (string)[];
+  readonly clear?: readonly (string)[];
+}
+
+export interface UploadAssetInput {
+  readonly dataB64: string;
+  readonly sourceName?: string;
+  readonly originKind?: string;
+}
+
 export interface AuditListInput {
   readonly tokenId?: string;
   readonly limit?: number;
@@ -17,13 +199,6 @@ export interface LoginDenyInput {
   readonly requestId: string;
 }
 
-export interface AckOutput {
-  readonly ok: boolean;
-}
-
-export interface EmptyInput {
-}
-
 export interface LoginPollInput {
   readonly requestId: string;
 }
@@ -32,6 +207,314 @@ export interface LoginStartInput {
   readonly clientName?: string;
   readonly refresh?: boolean;
   readonly requested: Contracts.GrantSpec;
+}
+
+export interface batchIDInput {
+  readonly id: string;
+}
+
+export interface BatchItemView {
+  readonly id: string;
+  readonly position: number;
+  readonly sceneId: string;
+  readonly title: string;
+  readonly workflowName: string;
+  readonly seed?: number;
+  readonly status: string;
+  readonly errorCode?: string;
+  readonly attempts: number;
+}
+
+export interface BatchView {
+  readonly id: string;
+  readonly kind: string;
+  readonly collectionId?: string;
+  readonly title: string;
+  readonly instanceKind: string;
+  readonly instanceName: string;
+  readonly items: readonly (BatchItemView)[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface listInput {
+  readonly limit?: number;
+}
+
+export interface batchesListOutput {
+  readonly batches: readonly (BatchView)[];
+}
+
+export interface idInput {
+  readonly id: string;
+}
+
+export interface deleteAck {
+  readonly deleted: boolean;
+  readonly id: string;
+}
+
+export interface exportCollectionsInput {
+  readonly ids?: readonly (string)[];
+}
+
+export interface ModelSlot {
+  readonly name: string;
+  readonly strength: number;
+}
+
+export interface ModelBinding {
+  readonly checkpoint?: string;
+  readonly styleLora?: ModelSlot;
+  readonly characterLora?: ModelSlot;
+}
+
+export interface TagToken {
+  readonly id: string;
+  readonly raw: string;
+  readonly enabled: boolean;
+  readonly redacted?: boolean;
+}
+
+export interface CollectionShared {
+  readonly triggers: readonly (TagToken)[];
+  readonly style: readonly (TagToken)[];
+  readonly character: readonly (TagToken)[];
+  readonly wardrobe: readonly (TagToken)[];
+  readonly negative: readonly (TagToken)[];
+}
+
+export interface SceneWorkflowState {
+  readonly overrides?: Record<string, unknown>;
+  readonly inputAssets?: Record<string, string>;
+}
+
+export interface SceneFolder {
+  readonly id: string;
+  readonly title: string;
+}
+
+export interface TagSection {
+  readonly id: string;
+  readonly title: string;
+  readonly tokens: readonly (TagToken)[];
+}
+
+export interface SceneOverride {
+  readonly wardrobeMode: Contracts.WardrobeMode;
+  readonly wardrobeTokens: readonly (TagToken)[];
+  readonly suppressedTokenIds: readonly (string)[];
+}
+
+export interface PromptScene {
+  readonly id: string;
+  readonly title: string;
+  readonly folderId?: string;
+  readonly sections: readonly (TagSection)[];
+  readonly override: SceneOverride;
+  readonly negative: readonly (TagToken)[];
+  readonly workflow: SceneWorkflowState;
+}
+
+export interface PromptCollection {
+  readonly kind: string;
+  readonly id: string;
+  readonly title: string;
+  readonly basePresetId?: string;
+  readonly workflowName?: string;
+  readonly activeSceneId?: string;
+  readonly modelBinding: ModelBinding;
+  readonly shared: CollectionShared;
+  readonly workflowDefault: SceneWorkflowState;
+  readonly sceneFolders?: readonly (SceneFolder)[];
+  readonly scenes: readonly (PromptScene)[];
+}
+
+export interface PromptBasePreset {
+  readonly kind: string;
+  readonly id: string;
+  readonly title: string;
+  readonly styleTokens: readonly (TagToken)[];
+  readonly negativeTokens: readonly (TagToken)[];
+  readonly styleLora?: ModelSlot;
+}
+
+export interface CollectionBundle {
+  readonly collections: readonly (PromptCollection)[];
+  readonly presets?: readonly (PromptBasePreset)[];
+}
+
+export interface StoredCollection {
+  readonly collection: PromptCollection;
+  readonly revision: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface importCollectionsInput {
+  readonly bundle: CollectionBundle;
+}
+
+export interface importCollectionsOutput {
+  readonly collections: readonly (StoredCollection)[];
+}
+
+export interface emptyInput {
+}
+
+export interface CollectionSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly workflowName?: string;
+  readonly sceneCount: number;
+  readonly characterLora?: string;
+  readonly revision: string;
+  readonly updatedAt: string;
+}
+
+export interface collectionsListOutput {
+  readonly collections: readonly (CollectionSummary)[];
+}
+
+export interface PatchSceneTagsInput {
+  readonly collectionId: string;
+  readonly sceneId: string;
+  readonly expectedRevision?: string;
+  readonly sectionTitle?: string;
+  readonly addPositive?: readonly (string)[];
+  readonly removePositive?: readonly (string)[];
+  readonly addNegative?: readonly (string)[];
+  readonly removeNegative?: readonly (string)[];
+  readonly wardrobeMode?: Contracts.WardrobeMode;
+  readonly wardrobeTokens?: readonly (string)[];
+}
+
+export interface saveCollectionInput {
+  readonly collection: PromptCollection;
+  readonly expectedRevision?: string;
+}
+
+export interface ComputeColabAuthCompleteInput {
+  readonly flowId: string;
+  readonly code: string;
+}
+
+export interface RemoteSessionState {
+  readonly authenticated: boolean;
+  readonly account?: string;
+  readonly sessionAvailable: boolean;
+  readonly sessionName?: string;
+  readonly hardware?: string;
+  readonly driveMounted: boolean;
+  readonly tunnelPort?: number;
+}
+
+export interface ComputeColabAuthStartOutput {
+  readonly flowId: string;
+  readonly authUrl: string;
+}
+
+export interface ComputeSshKeyInput {
+  readonly keyName?: string;
+  readonly overwrite?: boolean;
+}
+
+export interface ComputeSshKeyView {
+  readonly privateKeyPath: string;
+  readonly publicKeyPath: string;
+  readonly authorizedKey: string;
+  readonly fingerprint: string;
+}
+
+export interface ComputeColabShareInput {
+  readonly sessionName?: string;
+  readonly shareUrl: string;
+}
+
+export interface RemoteExecOutput {
+  readonly exitCode: number;
+  readonly output: string;
+}
+
+export interface ComputeColabStageInput {
+  readonly sessionName?: string;
+  readonly stageProfile: string;
+  readonly tiers?: readonly (string)[];
+  readonly includeDriveLoras: boolean;
+}
+
+export interface ComputeColabStopInput {
+  readonly sessionName?: string;
+}
+
+export interface ComputeInstanceView {
+  readonly id: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly baseUrl: string;
+  readonly active: boolean;
+  readonly online: boolean;
+  readonly gpuName?: string;
+  readonly vramUsedMib?: number;
+  readonly vramTotalMib?: number;
+  readonly stageProfile?: string;
+  readonly tunnelState?: string;
+}
+
+export interface ComputeStatusOutput {
+  readonly activeId: string;
+  readonly instances: readonly (ComputeInstanceView)[];
+}
+
+export interface ComputeColabTunnelInput {
+  readonly sessionName?: string;
+  readonly localPort?: number;
+  readonly remoteAddr?: string;
+  readonly sshKeyPath?: string;
+}
+
+export interface ComputeColabTunnelView {
+  readonly sessionName: string;
+  readonly localPort: number;
+  readonly baseUrl: string;
+  readonly state: string;
+  readonly recoveries: number;
+}
+
+export interface ComputeColabUpInput {
+  readonly sessionName?: string;
+  readonly gpu?: string;
+  readonly stageProfile?: string;
+  readonly mountDrive: boolean;
+  readonly openTunnel: boolean;
+  readonly localPort?: number;
+  readonly remotePort?: number;
+}
+
+export interface ComputeLocalStartInput {
+  readonly pythonPath?: string;
+  readonly mainPath?: string;
+  readonly workDir?: string;
+  readonly host?: string;
+  readonly port?: number;
+  readonly extraArgs?: readonly (string)[];
+  readonly env?: readonly (string)[];
+}
+
+export interface PreflightReport {
+  readonly localGpuAvailable: boolean;
+  readonly driverRelease?: string;
+  readonly pythonReady: boolean;
+  readonly visionModelsReady: boolean;
+  readonly colabAuthed: boolean;
+  readonly summaryCode: string;
+}
+
+export interface ComputeSetActiveInput {
+  readonly id: string;
+  readonly kind?: string;
+  readonly name?: string;
+  readonly baseUrl?: string;
 }
 
 export interface ConfigKeyInput {
@@ -61,6 +544,126 @@ export interface DiagShowInput {
   readonly traceId?: string;
 }
 
+export interface CustomTagDeleteInput {
+  readonly tag: string;
+}
+
+export interface CustomTagsListInput {
+  readonly query?: string;
+  readonly limit?: number;
+}
+
+export interface CustomTagEntry {
+  readonly tag: string;
+  readonly category: number;
+  readonly count: number;
+  readonly zh?: string;
+  readonly aliases?: readonly (string)[];
+  readonly whitelisted: boolean;
+  readonly updatedAt: string;
+}
+
+export interface CustomTagsListOutput {
+  readonly items: readonly (CustomTagEntry)[];
+}
+
+export interface CustomTagUpsertInput {
+  readonly tag: string;
+  readonly category?: number;
+  readonly count?: number;
+  readonly zh?: string;
+  readonly aliases?: readonly (string)[];
+  readonly whitelisted?: boolean;
+}
+
+export interface LintInput {
+  readonly positive?: readonly (TagToken)[];
+  readonly negative?: readonly (TagToken)[];
+  readonly positivePrompt?: string;
+  readonly negativePrompt?: string;
+}
+
+export interface LintDiagnostic {
+  readonly id: string;
+  readonly kind: string;
+  readonly severity: Contracts.LintSeverity;
+  readonly code: string;
+  readonly ruleId?: string;
+  readonly tags: readonly (string)[];
+  readonly tokenIds?: readonly (string)[];
+  readonly suggestions?: readonly (string)[];
+}
+
+export interface LintOutput {
+  readonly diagnostics: readonly (LintDiagnostic)[];
+}
+
+export interface LintRule {
+  readonly id: string;
+  readonly kind: string;
+  readonly label: string;
+  readonly severity: Contracts.LintSeverity;
+  readonly tags?: readonly (string)[];
+  readonly left?: readonly (string)[];
+  readonly right?: readonly (string)[];
+  readonly message?: string;
+  readonly enabled: boolean;
+}
+
+export interface LintRulesDocument {
+  readonly exemptPatterns: readonly (string)[];
+  readonly rules: readonly (LintRule)[];
+}
+
+export interface LookupInput {
+  readonly tags: readonly (string)[];
+}
+
+export interface TagEntry {
+  readonly tag: string;
+  readonly category: number;
+  readonly count: number;
+  readonly zh?: string;
+  readonly aliases?: readonly (string)[];
+  readonly redacted?: boolean;
+  readonly custom?: boolean;
+}
+
+export interface LookupOutput {
+  readonly entries: Record<string, TagEntry>;
+}
+
+export interface SearchInput {
+  readonly query: string;
+  readonly category?: number;
+  readonly limit?: number;
+  readonly hideNsfw?: boolean;
+}
+
+export interface SearchOutput {
+  readonly items: readonly (TagEntry)[];
+}
+
+export interface SuggestInput {
+  readonly tags: readonly (string)[];
+  readonly limit?: number;
+}
+
+export interface SpellSuggestion {
+  readonly input: string;
+  readonly suggestions: readonly (string)[];
+}
+
+export interface SuggestOutput {
+  readonly items: readonly (SpellSuggestion)[];
+}
+
+export interface WhitelistTagInput {
+  readonly tag: string;
+  readonly category?: number;
+  readonly zh?: string;
+}
+
 export interface JobIDInput {
   readonly id: Contracts.JobID;
 }
@@ -87,6 +690,376 @@ export interface JobRejectInput {
   readonly reason?: string;
 }
 
+export interface LLMSettingsView {
+  readonly enabled: boolean;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly timeoutSeconds: number;
+  readonly temperature: number;
+  readonly hasApiKey: boolean;
+}
+
+export interface LLMSettingsUpdateInput {
+  readonly enabled?: boolean;
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly timeoutSeconds?: number;
+  readonly temperature?: number;
+  readonly apiKey?: string;
+  readonly clearApiKey?: boolean;
+}
+
+export interface llmTestInput {
+  readonly endpoint?: string;
+  readonly apiKey?: string;
+  readonly model?: string;
+}
+
+export interface llmTestOutput {
+  readonly ok: boolean;
+  readonly model: string;
+}
+
+export interface LoraProjectNameInput {
+  readonly projectName: string;
+}
+
+export interface AuditFinding {
+  readonly code: string;
+  readonly severity: Contracts.LintSeverity;
+  readonly sha256?: string;
+  readonly params?: Record<string, unknown>;
+}
+
+export interface DatasetAuditReport {
+  readonly projectName: string;
+  readonly activeItems: number;
+  readonly excludedItems: number;
+  readonly maskedItems: number;
+  readonly topTags: readonly (AssetTagScore)[];
+  readonly bucketCounts: Record<string, number>;
+  readonly findings: readonly (AuditFinding)[];
+}
+
+export interface ModelSpec {
+  readonly id: string;
+  readonly dest: string;
+  readonly saveAs: string;
+  readonly source: string;
+  readonly group: string;
+  readonly tier: Contracts.StageTier;
+  readonly url?: string;
+  readonly releaseAsset?: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly installed: boolean;
+  readonly verified: boolean;
+}
+
+export interface ColorCalibrationReport {
+  readonly projectName: string;
+  readonly meanL: number;
+  readonly meanA: number;
+  readonly meanB: number;
+  readonly regimeCounts: Record<string, number>;
+  readonly override?: Record<string, unknown>;
+  readonly findings: readonly (AuditFinding)[];
+}
+
+export interface LoraCalibrationOverrideInput {
+  readonly projectName: string;
+  readonly override: Record<string, unknown>;
+}
+
+export interface LoraColabFetchModelsInput {
+  readonly projectName: string;
+  readonly sessionName?: string;
+  readonly modelNames?: readonly (string)[];
+}
+
+export interface ColabReadinessView {
+  readonly projectName: string;
+  readonly authenticated: boolean;
+  readonly sessionAvailable: boolean;
+  readonly sessionName?: string;
+  readonly driveMounted: boolean;
+  readonly venvReady: boolean;
+  readonly sdScriptsReady: boolean;
+  readonly baseModelReady: boolean;
+  readonly gpuName?: string;
+  readonly vramFreeMib: number;
+  readonly vramTotalMib: number;
+  readonly trainRunning: boolean;
+  readonly trainPid?: number;
+  readonly remoteCheckpoints: readonly (string)[];
+}
+
+export interface LoraColabSyncInput {
+  readonly projectName: string;
+  readonly sessionName?: string;
+}
+
+export interface LoraColabSyncOutput {
+  readonly projectName: string;
+  readonly trainRunning: boolean;
+  readonly exitCode?: number;
+  readonly remoteCheckpoints: readonly (string)[];
+  readonly tailLog?: string;
+}
+
+export interface LoraColabTrainInput {
+  readonly projectName: string;
+  readonly sessionName?: string;
+  readonly vramMib?: number;
+  readonly resume?: boolean;
+}
+
+export interface LoraBatchTagInput {
+  readonly projectName: string;
+  readonly sha256s?: readonly (string)[];
+  readonly addTags?: readonly (string)[];
+  readonly removeTags?: readonly (string)[];
+  readonly replaceFrom?: string;
+  readonly replaceTo?: string;
+}
+
+export interface LoraProjectSummary {
+  readonly name: string;
+  readonly preset: string;
+  readonly baseModel: string;
+  readonly predictionType: string;
+  readonly triggerWord: string;
+  readonly revision: string;
+  readonly itemCount: number;
+  readonly excludedCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface QuickTagGroup {
+  readonly name: string;
+  readonly tags: readonly (string)[];
+}
+
+export interface LoraProjectConfig {
+  readonly targetSteps: number;
+  readonly effectiveBatch: number;
+  readonly networkDim?: number;
+  readonly networkAlpha?: number;
+  readonly convDim?: number;
+  readonly convAlpha?: number;
+  readonly unetLr?: number;
+  readonly maxTrainStepsOverride?: number;
+  readonly extraBlacklist?: readonly (string)[];
+  readonly keepTags?: readonly (string)[];
+  readonly quickTagGroups?: readonly (QuickTagGroup)[];
+}
+
+export interface LoraProjectItemView {
+  readonly sha256: string;
+  readonly groupFolder: string;
+  readonly width: number;
+  readonly height: number;
+  readonly captionOverride?: string;
+  readonly effectiveTags: readonly (string)[];
+  readonly excluded: boolean;
+  readonly maskRects?: readonly (WatermarkRect)[];
+  readonly safety: SafetyView;
+}
+
+export interface LoraProjectDetail {
+  readonly summary: LoraProjectSummary;
+  readonly config: LoraProjectConfig;
+  readonly calibrationOverride?: Record<string, unknown>;
+  readonly remoteCheckpoints?: readonly (string)[];
+  readonly items: readonly (LoraProjectItemView)[];
+}
+
+export interface LoraItemSeed {
+  readonly sha256: string;
+  readonly groupFolder?: string;
+  readonly captionOverride?: string;
+  readonly excluded: boolean;
+  readonly maskRects?: readonly (WatermarkRect)[];
+}
+
+export interface LoraBatchUpsertItemsInput {
+  readonly projectName: string;
+  readonly items: readonly (LoraItemSeed)[];
+}
+
+export interface LoraDeleteItemsInput {
+  readonly projectName: string;
+  readonly sha256s: readonly (string)[];
+}
+
+export interface LoraUpdateItemInput {
+  readonly projectName: string;
+  readonly sha256: string;
+  readonly groupFolder?: string;
+  readonly captionOverride?: string;
+  readonly excluded?: boolean;
+  readonly maskRects?: readonly (WatermarkRect)[];
+  readonly replaceMasks?: boolean;
+}
+
+export interface LoraPlanInput {
+  readonly projectName: string;
+  readonly vramMib?: number;
+}
+
+export interface TrainingPlanView {
+  readonly projectName: string;
+  readonly preset: string;
+  readonly baseModel: string;
+  readonly predictionType: string;
+  readonly vramTier: string;
+  readonly imageCount: number;
+  readonly batchSize: number;
+  readonly gradAccum: number;
+  readonly stepsPerEpoch: number;
+  readonly epochs: number;
+  readonly totalSteps: number;
+  readonly lrWarmupSteps: number;
+  readonly saveEveryNEpochs: number;
+  readonly networkDim: number;
+  readonly networkAlpha: number;
+  readonly convDim?: number;
+  readonly convAlpha?: number;
+  readonly unetLr: number;
+  readonly textEncoderLr: number;
+  readonly optimizer: string;
+  readonly gradientCheckpointing: boolean;
+  readonly maskedLoss: boolean;
+  readonly vParameterization: boolean;
+  readonly zeroTerminalSnr: boolean;
+  readonly scaleVPredLossLikeNoisePred: boolean;
+}
+
+export interface LoraPrepareInput {
+  readonly projectName: string;
+  readonly outputDir?: string;
+  readonly vramMib?: number;
+}
+
+export interface LoraPreparedDatasetView {
+  readonly projectName: string;
+  readonly outputDir: string;
+  readonly subsetDir: string;
+  readonly datasetConfigPath: string;
+  readonly trainConfigPath: string;
+  readonly activeImages: number;
+  readonly maskedImages: number;
+  readonly alphaMaskEnabled: boolean;
+  readonly maskedLossEnabled: boolean;
+}
+
+export interface LoraCreateProjectInput {
+  readonly name: string;
+  readonly preset: string;
+  readonly baseModel: string;
+  readonly predictionType: string;
+  readonly triggerWord?: string;
+  readonly config?: LoraProjectConfig;
+}
+
+export interface LoraUpdateConfigInput {
+  readonly projectName: string;
+  readonly preset?: string;
+  readonly baseModel?: string;
+  readonly predictionType?: string;
+  readonly triggerWord?: string;
+  readonly config: LoraProjectConfig;
+}
+
+export interface DeleteModelInput {
+  readonly id: string;
+  readonly removeFile?: boolean;
+}
+
+export interface ModelDownloadPayload {
+  readonly id: string;
+  readonly url?: string;
+  readonly dest?: string;
+  readonly saveAs?: string;
+  readonly expectedSha?: string;
+  readonly expectedSize?: number;
+  readonly force?: boolean;
+}
+
+export interface ListModelsInput {
+  readonly group?: string;
+  readonly tier?: string;
+  readonly installedOnly?: boolean;
+}
+
+export interface ModelEntry {
+  readonly spec: ModelSpec;
+  readonly localPath?: string;
+  readonly updatedAt: string;
+}
+
+export interface ListModelsOutput {
+  readonly items: readonly (ModelEntry)[];
+}
+
+export interface StageProfileView {
+  readonly name: string;
+  readonly groups: readonly (string)[];
+  readonly include?: readonly (string)[];
+  readonly exclude?: readonly (string)[];
+  readonly totalBytes: number;
+  readonly modelsCount: number;
+  readonly models?: readonly (ModelSpec)[];
+}
+
+export interface StageProfilesOutput {
+  readonly profiles: readonly (StageProfileView)[];
+}
+
+export interface UpsertModelInput {
+  readonly spec: ModelSpec;
+  readonly localPath?: string;
+}
+
+export interface VerifyModelInput {
+  readonly id: string;
+}
+
+export interface VisionModelSpec {
+  readonly key: string;
+  readonly name: string;
+  readonly relPath: string;
+  readonly url: string;
+  readonly sizeBytes: number;
+  readonly sha256?: string;
+  readonly inputSide?: number;
+  readonly numClasses?: number;
+  readonly fullSide?: number;
+  readonly cropSide?: number;
+  readonly installed: boolean;
+}
+
+export interface VisionSpecsOutput {
+  readonly specs: readonly (VisionModelSpec)[];
+}
+
+export interface StoredPreset {
+  readonly preset: PromptBasePreset;
+  readonly revision: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface presetsListOutput {
+  readonly presets: readonly (StoredPreset)[];
+}
+
+export interface savePresetInput {
+  readonly preset: PromptBasePreset;
+  readonly expectedRevision?: string;
+}
+
 export interface IDInput {
   readonly id: string;
 }
@@ -94,6 +1067,145 @@ export interface IDInput {
 export interface ProposalListInput {
   readonly status?: string;
   readonly limit?: number;
+}
+
+export interface runIDInput {
+  readonly submissionId: string;
+}
+
+export interface RunOutputItem {
+  readonly position: number;
+  readonly nodeId: string;
+  readonly filename: string;
+  readonly subfolder: string;
+  readonly stage: string;
+  readonly assetSha256?: string;
+  readonly safety?: SafetyView;
+}
+
+export interface RunView {
+  readonly submissionId: string;
+  readonly instanceKind: string;
+  readonly instanceName: string;
+  readonly workflowId: string;
+  readonly state: string;
+  readonly title: string;
+  readonly positive: string;
+  readonly negative: string;
+  readonly params: Record<string, unknown>;
+  readonly outputs: readonly (RunOutputItem)[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface deleteRunOutput {
+  readonly deleted: boolean;
+  readonly submissionId: string;
+}
+
+export interface RunInputItem {
+  readonly position: number;
+  readonly bindingKey: string;
+  readonly nodeId: string;
+  readonly inputName: string;
+  readonly filename: string;
+  readonly uploadedName?: string;
+  readonly assetSha256: string;
+}
+
+export interface runsListOutput {
+  readonly runs: readonly (RunView)[];
+}
+
+export interface RunSubmitRequest {
+  readonly workflowName?: string;
+  readonly collectionId?: string;
+  readonly sceneId?: string;
+  readonly collection?: PromptCollection;
+  readonly scene?: PromptScene;
+  readonly preset?: PromptBasePreset;
+  readonly title?: string;
+  readonly positive?: string;
+  readonly negative?: string;
+  readonly overrides?: Record<string, unknown>;
+  readonly inputAssets?: Record<string, string>;
+  readonly seed?: number;
+}
+
+export interface BatchSubmitRequest {
+  readonly kind: string;
+  readonly title?: string;
+  readonly collectionId?: string;
+  readonly sceneId?: string;
+  readonly sceneIds?: readonly (string)[];
+  readonly workflowName?: string;
+  readonly collection?: PromptCollection;
+  readonly scene?: PromptScene;
+  readonly preset?: PromptBasePreset;
+  readonly positive?: string;
+  readonly negative?: string;
+  readonly overrides?: Record<string, unknown>;
+  readonly inputAssets?: Record<string, string>;
+  readonly seeds?: readonly (number)[];
+  readonly count?: number;
+  readonly controlSweeps?: Record<string, readonly (unknown)[]>;
+}
+
+export interface sceneCompileInput {
+  readonly collectionId: string;
+  readonly sceneId?: string;
+  readonly redactNsfw?: boolean;
+}
+
+export interface ResolvedTokenEntry {
+  readonly token: TagToken;
+  readonly layer: string;
+  readonly sourceLabel: string;
+  readonly suppressed: boolean;
+  readonly polarity: string;
+  readonly sectionId?: string;
+  readonly sharedKey?: string;
+}
+
+export interface PreviewCompileOutput {
+  readonly positive: string;
+  readonly negative: string;
+  readonly displayPositive: string;
+  readonly displayNegative: string;
+  readonly positiveTokens: readonly (ResolvedTokenEntry)[];
+  readonly negativeTokens: readonly (ResolvedTokenEntry)[];
+  readonly effectiveControls: Record<string, unknown>;
+  readonly controlProvenance: Record<string, string>;
+  readonly diagnostics: readonly (LintDiagnostic)[];
+}
+
+export interface PreviewCompileInput {
+  readonly collectionId?: string;
+  readonly sceneId?: string;
+  readonly workflowName?: string;
+  readonly collection?: PromptCollection;
+  readonly scene?: PromptScene;
+  readonly preset?: PromptBasePreset;
+  readonly redactNsfw?: boolean;
+}
+
+export interface sceneToTagsInput {
+  readonly description: string;
+  readonly candidates?: readonly (string)[];
+  readonly endpoint?: string;
+  readonly model?: string;
+}
+
+export interface SceneTagGroups {
+  readonly triggers: readonly (string)[];
+  readonly style: readonly (string)[];
+  readonly character: readonly (string)[];
+  readonly wardrobe: readonly (string)[];
+  readonly pose: readonly (string)[];
+  readonly environment: readonly (string)[];
+  readonly lighting: readonly (string)[];
+  readonly composition: readonly (string)[];
+  readonly negative: readonly (string)[];
 }
 
 export interface SystemFontsOutput {
@@ -134,6 +1246,198 @@ export interface TokenResourceInput {
   readonly id: string;
 }
 
+export interface VisionAnalyzeInput {
+  readonly sha256: string;
+  readonly preferGpu: boolean;
+  readonly force?: boolean;
+  readonly targetMode?: string;
+}
+
+export interface VisionAnalyzeOutput {
+  readonly sha256: string;
+  readonly provider: string;
+  readonly autoTags: readonly (AssetTagScore)[];
+  readonly palettes: readonly (AssetPalette)[];
+  readonly hasMask: boolean;
+  readonly maskSha256?: string;
+}
+
+export interface VisionCharacterColorsInput {
+  readonly sha256: string;
+}
+
+export interface VisionCharacterColorsOutput {
+  readonly sha256: string;
+  readonly colors: readonly (CharacterColor)[];
+}
+
+export interface VisionNsfwCheckInput {
+  readonly sha256: string;
+  readonly policy?: Contracts.MediaPolicyMode;
+}
+
+export interface MediaPolicyDecision {
+  readonly sha256: string;
+  readonly policy: Contracts.MediaPolicyMode;
+  readonly safety: SafetyView;
+  readonly blocked: boolean;
+  readonly blurred: boolean;
+  readonly enqueued: boolean;
+}
+
+export interface VisionNsfwEvaluateInput {
+  readonly csvPath: string;
+}
+
+export interface NsfwEvaluationReport {
+  readonly totalSamples: number;
+  readonly truePositives: number;
+  readonly falsePositives: number;
+  readonly trueNegatives: number;
+  readonly falseNegatives: number;
+  readonly precision: number;
+  readonly recall: number;
+  readonly explicitThreshold: number;
+  readonly missingImages: number;
+}
+
+export interface VisionNsfwScanInput {
+  readonly sha256s: readonly (string)[];
+  readonly preferGpu: boolean;
+  readonly usePixai: boolean;
+}
+
+export interface VisionNsfwScanOutput {
+  readonly results: Record<string, SafetyView>;
+  readonly queued: number;
+}
+
+export interface VisionNsfwOverrideInput {
+  readonly sha256: string;
+  readonly level: Contracts.SafetyLevel;
+  readonly note?: string;
+}
+
+export interface VisionPaletteRecomputeInput {
+  readonly sha256: string;
+  readonly maskThreshold?: number;
+  readonly colorCount?: number;
+  readonly useSubjectMask: boolean;
+}
+
+export interface VisionPaletteRecomputeOutput {
+  readonly sha256: string;
+  readonly palettes: readonly (AssetPalette)[];
+}
+
+export interface VisionUnloadInput {
+  readonly modelKind?: string;
+}
+
+export interface VisionUnloadOutput {
+  readonly unloaded: readonly (string)[];
+}
+
+export interface VisionWatermarkDetectInput {
+  readonly sha256: string;
+  readonly preferGpu: boolean;
+}
+
+export interface VisionWatermarkView {
+  readonly sha256: string;
+  readonly confirmed: readonly (WatermarkRect)[];
+  readonly candidates: readonly (WatermarkRect)[];
+}
+
+export interface VisionWatermarkUpdateInput {
+  readonly sha256: string;
+  readonly confirmed: readonly (WatermarkRect)[];
+}
+
+export interface WorkflowCompileRequest {
+  readonly workflowName?: string;
+  readonly collectionId?: string;
+  readonly sceneId?: string;
+  readonly collection?: PromptCollection;
+  readonly scene?: PromptScene;
+  readonly preset?: PromptBasePreset;
+  readonly title?: string;
+  readonly positive?: string;
+  readonly negative?: string;
+  readonly overrides?: Record<string, unknown>;
+  readonly inputAssets?: Record<string, string>;
+  readonly seed?: number;
+  readonly objectInfo?: Record<string, unknown>;
+}
+
+export interface CompiledInputUpload {
+  readonly bindingKey: string;
+  readonly nodeId: string;
+  readonly inputName: string;
+  readonly assetSha256: string;
+  readonly filename: string;
+}
+
+export interface CompiledWorkflowPlan {
+  readonly workflowName: string;
+  readonly workflowId: string;
+  readonly title: string;
+  readonly positive: string;
+  readonly negative: string;
+  readonly seed: number;
+  readonly promptGraph: Record<string, unknown>;
+  readonly effectiveControls: Record<string, unknown>;
+  readonly controlProvenance: Record<string, string>;
+  readonly uploads?: readonly (CompiledInputUpload)[];
+  readonly outputStages?: Record<string, string>;
+  readonly diagnostics: readonly (LintDiagnostic)[];
+}
+
+export interface workflowNameInput {
+  readonly name: string;
+}
+
+export interface ControlField {
+  readonly key: string;
+  readonly bindingKey?: string;
+  readonly nodeId: string;
+  readonly nodeTitle: string;
+  readonly inputName: string;
+  readonly group: string;
+  readonly kind: string;
+  readonly default?: unknown;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly choices?: readonly (string)[];
+}
+
+export interface WorkflowDetail {
+  readonly name: string;
+  readonly controls: readonly (ControlField)[];
+  readonly modeInputs: readonly (string)[];
+  readonly outputNodes: readonly (string)[];
+}
+
+export interface WorkflowSummary {
+  readonly name: string;
+  readonly workflowId?: string;
+  readonly hasModes: boolean;
+  readonly subgraphCount: number;
+  readonly controlCount: number;
+  readonly modeInputs: readonly (string)[];
+  readonly outputNodes: readonly (string)[];
+}
+
+export interface workflowsListOutput {
+  readonly workflows: readonly (WorkflowSummary)[];
+}
+
+export interface normalizePromptInput {
+  readonly prompt: Record<string, unknown>;
+  readonly partialTargets?: readonly (string)[];
+}
+
 export type OperationRisk = "read" | "normal" | "protected";
 
 export interface OperationSpec<In, Out> {
@@ -144,6 +1448,19 @@ export interface OperationSpec<In, Out> {
 }
 
 export interface OperationMap {
+  readonly "assets.delete": OperationSpec<DeleteAssetInput, AckOutput>;
+  readonly "assets.get": OperationSpec<AssetSHAInput, AssetDetail>;
+  readonly "assets.import": OperationSpec<ImportAssetsInput, ImportAssetsOutput>;
+  readonly "assets.list": OperationSpec<ListAssetsInput, ListAssetsOutput>;
+  readonly "assets.purgeOrphans": OperationSpec<EmptyInput, PurgeOrphansOutput>;
+  readonly "assets.studioMedia.list": OperationSpec<StudioMediaListInput, StudioMediaListOutput>;
+  readonly "assets.studioMedia.metadata": OperationSpec<StudioMediaMetadataInput, StudioMediaItem>;
+  readonly "assets.studioMedia.models": OperationSpec<EmptyInput, StudioMediaModels>;
+  readonly "assets.syncStudioMedia": OperationSpec<SyncStudioMediaInput, StudioMediaListOutput>;
+  readonly "assets.tags.batch": OperationSpec<BatchTagsInput, BatchTagsOutput>;
+  readonly "assets.tags.get": OperationSpec<AssetSHAInput, AssetTagsView>;
+  readonly "assets.tags.update": OperationSpec<UpdateTagsInput, AssetTagsView | Contracts.ProposalInterceptResult>;
+  readonly "assets.upload": OperationSpec<UploadAssetInput, AssetDetail>;
   readonly "audit.list": OperationSpec<AuditListInput, readonly (Contracts.AuditEntry)[]>;
   readonly "auth.login.approve": OperationSpec<LoginApproveInput, Contracts.TokenView>;
   readonly "auth.login.deny": OperationSpec<LoginDenyInput, AckOutput>;
@@ -151,6 +1468,28 @@ export interface OperationMap {
   readonly "auth.login.poll": OperationSpec<LoginPollInput, Contracts.LoginPollOutput>;
   readonly "auth.login.start": OperationSpec<LoginStartInput, Contracts.LoginStartOutput>;
   readonly "auth.whoami": OperationSpec<EmptyInput, Contracts.CallerView>;
+  readonly "batches.get": OperationSpec<batchIDInput, BatchView>;
+  readonly "batches.list": OperationSpec<listInput, batchesListOutput>;
+  readonly "collections.delete": OperationSpec<idInput, deleteAck>;
+  readonly "collections.export": OperationSpec<exportCollectionsInput, CollectionBundle>;
+  readonly "collections.get": OperationSpec<idInput, StoredCollection>;
+  readonly "collections.import": OperationSpec<importCollectionsInput, importCollectionsOutput>;
+  readonly "collections.list": OperationSpec<emptyInput, collectionsListOutput>;
+  readonly "collections.patchSceneTags": OperationSpec<PatchSceneTagsInput, StoredCollection | Contracts.ProposalInterceptResult>;
+  readonly "collections.save": OperationSpec<saveCollectionInput, StoredCollection>;
+  readonly "compute.colab.authComplete": OperationSpec<ComputeColabAuthCompleteInput, RemoteSessionState>;
+  readonly "compute.colab.authStart": OperationSpec<emptyInput, ComputeColabAuthStartOutput>;
+  readonly "compute.colab.createSshKey": OperationSpec<ComputeSshKeyInput, ComputeSshKeyView>;
+  readonly "compute.colab.share": OperationSpec<ComputeColabShareInput, RemoteExecOutput>;
+  readonly "compute.colab.stage": OperationSpec<ComputeColabStageInput, Contracts.JobView>;
+  readonly "compute.colab.stop": OperationSpec<ComputeColabStopInput, ComputeStatusOutput>;
+  readonly "compute.colab.tunnel": OperationSpec<ComputeColabTunnelInput, ComputeColabTunnelView>;
+  readonly "compute.colab.up": OperationSpec<ComputeColabUpInput, Contracts.JobView | Contracts.JobView>;
+  readonly "compute.local.start": OperationSpec<ComputeLocalStartInput, ComputeInstanceView>;
+  readonly "compute.local.stop": OperationSpec<emptyInput, ComputeInstanceView>;
+  readonly "compute.preflight": OperationSpec<emptyInput, PreflightReport>;
+  readonly "compute.setActive": OperationSpec<ComputeSetActiveInput, ComputeInstanceView>;
+  readonly "compute.status": OperationSpec<emptyInput, ComputeStatusOutput>;
   readonly "config.get": OperationSpec<ConfigKeyInput, Contracts.ConfigEntryView>;
   readonly "config.list": OperationSpec<EmptyInput, readonly (Contracts.ConfigEntryView)[]>;
   readonly "config.reset": OperationSpec<ConfigKeyInput, Contracts.SetConfigOutcome>;
@@ -158,6 +1497,16 @@ export interface OperationMap {
   readonly "config.set": OperationSpec<ConfigSetInput, Contracts.SetConfigOutcome>;
   readonly "diag.record": OperationSpec<DiagRecordInput, DiagRecordOutput>;
   readonly "diag.show": OperationSpec<DiagShowInput, readonly (Contracts.Event)[]>;
+  readonly "dictionary.customTags.delete": OperationSpec<CustomTagDeleteInput, AckOutput>;
+  readonly "dictionary.customTags.list": OperationSpec<CustomTagsListInput, CustomTagsListOutput>;
+  readonly "dictionary.customTags.upsert": OperationSpec<CustomTagUpsertInput, CustomTagEntry>;
+  readonly "dictionary.lint": OperationSpec<LintInput, LintOutput>;
+  readonly "dictionary.lintRules.get": OperationSpec<EmptyInput, LintRulesDocument>;
+  readonly "dictionary.lintRules.update": OperationSpec<LintRulesDocument, LintRulesDocument>;
+  readonly "dictionary.lookup": OperationSpec<LookupInput, LookupOutput>;
+  readonly "dictionary.search": OperationSpec<SearchInput, SearchOutput>;
+  readonly "dictionary.suggest": OperationSpec<SuggestInput, SuggestOutput>;
+  readonly "dictionary.whitelistTag": OperationSpec<WhitelistTagInput, CustomTagEntry>;
   readonly "job.approve": OperationSpec<JobIDInput, Contracts.JobView>;
   readonly "job.cancel": OperationSpec<JobIDInput, Contracts.JobView>;
   readonly "job.input": OperationSpec<JobInputSubmit, AckOutput>;
@@ -165,13 +1514,60 @@ export interface OperationMap {
   readonly "job.output": OperationSpec<JobOutputInput, readonly (Contracts.JobOutputLine)[]>;
   readonly "job.reject": OperationSpec<JobRejectInput, Contracts.JobView>;
   readonly "job.view": OperationSpec<JobIDInput, Contracts.JobView>;
+  readonly "llm.settings.get": OperationSpec<emptyInput, LLMSettingsView>;
+  readonly "llm.settings.update": OperationSpec<LLMSettingsUpdateInput, LLMSettingsView>;
+  readonly "llm.testConnection": OperationSpec<llmTestInput, llmTestOutput>;
+  readonly "lora.audit": OperationSpec<LoraProjectNameInput, DatasetAuditReport>;
+  readonly "lora.baseModels": OperationSpec<emptyInput, readonly (ModelSpec)[]>;
+  readonly "lora.calibrate": OperationSpec<LoraProjectNameInput, ColorCalibrationReport>;
+  readonly "lora.calibrationOverride": OperationSpec<LoraCalibrationOverrideInput, ColorCalibrationReport | Contracts.ProposalInterceptResult>;
+  readonly "lora.colab.fetchModels": OperationSpec<LoraColabFetchModelsInput, RemoteExecOutput>;
+  readonly "lora.colab.readiness": OperationSpec<LoraProjectNameInput, ColabReadinessView>;
+  readonly "lora.colab.sync": OperationSpec<LoraColabSyncInput, LoraColabSyncOutput>;
+  readonly "lora.colab.train": OperationSpec<LoraColabTrainInput, Contracts.JobView | Contracts.JobView>;
+  readonly "lora.items.batchTag": OperationSpec<LoraBatchTagInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
+  readonly "lora.items.batchUpsert": OperationSpec<LoraBatchUpsertItemsInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
+  readonly "lora.items.delete": OperationSpec<LoraDeleteItemsInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
+  readonly "lora.items.update": OperationSpec<LoraUpdateItemInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
+  readonly "lora.plan": OperationSpec<LoraPlanInput, TrainingPlanView>;
+  readonly "lora.prepare": OperationSpec<LoraPrepareInput, LoraPreparedDatasetView>;
+  readonly "lora.projects.create": OperationSpec<LoraCreateProjectInput, LoraProjectDetail>;
+  readonly "lora.projects.delete": OperationSpec<LoraProjectNameInput, Record<string, boolean>>;
+  readonly "lora.projects.get": OperationSpec<LoraProjectNameInput, LoraProjectDetail>;
+  readonly "lora.projects.list": OperationSpec<emptyInput, readonly (LoraProjectSummary)[]>;
+  readonly "lora.projects.updateConfig": OperationSpec<LoraUpdateConfigInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
+  readonly "lora.tag": OperationSpec<LoraProjectNameInput, LoraProjectDetail>;
+  readonly "lora.watermarkScan": OperationSpec<LoraProjectNameInput, LoraProjectDetail>;
+  readonly "models.delete": OperationSpec<DeleteModelInput, AckOutput>;
+  readonly "models.download": OperationSpec<ModelDownloadPayload, Contracts.JobView>;
+  readonly "models.list": OperationSpec<ListModelsInput, ListModelsOutput>;
+  readonly "models.scan": OperationSpec<EmptyInput, ListModelsOutput>;
+  readonly "models.stageProfiles": OperationSpec<EmptyInput, StageProfilesOutput>;
+  readonly "models.upsert": OperationSpec<UpsertModelInput, ModelEntry>;
+  readonly "models.verify": OperationSpec<VerifyModelInput, ModelEntry>;
+  readonly "models.visionSpecs": OperationSpec<EmptyInput, VisionSpecsOutput>;
+  readonly "presets.delete": OperationSpec<idInput, deleteAck>;
+  readonly "presets.get": OperationSpec<idInput, StoredPreset>;
+  readonly "presets.list": OperationSpec<emptyInput, presetsListOutput>;
+  readonly "presets.save": OperationSpec<savePresetInput, StoredPreset>;
   readonly "proposal.close": OperationSpec<IDInput, Contracts.ProposalView>;
   readonly "proposal.diff": OperationSpec<IDInput, Contracts.ProposalDiff>;
   readonly "proposal.list": OperationSpec<ProposalListInput, readonly (Contracts.ProposalView)[]>;
   readonly "proposal.merge": OperationSpec<IDInput, Contracts.ProposalView>;
   readonly "proposal.revert": OperationSpec<IDInput, Contracts.ProposalView>;
   readonly "proposal.view": OperationSpec<IDInput, Contracts.ProposalView>;
+  readonly "runs.cancel": OperationSpec<runIDInput, RunView>;
+  readonly "runs.cancelBatch": OperationSpec<batchIDInput, BatchView>;
+  readonly "runs.delete": OperationSpec<runIDInput, deleteRunOutput>;
+  readonly "runs.get": OperationSpec<runIDInput, RunView>;
+  readonly "runs.inputs": OperationSpec<runIDInput, readonly (RunInputItem)[]>;
+  readonly "runs.list": OperationSpec<listInput, runsListOutput>;
+  readonly "runs.submit": OperationSpec<RunSubmitRequest, RunView>;
+  readonly "runs.submitBatch": OperationSpec<BatchSubmitRequest, BatchView>;
+  readonly "scene.compile": OperationSpec<sceneCompileInput, PreviewCompileOutput>;
+  readonly "scene.previewCompile": OperationSpec<PreviewCompileInput, PreviewCompileOutput>;
   readonly "status": OperationSpec<EmptyInput, Contracts.HostStatus>;
+  readonly "studio.sceneToTags": OperationSpec<sceneToTagsInput, SceneTagGroups>;
   readonly "system.fonts": OperationSpec<EmptyInput, SystemFontsOutput>;
   readonly "system.screenshot": OperationSpec<EmptyInput, SystemScreenshotOutput>;
   readonly "token.create": OperationSpec<TokenCreateInput, Contracts.MintedTokenView>;
@@ -182,6 +1578,20 @@ export interface OperationMap {
   readonly "token.resource.remove": OperationSpec<TokenResourceInput, Contracts.TokenView>;
   readonly "token.revoke": OperationSpec<IDInput, Contracts.TokenView>;
   readonly "token.view": OperationSpec<IDInput, Contracts.TokenView>;
+  readonly "vision.analyze": OperationSpec<VisionAnalyzeInput, VisionAnalyzeOutput>;
+  readonly "vision.characterColors.extract": OperationSpec<VisionCharacterColorsInput, VisionCharacterColorsOutput>;
+  readonly "vision.nsfw.check": OperationSpec<VisionNsfwCheckInput, MediaPolicyDecision>;
+  readonly "vision.nsfw.evaluate": OperationSpec<VisionNsfwEvaluateInput, NsfwEvaluationReport>;
+  readonly "vision.nsfw.scan": OperationSpec<VisionNsfwScanInput, VisionNsfwScanOutput>;
+  readonly "vision.nsfw.setOverride": OperationSpec<VisionNsfwOverrideInput, SafetyView>;
+  readonly "vision.palette.recompute": OperationSpec<VisionPaletteRecomputeInput, VisionPaletteRecomputeOutput>;
+  readonly "vision.unload": OperationSpec<VisionUnloadInput, VisionUnloadOutput>;
+  readonly "vision.watermarks.detect": OperationSpec<VisionWatermarkDetectInput, VisionWatermarkView>;
+  readonly "vision.watermarks.update": OperationSpec<VisionWatermarkUpdateInput, VisionWatermarkView | Contracts.ProposalInterceptResult>;
+  readonly "workflows.compile": OperationSpec<WorkflowCompileRequest, CompiledWorkflowPlan>;
+  readonly "workflows.detail": OperationSpec<workflowNameInput, WorkflowDetail>;
+  readonly "workflows.list": OperationSpec<emptyInput, workflowsListOutput>;
+  readonly "workflows.normalizePrompt": OperationSpec<normalizePromptInput, Record<string, unknown>>;
 }
 
 export type OperationName = keyof OperationMap;

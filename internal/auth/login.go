@@ -1,25 +1,23 @@
 package auth
 
 import (
+	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"crypto/rand"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
-// 32-character unambiguous alphabet strictly excluding 0, O, 1, I.
 const userCodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 type loginEntry struct {
-	req       contract.PendingLoginRequest
-	state     contract.LoginPollState
-	tokenID   string
-	plaintext string
+	req                contract.PendingLoginRequest
+	state              contract.LoginPollState
+	tokenID, plaintext string
 }
 
 func generateUserCode() (string, error) {
@@ -28,49 +26,26 @@ func generateUserCode() (string, error) {
 		return "", err
 	}
 	var chars [9]byte
-	for i := 0; i < 4; i++ {
-		chars[i] = userCodeAlphabet[int(b[i])&31]
+	for i := range 4 {
+		chars[i], chars[5+i] = userCodeAlphabet[int(b[i])&31], userCodeAlphabet[int(b[4+i])&31]
 	}
 	chars[4] = '-'
-	for i := 0; i < 4; i++ {
-		chars[5+i] = userCodeAlphabet[int(b[4+i])&31]
-	}
 	return string(chars[:]), nil
 }
-
-func normalizeUserCode(s string) string {
-	return strings.ToUpper(strings.TrimSpace(s))
-}
-
-func (s *Service) loginTTL() time.Duration {
-	if s.cfg != nil && s.cfg.Tuning().Auth.Login.RequestTtl > 0 {
-		return s.cfg.Tuning().Auth.Login.RequestTtl
-	}
-	return 10 * time.Minute
-}
-
 func (s *Service) StartLogin(ctx context.Context, clientName string, requested contract.GrantSpec) (contract.LoginStartOutput, error) {
 	return s.startDeviceFlow(ctx, clientName, "", normalizeGrant(requested))
 }
-
 func (s *Service) StartRefresh(ctx context.Context, caller Caller, clientName string, addGrant contract.GrantSpec) (contract.LoginStartOutput, error) {
 	if caller.Kind() != "token" || caller.Token() == nil {
 		return contract.LoginStartOutput{}, diag.NewFault(contract.ErrUnauthorized, "token caller required to refresh permissions", nil)
 	}
-	cur := caller.Token()
-	merged := mergeGrants(contract.GrantSpec{
-		OwnerLevel:  cur.OwnerLevel,
-		Scope:       cur.Scope,
-		Permissions: cur.Permissions,
-		Images:      cur.Images,
-		Resources:   cur.Resources,
-	}, addGrant)
-	if clientName == "" {
-		clientName = cur.Name
+	cur, ok := s.loadLiveCallerToken(ctx, caller)
+	if !ok || cur.RevokedAt != nil || !time.Now().UTC().Before(cur.ExpiresAt) {
+		return contract.LoginStartOutput{}, diag.NewFault(contract.ErrUnauthorized, "token is revoked or expired", nil)
 	}
-	return s.startDeviceFlow(ctx, clientName, cur.ID, merged)
+	merged := mergeGrants(contract.GrantSpec{OwnerLevel: cur.OwnerLevel, Scope: cur.Scope, Permissions: cur.Permissions, Images: cur.Images, Resources: cur.Resources}, addGrant)
+	return s.startDeviceFlow(ctx, cmp.Or(clientName, cur.Name), cur.ID, merged)
 }
-
 func mergeGrants(base, add contract.GrantSpec) contract.GrantSpec {
 	out := normalizeGrant(base)
 	if add.OwnerLevel {
@@ -89,62 +64,34 @@ func mergeGrants(base, add contract.GrantSpec) contract.GrantSpec {
 		out.Images = add.Images
 	}
 	for _, area := range contract.AllPermissionAreas {
-		if add.Permissions != nil {
-			if lvl := add.Permissions[area]; lvl.Rank() > out.Permissions[area].Rank() {
-				out.Permissions[area] = lvl
-			}
+		if add.Permissions != nil && add.Permissions[area].Rank() > out.Permissions[area].Rank() {
+			out.Permissions[area] = add.Permissions[area]
 		}
 	}
-	out.Resources = dedupResources(append(append([]contract.ResourceRef(nil), base.Resources...), add.Resources...))
+	out.Resources = dedupResources(append(slices.Clone(base.Resources), add.Resources...))
 	return normalizeGrant(out)
 }
-
 func (s *Service) startDeviceFlow(ctx context.Context, clientName, refreshTokenID string, grant contract.GrantSpec) (contract.LoginStartOutput, error) {
-	clientName = strings.TrimSpace(clientName)
-	if clientName == "" {
-		clientName = "workbench-cli"
-	}
 	code, err := generateUserCode()
 	if err != nil {
 		return contract.LoginStartOutput{}, err
 	}
-	now := time.Now().UTC()
-	exp := now.Add(s.loginTTL())
-	reqID := newID("lgn")
-
-	pending := contract.PendingLoginRequest{
-		RequestID:      reqID,
-		UserCode:       code,
-		ClientName:     clientName,
-		RefreshTokenID: refreshTokenID,
-		Requested:      grant,
-		CreatedAt:      now,
-		ExpiresAt:      exp,
+	ttl := 10 * time.Minute
+	if s.cfg != nil && s.cfg.Tuning().Auth.Login.RequestTtl > 0 {
+		ttl = s.cfg.Tuning().Auth.Login.RequestTtl
 	}
-
+	now, reqID := time.Now().UTC(), newID("lgn")
+	exp := now.Add(ttl)
+	pending := contract.PendingLoginRequest{RequestID: reqID, UserCode: code, ClientName: cmp.Or(strings.TrimSpace(clientName), "workbench-cli"), RefreshTokenID: refreshTokenID, Requested: grant, CreatedAt: now, ExpiresAt: exp}
 	s.loginMu.Lock()
 	s.pruneOldLoginsLocked(now)
-	s.logins[reqID] = &loginEntry{
-		req:   pending,
-		state: contract.LoginPending,
-	}
+	s.logins[reqID] = &loginEntry{req: pending, state: contract.LoginPending}
 	s.loginMu.Unlock()
-
 	if s.work != nil {
-		s.work.Publish(ctx, contract.StagedEvent{
-			Event:       contract.EventLoginRequested{Request: pending},
-			Domains:     []string{"auth"},
-			Sensitivity: contract.SensOwnerOnly,
-		})
+		s.work.Publish(ctx, contract.StagedEvent{Event: contract.EventLoginRequested{Request: pending}, Domains: []string{"auth"}, Sensitivity: contract.SensOwnerOnly})
 	}
-
-	return contract.LoginStartOutput{
-		RequestID: reqID,
-		UserCode:  code,
-		ExpiresAt: exp,
-	}, nil
+	return contract.LoginStartOutput{RequestID: reqID, UserCode: code, ExpiresAt: exp}, nil
 }
-
 func (s *Service) pruneOldLoginsLocked(now time.Time) {
 	for id, entry := range s.logins {
 		if entry.state == contract.LoginPending && !now.Before(entry.req.ExpiresAt) {
@@ -155,126 +102,90 @@ func (s *Service) pruneOldLoginsLocked(now time.Time) {
 		}
 	}
 }
-
-func (s *Service) findLoginLocked(idOrCode string) (*loginEntry, bool) {
-	if e, ok := s.logins[idOrCode]; ok {
-		return e, true
-	}
-	norm := normalizeUserCode(idOrCode)
-	for _, e := range s.logins {
-		if e.req.UserCode == norm {
-			return e, true
+func (s *Service) requirePendingLocked(idOrCode string) (*loginEntry, error) {
+	entry, ok := s.logins[idOrCode]
+	if !ok {
+		norm := strings.ToUpper(strings.TrimSpace(idOrCode))
+		for _, e := range s.logins {
+			if e.req.UserCode == norm {
+				entry, ok = e, true
+				break
+			}
 		}
 	}
-	return nil, false
+	if !ok {
+		return nil, diag.NewFault(contract.ErrNotFound, fmt.Sprintf("login request %q not found", idOrCode), nil)
+	}
+	if entry.state == contract.LoginPending && !time.Now().UTC().Before(entry.req.ExpiresAt) {
+		entry.state = contract.LoginExpired
+	}
+	if entry.state != contract.LoginPending {
+		return nil, diag.NewFault(contract.ErrConflict, fmt.Sprintf("login request is %s", entry.state), map[string]any{"state": string(entry.state)})
+	}
+	return entry, nil
 }
-
 func (s *Service) PollLogin(_ context.Context, requestID string) (contract.LoginPollOutput, error) {
-	now := time.Now().UTC()
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
-
 	entry, ok := s.logins[requestID]
 	if !ok {
 		return contract.LoginPollOutput{}, diag.NewFault(contract.ErrNotFound, "login request not found", map[string]any{"requestId": requestID})
 	}
-	if entry.state == contract.LoginPending && !now.Before(entry.req.ExpiresAt) {
+	if entry.state == contract.LoginPending && !time.Now().UTC().Before(entry.req.ExpiresAt) {
 		entry.state = contract.LoginExpired
 	}
-	out := contract.LoginPollOutput{
-		State:   entry.state,
-		TokenID: entry.tokenID,
-	}
+	out := contract.LoginPollOutput{State: entry.state, TokenID: entry.tokenID}
 	if entry.state == contract.LoginApproved && entry.plaintext != "" {
-		out.Plaintext = entry.plaintext
-		entry.plaintext = ""
+		out.Plaintext, entry.plaintext = entry.plaintext, ""
 	}
 	return out, nil
 }
-
 func (s *Service) ListPendingLogins(_ context.Context) ([]contract.PendingLoginRequest, error) {
-	now := time.Now().UTC()
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
-
-	s.pruneOldLoginsLocked(now)
-	out := []contract.PendingLoginRequest{}
+	s.pruneOldLoginsLocked(time.Now().UTC())
+	out := make([]contract.PendingLoginRequest, 0)
 	for _, entry := range s.logins {
 		if entry.state == contract.LoginPending {
 			out = append(out, entry.req)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt.Before(out[j].CreatedAt)
-	})
+	slices.SortFunc(out, func(a, b contract.PendingLoginRequest) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out, nil
 }
-
 func (s *Service) ApproveLogin(ctx context.Context, requestIDOrCode string, overrideGrant *contract.GrantSpec, expiresIn *time.Duration) (contract.TokenView, error) {
-	now := time.Now().UTC()
 	s.loginMu.Lock()
-	entry, ok := s.findLoginLocked(requestIDOrCode)
-	if !ok {
+	entry, err := s.requirePendingLocked(requestIDOrCode)
+	if err != nil {
 		s.loginMu.Unlock()
-		return contract.TokenView{}, diag.NewFault(contract.ErrNotFound, fmt.Sprintf("login request %q not found", requestIDOrCode), nil)
-	}
-	if entry.state == contract.LoginPending && !now.Before(entry.req.ExpiresAt) {
-		entry.state = contract.LoginExpired
-	}
-	if entry.state != contract.LoginPending {
-		st := entry.state
-		s.loginMu.Unlock()
-		return contract.TokenView{}, diag.NewFault(contract.ErrConflict, fmt.Sprintf("login request is %s", st), map[string]any{"state": string(st)})
+		return contract.TokenView{}, err
 	}
 	reqCopy := entry.req
 	s.loginMu.Unlock()
-
 	finalGrant := reqCopy.Requested
 	if overrideGrant != nil {
 		finalGrant = normalizeGrant(*overrideGrant)
 	}
-
-	minted, err := s.CreateToken(ctx, CreateTokenReq{
-		Name:      reqCopy.ClientName,
-		Note:      "Approved via device login " + reqCopy.UserCode,
-		Grant:     finalGrant,
-		ExpiresIn: expiresIn,
-	})
+	minted, err := s.CreateToken(ctx, CreateTokenReq{Name: reqCopy.ClientName, Note: "Approved via device login " + reqCopy.UserCode, Grant: finalGrant, ExpiresIn: expiresIn})
 	if err != nil {
 		return contract.TokenView{}, err
 	}
-
 	if reqCopy.RefreshTokenID != "" {
 		_, _ = s.RevokeToken(ctx, reqCopy.RefreshTokenID)
 	}
-
 	s.loginMu.Lock()
 	if cur, exists := s.logins[reqCopy.RequestID]; exists && cur.state == contract.LoginPending {
-		cur.state = contract.LoginApproved
-		cur.tokenID = minted.Token.ID
-		cur.plaintext = minted.Plaintext
+		cur.state, cur.tokenID, cur.plaintext = contract.LoginApproved, minted.Token.ID, minted.Plaintext
 	}
 	s.loginMu.Unlock()
-
 	return minted.Token, nil
 }
-
 func (s *Service) DenyLogin(_ context.Context, requestIDOrCode string) error {
-	now := time.Now().UTC()
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
-
-	entry, ok := s.findLoginLocked(requestIDOrCode)
-	if !ok {
-		return diag.NewFault(contract.ErrNotFound, fmt.Sprintf("login request %q not found", requestIDOrCode), nil)
+	entry, err := s.requirePendingLocked(requestIDOrCode)
+	if err == nil {
+		entry.state, entry.plaintext = contract.LoginDenied, ""
 	}
-	if entry.state == contract.LoginPending && !now.Before(entry.req.ExpiresAt) {
-		entry.state = contract.LoginExpired
-	}
-	if entry.state != contract.LoginPending {
-		return diag.NewFault(contract.ErrConflict, fmt.Sprintf("login request is already %s", entry.state), map[string]any{"state": string(entry.state)})
-	}
-	entry.state = contract.LoginDenied
-	entry.plaintext = ""
-	return nil
+	return err
 }

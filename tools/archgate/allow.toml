@@ -3,7 +3,9 @@
 
 # Repo-relative file paths under internal/domain/* or internal/adapter/* permitted to declare
 # non-hex/non-bitshift protocol or mathematical constants under AG-08.
-magic_constant_files = []
+magic_constant_files = [
+    "internal/domain/training/color_math.go",
+]
 
 # Optional strict domain -> allowed adapter name bindings under AG-01.
 # When a domain key is present, it may only import internal/adapter/<listed>.

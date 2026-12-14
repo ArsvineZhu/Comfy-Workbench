@@ -96,6 +96,10 @@ class _PromptRegistry:
     def register(self, prompt_id: str) -> _PromptWaiter:
         waiter = _PromptWaiter()
         with self._lock:
+            if prompt_id in self._waiters:
+                raise WorkerRpcError(
+                    f"Duplicate active promptId: {prompt_id}", error_code="INVALID_INPUT", code=INVALID_PARAMS
+                )
             self._waiters[prompt_id] = waiter
         return waiter
 
@@ -126,6 +130,7 @@ class RequestContext:
     _prompts: _PromptRegistry
     trace_id: str | None = None
     _prompt_seq: int = field(default=0, init=False)
+    _prompt_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     def check_cancelled(self) -> None:
         if self.cancelled.is_set():
@@ -153,8 +158,10 @@ class RequestContext:
     ) -> str:
         self.check_cancelled()
         if not (key := prompt_id.strip()):
-            self._prompt_seq += 1
-            key = f"{self.request_id}:prompt:{self._prompt_seq}"
+            with self._prompt_lock:
+                self._prompt_seq += 1
+                seq = self._prompt_seq
+            key = f"{self.request_id}:prompt:{seq}"
         waiter = self._prompts.register(key)
         try:
             self._emit(
@@ -261,7 +268,8 @@ class JsonRpcServer:
             )
         finally:
             with self._active_lock:
-                self._active.pop(req_id, None)
+                if self._active.get(req_id) is cancel_event:
+                    self._active.pop(req_id, None)
 
     def _dispatch_line(self, raw_line: bytes) -> None:
         if not (text := raw_line.decode("utf-8", errors="replace").strip()):
@@ -304,6 +312,16 @@ class JsonRpcServer:
         trace_id = rt.strip() if isinstance(rt := msg.get("traceId"), str) and rt.strip() else None
         cancel_event = threading.Event()
         with self._active_lock:
+            if opt_id in self._active:
+                self._write_error(
+                    opt_id,
+                    WorkerRpcError(
+                        f"Duplicate in-flight request id: {opt_id}",
+                        error_code="INVALID_INPUT",
+                        code=INVALID_REQUEST,
+                    ),
+                )
+                return
             self._active[opt_id] = cancel_event
 
         def _runner(rid: RpcId = opt_id, p: JsonDict = params) -> None:

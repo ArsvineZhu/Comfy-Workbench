@@ -174,5 +174,66 @@ class RpcServerTests(unittest.TestCase):
             server_out.close()
 
 
+    def test_duplicate_request_id_and_remote_io_path_traversal(self) -> None:
+        from workbench_worker.colab.remote_io import upload_chunked_or_ssh
+
+        c2s_r, c2s_w = os.pipe()
+        s2c_r, s2c_w = os.pipe()
+        server_in = os.fdopen(c2s_r, "rb", buffering=0)
+        client_in = os.fdopen(c2s_w, "wb", buffering=0)
+        client_out = os.fdopen(s2c_r, "rb")
+        server_out = os.fdopen(s2c_w, "wb", buffering=0)
+
+        server = JsonRpcServer(stdin=server_in, stdout=server_out)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def handle_hold(_params: JsonDict, _ctx: RequestContext) -> JsonDict:
+            entered.set()
+            release.wait(2.0)
+            return {"ok": True}
+
+        server.register("demo.hold", handle_hold)
+        thread = threading.Thread(target=lambda: server.serve_forever(protect_stdio=False), daemon=True)
+        thread.start()
+        try:
+            req_raw = (json.dumps({"jsonrpc": "2.0", "id": 7, "method": "demo.hold", "params": {}}) + "\n").encode()
+            client_in.write(req_raw)
+            client_in.flush()
+            self.assertTrue(entered.wait(2.0))
+            client_in.write(req_raw)
+            client_in.flush()
+            dup_resp = cast("dict[str, object]", json.loads(client_out.readline().decode()))
+            self.assertEqual(dup_resp["id"], 7)
+            self.assertEqual(cast("dict[str, object]", dup_resp["error"])["code"], -32600)
+            release.set()
+            ok_resp = cast("dict[str, object]", json.loads(client_out.readline().decode()))
+            self.assertEqual(ok_resp["result"], {"ok": True})
+        finally:
+            release.set()
+            client_in.close()
+            thread.join(timeout=5.0)
+            client_out.close()
+            server_in.close()
+            server_out.close()
+
+        with self.assertRaises(ValueError):
+            upload_chunked_or_ssh(
+                "s1",
+                b"abc",
+                part_prefix="../evil",
+                upload_part_bytes=1024,
+                remote_tmp_path="/tmp/ok.bin",
+            )
+        with self.assertRaises(ValueError):
+            upload_chunked_or_ssh(
+                "s1",
+                b"abc",
+                part_prefix="safe_part",
+                upload_part_bytes=1024,
+                remote_tmp_path="/tmp/../etc/passwd",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

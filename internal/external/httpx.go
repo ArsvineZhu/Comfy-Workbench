@@ -1,13 +1,13 @@
 package external
 
 import (
+	"comfy-workbench/internal/diag"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
-
-	"comfy-workbench/internal/diag"
 )
 
 type HTTPPolicy int
@@ -18,15 +18,10 @@ const (
 )
 
 type HTTPOptions struct {
-	MaxRedirects           int
-	RequestTimeout         time.Duration
-	ConnectTimeout         time.Duration
-	ExternalConnectTimeout time.Duration
+	MaxRedirects                                           int
+	RequestTimeout, ConnectTimeout, ExternalConnectTimeout time.Duration
 }
-
-type traceTransport struct {
-	base *http.Transport
-}
+type traceTransport struct{ base *http.Transport }
 
 func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	cloned := req.Clone(req.Context())
@@ -35,81 +30,65 @@ func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return t.base.RoundTrip(cloned)
 }
-
-func (t *traceTransport) CloseIdleConnections() {
-	t.base.CloseIdleConnections()
+func (t *traceTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+func posDur(v, def time.Duration) time.Duration {
+	if v > 0 {
+		return v
+	}
+	return def
 }
-
 func NewHTTP(policy HTTPPolicy, opts HTTPOptions) *http.Client {
 	maxRedirects := 5
-	reqTimeout := 30 * time.Second
-	connTimeout := 5 * time.Second
-	extConnTimeout := 10 * time.Second
-
 	if opts.MaxRedirects > 0 {
 		maxRedirects = opts.MaxRedirects
 	}
-	if opts.RequestTimeout > 0 {
-		reqTimeout = opts.RequestTimeout
-	}
-	if opts.ConnectTimeout > 0 {
-		connTimeout = opts.ConnectTimeout
-	}
-	if opts.ExternalConnectTimeout > 0 {
-		extConnTimeout = opts.ExternalConnectTimeout
-	}
-
-	dialTimeout := connTimeout
+	dialTimeout := posDur(opts.ConnectTimeout, 5*time.Second)
 	if policy == PolicyExternal {
-		dialTimeout = extConnTimeout
+		dialTimeout = posDur(opts.ExternalConnectTimeout, 10*time.Second)
 	}
-
 	tr := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   dialTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     policy == PolicyExternal,
-		MaxIdleConns:          64,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   dialTimeout,
-		ExpectContinueTimeout: 1 * time.Second,
+		DialContext:       (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2: policy == PolicyExternal, MaxIdleConns: 64, IdleConnTimeout: 60 * time.Second,
+		TLSHandshakeTimeout: dialTimeout, ExpectContinueTimeout: time.Second,
 	}
-	if policy == PolicyLoopback {
-		tr.Proxy = nil
-	} else {
+	if policy != PolicyLoopback {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
-
 	return &http.Client{
 		Transport: &traceTransport{base: tr},
-		Timeout:   reqTimeout,
+		Timeout:   posDur(opts.RequestTimeout, 30*time.Second),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirects {
 				return fmt.Errorf("stopped after %d redirects", maxRedirects)
 			}
-			if len(via) > 0 {
-				originHost := canonicalHost(via[0].URL.Host, via[0].URL.Scheme)
-				nextHost := canonicalHost(req.URL.Host, req.URL.Scheme)
-				if !strings.EqualFold(originHost, nextHost) {
+			for _, prev := range via {
+				if !sameOrigin(prev.URL, req.URL) {
 					req.Header.Del("Authorization")
 					req.Header.Del("Proxy-Authorization")
+					req.Header.Del("Cookie")
+					break
 				}
 			}
 			return nil
 		},
 	}
 }
-
-func canonicalHost(hostport, scheme string) string {
-	h := strings.ToLower(hostport)
-	if !strings.Contains(h, ":") {
-		switch strings.ToLower(scheme) {
-		case "https":
-			return h + ":443"
-		case "http":
-			return h + ":80"
-		}
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
 	}
-	return h
+	sa, sb := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	return sa == sb && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a, sa) == effectivePort(b, sb)
+}
+func effectivePort(u *url.URL, scheme string) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if scheme == "https" {
+		return "443"
+	}
+	if scheme == "http" {
+		return "80"
+	}
+	return ""
 }

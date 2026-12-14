@@ -24,6 +24,8 @@ export type LintSeverity = "info" | "warning" | "error";
 
 export type LoginPollState = "pending" | "approved" | "denied" | "expired";
 
+export type MediaPolicyMode = "show" | "blur" | "hide";
+
 export type MediaVariant = "blob" | "thumb" | "mask";
 
 export type PermissionArea = "studio" | "runs" | "assets" | "lora" | "compute" | "models" | "settings";

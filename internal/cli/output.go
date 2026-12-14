@@ -2,28 +2,25 @@ package cli
 
 import (
 	"bytes"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"encoding/json"
 	"fmt"
+	"github.com/itchyny/gojq"
 	"io"
 	"reflect"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"text/template"
-
-	"github.com/itchyny/gojq"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 const listJSONFieldsSentinel = "__LIST_FIELDS__"
 
 type OutputOpts struct {
-	JSONFields string
-	JQ         string
-	Template   string
-	IsTTY      bool
+	JSONFields, JQ, Template string
+	IsTTY                    bool
 }
 
 func SchemaFieldNames(rt reflect.Type) []string {
@@ -34,40 +31,29 @@ func SchemaFieldNames(rt reflect.Type) []string {
 		return nil
 	}
 	var names []string
-	for i := 0; i < rt.NumField(); i++ {
+	for i := range rt.NumField() {
 		f := rt.Field(i)
-		if !f.IsExported() {
+		if tag := f.Tag.Get("json"); !f.IsExported() || tag == "-" {
 			continue
+		} else if head, _, _ := strings.Cut(tag, ","); head != "" {
+			names = append(names, head)
+		} else {
+			names = append(names, f.Name)
 		}
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		name := f.Name
-		if tag != "" {
-			parts := strings.Split(tag, ",")
-			if parts[0] != "" {
-				name = parts[0]
-			}
-		}
-		names = append(names, name)
 	}
 	return names
 }
-
 func PrintAvailableFields(w io.Writer, fields []string) error {
-	sorted := append([]string(nil), fields...)
-	sort.Strings(sorted)
+	sorted := slices.Clone(fields)
+	slices.Sort(sorted)
 	_, _ = fmt.Fprintln(w, "Specify one or more comma-separated fields for `--json`:")
 	for _, f := range sorted {
 		_, _ = fmt.Fprintf(w, "  %s\n", f)
 	}
 	return nil
 }
-
 func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts OutputOpts) error {
 	orderedFields := SchemaFieldNames(outType)
-
 	if opts.JSONFields == listJSONFieldsSentinel {
 		if len(orderedFields) == 0 {
 			var probe any
@@ -76,24 +62,19 @@ func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts O
 		}
 		return PrintAvailableFields(w, orderedFields)
 	}
-
 	var val any
 	if err := json.Unmarshal(raw, &val); err != nil {
 		return err
 	}
-
 	if opts.JSONFields != "" {
-		projected, err := projectJSONFields(val, opts.JSONFields, orderedFields)
-		if err != nil {
+		var err error
+		if val, err = projectJSONFields(val, opts.JSONFields, orderedFields); err != nil {
 			return err
 		}
-		val = projected
 	}
-
 	if opts.JQ != "" {
 		return runJQ(w, val, opts.JQ)
 	}
-
 	if opts.Template != "" {
 		tmpl, err := template.New("cli").Parse(opts.Template)
 		if err != nil {
@@ -104,13 +85,12 @@ func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts O
 			return diag.Wrap(err, contract.ErrValidation, "template execution failed", nil)
 		}
 		out := buf.String()
-		_, _ = io.WriteString(w, out)
 		if !strings.HasSuffix(out, "\n") {
-			_, _ = io.WriteString(w, "\n")
+			out += "\n"
 		}
-		return nil
+		_, err = io.WriteString(w, out)
+		return err
 	}
-
 	if opts.JSONFields != "" {
 		enc, err := json.MarshalIndent(val, "", "  ")
 		if err != nil {
@@ -119,10 +99,8 @@ func FormatOutput(w io.Writer, raw json.RawMessage, outType reflect.Type, opts O
 		_, err = fmt.Fprintln(w, string(enc))
 		return err
 	}
-
 	return renderTabular(w, val, orderedFields, opts.IsTTY)
 }
-
 func extractDynamicKeys(v any) []string {
 	switch x := v.(type) {
 	case map[string]any:
@@ -130,7 +108,7 @@ func extractDynamicKeys(v any) []string {
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		return keys
 	case []any:
 		if len(x) > 0 {
@@ -139,54 +117,40 @@ func extractDynamicKeys(v any) []string {
 	}
 	return nil
 }
-
 func projectJSONFields(val any, spec string, known []string) (any, error) {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "*" || strings.EqualFold(trimmed, "all") {
 		return val, nil
 	}
-	parts := strings.Split(trimmed, ",")
 	var wanted []string
-	knownSet := map[string]bool{}
-	for _, k := range known {
-		knownSet[k] = true
-	}
-	for _, p := range parts {
-		f := strings.TrimSpace(p)
-		if f == "" {
-			continue
+	for _, p := range strings.Split(trimmed, ",") {
+		if f := strings.TrimSpace(p); f != "" {
+			if len(known) > 0 && !slices.Contains(known, f) {
+				return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("unknown json field %q", f), map[string]any{"field": f, "available": known})
+			}
+			wanted = append(wanted, f)
 		}
-		if len(knownSet) > 0 && !knownSet[f] {
-			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("unknown json field %q", f), map[string]any{"field": f, "available": known})
-		}
-		wanted = append(wanted, f)
 	}
 	if len(wanted) == 0 {
 		return val, nil
 	}
-
 	projectMap := func(m map[string]any) map[string]any {
 		out := make(map[string]any, len(wanted))
 		for _, f := range wanted {
-			if v, exists := m[f]; exists {
-				out[f] = v
-			} else {
-				out[f] = nil
-			}
+			out[f] = m[f]
 		}
 		return out
 	}
-
 	switch typed := val.(type) {
 	case map[string]any:
 		return projectMap(typed), nil
 	case []any:
-		out := make([]any, 0, len(typed))
-		for _, elem := range typed {
+		out := make([]any, len(typed))
+		for i, elem := range typed {
 			if m, ok := elem.(map[string]any); ok {
-				out = append(out, projectMap(m))
+				out[i] = projectMap(m)
 			} else {
-				out = append(out, elem)
+				out[i] = elem
 			}
 		}
 		return out, nil
@@ -194,82 +158,73 @@ func projectJSONFields(val any, spec string, known []string) (any, error) {
 		return val, nil
 	}
 }
-
 func runJQ(w io.Writer, val any, expr string) error {
 	query, err := gojq.Parse(expr)
 	if err != nil {
 		return diag.Wrap(err, contract.ErrValidation, "invalid --jq expression", nil)
 	}
-	iter := query.Run(val)
-	for {
+	for iter := query.Run(val); ; {
 		item, ok := iter.Next()
 		if !ok {
-			break
+			return nil
 		}
 		if err, isErr := item.(error); isErr {
 			return diag.Wrap(err, contract.ErrValidation, "jq evaluation failed", nil)
 		}
-		switch s := item.(type) {
-		case string:
+		if s, ok := item.(string); ok {
 			_, _ = fmt.Fprintln(w, s)
-		default:
-			b, err := json.Marshal(item)
-			if err != nil {
-				return err
-			}
-			_, _ = fmt.Fprintln(w, string(b))
+			continue
 		}
+		b, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(w, string(b))
 	}
-	return nil
 }
-
 func formatCell(v any) string {
 	if v == nil {
 		return "-"
 	}
 	switch x := v.(type) {
 	case string:
-		return strings.ReplaceAll(strings.ReplaceAll(x, "\t", " "), "\n", " ")
+		return strings.NewReplacer("\t", " ", "\n", " ").Replace(x)
 	case float64:
 		if float64(int64(x)) == x {
-			return fmt.Sprintf("%d", int64(x))
+			return strconv.FormatInt(int64(x), 10)
 		}
 		return fmt.Sprintf("%v", x)
 	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
+		return strconv.FormatBool(x)
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
-			return fmt.Sprint(x)
+		if b, err := json.Marshal(x); err == nil {
+			return string(b)
 		}
-		return string(b)
+		return fmt.Sprint(x)
 	}
 }
-
 func orderedKeysForObject(m map[string]any, schemaOrder []string) []string {
-	if len(schemaOrder) > 0 {
-		var cols []string
-		for _, k := range schemaOrder {
-			if _, ok := m[k]; ok {
-				cols = append(cols, k)
-			}
-		}
-		if len(cols) > 0 {
-			return cols
+	var cols []string
+	for _, k := range schemaOrder {
+		if _, ok := m[k]; ok {
+			cols = append(cols, k)
 		}
 	}
-	cols := make([]string, 0, len(m))
+	if len(cols) > 0 {
+		return cols
+	}
 	for k := range m {
 		cols = append(cols, k)
 	}
-	sort.Strings(cols)
+	slices.Sort(cols)
 	return cols
 }
-
 func renderTabular(w io.Writer, val any, schemaOrder []string, isTTY bool) error {
+	dst, flush := w, func() error { return nil }
+	if isTTY {
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		dst, flush = tw, tw.Flush
+	}
 	switch typed := val.(type) {
 	case []any:
 		if len(typed) == 0 {
@@ -287,21 +242,11 @@ func renderTabular(w io.Writer, val any, schemaOrder []string, isTTY bool) error
 			cols = orderedKeysForObject(firstObj, nil)
 		}
 		if isTTY {
-			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 			hdrs := make([]string, len(cols))
 			for i, c := range cols {
 				hdrs[i] = strings.ToUpper(c)
 			}
-			_, _ = fmt.Fprintln(tw, strings.Join(hdrs, "\t"))
-			for _, elem := range typed {
-				m, _ := elem.(map[string]any)
-				cells := make([]string, len(cols))
-				for i, c := range cols {
-					cells[i] = formatCell(m[c])
-				}
-				_, _ = fmt.Fprintln(tw, strings.Join(cells, "\t"))
-			}
-			return tw.Flush()
+			_, _ = fmt.Fprintln(dst, strings.Join(hdrs, "\t"))
 		}
 		for _, elem := range typed {
 			m, _ := elem.(map[string]any)
@@ -309,12 +254,10 @@ func renderTabular(w io.Writer, val any, schemaOrder []string, isTTY bool) error
 			for i, c := range cols {
 				cells[i] = formatCell(m[c])
 			}
-			_, _ = fmt.Fprintln(w, strings.Join(cells, "\t"))
+			_, _ = fmt.Fprintln(dst, strings.Join(cells, "\t"))
 		}
-		return nil
-
+		return flush()
 	case map[string]any:
-		// If single wrapper field holds a string slice (like SystemFontsOutput{Fonts: [...]}), print lines cleanly.
 		if len(typed) == 1 {
 			for _, v := range typed {
 				if arr, ok := v.([]any); ok {
@@ -322,19 +265,10 @@ func renderTabular(w io.Writer, val any, schemaOrder []string, isTTY bool) error
 				}
 			}
 		}
-		cols := orderedKeysForObject(typed, schemaOrder)
-		if isTTY {
-			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-			for _, k := range cols {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\n", k, formatCell(typed[k]))
-			}
-			return tw.Flush()
+		for _, k := range orderedKeysForObject(typed, schemaOrder) {
+			_, _ = fmt.Fprintf(dst, "%s\t%s\n", k, formatCell(typed[k]))
 		}
-		for _, k := range cols {
-			_, _ = fmt.Fprintf(w, "%s\t%s\n", k, formatCell(typed[k]))
-		}
-		return nil
-
+		return flush()
 	default:
 		_, err := fmt.Fprintln(w, formatCell(val))
 		return err

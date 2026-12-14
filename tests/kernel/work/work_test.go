@@ -287,3 +287,80 @@ func TestJobLifecyclePromptsApprovalAndBootReconcile(t *testing.T) {
 	_ = db.Close()
 	_ = wp.Close()
 }
+
+func TestPanicRecoverySlowSubscriberAndPromptChildCancel(t *testing.T) {
+	eng, _, wp, cleanup := setupWorkTest(t, 32)
+	if wp == nil {
+		t.Fatal("nil write pool")
+	}
+	defer cleanup()
+	ctx := context.Background()
+
+	eng.RegisterJob(work.JobKind{
+		Name:   "test.panic",
+		Domain: contract.DomainLocalGPU,
+		Run: func(_ context.Context, _ *work.Job) (any, error) {
+			panic("boom-gpu-handler")
+		},
+	})
+	eng.RegisterJob(work.JobKind{
+		Name:   "test.prompt.childcancel",
+		Domain: contract.DomainLocalGPU,
+		Run: func(ctx context.Context, j *work.Job) (any, error) {
+			childCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+			defer cancel()
+			_, err := j.AwaitInput(childCtx, contract.InteractivePrompt{PromptID: "p-sub", Title: "T", Message: "M"})
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("expected DeadlineExceeded, got %w", err)
+			}
+			v, vErr := eng.View(context.Background(), j.ID())
+			if vErr != nil {
+				return nil, vErr
+			}
+			if v.Status != contract.JobRunning || v.PendingPrompt != nil {
+				return nil, fmt.Errorf("expected running with nil PendingPrompt, got %+v", v)
+			}
+			return map[string]any{"recovered": true}, nil
+		},
+	})
+
+	// Unread subscriber saturated beyond buffer must never deadlock Shutdown().
+	subCtx, subCancel := context.WithCancel(ctx)
+	defer subCancel()
+	_, err := eng.Subscribe(subCtx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	for i := 0; i < 400; i++ {
+		eng.Publish(ctx, contract.StagedEvent{Event: contract.EventConfigChanged{Key: "ui.theme", Effect: contract.EffectImmediate}, Domains: []string{"config"}, Sensitivity: contract.SensMetadata})
+	}
+
+	panicID, err := eng.Enqueue(ctx, nil, work.EnqueueReq{Kind: "test.panic", Label: "Panic GPU"})
+	if err != nil {
+		t.Fatalf("Enqueue panic: %v", err)
+	}
+	afterID, err := eng.Enqueue(ctx, nil, work.EnqueueReq{Kind: "test.prompt.childcancel", Label: "After Panic GPU"})
+	if err != nil {
+		t.Fatalf("Enqueue after panic: %v", err)
+	}
+
+	deadline := time.After(5 * time.Second)
+	for {
+		vp, _ := eng.View(ctx, panicID)
+		va, _ := eng.View(ctx, afterID)
+		if vp.Status.IsTerminal() && va.Status.IsTerminal() {
+			if vp.Status != contract.JobFailed {
+				t.Fatalf("expected panic job failed, got %+v", vp)
+			}
+			if va.Status != contract.JobSucceeded {
+				t.Fatalf("expected subsequent GPU job succeeded (slot released + prompt cleared), got %+v", va)
+			}
+			break
+		}
+		select {
+		case <-time.After(15 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("timed out waiting for panic & follow-up jobs")
+		}
+	}
+}

@@ -1,44 +1,28 @@
 package auth
 
 import (
-	"context"
-	"database/sql"
-
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/store"
+	"context"
+	"database/sql"
 )
 
 func (s *Service) RecordRedaction(ctx context.Context, caller Caller, via, op string, res *contract.ResourceRef) {
-	if caller.Kind() != "token" || caller.Token() == nil {
-		return
+	if caller.Kind() == "token" && caller.Token() != nil {
+		_ = s.recordTokenAudit(ctx, caller.Token().ID, via, op, res, contract.DecisionRedacted, false)
 	}
-	_ = s.recordTokenAudit(ctx, caller.Token().ID, via, op, res, contract.DecisionRedacted, false)
 }
-
 func (s *Service) ListAudit(ctx context.Context, tokenID string, limit int) ([]contract.AuditEntry, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	var out []contract.AuditEntry
+	out := make([]contract.AuditEntry, 0)
 	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		var (
-			rows *sql.Rows
-			err  error
-		)
+		query, args := `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log ORDER BY id DESC LIMIT ?`, []any{limit}
 		if tokenID != "" {
-			rows, err = q.QueryContext(ctx, `
-				SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at
-				FROM agent_audit_log
-				WHERE token_id = ?
-				ORDER BY id DESC
-				LIMIT ?`, tokenID, limit)
-		} else {
-			rows, err = q.QueryContext(ctx, `
-				SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at
-				FROM agent_audit_log
-				ORDER BY id DESC
-				LIMIT ?`, limit)
+			query, args = `SELECT id, token_id, via, op, resource_kind, resource_id, decision, trace_id, created_at FROM agent_audit_log WHERE token_id = ? ORDER BY id DESC LIMIT ?`, []any{tokenID, limit}
 		}
+		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -51,19 +35,12 @@ func (s *Service) ListAudit(ctx context.Context, tokenID string, limit int) ([]c
 				return err
 			}
 			if rk.Valid && rid.Valid {
-				e.Resource = &contract.ResourceRef{
-					Kind: contract.ResourceKind(rk.String),
-					ID:   rid.String,
-				}
+				e.Resource = &contract.ResourceRef{Kind: contract.ResourceKind(rk.String), ID: rid.String}
 			}
-			e.Decision = contract.AuditDecision(decStr)
-			e.CreatedAt = parseTS(createdStr)
+			e.Decision, e.CreatedAt = contract.AuditDecision(decStr), parseTS(createdStr)
 			out = append(out, e)
 		}
 		return rows.Err()
 	})
-	if out == nil {
-		out = []contract.AuditEntry{}
-	}
 	return out, err
 }

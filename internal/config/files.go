@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -34,109 +36,73 @@ type directFileCommitter struct{}
 func (directFileCommitter) CommitFile(_ context.Context, path string, data []byte, _ ...contract.StagedEvent) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create config directory", map[string]any{
-			"dir": dir,
-		})
+		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create config directory", map[string]any{"dir": dir})
 	}
 	tmp, err := os.CreateTemp(dir, ".cfg-*.tmp")
 	if err != nil {
-		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create temporary config file", map[string]any{
-			"path": path,
-		})
+		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create temporary config file", map[string]any{"path": path})
 	}
 	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
+	_, wErr := tmp.Write(data)
+	if err := cmp.Or(wErr, tmp.Chmod(0o600), tmp.Sync(), tmp.Close()); err != nil {
 		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	cleanup = false
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
 	return nil
 }
-
-func loadCarrierOverlay(
-	filePath string,
-	carrier contract.ConfigCarrier,
-	format fileFormat,
-	byKey map[string]compiledSetting,
-	validPrefixes map[string]bool,
-	otherPrefixes map[string]bool,
-) (map[string]any, error) {
+func loadCarrierOverlay(filePath string, carrier contract.ConfigCarrier, format fileFormat, byKey map[string]compiledSetting, validPrefixes, otherPrefixes map[string]bool) (map[string]any, error) {
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, fmt.Sprintf("cannot read config file %s", filePath), map[string]any{
-			"file": filePath,
-		})
+		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, fmt.Sprintf("cannot read config file %s", filePath), map[string]any{"file": filePath})
 	}
-
+	bad := func(msg string) (map[string]any, error) { return nil, validationFault(filePath, "", msg) }
 	var root map[string]any
-	switch format {
-	case formatTOML:
+	if format == formatTOML {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			return nil, nil
 		}
 		if err := toml.Unmarshal(raw, &root); err != nil {
-			return nil, validationFault(filePath, "", fmt.Sprintf("invalid TOML syntax in %s: %v", filePath, err))
+			return bad(fmt.Sprintf("invalid TOML syntax in %s: %v", filePath, err))
 		}
-	case formatJSON:
+	} else {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
-			return nil, validationFault(filePath, "", fmt.Sprintf("empty JSON file %s", filePath))
+			return bad(fmt.Sprintf("empty JSON file %s", filePath))
 		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.UseNumber()
-		var decoded any
+		var decoded, trailing any
 		if err := dec.Decode(&decoded); err != nil {
-			return nil, validationFault(filePath, "", fmt.Sprintf("invalid JSON syntax in %s: %v", filePath, err))
+			return bad(fmt.Sprintf("invalid JSON syntax in %s: %v", filePath, err))
 		}
-		var trailing any
 		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return nil, validationFault(filePath, "", fmt.Sprintf("trailing JSON tokens in %s", filePath))
+			return bad(fmt.Sprintf("trailing JSON tokens in %s", filePath))
 		}
-		obj, ok := decoded.(map[string]any)
-		if !ok {
-			return nil, validationFault(filePath, "", fmt.Sprintf("top-level JSON value in %s must be an object", filePath))
+		var ok bool
+		if root, ok = decoded.(map[string]any); !ok {
+			return bad(fmt.Sprintf("top-level JSON value in %s must be an object", filePath))
 		}
-		root = obj
 	}
-
 	flat := make(map[string]any)
-	strictInt := true
-	if err := flattenAndValidateMap(filePath, "", root, carrier, strictInt, byKey, validPrefixes, otherPrefixes, flat); err != nil {
-		return nil, err
-	}
-	return flat, nil
+	return flat, flattenAndValidateMap(filePath, "", root, carrier, true, byKey, validPrefixes, otherPrefixes, flat)
 }
-
 func deepestOtherSection(base string, node map[string]any, otherPrefixes map[string]bool) string {
 	if len(node) == 1 {
 		for k, v := range node {
 			if sub, ok := v.(map[string]any); ok {
-				next := joinKey(base, k)
-				if otherPrefixes[next] {
+				if next := joinKey(base, k); otherPrefixes[next] {
 					return deepestOtherSection(next, sub, otherPrefixes)
 				}
 			}
@@ -144,25 +110,12 @@ func deepestOtherSection(base string, node map[string]any, otherPrefixes map[str
 	}
 	return base
 }
-
-func flattenAndValidateMap(
-	filePath string,
-	prefix string,
-	node map[string]any,
-	carrier contract.ConfigCarrier,
-	strictInt bool,
-	byKey map[string]compiledSetting,
-	validPrefixes map[string]bool,
-	otherPrefixes map[string]bool,
-	out map[string]any,
-) error {
+func flattenAndValidateMap(filePath, prefix string, node map[string]any, carrier contract.ConfigCarrier, strictInt bool, byKey map[string]compiledSetting, validPrefixes, otherPrefixes map[string]bool, out map[string]any) error {
 	for seg, rawVal := range node {
+		keyPath := joinKey(prefix, seg)
 		if seg == "" || strings.Contains(seg, ".") {
-			keyPath := joinKey(prefix, seg)
 			return validationFault(filePath, keyPath, fmt.Sprintf("invalid key segment %q in %s", keyPath, filePath))
 		}
-		keyPath := joinKey(prefix, seg)
-
 		if subMap, isMap := rawVal.(map[string]any); isMap {
 			if _, isLeaf := byKey[keyPath]; isLeaf {
 				return validationFault(filePath, keyPath, fmt.Sprintf("expected scalar value for %q in %s, got table/object", keyPath, filePath))
@@ -179,7 +132,6 @@ func flattenAndValidateMap(
 			}
 			continue
 		}
-
 		entry, exists := byKey[keyPath]
 		if !exists {
 			if validPrefixes[keyPath] {
@@ -190,7 +142,6 @@ func flattenAndValidateMap(
 		if entry.desc.Carrier != carrier {
 			return validationFault(filePath, keyPath, fmt.Sprintf("key %q belongs to carrier %q and cannot appear in %s", keyPath, entry.desc.Carrier, filePath))
 		}
-
 		coerced, err := validateAndNormalizeValue(filePath, entry, rawVal, strictInt)
 		if err != nil {
 			return err
@@ -199,80 +150,50 @@ func flattenAndValidateMap(
 	}
 	return nil
 }
-
-func marshalCarrierFile(
-	carrier contract.ConfigCarrier,
-	ordered []compiledSetting,
-	persisted map[string]any,
-) ([]byte, error) {
-	nested := make(map[string]any)
-	count := 0
+func marshalCarrierFile(carrier contract.ConfigCarrier, ordered []compiledSetting, persisted map[string]any) ([]byte, error) {
+	nested, count := make(map[string]any), 0
 	for _, entry := range ordered {
-		if entry.desc.Carrier != carrier {
-			continue
-		}
 		val, ok := persisted[entry.desc.Key]
-		if !ok || valuesEqual(entry.desc.Kind, val, entry.desc.Default) {
+		if entry.desc.Carrier != carrier || !ok || valuesEqual(entry.desc.Kind, val, entry.desc.Default) {
 			continue
 		}
-		insertNestedKey(nested, entry.desc.Key, serializeDiskValue(entry.desc.Kind, val))
+		if entry.desc.Kind == contract.KindList {
+			src, _ := val.([]string)
+			val = slices.Clone(src)
+		}
+		parts, curr := strings.Split(entry.desc.Key, "."), nested
+		for i, seg := range parts {
+			if i == len(parts)-1 {
+				curr[seg] = val
+			} else {
+				next, ok := curr[seg].(map[string]any)
+				if !ok {
+					next = make(map[string]any)
+					curr[seg] = next
+				}
+				curr = next
+			}
+		}
 		count++
 	}
-
-	switch carrier {
-	case contract.CarrierPreferences:
+	if carrier == contract.CarrierPreferences {
 		if count == 0 {
 			return []byte(""), nil
 		}
 		return toml.Marshal(nested)
-	case contract.CarrierTuning:
-		if count == 0 {
-			return []byte("{}\n"), nil
-		}
-		raw, err := json.MarshalIndent(nested, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		return append(raw, '\n'), nil
-	default:
-		return nil, fmt.Errorf("unsupported carrier %q", carrier)
 	}
-}
-
-func insertNestedKey(root map[string]any, dottedKey string, val any) {
-	parts := strings.Split(dottedKey, ".")
-	curr := root
-	for i, seg := range parts {
-		if i == len(parts)-1 {
-			curr[seg] = val
-			return
-		}
-		next, ok := curr[seg].(map[string]any)
-		if !ok {
-			next = make(map[string]any)
-			curr[seg] = next
-		}
-		curr = next
+	if count == 0 {
+		return []byte("{}\n"), nil
 	}
+	raw, err := json.MarshalIndent(nested, "", "  ")
+	return append(raw, '\n'), err
 }
-
-func serializeDiskValue(kind contract.ConfigKind, val any) any {
-	if kind == contract.KindList {
-		src, _ := val.([]string)
-		cp := make([]string, len(src))
-		copy(cp, src)
-		return cp
-	}
-	return val
-}
-
 func joinKey(prefix, seg string) string {
 	if prefix == "" {
 		return seg
 	}
 	return prefix + "." + seg
 }
-
 func validationFault(filePath, keyPath, msg string) error {
 	params := make(map[string]any, 2)
 	if filePath != "" {

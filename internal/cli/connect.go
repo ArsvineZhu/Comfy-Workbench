@@ -1,45 +1,49 @@
 package cli
 
 import (
+	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
+	"comfy-workbench/internal/external"
+	"comfy-workbench/internal/host"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
-	"comfy-workbench/internal/external"
-	"comfy-workbench/internal/host"
 )
 
 const keyringTokenKey = "cli_token"
 
 type PipeClient struct {
-	conn   net.Conn
-	caller contract.CallerView
+	conn    net.Conn
+	caller  contract.CallerView
+	writeMu sync.Mutex
+	seq     atomic.Uint64
 }
 
+func (c *PipeClient) send(f contract.PipeFrame) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return host.WriteFrame(c.conn, f)
+}
+func (c *PipeClient) nextID(prefix string) string { return fmt.Sprintf("%s_%d", prefix, c.seq.Add(1)) }
 func resolveStoredToken(dataDir, explicitToken string, ephemeral bool) string {
-	if t := strings.TrimSpace(explicitToken); t != "" {
+	if t := cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("WORKBENCH_TOKEN"))); t != "" {
 		return t
 	}
-	if t := strings.TrimSpace(os.Getenv("WORKBENCH_TOKEN")); t != "" {
-		return t
-	}
-	kr := external.NewKeyring(dataDir, ephemeral)
-	if val, err := kr.Get(keyringTokenKey); err == nil {
-		return strings.TrimSpace(val)
-	}
-	return ""
+	val, _ := external.NewKeyring(dataDir, ephemeral).Get(keyringTokenKey)
+	return strings.TrimSpace(val)
 }
-
 func siblingAppBinary() string {
 	if override := strings.TrimSpace(os.Getenv("WORKBENCH_APP_BINARY")); override != "" {
 		if st, err := os.Stat(override); err == nil && !st.IsDir() {
@@ -50,46 +54,36 @@ func siblingAppBinary() string {
 	if err != nil {
 		return ""
 	}
-	dir := filepath.Dir(exe)
-	candidates := []string{"Comfy Workbench"}
+	name := "Comfy Workbench"
 	if runtime.GOOS == "windows" {
-		candidates = []string{"Comfy Workbench.exe"}
+		name += ".exe"
 	}
-	for _, name := range candidates {
-		p := filepath.Join(dir, name)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
-		}
+	if p := filepath.Join(filepath.Dir(exe), name); func() bool { st, e := os.Stat(p); return e == nil && !st.IsDir() }() {
+		return p
 	}
 	return ""
 }
-
 func Connect(ctx context.Context, dataDir, token string, ephemeral bool, launchTimeout time.Duration) (*PipeClient, error) {
+	return connectWithToken(ctx, dataDir, resolveStoredToken(dataDir, token, ephemeral), launchTimeout)
+}
+func dialTimeout(ctx context.Context, dataDir string, d time.Duration) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	return external.DialPipe(dctx, dataDir)
+}
+func connectWithToken(ctx context.Context, dataDir, resolvedToken string, launchTimeout time.Duration) (*PipeClient, error) {
 	if launchTimeout <= 0 {
 		launchTimeout = 10 * time.Second
 	}
-	dialCtx, dialCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	conn, err := external.DialPipe(dialCtx, dataDir)
-	dialCancel()
-
+	conn, err := dialTimeout(ctx, dataDir, 1500*time.Millisecond)
 	if err != nil {
-		appBin := siblingAppBinary()
-		if appBin != "" {
-			_, spawnErr := external.StartProc(context.Background(), external.ProcSpec{
-				Path:     appBin,
-				Args:     []string{"--background", "--data-dir", dataDir},
-				Detached: true,
-			})
-			if spawnErr == nil {
-				deadline := time.Now().Add(launchTimeout)
-				for time.Now().Before(deadline) {
+		if appBin := siblingAppBinary(); appBin != "" {
+			if _, spawnErr := external.StartProc(context.Background(), external.ProcSpec{Path: appBin, Args: []string{"--background", "--data-dir", dataDir}, Detached: true}); spawnErr == nil {
+				for deadline := time.Now().Add(launchTimeout); time.Now().Before(deadline); {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					tryCtx, tryCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-					conn, err = external.DialPipe(tryCtx, dataDir)
-					tryCancel()
-					if err == nil {
+					if conn, err = dialTimeout(ctx, dataDir, 500*time.Millisecond); err == nil {
 						break
 					}
 					time.Sleep(100 * time.Millisecond)
@@ -97,26 +91,13 @@ func Connect(ctx context.Context, dataDir, token string, ephemeral bool, launchT
 			}
 		}
 	}
-
 	if err != nil {
-		return nil, diag.WithSuggestion(
-			diag.Wrap(err, contract.ErrWorkerUnavailable, "workbench host is not reachable", map[string]any{"dataDir": dataDir}),
-			"", `run "workbench host" or open Comfy Workbench`, true,
-		)
+		return nil, diag.WithSuggestion(diag.Wrap(err, contract.ErrWorkerUnavailable, "workbench host is not reachable", map[string]any{"dataDir": dataDir}), "", `run "workbench host" or open Comfy Workbench`, true)
 	}
-
-	resolvedToken := resolveStoredToken(dataDir, token, ephemeral)
-	if err := host.WriteFrame(conn, contract.PipeFrame{
-		Type:   contract.FrameHello,
-		ID:     "hello",
-		Client: "workbench-cli",
-		Build:  contract.Build,
-		Token:  resolvedToken,
-	}); err != nil {
+	if err := host.WriteFrame(conn, contract.PipeFrame{Type: contract.FrameHello, ID: "hello", Client: "workbench-cli", Build: contract.Build, Token: resolvedToken}); err != nil {
 		_ = conn.Close()
 		return nil, diag.Wrap(err, contract.ErrWorkerUnavailable, "failed to send hello frame", nil)
 	}
-
 	resp, err := host.ReadFrame(conn)
 	if err != nil {
 		_ = conn.Close()
@@ -130,26 +111,31 @@ func Connect(ctx context.Context, dataDir, token string, ephemeral bool, launchT
 		_ = conn.Close()
 		return nil, diag.NewFault(contract.ErrInternal, "unexpected handshake response frame", nil)
 	}
-
 	var cv contract.CallerView
 	if resp.Caller != nil {
 		cv = *resp.Caller
 	}
-	return &PipeClient{
-		conn:   conn,
-		caller: cv,
-	}, nil
+	return &PipeClient{conn: conn, caller: cv}, nil
 }
-
 func (c *PipeClient) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
 	return c.conn.Close()
 }
-
+func (c *PipeClient) startOp(ctx context.Context, frame contract.PipeFrame, closeOnCancel bool, errMsg string) (func() bool, error) {
+	if err := c.send(frame); err != nil {
+		return nil, diag.Wrap(err, contract.ErrWorkerUnavailable, errMsg, nil)
+	}
+	return context.AfterFunc(ctx, func() {
+		_ = c.send(contract.PipeFrame{Type: contract.FrameCancel, ID: frame.ID})
+		if closeOnCancel {
+			_ = c.conn.Close()
+		}
+	}), nil
+}
 func (c *PipeClient) Call(ctx context.Context, op string, input any) (json.RawMessage, error) {
-	var rawIn json.RawMessage
+	rawIn := json.RawMessage(`{}`)
 	if input != nil {
 		if rm, ok := input.(json.RawMessage); ok {
 			rawIn = rm
@@ -160,28 +146,13 @@ func (c *PipeClient) Call(ctx context.Context, op string, input any) (json.RawMe
 			}
 			rawIn = b
 		}
-	} else {
-		rawIn = json.RawMessage(`{}`)
 	}
-
-	id := "req_" + time.Now().UTC().Format("150405.000000")
-	if err := host.WriteFrame(c.conn, contract.PipeFrame{
-		Type:  contract.FrameCall,
-		ID:    id,
-		Op:    op,
-		Input: rawIn,
-	}); err != nil {
-		return nil, diag.Wrap(err, contract.ErrWorkerUnavailable, "pipe write failed", nil)
+	id := c.nextID("req")
+	stopCancel, err := c.startOp(ctx, contract.PipeFrame{Type: contract.FrameCall, ID: id, Op: op, Input: rawIn}, false, "pipe write failed")
+	if err != nil {
+		return nil, err
 	}
-
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = host.WriteFrame(c.conn, contract.PipeFrame{
-			Type: contract.FrameCancel,
-			ID:   id,
-		})
-	})
 	defer stopCancel()
-
 	for {
 		frame, err := host.ReadFrame(c.conn)
 		if err != nil {
@@ -201,26 +172,13 @@ func (c *PipeClient) Call(ctx context.Context, op string, input any) (json.RawMe
 		}
 	}
 }
-
 func (c *PipeClient) Subscribe(ctx context.Context, fromSeq uint64, onEvent func(contract.TaggedEvent) error) error {
-	id := "sub_1"
-	if err := host.WriteFrame(c.conn, contract.PipeFrame{
-		Type:    contract.FrameSubscribe,
-		ID:      id,
-		FromSeq: fromSeq,
-	}); err != nil {
-		return diag.Wrap(err, contract.ErrWorkerUnavailable, "failed to subscribe on pipe", nil)
+	id := c.nextID("sub")
+	stopCancel, err := c.startOp(ctx, contract.PipeFrame{Type: contract.FrameSubscribe, ID: id, FromSeq: fromSeq}, true, "failed to subscribe on pipe")
+	if err != nil {
+		return err
 	}
-
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = host.WriteFrame(c.conn, contract.PipeFrame{
-			Type: contract.FrameCancel,
-			ID:   id,
-		})
-		_ = c.conn.Close()
-	})
 	defer stopCancel()
-
 	for {
 		frame, err := host.ReadFrame(c.conn)
 		if err != nil {
@@ -228,7 +186,6 @@ func (c *PipeClient) Subscribe(ctx context.Context, fromSeq uint64, onEvent func
 				return ctx.Err()
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-				// Host shut down cleanly while watching stream.
 				return nil
 			}
 			return diag.Wrap(err, contract.ErrWorkerUnavailable, "event stream disconnected", nil)
@@ -253,26 +210,13 @@ func (c *PipeClient) Subscribe(ctx context.Context, fromSeq uint64, onEvent func
 		}
 	}
 }
-
 func (c *PipeClient) ReadMedia(ctx context.Context, variant contract.MediaVariant, sha256 string, dst io.Writer) (string, error) {
-	id := "media_1"
-	if err := host.WriteFrame(c.conn, contract.PipeFrame{
-		Type:    contract.FrameReadMedia,
-		ID:      id,
-		Variant: variant,
-		SHA256:  sha256,
-	}); err != nil {
-		return "", diag.Wrap(err, contract.ErrWorkerUnavailable, "failed to request media", nil)
+	id := c.nextID("media")
+	stopCancel, err := c.startOp(ctx, contract.PipeFrame{Type: contract.FrameReadMedia, ID: id, Variant: variant, SHA256: sha256}, false, "failed to request media")
+	if err != nil {
+		return "", err
 	}
-
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = host.WriteFrame(c.conn, contract.PipeFrame{
-			Type: contract.FrameCancel,
-			ID:   id,
-		})
-	})
 	defer stopCancel()
-
 	mimeType := ""
 	for {
 		frame, err := host.ReadFrame(c.conn)
@@ -286,9 +230,7 @@ func (c *PipeClient) ReadMedia(ctx context.Context, variant contract.MediaVarian
 			return mimeType, *frame.Error
 		}
 		if frame.Type == contract.FrameChunk {
-			if frame.MimeType != "" {
-				mimeType = frame.MimeType
-			}
+			mimeType = cmp.Or(frame.MimeType, mimeType)
 			if frame.DataB64 != "" {
 				chunk, err := base64.StdEncoding.DecodeString(frame.DataB64)
 				if err != nil {

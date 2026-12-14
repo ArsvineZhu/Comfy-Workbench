@@ -3,21 +3,19 @@
 package external
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"github.com/Microsoft/go-winio"
-	"golang.org/x/sys/windows"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 func windowsPipePath(dataDir string) (string, error) {
@@ -25,11 +23,9 @@ func windowsPipePath(dataDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	norm := strings.ToLower(filepath.Clean(abs))
-	sum := sha256.Sum256([]byte(norm))
+	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(abs))))
 	return fmt.Sprintf(`\\.\pipe\comfy-workbench-%x`, sum[:6]), nil
 }
-
 func currentUserSDDL() (string, error) {
 	tok, err := windows.OpenCurrentProcessToken()
 	if err != nil {
@@ -42,7 +38,6 @@ func currentUserSDDL() (string, error) {
 	}
 	return fmt.Sprintf("D:P(A;;GA;;;%s)", tu.User.Sid.String()), nil
 }
-
 func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)
@@ -55,17 +50,12 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrInternal, "cannot resolve windows user SID", nil)
 	}
-	ln, err := winio.ListenPipe(pipePath, &winio.PipeConfig{
-		SecurityDescriptor: sddl,
-		InputBufferSize:    65536,
-		OutputBufferSize:   65536,
-	})
+	ln, err := winio.ListenPipe(pipePath, &winio.PipeConfig{SecurityDescriptor: sddl, InputBufferSize: 65536, OutputBufferSize: 65536})
 	if err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrDataDirLocked, "cannot listen on windows named pipe", map[string]any{"path": pipePath})
 	}
 	return ln, pipePath, nil
 }
-
 func DialPipe(ctx context.Context, dataDir string) (net.Conn, error) {
 	pipePath, err := windowsPipePath(dataDir)
 	if err != nil {
@@ -88,7 +78,6 @@ func (l *fileLock) Close() error {
 	})
 	return err
 }
-
 func LockDataDir(dataDir string) (io.Closer, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)
@@ -99,15 +88,7 @@ func LockDataDir(dataDir string) (io.Closer, error) {
 		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot open lock file", map[string]any{"path": lockPath})
 	}
 	var ol windows.Overlapped
-	err = windows.LockFileEx(
-		windows.Handle(f.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
-		0,
-		1,
-		0,
-		&ol,
-	)
-	if err != nil {
+	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ol); err != nil {
 		_ = f.Close()
 		return nil, diag.NewFault(contract.ErrDataDirLocked, "another workbench host already holds this data directory", map[string]any{"dataDir": dataDir})
 	}

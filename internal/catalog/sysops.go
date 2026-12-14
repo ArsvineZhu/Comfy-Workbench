@@ -1,36 +1,33 @@
 package catalog
 
 import (
-	"context"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
-	"strings"
-	"time"
-
+	"cmp"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/work"
+	"context"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
 )
 
 type EmptyInput struct{}
-
 type AckOutput struct {
 	OK bool `json:"ok"`
 }
-
 type SystemFontsOutput struct {
 	Fonts []string `json:"fonts"`
 }
-
 type SystemScreenshotOutput struct {
 	MimeType string `json:"mimeType"`
 	DataB64  string `json:"dataB64"`
 }
-
 type DiagRecordInput struct {
 	Source  string         `json:"source,omitempty"`
 	Level   string         `json:"level,omitempty"`
@@ -39,168 +36,154 @@ type DiagRecordInput struct {
 	SpanID  string         `json:"spanId,omitempty"`
 	Fields  map[string]any `json:"fields,omitempty"`
 }
-
 type DiagRecordOutput struct {
 	Recorded bool   `json:"recorded"`
 	TraceID  string `json:"traceId"`
 }
-
 type DiagShowInput struct {
 	TraceID string `json:"traceId,omitempty"`
 }
-
 type ConfigKeyInput struct {
 	Key string `json:"key"`
 }
-
 type ConfigSetInput struct {
 	Key   string `json:"key"`
 	Value any    `json:"value"`
 }
-
 type LoginStartInput struct {
 	ClientName string             `json:"clientName,omitempty"`
 	Refresh    bool               `json:"refresh,omitempty"`
 	Requested  contract.GrantSpec `json:"requested"`
 }
-
 type LoginPollInput struct {
 	RequestID string `json:"requestId"`
 }
-
 type LoginApproveInput struct {
 	RequestID string              `json:"requestId"`
 	Override  *contract.GrantSpec `json:"override,omitempty"`
 	ExpiresIn string              `json:"expiresIn,omitempty"`
 }
-
 type LoginDenyInput struct {
 	RequestID string `json:"requestId"`
 }
-
 type IDInput struct {
 	ID string `json:"id"`
 }
-
 type TokenCreateInput struct {
 	Name      string             `json:"name"`
 	Note      string             `json:"note,omitempty"`
 	Grant     contract.GrantSpec `json:"grant"`
 	ExpiresIn string             `json:"expiresIn,omitempty"`
 }
-
 type TokenEditInput struct {
-	ID          string                                                 `json:"id"`
-	Name        *string                                                `json:"name,omitempty"`
-	Note        *string                                                `json:"note,omitempty"`
-	OwnerLevel  *bool                                                  `json:"ownerLevel,omitempty"`
-	Scope       *contract.ResourceScope                                `json:"scope,omitempty"`
+	ID          string                                               `json:"id"`
+	Name        *string                                              `json:"name,omitempty"`
+	Note        *string                                              `json:"note,omitempty"`
+	OwnerLevel  *bool                                                `json:"ownerLevel,omitempty"`
+	Scope       *contract.ResourceScope                              `json:"scope,omitempty"`
 	Permissions map[contract.PermissionArea]contract.PermissionLevel `json:"permissions,omitempty"`
-	Images      *contract.ImageLevel                                   `json:"images,omitempty"`
-	ExpiresIn   string                                                 `json:"expiresIn,omitempty"`
+	Images      *contract.ImageLevel                                 `json:"images,omitempty"`
+	ExpiresIn   string                                               `json:"expiresIn,omitempty"`
 }
-
 type TokenRegenerateInput struct {
 	ID        string `json:"id"`
 	ExpiresIn string `json:"expiresIn,omitempty"`
 }
-
 type TokenResourceInput struct {
 	TokenID string                `json:"tokenId"`
 	Kind    contract.ResourceKind `json:"kind"`
 	ID      string                `json:"id"`
 }
-
 type ProposalListInput struct {
 	Status string `json:"status,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 }
-
 type AuditListInput struct {
 	TokenID string `json:"tokenId,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 }
-
 type JobListInput struct {
 	Status string `json:"status,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 }
-
 type JobIDInput struct {
 	ID contract.JobID `json:"id"`
 }
-
 type JobOutputInput struct {
 	ID       contract.JobID `json:"id"`
 	AfterSeq int64          `json:"afterSeq,omitempty"`
 	Limit    int            `json:"limit,omitempty"`
 }
-
 type JobRejectInput struct {
 	ID     contract.JobID `json:"id"`
 	Reason string         `json:"reason,omitempty"`
 }
-
 type JobInputSubmit struct {
 	ID       contract.JobID `json:"id"`
 	PromptID string         `json:"promptId,omitempty"`
 	Value    string         `json:"value"`
 }
 
-func parseOptionalDuration(s string) (*time.Duration, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, nil
+func withOptDur[Out any](raw string, fn func(*time.Duration) (Out, error)) (Out, error) {
+	var zero Out
+	if raw = strings.TrimSpace(raw); raw == "" {
+		return fn(nil)
 	}
-	d, err := time.ParseDuration(s)
+	d, err := time.ParseDuration(raw)
 	if err != nil {
-		return nil, diag.Wrap(err, contract.ErrValidation, "invalid duration format", map[string]any{"expiresIn": s})
+		return zero, diag.Wrap(err, contract.ErrValidation, "invalid duration format", map[string]any{"expiresIn": raw})
 	}
-	return &d, nil
+	return fn(&d)
 }
-
 func (c *Catalog) syncImmediateConfig() {
 	if c.cfg == nil {
 		return
 	}
 	tun := c.cfg.Tuning()
 	if c.stream != nil {
-		c.stream.SetLimits(diag.StreamLimits{
-			MaxBytes:  tun.Diag.Stream.MaxBytes,
-			KeepFiles: tun.Diag.Stream.KeepFiles,
-		})
+		c.stream.SetLimits(diag.StreamLimits{MaxBytes: tun.Diag.Stream.MaxBytes, KeepFiles: tun.Diag.Stream.KeepFiles})
 	}
 	if c.work != nil {
-		c.work.SetLimits(work.SlotLimits{
-			LocalGPU:      tun.Work.Slots.LocalGpu,
-			RemoteSession: tun.Work.Slots.RemoteSession,
-			LocalCPU:      tun.Work.Slots.LocalCpu,
-			Network:       tun.Work.Slots.Network,
-		})
+		c.work.SetLimits(work.SlotLimits{LocalGPU: tun.Work.Slots.LocalGpu, RemoteSession: tun.Work.Slots.RemoteSession, LocalCPU: tun.Work.Slots.LocalCpu, Network: tun.Work.Slots.Network})
 	}
 }
-
+func redactJobPreview(v *contract.JobView, img contract.ImageLevel) {
+	if v.Progress != nil && v.Progress.PreviewSHA != "" && img.Rank() < contract.ImgSafeImages.Rank() {
+		cp := *v.Progress
+		cp.PreviewSHA = ""
+		v.Progress = &cp
+	}
+}
+func viewCallerJob(ctx context.Context, x *CallCtx, id contract.JobID, action string) (contract.JobView, error) {
+	v, err := x.Work.View(ctx, id)
+	if err == nil && !x.Access.IsOwner() && v.CallerID != x.Access.CallerID() {
+		return contract.JobView{}, diag.NewFault(contract.ErrForbidden, "cannot "+action+" a job owned by another caller", nil)
+	}
+	return v, err
+}
+func viewCallerProposal(ctx context.Context, x *CallCtx, id, action string) (contract.ProposalView, error) {
+	pv, err := x.Auth.ViewProposal(ctx, id)
+	if err == nil && !x.Access.IsOwner() && pv.TokenID != x.Access.CallerID() {
+		return contract.ProposalView{}, diag.NewFault(contract.ErrForbidden, "cannot "+action+" proposal owned by another caller", nil)
+	}
+	return pv, err
+}
+func regOp[In, Out any](c *Catalog, name, summary string, req auth.Requirement, risk RiskLevel, pos []string, fn func(context.Context, *CallCtx, In) (Out, error)) {
+	Register(c, Descriptor{Name: name, Summary: summary, Req: req, Risk: risk, Positional: pos}, fn)
+}
 func (c *Catalog) RegisterSysOps() {
-	// 1. status
-	Register(c, Descriptor{
-		Name:    "status",
-		Summary: "Report host health, build, and active queue counts",
-		Req:     auth.Public(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, _ EmptyInput) (contract.HostStatus, error) {
+	regOp(c, "status", "Report host health, build, and active queue counts", auth.Public(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) (contract.HostStatus, error) {
 		var running, awaiting, openProps, pendingLogins int
 		if x.Work != nil {
-			rStatus := contract.JobRunning
-			if list, err := x.Work.List(ctx, &rStatus, 500); err == nil {
-				running += len(list)
-			}
-			wStatus := contract.JobWaitingInput
-			if list, err := x.Work.List(ctx, &wStatus, 500); err == nil {
-				running += len(list)
-			}
-			aStatus := contract.JobAwaitingApproval
-			if list, err := x.Work.List(ctx, &aStatus, 500); err == nil {
-				awaiting = len(list)
+			for _, st := range []contract.JobStatus{contract.JobRunning, contract.JobWaitingInput, contract.JobAwaitingApproval} {
+				s := st
+				if list, err := x.Work.List(ctx, &s, 500); err == nil {
+					if st == contract.JobAwaitingApproval {
+						awaiting = len(list)
+					} else {
+						running += len(list)
+					}
+				}
 			}
 		}
 		if x.Auth != nil {
@@ -215,45 +198,19 @@ func (c *Catalog) RegisterSysOps() {
 		c.mu.RLock()
 		tgtFn := c.activeTgtFn
 		c.mu.RUnlock()
-		activeTarget := "local"
+		activeTarget, dataDir := "local", ""
 		if tgtFn != nil {
-			if t := tgtFn(); t != "" {
-				activeTarget = t
-			}
+			activeTarget = cmp.Or(tgtFn(), "local")
 		}
-		dataDir := ""
 		if x.Access.IsOwner() || x.Caller.Kind() != "anonymous" {
 			dataDir = c.dataDir
 		}
-		return contract.HostStatus{
-			Kind:             contract.HostReady,
-			Build:            contract.Build,
-			DataDir:          dataDir,
-			ActiveTarget:     activeTarget,
-			RunningJobs:      running,
-			OpenProposals:    openProps,
-			PendingApprovals: awaiting,
-			PendingLogins:    pendingLogins,
-		}, nil
+		return contract.HostStatus{Kind: contract.HostReady, Build: contract.Build, DataDir: dataDir, ActiveTarget: activeTarget, RunningJobs: running, OpenProposals: openProps, PendingApprovals: awaiting, PendingLogins: pendingLogins}, nil
 	})
-
-	// 2. system.fonts
-	Register(c, Descriptor{
-		Name:    "system.fonts",
-		Summary: "List available system font files",
-		Req:     auth.Metadata(),
-		Risk:    RiskRead,
-	}, func(_ context.Context, _ *CallCtx, _ EmptyInput) (SystemFontsOutput, error) {
+	regOp(c, "system.fonts", "List available system font files", auth.OwnerOnly(), RiskRead, nil, func(_ context.Context, _ *CallCtx, _ EmptyInput) (SystemFontsOutput, error) {
 		return SystemFontsOutput{Fonts: discoverSystemFonts()}, nil
 	})
-
-	// 3. system.screenshot
-	Register(c, Descriptor{
-		Name:    "system.screenshot",
-		Summary: "Capture a screenshot of the active desktop window",
-		Req:     auth.OwnerOnly(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, _ *CallCtx, _ EmptyInput) (SystemScreenshotOutput, error) {
+	regOp(c, "system.screenshot", "Capture a screenshot of the active desktop window", auth.OwnerOnly(), RiskRead, nil, func(ctx context.Context, _ *CallCtx, _ EmptyInput) (SystemScreenshotOutput, error) {
 		c.mu.RLock()
 		fn := c.screenshot
 		c.mu.RUnlock()
@@ -261,423 +218,163 @@ func (c *Catalog) RegisterSysOps() {
 			return SystemScreenshotOutput{}, diag.NewFault(contract.ErrWorkerUnavailable, "desktop UI window screenshot provider is not attached", nil)
 		}
 		b64, mimeType, err := fn(ctx)
-		if err != nil {
-			return SystemScreenshotOutput{}, err
-		}
-		return SystemScreenshotOutput{MimeType: mimeType, DataB64: b64}, nil
+		return SystemScreenshotOutput{MimeType: mimeType, DataB64: b64}, err
 	})
-
-	// 4. diag.record
-	Register(c, Descriptor{
-		Name:    "diag.record",
-		Summary: "Record an external or UI diagnostic event",
-		Req:     auth.Public(),
-		Risk:    RiskNormal,
-	}, func(_ context.Context, x *CallCtx, in DiagRecordInput) (DiagRecordOutput, error) {
+	regOp(c, "diag.record", "Record an external or UI diagnostic event", auth.OwnerOnly(), RiskNormal, nil, func(_ context.Context, x *CallCtx, in DiagRecordInput) (DiagRecordOutput, error) {
 		if strings.TrimSpace(in.Name) == "" {
 			return DiagRecordOutput{}, diag.NewFault(contract.ErrValidation, "event name is required", nil)
 		}
-		tid := in.TraceID
-		if tid == "" {
-			tid = x.Trace.ID
-		}
-		src := diag.Source(in.Source)
-		if src == "" {
-			src = diag.SourceUI
-		}
-		lvl := in.Level
-		if lvl == "" {
-			lvl = "info"
-		}
+		tid := cmp.Or(in.TraceID, x.Trace.ID)
 		if x.Stream != nil {
-			x.Stream.RecordExternal(diag.Event{
-				At:      time.Now().UTC(),
-				TraceID: tid,
-				SpanID:  in.SpanID,
-				Source:  src,
-				Level:   lvl,
-				Name:    in.Name,
-				Fields:  in.Fields,
-			})
+			x.Stream.RecordExternal(diag.Event{At: time.Now().UTC(), TraceID: tid, SpanID: in.SpanID, Source: cmp.Or(diag.Source(in.Source), diag.SourceUI), Level: cmp.Or(in.Level, "info"), Name: in.Name, Fields: in.Fields})
 		}
 		return DiagRecordOutput{Recorded: true, TraceID: tid}, nil
 	})
-
-	// 5. diag.show
-	Register(c, Descriptor{
-		Name:       "diag.show",
-		Summary:    "Query diagnostic events by trace ID",
-		Req:        auth.Area(contract.AreaSettings, contract.PermRead),
-		Risk:       RiskRead,
-		Positional: []string{"traceId"},
-	}, func(_ context.Context, x *CallCtx, in DiagShowInput) ([]diag.Event, error) {
+	regOp(c, "diag.show", "Query diagnostic events by trace ID", auth.OwnerOnly(), RiskRead, []string{"traceId"}, func(_ context.Context, x *CallCtx, in DiagShowInput) ([]diag.Event, error) {
 		if x.Stream == nil {
 			return []diag.Event{}, nil
 		}
 		events, err := x.Stream.Query(strings.TrimSpace(in.TraceID))
-		if err != nil {
-			return nil, err
-		}
 		if events == nil {
 			events = []diag.Event{}
 		}
-		return events, nil
+		return events, err
 	})
-
-	// 6. config.schema
-	Register(c, Descriptor{
-		Name:    "config.schema",
-		Summary: "List typed configuration descriptors",
-		Req:     auth.Public(),
-		Risk:    RiskRead,
-	}, func(_ context.Context, x *CallCtx, _ EmptyInput) ([]contract.ConfigDescriptor, error) {
+	regOp(c, "config.schema", "List typed configuration descriptors", auth.Public(), RiskRead, nil, func(_ context.Context, x *CallCtx, _ EmptyInput) ([]contract.ConfigDescriptor, error) {
 		if x.Config == nil {
 			return []contract.ConfigDescriptor{}, nil
 		}
 		return x.Config.Descriptors(), nil
 	})
-
-	// 7. config.list
-	Register(c, Descriptor{
-		Name:    "config.list",
-		Summary: "List configuration entries with effective values",
-		Req:     auth.Metadata(),
-		Risk:    RiskRead,
-	}, func(_ context.Context, x *CallCtx, _ EmptyInput) ([]contract.ConfigEntryView, error) {
+	regOp(c, "config.list", "List configuration entries with effective values", auth.Metadata(), RiskRead, nil, func(_ context.Context, x *CallCtx, _ EmptyInput) ([]contract.ConfigEntryView, error) {
 		if x.Config == nil {
 			return []contract.ConfigEntryView{}, nil
 		}
 		return x.Config.List(), nil
 	})
-
-	// 8. config.get
-	Register(c, Descriptor{
-		Name:       "config.get",
-		Summary:    "Get a single configuration entry by key",
-		Req:        auth.Metadata(),
-		Risk:       RiskRead,
-		Positional: []string{"key"},
-	}, func(_ context.Context, x *CallCtx, in ConfigKeyInput) (contract.ConfigEntryView, error) {
+	regOp(c, "config.get", "Get a single configuration entry by key", auth.Metadata(), RiskRead, []string{"key"}, func(_ context.Context, x *CallCtx, in ConfigKeyInput) (contract.ConfigEntryView, error) {
 		if strings.TrimSpace(in.Key) == "" {
 			return contract.ConfigEntryView{}, diag.NewFault(contract.ErrValidation, "config key is required", nil)
 		}
 		return x.Config.Get(in.Key)
 	})
-
-	// 9. config.set
-	Register(c, Descriptor{
-		Name:       "config.set",
-		Summary:    "Set a configuration value",
-		Req:        auth.Area(contract.AreaSettings, contract.PermWrite),
-		Risk:       RiskNormal,
-		Positional: []string{"key", "value"},
-	}, func(ctx context.Context, x *CallCtx, in ConfigSetInput) (contract.SetConfigOutcome, error) {
-		if strings.TrimSpace(in.Key) == "" {
+	mutateCfg := func(key string, fn func() (contract.SetConfigOutcome, error)) (contract.SetConfigOutcome, error) {
+		if strings.TrimSpace(key) == "" {
 			return contract.SetConfigOutcome{}, diag.NewFault(contract.ErrValidation, "config key is required", nil)
 		}
-		out, err := x.Config.Set(ctx, x.Access.IsOwner(), in.Key, in.Value)
-		if err != nil {
-			return contract.SetConfigOutcome{}, err
-		}
-		if out.Effect == contract.EffectImmediate {
+		out, err := fn()
+		if err == nil && out.Effect == contract.EffectImmediate {
 			c.syncImmediateConfig()
 		}
-		return out, nil
+		return out, err
+	}
+	regOp(c, "config.set", "Set a configuration value", auth.Area(contract.AreaSettings, contract.PermWrite), RiskNormal, []string{"key", "value"}, func(ctx context.Context, x *CallCtx, in ConfigSetInput) (contract.SetConfigOutcome, error) {
+		return mutateCfg(in.Key, func() (contract.SetConfigOutcome, error) {
+			return x.Config.Set(ctx, x.Access.IsOwner(), in.Key, in.Value)
+		})
 	})
-
-	// 10. config.reset
-	Register(c, Descriptor{
-		Name:       "config.reset",
-		Summary:    "Reset a configuration key to its default value",
-		Req:        auth.Area(contract.AreaSettings, contract.PermWrite),
-		Risk:       RiskNormal,
-		Positional: []string{"key"},
-	}, func(ctx context.Context, x *CallCtx, in ConfigKeyInput) (contract.SetConfigOutcome, error) {
-		if strings.TrimSpace(in.Key) == "" {
-			return contract.SetConfigOutcome{}, diag.NewFault(contract.ErrValidation, "config key is required", nil)
-		}
-		out, err := x.Config.Reset(ctx, x.Access.IsOwner(), in.Key)
-		if err != nil {
-			return contract.SetConfigOutcome{}, err
-		}
-		if out.Effect == contract.EffectImmediate {
-			c.syncImmediateConfig()
-		}
-		return out, nil
+	regOp(c, "config.reset", "Reset a configuration key to its default value", auth.Area(contract.AreaSettings, contract.PermWrite), RiskNormal, []string{"key"}, func(ctx context.Context, x *CallCtx, in ConfigKeyInput) (contract.SetConfigOutcome, error) {
+		return mutateCfg(in.Key, func() (contract.SetConfigOutcome, error) { return x.Config.Reset(ctx, x.Access.IsOwner(), in.Key) })
 	})
-
-	// 11. auth.whoami
-	Register(c, Descriptor{
-		Name:    "auth.whoami",
-		Summary: "Inspect current caller identity and effective permissions",
-		Req:     auth.Public(),
-		Risk:    RiskRead,
-	}, func(_ context.Context, x *CallCtx, _ EmptyInput) (contract.CallerView, error) {
+	regOp(c, "auth.whoami", "Inspect current caller identity and effective permissions", auth.Public(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) (contract.CallerView, error) {
+		if x.Caller.Kind() == "token" && x.Caller.Token() != nil && x.Auth != nil {
+			if tv, err := x.Auth.ViewToken(ctx, x.Caller.Token().ID); err == nil {
+				exp := tv.ExpiresAt
+				return contract.CallerView{Kind: "token", TokenID: tv.ID, Name: tv.Name, OwnerLevel: tv.OwnerLevel, Scope: tv.Scope, Permissions: maps.Clone(tv.Permissions), Images: tv.Images, ExpiresAt: &exp}, nil
+			}
+		}
 		return x.Caller.View(), nil
 	})
-
-	// 12. auth.login.start
-	Register(c, Descriptor{
-		Name:    "auth.login.start",
-		Summary: "Initiate a device-code login or permission refresh request",
-		Req:     auth.Public(),
-		Risk:    RiskNormal,
-	}, func(ctx context.Context, x *CallCtx, in LoginStartInput) (contract.LoginStartOutput, error) {
+	regOp(c, "auth.login.start", "Initiate a device-code login or permission refresh request", auth.Public(), RiskNormal, nil, func(ctx context.Context, x *CallCtx, in LoginStartInput) (contract.LoginStartOutput, error) {
 		if in.Refresh {
 			return x.Auth.StartRefresh(ctx, x.Caller, in.ClientName, in.Requested)
 		}
 		return x.Auth.StartLogin(ctx, in.ClientName, in.Requested)
 	})
-
-	// 13. auth.login.poll
-	Register(c, Descriptor{
-		Name:       "auth.login.poll",
-		Summary:    "Poll a device-code login request for owner approval",
-		Req:        auth.Public(),
-		Risk:       RiskNormal,
-		Positional: []string{"requestId"},
-	}, func(ctx context.Context, x *CallCtx, in LoginPollInput) (contract.LoginPollOutput, error) {
+	regOp(c, "auth.login.poll", "Poll a device-code login request for owner approval", auth.Public(), RiskNormal, []string{"requestId"}, func(ctx context.Context, x *CallCtx, in LoginPollInput) (contract.LoginPollOutput, error) {
 		return x.Auth.PollLogin(ctx, in.RequestID)
 	})
-
-	// 14. auth.login.pending
-	Register(c, Descriptor{
-		Name:    "auth.login.pending",
-		Summary: "List pending device-code login requests",
-		Req:     auth.OwnerOnly(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, _ EmptyInput) ([]contract.PendingLoginRequest, error) {
+	regOp(c, "auth.login.pending", "List pending device-code login requests", auth.OwnerOnly(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) ([]contract.PendingLoginRequest, error) {
 		return x.Auth.ListPendingLogins(ctx)
 	})
-
-	// 15. auth.login.approve
-	Register(c, Descriptor{
-		Name:       "auth.login.approve",
-		Summary:    "Approve a pending device-code login request",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"requestId"},
-	}, func(ctx context.Context, x *CallCtx, in LoginApproveInput) (contract.TokenView, error) {
-		dur, err := parseOptionalDuration(in.ExpiresIn)
-		if err != nil {
-			return contract.TokenView{}, err
-		}
-		return x.Auth.ApproveLogin(ctx, in.RequestID, in.Override, dur)
+	regOp(c, "auth.login.approve", "Approve a pending device-code login request", auth.OwnerOnly(), RiskNormal, []string{"requestId"}, func(ctx context.Context, x *CallCtx, in LoginApproveInput) (contract.TokenView, error) {
+		return withOptDur(in.ExpiresIn, func(dur *time.Duration) (contract.TokenView, error) {
+			return x.Auth.ApproveLogin(ctx, in.RequestID, in.Override, dur)
+		})
 	})
-
-	// 16. auth.login.deny
-	Register(c, Descriptor{
-		Name:       "auth.login.deny",
-		Summary:    "Deny a pending device-code login request",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"requestId"},
-	}, func(ctx context.Context, x *CallCtx, in LoginDenyInput) (AckOutput, error) {
-		if err := x.Auth.DenyLogin(ctx, in.RequestID); err != nil {
-			return AckOutput{}, err
-		}
-		return AckOutput{OK: true}, nil
+	regOp(c, "auth.login.deny", "Deny a pending device-code login request", auth.OwnerOnly(), RiskNormal, []string{"requestId"}, func(ctx context.Context, x *CallCtx, in LoginDenyInput) (AckOutput, error) {
+		return AckOutput{OK: true}, x.Auth.DenyLogin(ctx, in.RequestID)
 	})
-
-	// 17. token.list
-	Register(c, Descriptor{
-		Name:    "token.list",
-		Summary: "List all agent tokens",
-		Req:     auth.OwnerOnly(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, _ EmptyInput) ([]contract.TokenView, error) {
+	regOp(c, "token.list", "List all agent tokens", auth.OwnerOnly(), RiskRead, nil, func(ctx context.Context, x *CallCtx, _ EmptyInput) ([]contract.TokenView, error) {
 		return x.Auth.ListTokens(ctx)
 	})
-
-	// 18. token.view
-	Register(c, Descriptor{
-		Name:       "token.view",
-		Summary:    "Inspect a single agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskRead,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.TokenView, error) {
+	regOp(c, "token.view", "Inspect a single agent token", auth.OwnerOnly(), RiskRead, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.TokenView, error) {
 		return x.Auth.ViewToken(ctx, in.ID)
 	})
-
-	// 19. token.create
-	Register(c, Descriptor{
-		Name:    "token.create",
-		Summary: "Mint a new fine-grained agent token",
-		Req:     auth.OwnerOnly(),
-		Risk:    RiskNormal,
-	}, func(ctx context.Context, x *CallCtx, in TokenCreateInput) (contract.MintedTokenView, error) {
-		dur, err := parseOptionalDuration(in.ExpiresIn)
-		if err != nil {
-			return contract.MintedTokenView{}, err
-		}
-		return x.Auth.CreateToken(ctx, auth.CreateTokenReq{
-			Name:      in.Name,
-			Note:      in.Note,
-			Grant:     in.Grant,
-			ExpiresIn: dur,
+	regOp(c, "token.create", "Mint a new fine-grained agent token", auth.OwnerOnly(), RiskNormal, nil, func(ctx context.Context, x *CallCtx, in TokenCreateInput) (contract.MintedTokenView, error) {
+		return withOptDur(in.ExpiresIn, func(dur *time.Duration) (contract.MintedTokenView, error) {
+			return x.Auth.CreateToken(ctx, auth.CreateTokenReq{Name: in.Name, Note: in.Note, Grant: in.Grant, ExpiresIn: dur})
 		})
 	})
-
-	// 20. token.edit
-	Register(c, Descriptor{
-		Name:       "token.edit",
-		Summary:    "Edit metadata or permissions of an agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in TokenEditInput) (contract.TokenView, error) {
-		dur, err := parseOptionalDuration(in.ExpiresIn)
-		if err != nil {
-			return contract.TokenView{}, err
-		}
-		return x.Auth.EditToken(ctx, auth.EditTokenReq{
-			ID:         in.ID,
-			Name:       in.Name,
-			Note:       in.Note,
-			OwnerLevel: in.OwnerLevel,
-			Scope:      in.Scope,
-			Perms:      in.Permissions,
-			Images:     in.Images,
-			ExpiresIn:  dur,
+	regOp(c, "token.edit", "Edit metadata or permissions of an agent token", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in TokenEditInput) (contract.TokenView, error) {
+		return withOptDur(in.ExpiresIn, func(dur *time.Duration) (contract.TokenView, error) {
+			return x.Auth.EditToken(ctx, auth.EditTokenReq{ID: in.ID, Name: in.Name, Note: in.Note, OwnerLevel: in.OwnerLevel, Scope: in.Scope, Perms: in.Permissions, Images: in.Images, ExpiresIn: dur})
 		})
 	})
-
-	// 21. token.regenerate
-	Register(c, Descriptor{
-		Name:       "token.regenerate",
-		Summary:    "Rotate the secret of an existing agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in TokenRegenerateInput) (contract.MintedTokenView, error) {
-		dur, err := parseOptionalDuration(in.ExpiresIn)
-		if err != nil {
-			return contract.MintedTokenView{}, err
-		}
-		return x.Auth.RegenerateToken(ctx, in.ID, dur)
+	regOp(c, "token.regenerate", "Rotate the secret of an existing agent token", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in TokenRegenerateInput) (contract.MintedTokenView, error) {
+		return withOptDur(in.ExpiresIn, func(dur *time.Duration) (contract.MintedTokenView, error) {
+			return x.Auth.RegenerateToken(ctx, in.ID, dur)
+		})
 	})
-
-	// 22. token.revoke
-	Register(c, Descriptor{
-		Name:       "token.revoke",
-		Summary:    "Revoke an agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.TokenView, error) {
+	regOp(c, "token.revoke", "Revoke an agent token", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.TokenView, error) {
 		return x.Auth.RevokeToken(ctx, in.ID)
 	})
-
-	// 23. token.resource.add
-	Register(c, Descriptor{
-		Name:       "token.resource.add",
-		Summary:    "Grant a selected resource to an agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"tokenId", "kind", "id"},
-	}, func(ctx context.Context, x *CallCtx, in TokenResourceInput) (contract.TokenView, error) {
+	regOp(c, "token.resource.add", "Grant a selected resource to an agent token", auth.OwnerOnly(), RiskNormal, []string{"tokenId", "kind", "id"}, func(ctx context.Context, x *CallCtx, in TokenResourceInput) (contract.TokenView, error) {
 		return x.Auth.AddResource(ctx, in.TokenID, contract.ResourceRef{Kind: in.Kind, ID: in.ID})
 	})
-
-	// 24. token.resource.remove
-	Register(c, Descriptor{
-		Name:       "token.resource.remove",
-		Summary:    "Remove a selected resource from an agent token",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"tokenId", "kind", "id"},
-	}, func(ctx context.Context, x *CallCtx, in TokenResourceInput) (contract.TokenView, error) {
+	regOp(c, "token.resource.remove", "Remove a selected resource from an agent token", auth.OwnerOnly(), RiskNormal, []string{"tokenId", "kind", "id"}, func(ctx context.Context, x *CallCtx, in TokenResourceInput) (contract.TokenView, error) {
 		return x.Auth.RemoveResource(ctx, in.TokenID, contract.ResourceRef{Kind: in.Kind, ID: in.ID})
 	})
-
-	// 25. proposal.list
-	Register(c, Descriptor{
-		Name:    "proposal.list",
-		Summary: "List agent change proposals",
-		Req:     auth.Metadata(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, in ProposalListInput) ([]contract.ProposalView, error) {
+	regOp(c, "proposal.list", "List agent change proposals", auth.Metadata(), RiskRead, nil, func(ctx context.Context, x *CallCtx, in ProposalListInput) ([]contract.ProposalView, error) {
 		var sf *contract.ProposalStatus
 		if in.Status != "" {
 			st := contract.ProposalStatus(in.Status)
 			sf = &st
 		}
-		return x.Auth.ListProposals(ctx, sf, in.Limit)
+		list, err := x.Auth.ListProposals(ctx, sf, in.Limit)
+		if err != nil || x.Access.IsOwner() {
+			return list, err
+		}
+		filtered := make([]contract.ProposalView, 0, len(list))
+		for _, pv := range list {
+			if pv.TokenID == x.Access.CallerID() {
+				filtered = append(filtered, pv)
+			}
+		}
+		return filtered, nil
 	})
-
-	// 26. proposal.view
-	Register(c, Descriptor{
-		Name:       "proposal.view",
-		Summary:    "View an agent change proposal",
-		Req:        auth.Metadata(),
-		Risk:       RiskRead,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
-		return x.Auth.ViewProposal(ctx, in.ID)
+	regOp(c, "proposal.view", "View an agent change proposal", auth.Metadata(), RiskRead, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
+		return viewCallerProposal(ctx, x, in.ID, "view")
 	})
-
-	// 27. proposal.diff
-	Register(c, Descriptor{
-		Name:       "proposal.diff",
-		Summary:    "Compute field diff and conflict status for a proposal",
-		Req:        auth.Metadata(),
-		Risk:       RiskRead,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalDiff, error) {
+	regOp(c, "proposal.diff", "Compute field diff and conflict status for a proposal", auth.Metadata(), RiskRead, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalDiff, error) {
+		if _, err := viewCallerProposal(ctx, x, in.ID, "diff"); err != nil {
+			return contract.ProposalDiff{}, err
+		}
 		return x.Auth.DiffProposal(ctx, in.ID)
 	})
-
-	// 28. proposal.merge
-	Register(c, Descriptor{
-		Name:       "proposal.merge",
-		Summary:    "Merge an open agent proposal",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
+	regOp(c, "proposal.merge", "Merge an open agent proposal", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
 		return x.Auth.MergeProposal(ctx, in.ID)
 	})
-
-	// 29. proposal.close
-	Register(c, Descriptor{
-		Name:       "proposal.close",
-		Summary:    "Close an open agent proposal without merging",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
+	regOp(c, "proposal.close", "Close an open agent proposal without merging", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
 		return x.Auth.CloseProposal(ctx, in.ID)
 	})
-
-	// 30. proposal.revert
-	Register(c, Descriptor{
-		Name:       "proposal.revert",
-		Summary:    "Revert a previously merged agent proposal",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
+	regOp(c, "proposal.revert", "Revert a previously merged agent proposal", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in IDInput) (contract.ProposalView, error) {
 		return x.Auth.RevertProposal(ctx, in.ID)
 	})
-
-	// 31. audit.list
-	Register(c, Descriptor{
-		Name:    "audit.list",
-		Summary: "List agent token authorization audit entries",
-		Req:     auth.OwnerOnly(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, in AuditListInput) ([]contract.AuditEntry, error) {
+	regOp(c, "audit.list", "List agent token authorization audit entries", auth.OwnerOnly(), RiskRead, nil, func(ctx context.Context, x *CallCtx, in AuditListInput) ([]contract.AuditEntry, error) {
 		return x.Auth.ListAudit(ctx, in.TokenID, in.Limit)
 	})
-
-	// 32. job.list
-	Register(c, Descriptor{
-		Name:    "job.list",
-		Summary: "List background jobs",
-		Req:     auth.Metadata(),
-		Risk:    RiskRead,
-	}, func(ctx context.Context, x *CallCtx, in JobListInput) ([]contract.JobView, error) {
+	regOp(c, "job.list", "List background jobs", auth.Metadata(), RiskRead, nil, func(ctx context.Context, x *CallCtx, in JobListInput) ([]contract.JobView, error) {
 		var sf *contract.JobStatus
 		if in.Status != "" {
 			st := contract.JobStatus(in.Status)
@@ -687,118 +384,52 @@ func (c *Catalog) RegisterSysOps() {
 		if err != nil {
 			return nil, err
 		}
+		out := make([]contract.JobView, 0, len(list))
 		for i := range list {
-			if list[i].Progress != nil && list[i].Progress.PreviewSHA != "" && x.Access.Images().Rank() < contract.ImgSafeImages.Rank() {
-				cp := *list[i].Progress
-				cp.PreviewSHA = ""
-				list[i].Progress = &cp
+			if x.Access.IsOwner() || list[i].CallerID == x.Access.CallerID() {
+				redactJobPreview(&list[i], x.Access.Images())
+				out = append(out, list[i])
 			}
 		}
-		return list, nil
+		return out, nil
 	})
-
-	// 33. job.view
-	Register(c, Descriptor{
-		Name:       "job.view",
-		Summary:    "Inspect a single background job",
-		Req:        auth.Metadata(),
-		Risk:       RiskRead,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
-		v, err := x.Work.View(ctx, in.ID)
-		if err != nil {
-			return contract.JobView{}, err
+	regOp(c, "job.view", "Inspect a single background job", auth.Metadata(), RiskRead, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
+		v, err := viewCallerJob(ctx, x, in.ID, "view")
+		if err == nil {
+			redactJobPreview(&v, x.Access.Images())
 		}
-		if v.Progress != nil && v.Progress.PreviewSHA != "" && x.Access.Images().Rank() < contract.ImgSafeImages.Rank() {
-			cp := *v.Progress
-			cp.PreviewSHA = ""
-			v.Progress = &cp
-		}
-		return v, nil
+		return v, err
 	})
-
-	// 34. job.output
-	Register(c, Descriptor{
-		Name:       "job.output",
-		Summary:    "Read persisted stdout and milestone lines for a job",
-		Req:        auth.Metadata(),
-		Risk:       RiskRead,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in JobOutputInput) ([]contract.JobOutputLine, error) {
+	regOp(c, "job.output", "Read persisted stdout and milestone lines for a job", auth.Metadata(), RiskRead, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobOutputInput) ([]contract.JobOutputLine, error) {
+		if _, err := viewCallerJob(ctx, x, in.ID, "read output of"); err != nil {
+			return nil, err
+		}
 		return x.Work.Outputs(ctx, in.ID, in.AfterSeq, in.Limit)
 	})
-
-	// 35. job.cancel
-	Register(c, Descriptor{
-		Name:       "job.cancel",
-		Summary:    "Cancel a queued or running job",
-		Req:        auth.Metadata(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
-		v, err := x.Work.View(ctx, in.ID)
-		if err != nil {
+	regOp(c, "job.cancel", "Cancel a queued or running job", auth.Metadata(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
+		if _, err := viewCallerJob(ctx, x, in.ID, "cancel"); err != nil {
 			return contract.JobView{}, err
-		}
-		if !x.Access.IsOwner() && v.CallerID != x.Access.CallerID() {
-			return contract.JobView{}, diag.NewFault(contract.ErrForbidden, "cannot cancel a job started by another caller", nil)
 		}
 		return x.Work.Cancel(ctx, in.ID)
 	})
-
-	// 36. job.approve
-	Register(c, Descriptor{
-		Name:       "job.approve",
-		Summary:    "Approve a protected job awaiting owner approval",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
+	regOp(c, "job.approve", "Approve a protected job awaiting owner approval", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobIDInput) (contract.JobView, error) {
 		return x.Work.Approve(ctx, in.ID)
 	})
-
-	// 37. job.reject
-	Register(c, Descriptor{
-		Name:       "job.reject",
-		Summary:    "Reject a protected job awaiting owner approval",
-		Req:        auth.OwnerOnly(),
-		Risk:       RiskNormal,
-		Positional: []string{"id"},
-	}, func(ctx context.Context, x *CallCtx, in JobRejectInput) (contract.JobView, error) {
+	regOp(c, "job.reject", "Reject a protected job awaiting owner approval", auth.OwnerOnly(), RiskNormal, []string{"id"}, func(ctx context.Context, x *CallCtx, in JobRejectInput) (contract.JobView, error) {
 		return x.Work.Reject(ctx, in.ID, in.Reason)
 	})
-
-	// 38. job.input
-	Register(c, Descriptor{
-		Name:       "job.input",
-		Summary:    "Submit interactive prompt input to a waiting job",
-		Req:        auth.Metadata(),
-		Risk:       RiskNormal,
-		Positional: []string{"id", "value"},
-	}, func(ctx context.Context, x *CallCtx, in JobInputSubmit) (AckOutput, error) {
-		v, err := x.Work.View(ctx, in.ID)
-		if err != nil {
+	regOp(c, "job.input", "Submit interactive prompt input to a waiting job", auth.Metadata(), RiskNormal, []string{"id", "value"}, func(ctx context.Context, x *CallCtx, in JobInputSubmit) (AckOutput, error) {
+		if _, err := viewCallerJob(ctx, x, in.ID, "submit input to"); err != nil {
 			return AckOutput{}, err
 		}
-		if !x.Access.IsOwner() && v.CallerID != x.Access.CallerID() {
-			return AckOutput{}, diag.NewFault(contract.ErrForbidden, "cannot submit input to a job owned by another caller", nil)
-		}
-		if err := x.Work.SubmitInput(ctx, in.ID, in.PromptID, in.Value); err != nil {
-			return AckOutput{}, err
-		}
-		return AckOutput{OK: true}, nil
+		return AckOutput{OK: true}, x.Work.SubmitInput(ctx, in.ID, in.PromptID, in.Value)
 	})
 }
-
 func discoverSystemFonts() []string {
 	var dirs []string
 	switch runtime.GOOS {
 	case "windows":
-		winDir := os.Getenv("WINDIR")
-		if winDir == "" {
-			winDir = `C:\Windows`
-		}
-		dirs = append(dirs, filepath.Join(winDir, "Fonts"))
+		dirs = append(dirs, filepath.Join(cmp.Or(os.Getenv("WINDIR"), `C:\Windows`), "Fonts"))
 	case "darwin":
 		dirs = append(dirs, "/System/Library/Fonts", "/Library/Fonts")
 		if home, err := os.UserHomeDir(); err == nil {
@@ -810,21 +441,14 @@ func discoverSystemFonts() []string {
 			dirs = append(dirs, filepath.Join(home, ".local", "share", "fonts"), filepath.Join(home, ".fonts"))
 		}
 	}
-
 	seen := map[string]bool{}
 	for _, root := range dirs {
 		_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return filepath.SkipDir
 			}
-			if d.IsDir() {
-				return nil
-			}
-			ext := strings.ToLower(filepath.Ext(d.Name()))
-			switch ext {
-			case ".ttf", ".otf", ".ttc", ".woff", ".woff2":
-				name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-				if name != "" {
+			if !d.IsDir() && slices.Contains([]string{".ttf", ".otf", ".ttc", ".woff", ".woff2"}, strings.ToLower(filepath.Ext(d.Name()))) {
+				if name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())); name != "" {
 					seen[name] = true
 				}
 			}
@@ -835,6 +459,6 @@ func discoverSystemFonts() []string {
 	for k := range seen {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }

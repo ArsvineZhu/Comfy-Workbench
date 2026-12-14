@@ -441,3 +441,64 @@ func TestPipeLockTunnelKeyringAndDirs(t *testing.T) {
 		t.Fatalf("expected flag target %q, got %q (%v)", flagTarget, res3, err)
 	}
 }
+
+func TestWorkerCrashUnblocksConcurrentCallsAndPrompts(t *testing.T) {
+	pyPath, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	dir := t.TempDir()
+	workerScript := filepath.Join(dir, "crash_worker.py")
+	scriptBody := `
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "block.prompt":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "$/prompt_request", "params": {"callId": msg["id"], "promptId": "p_crash", "title": "Wait", "message": "Hold", "secret": False}}) + "\n")
+        sys.stdout.flush()
+    elif msg.get("method") == "boom.crash":
+        sys.stderr.write("fatal crash token cw_ag_999999999999\n")
+        sys.stderr.flush()
+        os._exit(1)
+`
+	if err := os.WriteFile(workerScript, []byte(scriptBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wc, err := external.StartWorker(context.Background(), external.WorkerSpec{
+		Name: "crash", Path: pyPath, Args: []string{"-u", workerScript},
+	}, nil)
+	if err != nil {
+		t.Fatalf("StartWorker: %v", err)
+	}
+	promptEntered := make(chan struct{})
+	errCh1, errCh2 := make(chan error, 1), make(chan error, 1)
+	go func() {
+		errCh1 <- wc.Call(context.Background(), "block.prompt", nil, nil, &external.WorkerHooks{
+			OnPrompt: func(pctx context.Context, _ contract.InteractivePrompt) (string, error) {
+				close(promptEntered)
+				<-pctx.Done()
+				return "", pctx.Err()
+			},
+		})
+	}()
+	<-promptEntered
+	go func() {
+		errCh2 <- wc.Call(context.Background(), "boom.crash", nil, nil, nil)
+	}()
+	for _, ch := range []chan error{errCh1, errCh2} {
+		select {
+		case cErr := <-ch:
+			if diag.CodeOf(cErr) != contract.ErrWorkerUnavailable {
+				t.Fatalf("expected WORKER_UNAVAILABLE on crash, got %v", cErr)
+			}
+			if strings.Contains(cErr.Error(), "cw_ag_999999999999") {
+				t.Fatalf("unredacted secret in crash error: %v", cErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for concurrent call after worker crash")
+		}
+	}
+	if err := wc.Close(); err != nil {
+		t.Fatalf("Close after crash: %v", err)
+	}
+}

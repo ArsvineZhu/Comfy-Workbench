@@ -3,8 +3,12 @@
 package external
 
 import (
+	"cmp"
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"errors"
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
@@ -12,11 +16,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 type unixPipeListener struct {
@@ -33,17 +32,19 @@ func (l *unixPipeListener) Close() error {
 	})
 	return err
 }
-
-func ListenPipe(dataDir string) (net.Listener, string, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)
+func ensurePrivateDataDir(dataDir string) error {
+	if err := cmp.Or(os.MkdirAll(dataDir, 0o700), os.Chmod(dataDir, 0o700)); err != nil {
+		return diag.Wrap(err, contract.ErrDataDirUnusable, "cannot secure data directory", nil)
 	}
-	_ = os.Chmod(dataDir, 0o700)
-
+	return nil
+}
+func ListenPipe(dataDir string) (net.Listener, string, error) {
+	if err := ensurePrivateDataDir(dataDir); err != nil {
+		return nil, "", err
+	}
 	sockPath := filepath.Join(dataDir, ".workbench.sock")
-	if _, statErr := os.Lstat(sockPath); statErr == nil {
-		testConn, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
-		if dialErr == nil {
+	if _, err := os.Lstat(sockPath); err == nil {
+		if testConn, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond); dialErr == nil {
 			_ = testConn.Close()
 			return nil, "", diag.NewFault(contract.ErrDataDirLocked, "workbench IPC socket is already active", map[string]any{"path": sockPath})
 		}
@@ -51,7 +52,6 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 			return nil, "", diag.Wrap(rmErr, contract.ErrDataDirUnusable, "cannot remove stale socket", map[string]any{"path": sockPath})
 		}
 	}
-
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot listen on workbench socket", map[string]any{"path": sockPath})
@@ -63,11 +63,9 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 	}
 	return &unixPipeListener{Listener: ln, path: sockPath}, sockPath, nil
 }
-
 func DialPipe(ctx context.Context, dataDir string) (net.Conn, error) {
-	sockPath := filepath.Join(dataDir, ".workbench.sock")
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", sockPath)
+	return d.DialContext(ctx, "unix", filepath.Join(dataDir, ".workbench.sock"))
 }
 
 type fileLock struct {
@@ -83,16 +81,18 @@ func (l *fileLock) Close() error {
 	})
 	return err
 }
-
 func LockDataDir(dataDir string) (io.Closer, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot create data directory", nil)
+	if err := ensurePrivateDataDir(dataDir); err != nil {
+		return nil, err
 	}
-	_ = os.Chmod(dataDir, 0o700)
 	lockPath := filepath.Join(dataDir, ".workbench.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot open lock file", map[string]any{"path": lockPath})
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, diag.Wrap(err, contract.ErrDataDirUnusable, "cannot secure lock file permissions", map[string]any{"path": lockPath})
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()

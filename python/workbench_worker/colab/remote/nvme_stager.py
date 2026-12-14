@@ -89,6 +89,13 @@ def _as_str(val: object, ctx: str = "value") -> str:
     return val
 
 
+def _safe_rel(raw: str, ctx: str = "rel") -> str:
+    clean = raw.strip()
+    if not clean or clean.startswith("/") or "\\" in clean or any(p in {"", ".", ".."} for p in clean.split("/")):
+        raise ValueError(f"Invalid relative model path for {ctx}: '{raw}'")
+    return clean
+
+
 def _as_int(val: object, default: int = 0) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else default
 
@@ -98,16 +105,21 @@ class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
         self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
     ) -> urllib.request.Request | None:
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and urlparse(req.full_url).netloc.lower() != urlparse(newurl).netloc.lower():
+        old_u, new_u = urlparse(req.full_url), urlparse(newurl)
+        if new_req is not None and (old_u.scheme.lower(), old_u.netloc.lower()) != (
+            new_u.scheme.lower(),
+            new_u.netloc.lower(),
+        ):
             for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
                 for key in [k for k in hdr_dict if k.lower() == "authorization"]:
                     hdr_dict.pop(key, None)
         return new_req
 
 
-def _headers(url: str, *, origin_host: str, hf_token: str, byte_range: str | None = None) -> dict[str, str]:
+def _headers(url: str, *, origin: tuple[str, str], hf_token: str, byte_range: str | None = None) -> dict[str, str]:
     headers = {"User-Agent": _GOOGLE_AGENT_UA}
-    if hf_token and urlparse(url).netloc.lower() == origin_host:
+    parsed = urlparse(url)
+    if hf_token and (parsed.scheme.lower(), parsed.netloc.lower()) == origin:
         headers["Authorization"] = f"Bearer {hf_token}"
     if byte_range:
         headers["Range"] = byte_range
@@ -203,12 +215,13 @@ def download_hf_multistream(
     hf_token: str = "",
 ) -> int:
     opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
-    origin_host = urlparse(url).netloc.lower()
+    parsed_origin = urlparse(url)
+    origin = (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
     part_path.parent.mkdir(parents=True, exist_ok=True)
     part_path.unlink(missing_ok=True)
     try:
         probe = urllib.request.Request(
-            url, headers=_headers(url, origin_host=origin_host, hf_token=hf_token, byte_range="bytes=0-0")
+            url, headers=_headers(url, origin=origin, hf_token=hf_token, byte_range="bytes=0-0")
         )
         with opener.open(probe, timeout=timeout) as probe_resp:
             status = int(getattr(probe_resp, "status", 200))
@@ -220,7 +233,7 @@ def download_hf_multistream(
                 return _verify_staged_file(part_path, expected_bytes, expected_sha256)
             _ = probe_resp.read(1)
         if expected_bytes <= 0 or streams <= 1 or expected_bytes <= chunk_bytes:
-            req = urllib.request.Request(cdn_url, headers=_headers(cdn_url, origin_host=origin_host, hf_token=hf_token))
+            req = urllib.request.Request(cdn_url, headers=_headers(cdn_url, origin=origin, hf_token=hf_token))
             with opener.open(req, timeout=timeout) as resp, open(part_path, "wb") as out_fh:
                 while blk := cast("bytes", resp.read(io_block_bytes)):
                     out_fh.write(blk)
@@ -232,7 +245,7 @@ def download_hf_multistream(
 
         def _refresh_cdn() -> None:
             r_req = urllib.request.Request(
-                url, headers=_headers(url, origin_host=origin_host, hf_token=hf_token, byte_range="bytes=0-0")
+                url, headers=_headers(url, origin=origin, hf_token=hf_token, byte_range="bytes=0-0")
             )
             with opener.open(r_req, timeout=timeout) as resp:
                 if int(getattr(resp, "status", 200)) != 206:
@@ -245,7 +258,7 @@ def download_hf_multistream(
             for attempt in range(2):
                 with url_lock:
                     cur_url = cdn_state["url"]
-                hdrs = _headers(cur_url, origin_host=origin_host, hf_token=hf_token, byte_range=f"bytes={start}-{end}")
+                hdrs = _headers(cur_url, origin=origin, hf_token=hf_token, byte_range=f"bytes={start}-{end}")
                 try:
                     with opener.open(urllib.request.Request(cur_url, headers=hdrs), timeout=timeout) as resp:
                         if int(getattr(resp, "status", 0)) != 206:
@@ -332,7 +345,7 @@ def write_status(status_path: pathlib.Path, data: dict[str, object]) -> None:
 def _expand_drive_models(
     drive_models: pathlib.Path, planned: list[dict[str, object]], *, subdirs: tuple[str, ...] | None = None
 ) -> list[dict[str, object]]:
-    seen = {_as_str(item["rel"], "rel") for item in planned}
+    seen = {_safe_rel(_as_str(item["rel"], "rel")) for item in planned}
     extras: list[dict[str, object]] = [
         {
             "id": (rel_dir / fn).as_posix(),
@@ -397,7 +410,7 @@ class _StagerCoordinator:
             self.reserved_bytes = max(0, self.reserved_bytes - needed_bytes)
 
     def promote_one(self, item: dict[str, object], channel: str) -> None:
-        rel, expected_bytes = _as_str(item["rel"], "rel"), _as_int(item.get("bytes"), 0)
+        rel, expected_bytes = _safe_rel(_as_str(item["rel"], "rel")), _as_int(item.get("bytes"), 0)
         src, dst = self.drive_models / rel, self.nvme_models / rel
         if is_real_nvme_file(dst, expected_bytes):
             return
@@ -470,6 +483,8 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
         if isinstance(raw_val, list)
         else []
     )
+    for item in raw_items:
+        item["rel"] = _safe_rel(_as_str(item["rel"], "rel"))
     real_initial, link_initial = ensure_symlink_skeleton(drive_models, nvme_models)
     print(f"[stager] Symlink skeleton: {link_initial} symlink(s), {real_initial} cached NVMe file(s).", flush=True)
     if skeleton_only:
@@ -499,7 +514,7 @@ def stage_models(cfg: dict[str, object], *, skeleton_only: bool = False) -> int:
         for item in plan:
             expected_bytes = _as_int(item.get("bytes"), 0)
             total_target_bytes += expected_bytes
-            dst = nvme_models / _as_str(item["rel"], "rel")
+            dst = nvme_models / _safe_rel(_as_str(item["rel"], "rel"))
             if is_real_nvme_file(dst, expected_bytes):
                 cached_count, cached_bytes = cached_count + 1, cached_bytes + dst.stat().st_size
             else:

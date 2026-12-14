@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 import tempfile
 import threading
@@ -17,6 +18,8 @@ from typing import cast
 from . import runner
 from .remote_io import has_remote_traceback, parse_marker_json, pick_session
 from .sdk_adapter import ColabCliError
+
+_SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 
 _REMOTE_RUNNER = r"""
 import base64, hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
@@ -49,6 +52,8 @@ req = json.loads(pathlib.Path('/content/_workbench_vision_req.json').read_text(e
 
 def ensure_model(key):
     rel, url, expected_sha = req['modelSpecs'][key]
+    if not rel or rel.startswith('/') or '\\' in rel or any(p in ('', '.', '..') for p in rel.split('/')):
+        raise ValueError(f'Invalid model relPath: {rel}')
     local_p, drive_p = LOCAL_CACHE / rel, MODEL_BASE / rel
     if local_p.is_file(): return local_p
     local_p.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +110,13 @@ print('WORKBENCH_VISION_END')
 """
 
 
+def validate_model_rel_path(rel: str) -> str:
+    clean = rel.strip()
+    if not clean or clean.startswith("/") or "\\" in clean or any(p in {"", ".", ".."} for p in clean.split("/")):
+        raise ValueError(f"Invalid modelSpec relPath '{rel}': relative POSIX path without '..' required.")
+    return clean
+
+
 def build_vision_toolchain_tar_gz() -> bytes:
     vision_dir = Path(__file__).resolve().parent.parent / "vision"
     buffer = io.BytesIO()
@@ -157,6 +169,11 @@ def run_colab_vision_batch(
 ) -> tuple[str, dict[str, dict[str, object]]]:
     if with_palette and (threshold is None or color_count is None):
         raise ValueError("Parameters 'threshold' and 'colorCount' are required when 'withPalette' is true.")
+    validated_specs: dict[str, list[str | None]] = {}
+    for k, triple in model_specs.items():
+        if len(triple) != 3 or triple[0] is None or triple[1] is None:
+            raise ValueError(f"Invalid modelSpec entry for '{k}'.")
+        validated_specs[k] = [validate_model_rel_path(triple[0]), triple[1], triple[2]]
     if not items:
         return "", {}
     selected = pick_session(
@@ -178,7 +195,8 @@ def run_colab_vision_batch(
         remote_items: list[dict[str, str]] = []
         for idx, (item_id, local_path) in enumerate(items, 1):
             digest = hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:12]
-            suffix = local_path.suffix.lower() or ".png"
+            raw_suffix = local_path.suffix.lower()
+            suffix = raw_suffix if _SAFE_SUFFIX_RE.fullmatch(raw_suffix) else ".png"
             remote_rel = f"content/_workbench_vision_{digest}{suffix}"
             runner.upload_file(selected.name, local_path, remote_rel, cancel_event=cancel_event)
             remote_items.append({"id": item_id, "path": f"/{remote_rel}"})
@@ -198,7 +216,7 @@ def run_colab_vision_batch(
                     "threshold": threshold,
                     "colorCount": color_count,
                     "useSubjectMask": use_subject_mask,
-                    "modelSpecs": model_specs,
+                    "modelSpecs": validated_specs,
                 }
             ),
             encoding="utf-8",

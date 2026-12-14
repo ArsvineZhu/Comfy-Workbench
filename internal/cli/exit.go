@@ -1,14 +1,13 @@
 package cli
 
 import (
+	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-
-	"comfy-workbench/internal/contract"
-	"comfy-workbench/internal/diag"
 )
 
 const (
@@ -30,9 +29,7 @@ func (e *cliExitError) Error() string {
 	}
 	return fmt.Sprintf("exit code %d", e.code)
 }
-
 func (e *cliExitError) Unwrap() error { return e.err }
-
 func ExitCodeForError(err error) int {
 	if err == nil {
 		return ExitOK
@@ -41,20 +38,16 @@ func ExitCodeForError(err error) int {
 	if errors.As(err, &ce) {
 		return ce.code
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || diag.CodeOf(err) == contract.ErrCancelled {
 		return ExitCancelled
 	}
-	code := diag.CodeOf(err)
-	switch code {
-	case contract.ErrCancelled:
-		return ExitCancelled
+	switch diag.CodeOf(err) {
 	case contract.ErrUnauthorized, contract.ErrForbidden, contract.ErrGrantRequired:
 		return ExitAuth
 	default:
 		return ExitError
 	}
 }
-
 func RenderError(w io.Writer, err error, jsonDiag bool) int {
 	if err == nil {
 		return ExitOK
@@ -65,30 +58,24 @@ func RenderError(w io.Writer, err error, jsonDiag bool) int {
 		return exitCode
 	}
 	apiErr := diag.Project(context.Background(), err)
-
+	apiErr.TraceID = diag.RedactString(apiErr.TraceID)
 	if jsonDiag {
-		payload := struct {
+		raw, mErr := json.Marshal(struct {
 			contract.APIError
 			ExitCode int `json:"exitCode"`
-		}{
-			APIError: apiErr,
-			ExitCode: exitCode,
-		}
-		raw, mErr := json.Marshal(payload)
+		}{APIError: apiErr, ExitCode: exitCode})
 		if mErr != nil {
-			_, _ = fmt.Fprintf(w, "{\"code\":%q}\n", apiErr.Code)
+			_, _ = fmt.Fprintf(w, "{\"code\":%q,\"exitCode\":%d}\n", diag.RedactString(string(apiErr.Code)), exitCode)
 		} else {
 			_, _ = fmt.Fprintln(w, string(raw))
 		}
 		return exitCode
 	}
-
 	if apiErr.Message != "" {
 		_, _ = fmt.Fprintf(w, "error: %s: %s\n", apiErr.Code, apiErr.Message)
 	} else {
 		_, _ = fmt.Fprintf(w, "error: %s\n", apiErr.Code)
 	}
-
 	hint := apiErr.Suggestion
 	if hint == "" {
 		switch apiErr.Code {
@@ -106,7 +93,7 @@ func RenderError(w io.Writer, err error, jsonDiag bool) int {
 		}
 	}
 	if hint != "" {
-		_, _ = fmt.Fprintf(w, "hint: %s\n", hint)
+		_, _ = fmt.Fprintf(w, "hint: %s\n", diag.RedactString(hint))
 	}
 	if apiErr.TraceID != "" {
 		_, _ = fmt.Fprintf(w, "trace: %s\n", apiErr.TraceID)
