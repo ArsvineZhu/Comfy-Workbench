@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,8 +18,21 @@ class _DiskUsage(NamedTuple):
     free: int
 
 
+_STAGER_TUNING: dict[str, object] = {
+    "minFreeHeadroomBytes": 8 * (1024**3),
+    "hfDirectMinBytes": 500 * (1024**2),
+    "driveCopyBufBytes": 8 * (1024**2),
+    "hfChunkBytes": 64 * (1024**2),
+    "hfIoBlockBytes": 1024 * 1024,
+    "hfStreamsPerFile": 4,
+    "hfFileWorkers": 2,
+    "driveFileWorkers": 4,
+    "httpTimeoutS": 30.0,
+}
+
+
 class NvmeStagerTests(unittest.TestCase):
-    def test_stage_drive_loras_promotes_only_custom_loras_and_respects_none(self) -> None:
+    def test_stage_drive_loras_promotes_only_custom_loras_and_reads_workbench_tuning(self) -> None:
         fake_usage = _DiskUsage(total=64 * 1024**3, used=0, free=64 * 1024**3)
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -55,6 +69,12 @@ class NvmeStagerTests(unittest.TestCase):
                 "stage_source": "drive",
                 "stage_models": [],
             }
+            # Without workbench_tuning.json or inline tuning, active staging rejects missing tuning values.
+            with self.assertRaises(ValueError):
+                _ = nvme_stager.stage_models(cfg_drive_loras)
+
+            # Writing workbench_tuning.json in work_dir enables promotion cleanly.
+            (root / "workbench_tuning.json").write_text(json.dumps(_STAGER_TUNING), encoding="utf-8")
             self.assertEqual(nvme_stager.stage_models(cfg_drive_loras), 0)
             staged_lora = nvme_models / "loras" / "my_locon_v1.safetensors"
             staged_ckpt = nvme_models / "checkpoints" / "other_ckpt.safetensors"

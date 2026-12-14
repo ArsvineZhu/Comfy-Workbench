@@ -93,29 +93,63 @@
             "null"
           ]
         },
+        "confidenceMin": {
+          "type": "number",
+          "format": "double"
+        },
+        "cropSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "fullSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "imagePath": {
           "type": "string"
         },
+        "iouThreshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "maxRegions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
         "modelPath": {
           "type": "string"
+        },
+        "nmsIou": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         },
         "preferGpu": {
           "type": [
             "boolean",
             "null"
           ]
-        },
-        "threshold": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
         }
       },
       "required": [
         "imagePath",
-        "modelPath"
+        "modelPath",
+        "confidenceMin",
+        "maxRegions"
       ]
     },
     "VisionDetectWatermarksResult": {
@@ -143,12 +177,9 @@
       "type": "object",
       "properties": {
         "colorCount": {
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
         },
         "imagePath": {
           "type": "string"
@@ -160,15 +191,14 @@
           ]
         },
         "threshold": {
-          "type": [
-            "number",
-            "null"
-          ],
+          "type": "number",
           "format": "double"
         }
       },
       "required": [
-        "imagePath"
+        "imagePath",
+        "threshold",
+        "colorCount"
       ]
     },
     "VisionOklabResult": {
@@ -220,6 +250,14 @@
         "imagePath": {
           "type": "string"
         },
+        "inputSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "modelPath": {
           "type": "string"
         },
@@ -268,11 +306,31 @@
         "configPath": {
           "type": "string"
         },
+        "generalThreshold": {
+          "type": "number",
+          "format": "double"
+        },
         "imagePath": {
           "type": "string"
         },
+        "inputSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "modelPath": {
           "type": "string"
+        },
+        "numClasses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "preferGpu": {
           "type": [
@@ -281,17 +339,16 @@
           ]
         },
         "rawThreshold": {
-          "type": [
-            "number",
-            "null"
-          ],
+          "type": "number",
           "format": "double"
         }
       },
       "required": [
         "imagePath",
         "modelPath",
-        "configPath"
+        "configPath",
+        "rawThreshold",
+        "generalThreshold"
       ]
     },
     "VisionTagResult": {

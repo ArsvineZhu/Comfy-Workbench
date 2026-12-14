@@ -17,8 +17,10 @@ from .rpc import (
     WorkerRpcError,
     optional_bool,
     optional_float,
-    optional_int,
+    optional_int_none,
     optional_str,
+    require_float,
+    require_int,
     require_str,
 )
 from .vision.oklab import analyze_image
@@ -26,13 +28,27 @@ from .vision.pixai import PixaiOnnxTagger
 from .vision.u2net import SubjectMask, U2NetExtractor
 from .vision.watermark import WatermarkDetector
 
-TaggerFactory = Callable[[Path, Path, bool, bool], PixaiOnnxTagger]
+TaggerFactory = Callable[[Path, Path, int | None, int | None, bool, bool], PixaiOnnxTagger]
 U2NetFactory = Callable[[Path], U2NetExtractor]
 WatermarkFactory = Callable[[Path, bool, bool], WatermarkDetector]
 
 
-def _default_tagger(model_path: Path, config_path: Path, prefer_gpu: bool, allow_dml: bool) -> PixaiOnnxTagger:
-    return PixaiOnnxTagger(model_path, config_path, prefer_gpu=prefer_gpu, allow_directml=allow_dml)
+def _default_tagger(
+    model_path: Path,
+    config_path: Path,
+    input_side: int | None,
+    num_classes: int | None,
+    prefer_gpu: bool,
+    allow_dml: bool,
+) -> PixaiOnnxTagger:
+    return PixaiOnnxTagger(
+        model_path,
+        config_path,
+        input_side=input_side,
+        num_classes=num_classes,
+        prefer_gpu=prefer_gpu,
+        allow_directml=allow_dml,
+    )
 
 
 def _default_u2net(model_path: Path) -> U2NetExtractor:
@@ -58,19 +74,26 @@ class VisionSessionPool:
         self._u2net_factory: U2NetFactory = u2net_factory or _default_u2net
         self._watermark_factory: WatermarkFactory = watermark_factory or _default_watermark
         self._tagger: PixaiOnnxTagger | None = None
-        self._tagger_key: tuple[Path, Path, bool, bool] | None = None
+        self._tagger_key: tuple[Path, Path, int | None, int | None, bool, bool] | None = None
         self._u2net: U2NetExtractor | None = None
         self._u2net_key: Path | None = None
         self._watermark: WatermarkDetector | None = None
         self._watermark_key: tuple[Path, bool, bool] | None = None
 
     def get_tagger(
-        self, model_path: Path, config_path: Path, *, prefer_gpu: bool, allow_directml: bool
+        self,
+        model_path: Path,
+        config_path: Path,
+        *,
+        input_side: int | None,
+        num_classes: int | None,
+        prefer_gpu: bool,
+        allow_directml: bool,
     ) -> PixaiOnnxTagger:
-        key = (model_path.resolve(), config_path.resolve(), prefer_gpu, allow_directml)
+        key = (model_path.resolve(), config_path.resolve(), input_side, num_classes, prefer_gpu, allow_directml)
         with self._lock:
             if self._tagger is None or self._tagger_key != key:
-                self._tagger = self._tagger_factory(key[0], key[1], prefer_gpu, allow_directml)
+                self._tagger = self._tagger_factory(key[0], key[1], input_side, num_classes, prefer_gpu, allow_directml)
                 self._tagger_key = key
             return self._tagger
 
@@ -138,25 +161,36 @@ def build_vision_server(
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         model_path = _existing_file(require_str(params, "modelPath"), "PixAI model")
         config_path = _existing_file(require_str(params, "configPath"), "PixAI config")
-        raw_threshold = optional_float(params, "rawThreshold", 0.10)
+        raw_threshold = require_float(params, "rawThreshold", min_value=0.0, max_value=1.0)
+        general_threshold = require_float(params, "generalThreshold", min_value=0.0, max_value=1.0)
+        input_side = optional_int_none(params, "inputSide", min_value=1)
+        num_classes = optional_int_none(params, "numClasses", min_value=1)
         prefer_gpu = optional_bool(params, "preferGpu", True)
         allow_directml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
-        tagger = sessions.get_tagger(model_path, config_path, prefer_gpu=prefer_gpu, allow_directml=allow_directml)
+        tagger = sessions.get_tagger(
+            model_path,
+            config_path,
+            input_side=input_side,
+            num_classes=num_classes,
+            prefer_gpu=prefer_gpu,
+            allow_directml=allow_directml,
+        )
         ctx.check_cancelled()
         with Image.open(image_path) as image:
-            categories = tagger.tag_raw(image, raw_threshold=raw_threshold)
+            categories = tagger.tag(image, raw_threshold=raw_threshold, general_threshold=general_threshold)
         return {"categories": categories, "providersUsed": list(tagger.providers_used)}
 
     def handle_subject_mask(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         model_path = _existing_file(require_str(params, "modelPath"), "U2Net model")
         output_mask_path = Path(require_str(params, "outputMaskPath"))
+        input_side = optional_int_none(params, "inputSide", min_value=1)
         ctx.check_cancelled()
         extractor = sessions.get_u2net(model_path)
         ctx.check_cancelled()
         with Image.open(image_path) as image:
-            mask = extractor.extract(image)
+            mask = extractor.extract(image, input_side=input_side)
         ctx.check_cancelled()
         mask.write_png_atomic(output_mask_path)
         return {"outputMaskPath": str(output_mask_path), "width": mask.width, "height": mask.height}
@@ -164,21 +198,32 @@ def build_vision_server(
     def handle_detect_watermarks(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         model_path = _existing_file(require_str(params, "modelPath"), "Watermark model")
-        threshold = optional_float(params, "threshold", 0.25)
+        confidence_min = require_float(params, "confidenceMin", min_value=0.0, max_value=1.0)
+        max_regions = require_int(params, "maxRegions", min_value=1)
+        full_side = optional_int_none(params, "fullSide", min_value=1)
+        crop_side = optional_int_none(params, "cropSide", min_value=1)
+        iou_threshold = optional_float(params, "nmsIou", optional_float(params, "iouThreshold", 0.45))
         prefer_gpu = optional_bool(params, "preferGpu", True)
         allow_directml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
         detector = sessions.get_watermark(model_path, prefer_gpu=prefer_gpu, allow_directml=allow_directml)
         ctx.check_cancelled()
         with Image.open(image_path) as image:
-            boxes = detector.detect(image, threshold=threshold)
+            boxes = detector.detect(
+                image,
+                confidence_min=confidence_min,
+                max_regions=max_regions,
+                full_side=full_side,
+                crop_side=crop_side,
+                iou_threshold=iou_threshold,
+            )
         return {"boxes": boxes, "providersUsed": list(detector.providers)}
 
     def handle_oklab(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
         mask_raw = optional_str(params, "maskPath")
-        threshold = optional_float(params, "threshold", 0.5)
-        color_count = optional_int(params, "colorCount", 5)
+        threshold = require_float(params, "threshold", min_value=0.0, max_value=1.0)
+        color_count = require_int(params, "colorCount", min_value=1, max_value=32)
         mask: SubjectMask | None = None
         if mask_raw is not None:
             mask_file = _existing_file(mask_raw, "Subject mask")

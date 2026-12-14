@@ -18,6 +18,7 @@ _CFG_B64 = ""
 # __INJECT_CFG__
 
 _DEFAULT_DRIVE_SUBDIRS = ("input", "output", "workflows", "local_custom_nodes")
+_GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 
 class _NoAuthCrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -49,7 +50,7 @@ def _load_cfg() -> dict[str, object]:
     decoded: object = json.loads(base64.b64decode(_CFG_B64).decode("utf-8"))
     if not isinstance(decoded, dict):
         raise TypeError("Expected mapping payload")
-    return {str(k): v for k, v in cast(dict[object, object], decoded).items()}
+    return {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
 
 
 def _as_str(val: object, ctx: str = "value") -> str:
@@ -65,15 +66,15 @@ def _as_int(val: object, ctx: str = "value") -> int:
 
 
 def _as_str_list(val: object) -> list[str]:
-    return [str(x) for x in cast(list[object], val)] if isinstance(val, list) else []
+    return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
 
 
 def _as_models(val: object) -> list[dict[str, object]]:
     if not isinstance(val, list):
         return []
     return [
-        {str(k): v for k, v in cast(dict[object, object], item).items()}
-        for item in cast(list[object], val)
+        {str(k): v for k, v in cast("dict[object, object]", item).items()}
+        for item in cast("list[object]", val)
         if isinstance(item, dict)
     ]
 
@@ -104,7 +105,7 @@ def main() -> int:
         (drive_root / sub).mkdir(parents=True, exist_ok=True)
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    headers: dict[str, str] = {"User-Agent": "comfy-cloud"}
+    headers: dict[str, str] = {"User-Agent": _GOOGLE_AGENT_UA}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
     opener = urllib.request.build_opener(_NoAuthCrossHostRedirectHandler())
@@ -145,7 +146,7 @@ def main() -> int:
                 raw_cl = resp.headers.get("Content-Length")
                 total = int(raw_cl) if raw_cl else expected_bytes
                 with open(part_path, "wb") as f:
-                    while chunk := resp.read(4 * 1024 * 1024):
+                    while chunk := resp.read(1024 * 1024):
                         if not isinstance(chunk, (bytes, bytearray)):
                             continue
                         f.write(chunk)

@@ -51,20 +51,44 @@ class CvWorkerTests(unittest.TestCase):
                     ).encode("utf-8")
                 )
                 c_in.flush()
-                return cast(dict[str, object], json.loads(c_out.readline().decode("utf-8")))
+                return cast("dict[str, object]", json.loads(c_out.readline().decode("utf-8")))
 
             try:
-                res1 = call(1, {"imagePath": str(char_img), "maxColors": 3})
-                colors1 = cast(list[str], cast(dict[str, object], res1["result"])["colors"])
+                res1 = call(
+                    1,
+                    {
+                        "imagePath": str(char_img),
+                        "maxColors": 3,
+                        "familyThreshold": 22.0,
+                        "jnd": 2.3,
+                    },
+                )
+                colors1 = cast("list[str]", cast("dict[str, object]", res1["result"])["colors"])
                 self.assertGreaterEqual(len(colors1), 1)
                 self.assertTrue(all(c.startswith("#") and len(c) == 7 for c in colors1))
 
-                res2 = call(2, {"imagePath": str(two_color_img), "maxColors": 2})
-                colors2 = cast(list[str], cast(dict[str, object], res2["result"])["colors"])
+                res2 = call(
+                    2,
+                    {
+                        "imagePath": str(two_color_img),
+                        "maxColors": 2,
+                        "familyThreshold": 22.0,
+                        "jnd": 2.3,
+                    },
+                )
+                colors2 = cast("list[str]", cast("dict[str, object]", res2["result"])["colors"])
                 self.assertGreaterEqual(len(colors2), 1)
 
-                res3 = call(3, {"imagePath": str(root / "missing.png")})
-                err_data = cast(dict[str, object], cast(dict[str, object], res3["error"])["data"])
+                res3 = call(
+                    3,
+                    {
+                        "imagePath": str(root / "missing.png"),
+                        "maxColors": 3,
+                        "familyThreshold": 22.0,
+                        "jnd": 2.3,
+                    },
+                )
+                err_data = cast("dict[str, object]", cast("dict[str, object]", res3["error"])["data"])
                 self.assertEqual(err_data["errorCode"], "INVALID_INPUT")
             finally:
                 c_in.close()

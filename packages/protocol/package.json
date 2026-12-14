@@ -1,13 +1,9 @@
 {
   "name": "@comfy-workbench/protocol",
-  "version": "2.0.0",
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
-    }
+    ".": "./src/generated/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

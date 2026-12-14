@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Protocol, TypeGuard
 
-type JsonObject = dict[str, object]
-type InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
-type PromptNodeMap = dict[str, JsonObject]
+JsonObject = dict[str, object]
+InputSpec = tuple[str | list[str], JsonObject] | tuple[str]
+PromptNodeMap = dict[str, JsonObject]
 
 
 class HookServerProtocol(Protocol):

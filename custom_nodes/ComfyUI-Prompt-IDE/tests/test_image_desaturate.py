@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    raise unittest.SkipTest("torch is required for PromptIDEImageDesaturate tensor tests") from exc
 
 from prompt_ide.color import REC709_LUMA_WEIGHTS, srgb_to_linear
 from prompt_ide.workflow_nodes import PromptIDEImageDesaturate

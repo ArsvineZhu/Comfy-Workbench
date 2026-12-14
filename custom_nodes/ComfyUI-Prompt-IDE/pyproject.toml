@@ -17,6 +17,9 @@ exclude = ["dist"]
 select = ["E", "F", "I", "UP", "B", "SIM", "PERF", "PIE", "RUF", "T20", "ANN"]
 ignore = ["E501", "RUF001"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["prompt_ide"]
+
 [tool.basedpyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"

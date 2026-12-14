@@ -18,24 +18,25 @@ from .rpc import (
     WorkerRpcError,
     optional_bool,
     optional_float,
+    optional_float_none,
     optional_int,
+    optional_int_none,
     optional_str,
+    require_float,
+    require_int,
     require_str,
 )
 
 
 class _OAuthFlowStore:
     def __init__(self, *, ttl_s: float = 600.0) -> None:
-        self._ttl_s = ttl_s
-        self._lock = threading.Lock()
+        self._ttl_s, self._lock = ttl_s, threading.Lock()
         self._pending: dict[str, tuple[Any, float]] = {}
 
     def put(self, flow: Any) -> str:
-        flow_id = uuid.uuid4().hex[:16]
-        now = time.monotonic()
+        flow_id, now = uuid.uuid4().hex[:16], time.monotonic()
         with self._lock:
-            expired = [k for k, (_, deadline) in self._pending.items() if deadline <= now]
-            for k in expired:
+            for k in [k for k, (_, exp) in self._pending.items() if exp <= now]:
                 self._pending.pop(k, None)
             self._pending[flow_id] = (flow, now + self._ttl_s)
         return flow_id
@@ -49,30 +50,28 @@ class _OAuthFlowStore:
                 error_code="INVALID_INPUT",
                 code=INVALID_PARAMS,
             )
-        flow, deadline = entry
-        if time.monotonic() > deadline:
-            raise WorkerRpcError(
-                "Authorization session expired; start login again.",
-                error_code="TIMEOUT",
-            )
-        return flow
+        if time.monotonic() > entry[1]:
+            raise WorkerRpcError("Authorization session expired; start login again.", error_code="TIMEOUT")
+        return entry[0]
 
     def clear(self) -> None:
         with self._lock:
             self._pending.clear()
 
 
+def _bad(msg: str) -> WorkerRpcError:
+    return WorkerRpcError(msg, error_code="INVALID_INPUT", code=INVALID_PARAMS)
+
+
 def _parse_str_dict(raw: object, field: str) -> dict[str, str] | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise WorkerRpcError(f"Parameter '{field}' must be an object.", error_code="INVALID_INPUT", code=INVALID_PARAMS)
+        raise _bad(f"Parameter '{field}' must be an object.")
     out: dict[str, str] = {}
-    for k, v in cast(dict[object, object], raw).items():
+    for k, v in cast("dict[object, object]", raw).items():
         if not isinstance(k, str) or not isinstance(v, str):
-            raise WorkerRpcError(
-                f"Parameter '{field}' must map strings to strings.", error_code="INVALID_INPUT", code=INVALID_PARAMS
-            )
+            raise _bad(f"Parameter '{field}' must map strings to strings.")
         out[k] = v
     return out
 
@@ -81,32 +80,18 @@ def _parse_existing_parts(raw: object) -> dict[str, int] | set[str] | None:
     if raw is None:
         return None
     if isinstance(raw, list):
-        names: set[str] = set()
-        for item in cast(list[object], raw):
-            if not isinstance(item, str):
-                raise WorkerRpcError(
-                    "Parameter 'existingParts' entries must be strings.",
-                    error_code="INVALID_INPUT",
-                    code=INVALID_PARAMS,
-                )
-            names.add(item)
-        return names
+        items = cast("list[object]", raw)
+        if not all(isinstance(x, str) for x in items):
+            raise _bad("Parameter 'existingParts' entries must be strings.")
+        return {cast("str", x) for x in items}
     if isinstance(raw, dict):
         out: dict[str, int] = {}
-        for k, v in cast(dict[object, object], raw).items():
+        for k, v in cast("dict[object, object]", raw).items():
             if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int):
-                raise WorkerRpcError(
-                    "Parameter 'existingParts' must map strings to integers.",
-                    error_code="INVALID_INPUT",
-                    code=INVALID_PARAMS,
-                )
+                raise _bad("Parameter 'existingParts' must map strings to integers.")
             out[k] = v
         return out
-    raise WorkerRpcError(
-        "Parameter 'existingParts' must be a list of strings or an object.",
-        error_code="INVALID_INPUT",
-        code=INVALID_PARAMS,
-    )
+    raise _bad("Parameter 'existingParts' must be a list of strings or an object.")
 
 
 def _wrap_colab(fn: Callable[[JsonDict, RequestContext], JsonDict]) -> Callable[[JsonDict, RequestContext], JsonDict]:
@@ -119,11 +104,7 @@ def _wrap_colab(fn: Callable[[JsonDict, RequestContext], JsonDict]) -> Callable[
     return _wrapped
 
 
-def build_colab_server(
-    *,
-    stdin: IO[bytes] | None = None,
-    stdout: IO[bytes] | None = None,
-) -> JsonRpcServer:
+def build_colab_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None = None) -> JsonRpcServer:
     flows = _OAuthFlowStore()
     server = JsonRpcServer(stdin=stdin, stdout=stdout, on_shutdown=flows.clear)
 
@@ -138,10 +119,7 @@ def build_colab_server(
 
     @_wrap_colab
     def handle_auth_complete(params: JsonDict, _ctx: RequestContext) -> JsonDict:
-        flow_id = require_str(params, "flowId")
-        code = require_str(params, "code").strip()
-        flow = flows.pop(flow_id)
-        sdk_adapter.complete_oauth_flow(flow, code)
+        sdk_adapter.complete_oauth_flow(flows.pop(require_str(params, "flowId")), require_str(params, "code").strip())
         return {"ok": True}
 
     @_wrap_colab
@@ -151,107 +129,112 @@ def build_colab_server(
         return {"ok": True}
 
     @_wrap_colab
-    def handle_sessions_list(_params: JsonDict, ctx: RequestContext) -> JsonDict:
-        sessions = runner.list_sessions(cancel_event=ctx.cancelled)
+    def handle_sessions_list(params: JsonDict, ctx: RequestContext) -> JsonDict:
+        sessions = runner.list_sessions(
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1), cancel_event=ctx.cancelled
+        )
         return {"sessions": [s.to_dict() for s in sessions]}
 
     @_wrap_colab
     def handle_sessions_create(params: JsonDict, ctx: RequestContext) -> JsonDict:
         session_name = require_str(params, "session")
+        assign_timeout = require_float(params, "assignTimeout", min_value=0.1)
+        query_timeout = require_float(params, "queryTimeout", min_value=0.1)
         gpu = optional_str(params, "gpu")
-        retries_raw = params.get("retries")
-        retries: int | None = None
-        if retries_raw is not None:
-            if isinstance(retries_raw, bool) or not isinstance(retries_raw, int):
-                raise WorkerRpcError(
-                    "Parameter 'retries' must be an integer.", error_code="INVALID_INPUT", code=INVALID_PARAMS
-                )
-            retries = retries_raw
         runner.create_session(
             session_name,
+            assign_timeout=assign_timeout,
             gpu=gpu,
-            retries=retries,
+            retries=optional_int_none(params, "retries", min_value=0),
             cancel_event=ctx.cancelled,
-            on_output=lambda line: ctx.log("info", line),
+            on_output=lambda line: ctx.output(line, stream="stdout"),
+        )
+        fallback = runner.SessionInfo(
+            session_name, "", (gpu or "CPU").upper(), "STANDARD", "GPU" if (gpu and gpu.upper() != "CPU") else "DEFAULT"
         )
         matched = next(
-            (s for s in runner.list_sessions(cancel_event=ctx.cancelled) if s.name == session_name),
-            runner.SessionInfo(
-                name=session_name,
-                endpoint="",
-                hardware=(gpu or "CPU").upper(),
-                shape="STANDARD",
-                variant="GPU" if (gpu and gpu.upper() != "CPU") else "DEFAULT",
+            (
+                s
+                for s in runner.list_sessions(query_timeout=query_timeout, cancel_event=ctx.cancelled)
+                if s.name == session_name
             ),
+            fallback,
         )
+        ctx.log("info", "colab.session.created", {"session": matched.name, "hardware": matched.hardware})
         return {"session": matched.to_dict()}
 
     @_wrap_colab
     def handle_sessions_stop(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        session_name = optional_str(params, "session")
-        endpoint = optional_str(params, "endpoint")
+        session_name, endpoint = optional_str(params, "session"), optional_str(params, "endpoint")
         if session_name is None and endpoint is None:
-            raise WorkerRpcError(
-                "Either 'session' or 'endpoint' must be provided.", error_code="INVALID_INPUT", code=INVALID_PARAMS
-            )
-        is_tracked = optional_bool(params, "isTracked", session_name is not None)
-        verify_timeout_s = optional_float(params, "verifyTimeoutS", 45.0)
+            raise _bad("Either 'session' or 'endpoint' must be provided.")
         runner.stop_session_verified(
             name=session_name or runner.UNTRACKED_SESSION_NAME,
             endpoint=endpoint,
-            is_tracked=is_tracked,
-            verify_timeout_s=verify_timeout_s,
+            is_tracked=optional_bool(params, "isTracked", session_name is not None),
+            verify_timeout_s=require_float(params, "verifyTimeoutS", min_value=0.1),
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1),
             cancel_event=ctx.cancelled,
         )
         return {"stopped": True}
 
     @_wrap_colab
-    def handle_sessions_usage(_params: JsonDict, ctx: RequestContext) -> JsonDict:
-        return runner.get_usage(cancel_event=ctx.cancelled).to_dict()
+    def handle_sessions_usage(params: JsonDict, ctx: RequestContext) -> JsonDict:
+        return runner.get_usage(
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1), cancel_event=ctx.cancelled
+        ).to_dict()
 
     @_wrap_colab
     def handle_drive_check(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        drive_root = require_str(params, "driveRoot")
-        return {"mounted": runner.check_drive_mounted(session, drive_root, cancel_event=ctx.cancelled)}
+        return {
+            "mounted": runner.check_drive_mounted(
+                require_str(params, "session"),
+                require_str(params, "driveRoot"),
+                query_timeout=require_float(params, "queryTimeout", min_value=0.1),
+                cancel_event=ctx.cancelled,
+            )
+        }
 
     @_wrap_colab
     def handle_drive_mount(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        drive_root = require_str(params, "driveRoot")
-        prompt_counter = 0
+        session, drive_root = require_str(params, "session"), require_str(params, "driveRoot")
+        query_timeout = require_float(params, "queryTimeout", min_value=0.1)
+        prompt_timeout_s = optional_float(params, "promptTimeoutS", 300.0)
+        seq = 0
 
         def _prompt_bridge(message: str, url: str | None) -> str:
-            nonlocal prompt_counter
-            prompt_counter += 1
-            prompt_id = f"colab_drivemount_auth:{ctx.request_id}:{prompt_counter}"
-            return ctx.prompt(prompt_id, "colab_drivemount_auth", message, url=url, timeout_s=300.0)
+            nonlocal seq
+            seq += 1
+            return ctx.prompt(
+                f"colab_drivemount_auth:{ctx.request_id}:{seq}",
+                title="Google Drive Authorization",
+                message=f"{message}\n{url}" if (url and url not in message) else message,
+                secret=False,
+                timeout_s=prompt_timeout_s,
+            )
 
         runner.mount_drive(
             session,
             drive_root,
+            query_timeout=query_timeout,
             prompt_handler=_prompt_bridge,
-            on_output=lambda line: ctx.log("info", line),
+            on_output=lambda line: ctx.output(line, stream="stdout"),
             cancel_event=ctx.cancelled,
         )
         return {"mounted": True}
 
     @_wrap_colab
     def handle_exec(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        script = require_str(params, "script")
-        timeout_s = optional_float(params, "timeoutS", 0.0)
-        env = _parse_str_dict(params.get("env"), "env")
-        max_retries = optional_int(params, "maxRetries", 2)
         stream = optional_bool(params, "stream", True)
         rc, output = runner.exec_script(
-            session,
-            script,
-            timeout=timeout_s,
-            env=env,
-            max_retries=max_retries,
+            require_str(params, "session"),
+            require_str(params, "script"),
+            timeout=optional_float(params, "timeoutS", 0.0),
+            query_timeout=optional_float_none(params, "queryTimeout", min_value=0.1),
+            env=_parse_str_dict(params.get("env"), "env"),
+            max_retries=optional_int(params, "maxRetries", 2),
             stream=stream,
-            on_output=(lambda line: ctx.log("info", line)) if stream else None,
+            on_output=(lambda line: ctx.output(line, stream="stdout")) if stream else None,
             cancel_event=ctx.cancelled,
         )
         return {"exitCode": rc, "output": output}
@@ -261,145 +244,145 @@ def build_colab_server(
         session = require_str(params, "session")
         local_path = Path(require_str(params, "localPath"))
         if not local_path.is_file():
-            raise WorkerRpcError(
-                f"Upload file not found: {local_path}", error_code="INVALID_INPUT", code=INVALID_PARAMS
-            )
-        remote_tmp_path = require_str(params, "remoteTmpPath")
-        part_prefix = require_str(params, "partPrefix")
-        part_bytes = optional_int(params, "partBytes", remote_io.DEFAULT_PART_BYTES)
-        existing_parts = _parse_existing_parts(params.get("existingParts"))
-        ssh_key_raw = optional_str(params, "sshKeyPath")
-        ssh_key_path = Path(ssh_key_raw) if ssh_key_raw is not None else None
+            raise _bad(f"Upload file not found: {local_path}")
+        part_key = "partBytes" if ("uploadPartBytes" not in params and "partBytes" in params) else "uploadPartBytes"
+        ssh_raw = optional_str(params, "sshKeyPath")
         part_paths, used_ssh = remote_io.upload_chunked_or_ssh(
             session,
             local_path,
-            part_prefix=part_prefix,
-            part_bytes=part_bytes,
-            remote_tmp_path=remote_tmp_path,
-            existing_parts=existing_parts,
+            part_prefix=require_str(params, "partPrefix"),
+            upload_part_bytes=require_int(params, part_key, min_value=1),
+            upload_timeout=optional_float_none(params, "uploadTimeoutS", min_value=0.1),
+            remote_tmp_path=require_str(params, "remoteTmpPath"),
+            existing_parts=_parse_existing_parts(params.get("existingParts")),
             cancel_event=ctx.cancelled,
-            ssh_key_path=ssh_key_path,
-            progress_cb=lambda idx, total, size: ctx.progress(
-                "upload_chunk", idx, total, f"Uploading part {idx}/{total} ({size} bytes)"
+            ssh_key_path=Path(ssh_raw) if ssh_raw is not None else None,
+            progress_cb=lambda idx, tot, sz: ctx.progress(
+                "upload_chunk", idx, tot, f"Uploading part {idx}/{tot} ({sz} bytes)"
             ),
-            log_cb=lambda msg: ctx.log("info", msg),
+            log_cb=lambda msg: ctx.log("info", "colab.upload_chunked", {"session": session, "detail": msg}),
         )
         return {"partPaths": part_paths, "usedSshFallback": used_ssh}
 
     @_wrap_colab
     def handle_kernel_list(params: JsonDict, _ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        raw_kernels = kernel.list_kernels(session)
-        kernels = [
-            {
-                "id": str(item.get("id") or ""),
-                "name": str(item.get("name") or ""),
-                "executionState": str(item.get("execution_state") or item.get("executionState") or "unknown"),
-            }
-            for item in raw_kernels
-        ]
-        return {"kernels": kernels}
+        raw_kernels = kernel.list_kernels(
+            require_str(params, "session"), query_timeout=require_float(params, "queryTimeout", min_value=0.1)
+        )
+        return {
+            "kernels": [
+                {
+                    "id": str(k.get("id") or ""),
+                    "name": str(k.get("name") or ""),
+                    "executionState": str(k.get("execution_state") or k.get("executionState") or "unknown"),
+                }
+                for k in raw_kernels
+            ]
+        }
 
     @_wrap_colab
     def handle_kernel_delete(params: JsonDict, _ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        kernel_id = require_str(params, "kernelId")
-        kernel.delete_kernel(session, kernel_id)
+        kernel.delete_kernel(
+            require_str(params, "session"),
+            require_str(params, "kernelId"),
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1),
+        )
         return {"deleted": True}
 
     @_wrap_colab
     def handle_kernel_start_bg(params: JsonDict, _ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        code = require_str(params, "code")
-        ready_marker = require_str(params, "readyMarker")
-        env = _parse_str_dict(params.get("env"), "env")
-        ready_timeout_s = optional_float(params, "readyTimeoutS", 30.0)
         kernel_id, output = kernel.start_background_kernel_job(
-            session, code, ready_marker=ready_marker, env=env, ready_timeout_s=ready_timeout_s
+            require_str(params, "session"),
+            require_str(params, "code"),
+            ready_marker=require_str(params, "readyMarker"),
+            env=_parse_str_dict(params.get("env"), "env"),
+            ready_timeout_s=require_float(params, "readyTimeoutS", min_value=0.1),
         )
         return {"kernelId": kernel_id, "output": output}
 
     @_wrap_colab
     def handle_vision_batch(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        raw_items = params.get("items")
-        if not isinstance(raw_items, list):
-            raise WorkerRpcError("Parameter 'items' must be a list.", error_code="INVALID_INPUT", code=INVALID_PARAMS)
+        raw_items, raw_specs = params.get("items"), params.get("modelSpecs")
+        if not isinstance(raw_items, list) or not isinstance(raw_specs, dict):
+            raise _bad("Parameters 'items' (list) and 'modelSpecs' (object) are required.")
         items: list[tuple[str, Path]] = []
-        for entry in cast(list[object], raw_items):
+        for entry in cast("list[object]", raw_items):
             if not isinstance(entry, dict):
-                raise WorkerRpcError("Each item must be an object.", error_code="INVALID_INPUT", code=INVALID_PARAMS)
-            table = {str(k): v for k, v in cast(dict[object, object], entry).items()}
-            item_id = require_str(table, "id")
+                raise _bad("Each item must be an object.")
+            table = {str(k): v for k, v in cast("dict[object, object]", entry).items()}
             img_path = Path(require_str(table, "imagePath"))
             if not img_path.is_file():
-                raise WorkerRpcError(f"Image not found: {img_path}", error_code="INVALID_INPUT", code=INVALID_PARAMS)
-            items.append((item_id, img_path))
-
-        raw_specs = params.get("modelSpecs")
-        if not isinstance(raw_specs, dict):
-            raise WorkerRpcError(
-                "Parameter 'modelSpecs' must be an object.", error_code="INVALID_INPUT", code=INVALID_PARAMS
-            )
+                raise _bad(f"Image not found: {img_path}")
+            items.append((require_str(table, "id"), img_path))
         model_specs: dict[str, list[str | None]] = {}
-        for k, v in cast(dict[object, object], raw_specs).items():
-            if not isinstance(k, str) or not isinstance(v, list) or len(cast(list[object], v)) != 3:
-                raise WorkerRpcError(
-                    "Each modelSpec must map key -> [relPath, url, sha256|null].",
-                    error_code="INVALID_INPUT",
-                    code=INVALID_PARAMS,
-                )
-            triple = cast(list[object], v)
+        for k, v in cast("dict[object, object]", raw_specs).items():
+            if not isinstance(k, str) or not isinstance(v, list) or len(triple := cast("list[object]", v)) != 3:
+                raise _bad("Each modelSpec must map key -> [relPath, url, sha256|null].")
             if (
                 not isinstance(triple[0], str)
                 or not isinstance(triple[1], str)
-                or (triple[2] is not None and not isinstance(triple[2], str))
+                or not (triple[2] is None or isinstance(triple[2], str))
             ):
-                raise WorkerRpcError(
-                    "Each modelSpec entry must be [string, string, string|null].",
-                    error_code="INVALID_INPUT",
-                    code=INVALID_PARAMS,
-                )
+                raise _bad("Each modelSpec entry must be [string, string, string|null].")
             model_specs[k] = [triple[0], triple[1], triple[2]]
 
+        with_palette = optional_bool(params, "withPalette", False)
         out_dir_raw = optional_str(params, "outputMaskDir")
         session_used, results = cloud_vision.run_colab_vision_batch(
             items,
             model_specs=model_specs,
+            raw_threshold=require_float(params, "rawThreshold", min_value=0.0, max_value=1.0),
+            general_threshold=require_float(params, "generalThreshold", min_value=0.0, max_value=1.0),
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1),
+            exec_timeout=optional_float(params, "execTimeoutS", 300.0),
             session_name=optional_str(params, "session"),
-            raw_threshold=optional_float(params, "rawThreshold", 0.10),
-            with_palette=optional_bool(params, "withPalette", False),
-            threshold=optional_float(params, "threshold", 0.5),
-            color_count=optional_int(params, "colorCount", 5),
+            input_side=optional_int_none(params, "inputSide", min_value=1),
+            num_classes=optional_int_none(params, "numClasses", min_value=1),
+            u2net_input_side=optional_int_none(params, "u2netInputSide", min_value=1),
+            with_palette=with_palette,
+            threshold=require_float(params, "threshold", min_value=0.0, max_value=1.0)
+            if with_palette
+            else optional_float_none(params, "threshold", min_value=0.0, max_value=1.0),
+            color_count=require_int(params, "colorCount", min_value=1, max_value=32)
+            if with_palette
+            else optional_int_none(params, "colorCount", min_value=1, max_value=32),
             use_subject_mask=optional_bool(params, "useSubjectMask", True),
             output_mask_dir=Path(out_dir_raw) if out_dir_raw is not None else None,
             cancel_event=ctx.cancelled,
-            on_log=lambda msg: ctx.log("info", msg),
+            on_output=lambda line: ctx.output(line, stream="milestone"),
+            on_log=lambda ev_name, fields: ctx.log("info", ev_name, fields),
         )
         return {"session": session_used, "results": results}
 
     @_wrap_colab
     def handle_clear_ssh_sessions(params: JsonDict, ctx: RequestContext) -> JsonDict:
-        session = require_str(params, "session")
-        cleared = remote_io.clear_remote_ssh_sessions(session, cancel_event=ctx.cancelled)
+        cleared = remote_io.clear_remote_ssh_sessions(
+            require_str(params, "session"),
+            query_timeout=require_float(params, "queryTimeout", min_value=0.1),
+            cancel_event=ctx.cancelled,
+        )
         return {"cleared": cleared}
 
-    server.register("colab.auth.status", handle_auth_status)
-    server.register("colab.auth.start", handle_auth_start)
-    server.register("colab.auth.complete", handle_auth_complete)
-    server.register("colab.auth.logout", handle_auth_logout)
-    server.register("colab.sessions.list", handle_sessions_list)
-    server.register("colab.sessions.create", handle_sessions_create)
-    server.register("colab.sessions.stop", handle_sessions_stop)
-    server.register("colab.sessions.usage", handle_sessions_usage)
-    server.register("colab.drive.check", handle_drive_check)
-    server.register("colab.drive.mount", handle_drive_mount)
-    server.register("colab.exec", handle_exec)
-    server.register("colab.upload_chunked", handle_upload_chunked)
-    server.register("colab.kernel.list", handle_kernel_list)
-    server.register("colab.kernel.delete", handle_kernel_delete)
-    server.register("colab.kernel.start_bg", handle_kernel_start_bg)
-    server.register("colab.vision_batch", handle_vision_batch)
-    server.register("colab.clear_ssh_sessions", handle_clear_ssh_sessions)
+    for name, fn in (
+        ("colab.auth.status", handle_auth_status),
+        ("colab.auth.start", handle_auth_start),
+        ("colab.auth.complete", handle_auth_complete),
+        ("colab.auth.logout", handle_auth_logout),
+        ("colab.sessions.list", handle_sessions_list),
+        ("colab.sessions.create", handle_sessions_create),
+        ("colab.sessions.stop", handle_sessions_stop),
+        ("colab.sessions.usage", handle_sessions_usage),
+        ("colab.drive.check", handle_drive_check),
+        ("colab.drive.mount", handle_drive_mount),
+        ("colab.exec", handle_exec),
+        ("colab.upload_chunked", handle_upload_chunked),
+        ("colab.kernel.list", handle_kernel_list),
+        ("colab.kernel.delete", handle_kernel_delete),
+        ("colab.kernel.start_bg", handle_kernel_start_bg),
+        ("colab.vision_batch", handle_vision_batch),
+        ("colab.clear_ssh_sessions", handle_clear_ssh_sessions),
+    ):
+        server.register(name, fn)
     return server
 
 

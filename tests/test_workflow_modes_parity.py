@@ -1,4 +1,4 @@
-"""Behavioral parity tests between Rust workflow_modes.json spec and Prompt-IDE Python evaluator."""
+"""Behavioral parity tests between Go workflow_modes.json SSOT and Prompt-IDE Python evaluator."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Protocol, cast
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-RUST_SPEC_PATH = ROOT / "crates" / "workflows" / "spec" / "workflow_modes.json"
+GO_SPEC_PATH = ROOT / "internal" / "domain" / "workflows" / "spec" / "workflow_modes.json"
 PROMPT_IDE_PKG_DIR = ROOT / "custom_nodes" / "ComfyUI-Prompt-IDE" / "prompt_ide"
 PROMPT_IDE_SPEC_PATH = PROMPT_IDE_PKG_DIR / "workflow_modes.json"
 GOLDEN_PATH = ROOT / "tests" / "fixtures" / "workflow_modes_golden.json"
@@ -28,7 +28,7 @@ class _PromptIdeModesModule(Protocol):
 
 
 def _load_prompt_ide_modes() -> _PromptIdeModesModule:
-    pkg_name = "_v2_parity_prompt_ide"
+    pkg_name = "_v3_parity_prompt_ide"
     if f"{pkg_name}.workflow_modes" in sys.modules:
         return cast("_PromptIdeModesModule", sys.modules[f"{pkg_name}.workflow_modes"])
 
@@ -46,19 +46,28 @@ def _load_prompt_ide_modes() -> _PromptIdeModesModule:
 
 
 class WorkflowModesParityTests(unittest.TestCase):
-    def test_workflow_modes_spec_matches_rust_ssot_verbatim(self) -> None:
-        self.assertTrue(RUST_SPEC_PATH.is_file(), f"Missing Rust spec: {RUST_SPEC_PATH}")
+    def test_workflow_modes_spec_is_versionless_and_matches_go_ssot_when_present(self) -> None:
         self.assertTrue(PROMPT_IDE_SPEC_PATH.is_file(), f"Missing Prompt-IDE spec: {PROMPT_IDE_SPEC_PATH}")
-        self.assertEqual(
-            PROMPT_IDE_SPEC_PATH.read_bytes(),
-            RUST_SPEC_PATH.read_bytes(),
-            "prompt_ide/workflow_modes.json diverged from crates/workflows/spec/workflow_modes.json",
-        )
+        prompt_ide_raw: object = json.loads(PROMPT_IDE_SPEC_PATH.read_text(encoding="utf-8"))
+        self.assertIsInstance(prompt_ide_raw, dict)
+        prompt_ide_doc = cast("dict[str, object]", prompt_ide_raw)
+        self.assertNotIn("schemaVersion", prompt_ide_doc, "workflow_modes.json must not contain legacy schemaVersion")
+
+        if GO_SPEC_PATH.is_file():
+            go_raw: object = json.loads(GO_SPEC_PATH.read_text(encoding="utf-8"))
+            self.assertIsInstance(go_raw, dict)
+            self.assertNotIn("schemaVersion", cast("dict[str, object]", go_raw))
+            self.assertEqual(
+                PROMPT_IDE_SPEC_PATH.read_bytes(),
+                GO_SPEC_PATH.read_bytes(),
+                "prompt_ide/workflow_modes.json diverged from internal/domain/workflows/spec/workflow_modes.json",
+            )
 
     def test_prompt_ide_matches_all_golden_corpus_cases(self) -> None:
-        raw = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+        raw: object = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
         self.assertIsInstance(raw, dict)
-        cases = cast("list[dict[str, object]]", raw["cases"])
+        doc = cast("dict[str, object]", raw)
+        cases = cast("list[dict[str, object]]", doc["cases"])
         self.assertGreater(len(cases), 0)
 
         modes_mod = _load_prompt_ide_modes()

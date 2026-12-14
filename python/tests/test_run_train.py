@@ -29,7 +29,7 @@ class RunTrainLifecycleTests(unittest.TestCase):
             model_path.parent.mkdir(parents=True)
             model_path.write_bytes(b"ckpt")
 
-            saved_token = {"was_running": True}
+            saved_token = (["python", "main.py"], "/content/ComfyUI")
             argv = [
                 "run_train",
                 "--project-dir",
@@ -40,6 +40,8 @@ class RunTrainLifecycleTests(unittest.TestCase):
                 str(cfg_path),
                 "--base-model",
                 "base.safetensors",
+                "--min-free-vram-mib",
+                "18000",
                 "--steps-per-epoch",
                 "27",
                 "--max-train-epochs",
@@ -59,5 +61,9 @@ class RunTrainLifecycleTests(unittest.TestCase):
                 run_train.main()
 
             self.assertEqual(exc.exception.code, 2)
-            handoff_mock.assert_called_once()
+            handoff_mock.assert_called_once_with(min_free_vram_mib=18000)
             restore_mock.assert_called_once_with(saved_token)
+
+
+if __name__ == "__main__":
+    unittest.main()

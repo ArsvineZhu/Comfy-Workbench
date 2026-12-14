@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workbench-worker"
-version = "2.0.0"
+version = "3.0.0"
 description = "Crash-isolated Python ML, CV, and Google Colab SDK stdio JSON-RPC 2.0 workers for Comfy Workbench"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "psutil>=7.0",
     "pillow>=10.4",
@@ -55,6 +55,7 @@ ignore = ["S603", "S607", "S310"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["S101", "S105", "S106", "S108", "PLW1510"]
+"**/tests/*.py" = ["S101", "S105", "S106", "S108", "PLW1510"]
 
 [tool.ruff.format]
 quote-style = "double"

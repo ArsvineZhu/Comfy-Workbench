@@ -1,7 +1,8 @@
-"""Local YOLO11 watermark detector with 960 + 4x640 quadrant crops and IoU 0.45 NMS."""
+"""Local YOLO11 watermark detector with full-frame + 4 quadrant crops and IoU NMS."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -11,8 +12,6 @@ from numpy.typing import NDArray
 from PIL import Image, ImageOps
 
 from .ort import OrtSession, create_session
-
-MAX_MASKS_PER_IMAGE = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,26 +34,42 @@ def _overlap(a: dict[str, float], b: dict[str, float]) -> float:
     return intersection_over_union(MaskRect(a["x"], a["y"], a["w"], a["h"]), MaskRect(b["x"], b["y"], b["w"], b["h"]))
 
 
-def suppress_overlaps(boxes: list[dict[str, float]]) -> list[dict[str, float]]:
+def suppress_overlaps(
+    boxes: list[dict[str, float]],
+    *,
+    max_regions: int,
+    iou_threshold: float = 0.45,
+) -> list[dict[str, float]]:
+    if max_regions <= 0:
+        raise ValueError("maxRegions must be a positive integer.")
     kept: list[dict[str, float]] = []
     for box in sorted(boxes, key=lambda item: item["confidence"], reverse=True):
-        if all(_overlap(box, previous) < 0.45 for previous in kept):
+        if all(_overlap(box, previous) < iou_threshold for previous in kept):
             kept.append(box)
-            if len(kept) == MAX_MASKS_PER_IMAGE:
+            if len(kept) == max_regions:
                 break
     return kept
 
 
 def decode_predictions(
-    predictions: NDArray[np.float32], *, width: int, height: int, canvas: int, threshold: float
+    predictions: NDArray[np.float32],
+    *,
+    width: int,
+    height: int,
+    canvas: int,
+    confidence_min: float,
+    max_regions: int,
+    iou_threshold: float = 0.45,
 ) -> list[dict[str, float]]:
+    if not math.isfinite(confidence_min) or not 0.0 <= confidence_min <= 1.0:
+        raise ValueError("confidenceMin must be a finite number between 0 and 1.")
     if predictions.ndim != 3 or predictions.shape[0] != 1 or predictions.shape[1] != 5:
         raise ValueError(f"Unexpected watermark detector output: {predictions.shape}")
     scale = min(canvas / width, canvas / height)
     draw_w, draw_h = max(1, round(width * scale)), max(1, round(height * scale))
     left, top = (canvas - draw_w) // 2, (canvas - draw_h) // 2
     rows = predictions[0].T
-    valid = np.isfinite(rows).all(axis=1) & (rows[:, 4] >= threshold) & (rows[:, 2] > 0) & (rows[:, 3] > 0)
+    valid = np.isfinite(rows).all(axis=1) & (rows[:, 4] >= confidence_min) & (rows[:, 2] > 0) & (rows[:, 3] > 0)
     candidates: list[dict[str, float]] = []
     for cx, cy, w, h, score in rows[valid]:
         x0 = max(0.0, min(1.0, (float(cx) - float(w) / 2 - left) / draw_w))
@@ -72,7 +87,7 @@ def decode_predictions(
                 "confidence": round(float(score), 4),
             }
         )
-    return suppress_overlaps(candidates)
+    return suppress_overlaps(candidates, max_regions=max_regions, iou_threshold=iou_threshold)
 
 
 class WatermarkDetector:
@@ -95,11 +110,25 @@ class WatermarkDetector:
         else:
             self._session = session
             self.providers = session.get_providers()
-        self._input = self._session.get_inputs()[0].name
+        in_meta = self._session.get_inputs()[0]
+        self._input = in_meta.name
+        self._model_crop_side: int | None = None
+        if len(in_meta.shape) == 4:
+            h_dim, w_dim = in_meta.shape[2], in_meta.shape[3]
+            if isinstance(h_dim, int) and isinstance(w_dim, int) and h_dim > 0 and h_dim == w_dim:
+                self._model_crop_side = h_dim
         self._output = self._session.get_outputs()[0].name
         self._lock = Lock()
 
-    def _detect_images(self, images: list[Image.Image], canvas: int, threshold: float) -> list[list[dict[str, float]]]:
+    def _detect_images(
+        self,
+        images: list[Image.Image],
+        canvas: int,
+        *,
+        confidence_min: float,
+        max_regions: int,
+        iou_threshold: float,
+    ) -> list[list[dict[str, float]]]:
         tensors: list[NDArray[np.float32]] = []
         for image in images:
             width, height = image.size
@@ -115,21 +144,58 @@ class WatermarkDetector:
             raise ValueError(f"Unexpected watermark detector batch size: {output.shape}")
         return [
             decode_predictions(
-                output[index : index + 1], width=image.width, height=image.height, canvas=canvas, threshold=threshold
+                output[index : index + 1],
+                width=image.width,
+                height=image.height,
+                canvas=canvas,
+                confidence_min=confidence_min,
+                max_regions=max_regions,
+                iou_threshold=iou_threshold,
             )
             for index, image in enumerate(images)
         ]
 
-    def detect(self, image: Image.Image, *, threshold: float = 0.25) -> list[dict[str, float]]:
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        width, height = image.size
+    def detect(
+        self,
+        image: Image.Image,
+        *,
+        confidence_min: float,
+        max_regions: int,
+        full_side: int | None = None,
+        crop_side: int | None = None,
+        iou_threshold: float = 0.45,
+    ) -> list[dict[str, float]]:
+        resolved_crop = crop_side if crop_side is not None else self._model_crop_side
+        if resolved_crop is None or resolved_crop <= 0:
+            raise ValueError("Parameter 'cropSide' is required when watermark model input dimensions are dynamic.")
+        resolved_full = full_side if full_side is not None else (resolved_crop * 3) // 2
+        if resolved_full <= 0:
+            raise ValueError("Parameter 'fullSide' must be positive.")
+
+        transposed = ImageOps.exif_transpose(image)
+        rgb = (transposed if transposed is not None else image).convert("RGB")
+        width, height = rgb.size
+        base_canvas = resolved_full if max(width, height) > resolved_full else resolved_crop
         with self._lock:
-            results = self._detect_images([image], 960 if max(width, height) > 960 else 640, threshold)[0]
-            if max(width, height) > 960:
+            results = self._detect_images(
+                [rgb],
+                base_canvas,
+                confidence_min=confidence_min,
+                max_regions=max_regions,
+                iou_threshold=iou_threshold,
+            )[0]
+            if max(width, height) > resolved_full:
                 crop_w, crop_h = max(1, round(width * 0.5)), max(1, round(height * 0.5))
                 positions = [(x, y) for x in (0, width - crop_w) for y in (0, height - crop_h)]
-                crops = [image.crop((x, y, x + crop_w, y + crop_h)) for x, y in positions]
-                for (x, y), boxes in zip(positions, self._detect_images(crops, 640, threshold), strict=True):
+                crops = [rgb.crop((x, y, x + crop_w, y + crop_h)) for x, y in positions]
+                crop_batches = self._detect_images(
+                    crops,
+                    resolved_crop,
+                    confidence_min=confidence_min,
+                    max_regions=max_regions,
+                    iou_threshold=iou_threshold,
+                )
+                for (x, y), boxes in zip(positions, crop_batches, strict=True):
                     for box in boxes:
                         results.append(
                             {
@@ -140,4 +206,5 @@ class WatermarkDetector:
                                 "confidence": box["confidence"],
                             }
                         )
-        return [{key: round(value, 6) for key, value in box.items()} for box in suppress_overlaps(results)]
+        kept = suppress_overlaps(results, max_regions=max_regions, iou_threshold=iou_threshold)
+        return [{key: round(value, 6) for key, value in box.items()} for box in kept]

@@ -6,7 +6,6 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from typing import override
 from unittest.mock import patch
 
 from prompt_ide._types import JsonObject, PromptNodeMap, is_json_dict, is_object_list
@@ -94,7 +93,6 @@ def _nodes_modules(graph: PromptNodeMap) -> dict[str, object]:
 class WorkflowModesTests(unittest.TestCase):
     graph: PromptNodeMap
 
-    @override
     def setUp(self) -> None:
         self.graph = fixture()
         active_patch = patch.dict(sys.modules, _nodes_modules(self.graph))
@@ -287,12 +285,17 @@ class WorkflowModesTests(unittest.TestCase):
         self.assertFalse(_inputs(result, "grade")["reference_enabled"])
 
     def test_shared_golden_corpus_and_spec_sync(self) -> None:
+        raw_spec: object = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
+        self.assertTrue(is_json_dict(raw_spec))
+        assert is_json_dict(raw_spec)
+        self.assertNotIn("schemaVersion", raw_spec)
+
         repo_root = Path(__file__).resolve().parents[3]
-        rust_spec = repo_root / "crates" / "workflows" / "spec" / "workflow_modes.json"
-        if rust_spec.is_file():
+        go_spec = repo_root / "internal" / "domain" / "workflows" / "spec" / "workflow_modes.json"
+        if go_spec.is_file():
             self.assertEqual(
                 SPEC_PATH.read_text(encoding="utf-8"),
-                rust_spec.read_text(encoding="utf-8"),
+                go_spec.read_text(encoding="utf-8"),
             )
 
         golden_path = repo_root / "tests" / "fixtures" / "workflow_modes_golden.json"

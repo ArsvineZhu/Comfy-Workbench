@@ -5,6 +5,7 @@ Adapted from palette-extractor; see THIRD_PARTY.md for attribution and license.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
@@ -16,14 +17,14 @@ from PIL import Image
 
 
 def _scipy_label(mask: NDArray[np.bool_], structure: NDArray[np.int_]) -> tuple[NDArray[np.int32], int]:
-    fn = cast(Callable[..., tuple[NDArray[np.int32], int]], import_module("scipy.ndimage").label)
+    fn = cast("Callable[..., tuple[NDArray[np.int32], int]]", import_module("scipy.ndimage").label)
     return fn(mask, structure=structure)
 
 
 def _scipy_cluster(labs: NDArray[np.float64], threshold: float) -> NDArray[np.int32]:
     hier = import_module("scipy.cluster.hierarchy")
-    linkage_fn = cast(Callable[..., NDArray[np.float64]], hier.linkage)
-    fcluster_fn = cast(Callable[..., NDArray[np.int32]], hier.fcluster)
+    linkage_fn = cast("Callable[..., NDArray[np.float64]]", hier.linkage)
+    fcluster_fn = cast("Callable[..., NDArray[np.int32]]", hier.fcluster)
     link_matrix = linkage_fn(labs, method="average", metric="euclidean")
     return fcluster_fn(link_matrix, t=threshold, criterion="distance")
 
@@ -33,7 +34,6 @@ FloatArray = NDArray[np.float64]
 Int32Array = NDArray[np.int32]
 Int64Array = NDArray[np.int64]
 
-JND = 2.3
 FINE_SCALE = 1.0
 COARSE_SCALE = 5.0
 MAX_IMAGE_PIXELS = 50_000_000
@@ -80,7 +80,7 @@ def rgb_to_lab(rgb: NDArray[np.uint8] | NDArray[np.int64] | FloatArray) -> Float
 
 def encode_bins(bins: Int32Array) -> Int64Array:
     shifted = bins.astype(np.int64) + 128
-    return cast(Int64Array, shifted[..., 0] * 65536 + shifted[..., 1] * 256 + shifted[..., 2])
+    return cast("Int64Array", shifted[..., 0] * 65536 + shifted[..., 1] * 256 + shifted[..., 2])
 
 
 def encode_bin_key(bin_key: BinKey) -> int:
@@ -96,7 +96,9 @@ def decode_bins(encoded: Int64Array) -> Int32Array:
     return np.stack([lightness, a, b], axis=-1).astype(np.int32)
 
 
-def prepare_data(source: Image.Image) -> PreparedData:
+def prepare_data(source: Image.Image, *, jnd: float) -> PreparedData:
+    if not math.isfinite(jnd) or jnd <= 0:
+        raise ValueError("jnd must be a finite positive number.")
     width, height = source.size
     if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
         raise ValueError(f"Image dimensions {width}x{height} exceed maximum {MAX_IMAGE_DIMENSION}.")
@@ -110,7 +112,7 @@ def prepare_data(source: Image.Image) -> PreparedData:
     pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)
     h, w = int(pixels.shape[0]), int(pixels.shape[1])
     lab = rgb_to_lab(pixels.reshape(-1, 3)).reshape(h, w, 3)
-    fine_size, coarse_size = FINE_SCALE * JND, COARSE_SCALE * JND
+    fine_size, coarse_size = FINE_SCALE * jnd, COARSE_SCALE * jnd
     fine_binned = np.round(lab / fine_size).astype(np.int32)
     coarse_binned = np.round(lab / coarse_size).astype(np.int32)
     mapped_coarse = np.round(fine_binned.astype(np.float64) * fine_size / coarse_size).astype(np.int32)
@@ -181,12 +183,18 @@ def compute_color_metrics(data: PreparedData) -> dict[BinKey, ColorMetrics]:
     return metrics
 
 
-def cluster_into_families(metrics: dict[BinKey, ColorMetrics], threshold: float = 30.0) -> list[list[BinKey]]:
+def cluster_into_families(
+    metrics: dict[BinKey, ColorMetrics],
+    *,
+    family_threshold: float,
+) -> list[list[BinKey]]:
+    if not math.isfinite(family_threshold) or family_threshold <= 0:
+        raise ValueError("familyThreshold must be a finite positive number.")
     bins = list(metrics)
     if len(bins) < 2:
         return [[key] for key in bins]
     labs = np.array([metrics[key].lab for key in bins], dtype=np.float64)
-    clusters = _scipy_cluster(labs, threshold)
+    clusters = _scipy_cluster(labs, family_threshold)
     families: dict[int, list[BinKey]] = {}
     for key, cluster in zip(bins, clusters.tolist(), strict=True):
         families.setdefault(int(cluster), []).append(key)

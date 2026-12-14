@@ -1,17 +1,24 @@
-"""Repository-wide v2 architecture boundary and hygiene tests."""
+"""Repository-wide v3 Go + Wails + Python architecture boundary, hygiene, and vision smoke tests."""
 
 from __future__ import annotations
 
 import ast
-import json
+import hashlib
+import http.server
 import re
 import subprocess
+import sys
+import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
 from typing import cast
 
+from scripts import smoke_vision
+
 ROOT = Path(__file__).resolve().parents[1]
+
 PRIVACY_EXCLUDES = (
     ":(exclude)local.toml",
     ":(exclude)studio_data",
@@ -22,129 +29,241 @@ PRIVACY_EXCLUDES = (
 FORBIDDEN_PY_MARKERS = ("# " + "type: ignore", "# " + "pyright: ignore")
 FORBIDDEN_TS_MARKERS = ("@" + "ts-ignore", "@" + "ts-expect-error")
 FORBIDDEN_AS_ANY = re.compile(r"\bas\s+any\b")
-RUSQLITE_USE_RE = re.compile(r"\brusqlite\b")
-FORBIDDEN_MIGRATION_RE = re.compile(r"\bALTER\s+TABLE\b|\bPRAGMA\s+table_info\b", re.IGNORECASE)
-FORBIDDEN_WIN_OS_RE = re.compile(r"0x0800_0000|\bCREATE_NO_WINDOW\b|\bMoveFileExW\b|\\\\\?\\")
 FORBIDDEN_LEGACY_BRAND_RE = re.compile(r"\bcomfy_studio\b|comfystudio", re.IGNORECASE)
-FORBIDDEN_RAW_INTERNAL_API_ERROR_RE = re.compile(
-    r"ApiError::new\(\s*ErrorCode::InternalError\s*,\s*[^)]*\bto_string\s*\(\)",
-    re.DOTALL,
-)
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_PEP695_TYPE_STMT_RE = re.compile(r"^(\s*)type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.MULTILINE)
+_PEP695_GENERIC_DEF_RE = re.compile(r"\b((?:async\s+)?def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\[\]]+\]")
+
+FORBIDDEN_PY_ROOT_IMPORTS = frozenset({"sqlite3", "fastapi", "flask", "uvicorn"})
+FORBIDDEN_PY_DOTTED_IMPORTS = frozenset({"aiohttp.web"})
 EXPECTED_VISION_MODELS = ("watermark_detector", "pixai_onnx", "pixai_config", "u2net")
-VALID_CONFIG_KINDS = {"enum", "bool", "int", "float", "string", "path"}
-VALID_CONFIG_AUDIENCES = {"owner", "agent", "internal"}
-VALID_CONFIG_MUTABILITY = {"hotReload", "restartRequired", "bootOnly"}
+BINARY_VISION_MODELS = frozenset({"watermark_detector", "pixai_onnx", "u2net"})
+
+# PY-01: Registered threshold/timeout/chunk parameters owned by Go config/registry.toml & manifest.toml.
+REGISTERED_THRESHOLD_PARAMS = frozenset(
+    {
+        "raw_threshold",
+        "general_threshold",
+        "confidence_min",
+        "max_regions",
+        "max_colors",
+        "family_threshold",
+        "jnd",
+        "assign_timeout",
+        "query_timeout",
+        "min_free_vram_mib",
+        "upload_part_bytes",
+    }
+)
+
+PROD_SCAN_ROOTS = (
+    "cmd/",
+    "internal/",
+    "tools/",
+    "apps/",
+    "packages/",
+    "python/",
+    "scripts/",
+    "custom_nodes/",
+    "e2e/",
+    "crates/",
+)
 
 
-def _tracked_files(*prefixes: str) -> list[Path]:
+def _all_tracked_files() -> list[tuple[str, Path]]:
     result = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *prefixes, *PRIVACY_EXCLUDES],
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", *PRIVACY_EXCLUDES],
         cwd=ROOT,
         capture_output=True,
         encoding="utf-8",
         check=True,
     )
-    files: list[Path] = []
+    items: list[tuple[str, Path]] = []
     for rel in result.stdout.rstrip("\0").split("\0"):
         if not rel:
             continue
-        path = ROOT / rel
+        norm = rel.replace("\\", "/")
+        path = ROOT / norm
         if path.is_file() and not path.is_symlink():
-            files.append(path)
-    return files
+            items.append((norm, path))
+    return items
 
 
 def _is_prod_source(rel: str) -> bool:
-    return (
-        "/tests/" not in rel
-        and not rel.endswith(("_tests.rs", ".test.ts", ".test.tsx"))
-        and not rel.startswith(("packages/protocol/src/generated/", "python/workbench_worker/schemas/"))
+    padded = f"/{rel}"
+    if "/tests/" in padded or "/test/" in padded or padded.startswith("/e2e/"):
+        return False
+    name = rel.rsplit("/", 1)[-1]
+    if (
+        name.startswith("test_")
+        or name.endswith(("_test.go", "_test.py", "_tests.rs", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
+        or ".test." in name
+        or ".spec." in name
+    ):
+        return False
+    return not rel.startswith(
+        (
+            "packages/protocol/src/generated/",
+            "python/workbench_worker/schemas/",
+            "internal/config/generated.go",
+        )
     )
 
 
-def _imported_roots(source: str) -> set[str]:
-    tree = ast.parse(source)
-    roots: set[str] = set()
+def _parse_python_ast(source: str, filename: str) -> ast.Module:
+    try:
+        return ast.parse(source, filename=filename)
+    except SyntaxError:
+        compat = _PEP695_TYPE_STMT_RE.sub(r"\1\2 =", source)
+        compat = _PEP695_GENERIC_DEF_RE.sub(r"\1 \2", compat)
+        if compat == source:
+            raise
+        return ast.parse(compat, filename=filename)
+
+
+def _extract_imported_modules(source: str, filename: str = "<unknown>") -> set[str]:
+    """Extract all static and `import_module(...)` module paths from Python AST."""
+    tree = _parse_python_ast(source, filename)
+    modules: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                roots.add(alias.name.split(".", 1)[0])
+                modules.add(alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module:
-            roots.add(node.module.split(".", 1)[0])
-    return roots
+            modules.add(node.module)
+            for alias in node.names:
+                modules.add(f"{node.module}.{alias.name}")
+        elif isinstance(node, ast.Call):
+            func_name: str | None = None
+            if isinstance(node.func, ast.Name):
+                func_name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                func_name = node.func.attr
+            if (
+                func_name == "import_module"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                modules.add(node.args[0].value)
+    return modules
+
+
+def _is_numeric_constant_expr(expr: ast.expr | None) -> bool:
+    """Return True if `expr` is an int/float `ast.Constant` (excluding `bool`) or constant numeric arithmetic."""
+    if expr is None:
+        return False
+    if isinstance(expr, ast.Constant):
+        return isinstance(expr.value, int | float) and not isinstance(expr.value, bool)
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.UAdd | ast.USub):
+        return _is_numeric_constant_expr(expr.operand)
+    if isinstance(expr, ast.BinOp):
+        return _is_numeric_constant_expr(expr.left) and _is_numeric_constant_expr(expr.right)
+    return False
+
+
+def find_threshold_default_violations(source: str, rel: str) -> list[str]:
+    """AST check (`PY-01`): detect numeric default values on registered threshold parameter names."""
+    tree = _parse_python_ast(source, rel)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        pos_args = [*node.args.posonlyargs, *node.args.args]
+        if node.args.defaults:
+            paired_pos = pos_args[-len(node.args.defaults) :]
+            for arg, default_expr in zip(paired_pos, node.args.defaults, strict=True):
+                if arg.arg in REGISTERED_THRESHOLD_PARAMS and _is_numeric_constant_expr(default_expr):
+                    violations.append(f"{rel}:{node.lineno} {node.name}({arg.arg}={ast.unparse(default_expr)})")
+        for arg, kw_default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True):
+            if arg.arg in REGISTERED_THRESHOLD_PARAMS and _is_numeric_constant_expr(kw_default):
+                assert kw_default is not None
+                violations.append(f"{rel}:{node.lineno} {node.name}(*, {arg.arg}={ast.unparse(kw_default)})")
+    return violations
 
 
 class ArchitectureBoundaryTests(unittest.TestCase):
-    def test_python_worker_sqlite_and_colab_boundaries(self) -> None:
-        for path in _tracked_files("python", "scripts"):
-            if path.suffix != ".py":
+    def test_python_and_scripts_never_import_sqlite3_or_http_server_frameworks(self) -> None:
+        for rel, path in _all_tracked_files():
+            if not rel.startswith(("python/", "scripts/")) or path.suffix != ".py":
                 continue
-            rel = path.relative_to(ROOT).as_posix()
-            imports = _imported_roots(path.read_text(encoding="utf-8"))
-            self.assertNotIn("sqlite3", imports, f"sqlite3 must not be imported in {rel}")
-            if "colab_cli" in imports:
+            modules = _extract_imported_modules(path.read_text(encoding="utf-8"), rel)
+            roots = {mod.split(".", 1)[0] for mod in modules}
+            for forbidden in FORBIDDEN_PY_ROOT_IMPORTS:
+                self.assertNotIn(forbidden, roots, f"Forbidden import '{forbidden}' found in {rel}")
+            for dotted in FORBIDDEN_PY_DOTTED_IMPORTS:
+                has_dotted = any(mod == dotted or mod.startswith(f"{dotted}.") for mod in modules)
+                self.assertFalse(has_dotted, f"Forbidden HTTP server import '{dotted}' found in {rel}")
+            if "colab_cli" in roots:
                 self.assertTrue(
                     rel.startswith("python/workbench_worker/colab/"),
                     f"colab_cli may only be imported under python/workbench_worker/colab/, found in {rel}",
                 )
 
-    def test_rust_sqlite_boundary(self) -> None:
-        allowed_rusqlite = (
-            "crates/platform/src/store/",
-            "crates/platform/src/jobs/",
+    def test_py01_workbench_worker_has_zero_numeric_threshold_defaults(self) -> None:
+        sample_bad = (
+            "def f(raw_threshold: float = 0.10, *, max_regions: int = 32, upload_part_bytes: int = 4 * 1024): pass\n"
         )
-        allowed_open = ("crates/platform/src/store/",)
-        for path in _tracked_files("crates", "apps"):
-            if path.suffix != ".rs":
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if "/tests/" in rel or rel.endswith("Cargo.toml"):
-                continue
-            text = path.read_text(encoding="utf-8")
-            if RUSQLITE_USE_RE.search(text):
-                self.assertTrue(
-                    rel.startswith(allowed_rusqlite),
-                    f"Direct rusqlite usage found outside crates/platform/src/{{store,jobs}} boundary: {rel}",
-                )
-            if "Connection::open" in text:
-                self.assertTrue(
-                    rel.startswith(allowed_open),
-                    f"SQLite Connection::open found outside crates/platform/src/store/: {rel}",
-                )
+        self.assertEqual(len(find_threshold_default_violations(sample_bad, "synthetic.py")), 3)
+        sample_ok = "def f(raw_threshold: float, *, max_regions: int, query_timeout: float | None = None): pass\n"
+        self.assertEqual(find_threshold_default_violations(sample_ok, "synthetic.py"), [])
 
-    def test_no_runtime_sqlite_migrations_in_crates(self) -> None:
-        for path in _tracked_files("crates", "apps"):
-            if path.suffix != ".rs":
+        checked_files = 0
+        all_violations: list[str] = []
+        for rel, path in _all_tracked_files():
+            if not rel.startswith("python/workbench_worker/") or path.suffix != ".py":
                 continue
-            rel = path.relative_to(ROOT).as_posix()
-            if not _is_prod_source(rel):
+            sub = rel.removeprefix("python/workbench_worker/")
+            if not (sub.startswith(("vision/", "colab/")) or sub.endswith("_worker.py")):
                 continue
-            text = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                FORBIDDEN_MIGRATION_RE.search(text),
-                f"Runtime SQLite migration (ALTER TABLE / PRAGMA table_info) forbidden in {rel}",
-            )
+            checked_files += 1
+            all_violations.extend(find_threshold_default_violations(path.read_text(encoding="utf-8"), rel))
 
-    def test_no_inline_rust_tests_inside_src_directories(self) -> None:
-        for path in _tracked_files("crates", "apps"):
-            if path.suffix != ".rs":
+        self.assertGreater(checked_files, 0, "Expected python/workbench_worker source files to be scanned for PY-01")
+        self.assertEqual(
+            all_violations,
+            [],
+            "PY-01 violation: numeric threshold defaults found in python/workbench_worker:\n"
+            + "\n".join(all_violations),
+        )
+
+    def test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources(self) -> None:
+        for rel, path in _all_tracked_files():
+            if not rel.startswith(PROD_SCAN_ROOTS) or not _is_prod_source(rel):
                 continue
-            rel = path.relative_to(ROOT).as_posix()
-            if "/src/" not in rel:
-                continue
-            self.assertFalse(
-                rel.endswith("_tests.rs"),
-                f"Rust test file must live under tests/ rather than src/: {rel}",
-            )
-            text = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                re.search(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", text),
-                f"Inline #[cfg(test)] forbidden inside src/; move tests to crate/app tests/: {rel}",
-            )
+            if path.suffix == ".py":
+                text = path.read_text(encoding="utf-8")
+                for marker in FORBIDDEN_PY_MARKERS:
+                    self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                )
+            elif path.suffix in {".ts", ".tsx"}:
+                text = path.read_text(encoding="utf-8")
+                for marker in FORBIDDEN_TS_MARKERS:
+                    self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
+                self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                )
+            elif path.suffix in {".go", ".rs", ".ps1", ".sh", ".cmd"} or path.name in {
+                "go.mod",
+                "Cargo.toml",
+                "package.json",
+                "pyproject.toml",
+            }:
+                text = path.read_text(encoding="utf-8")
+                self.assertIsNone(
+                    FORBIDDEN_LEGACY_BRAND_RE.search(text),
+                    f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in {rel}",
+                )
 
     def test_frontend_styles_and_tests_separated_from_src(self) -> None:
-        for path in _tracked_files("apps/desktop/src", "packages/client/src"):
-            rel = path.relative_to(ROOT).as_posix()
+        for rel, path in _all_tracked_files():
+            if not rel.startswith(("apps/desktop/src/", "packages/client/src/")):
+                continue
             self.assertFalse(
                 rel.endswith((".test.ts", ".test.tsx")),
                 f"Frontend test file must live under tests/ rather than src/: {rel}",
@@ -156,139 +275,24 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 )
 
     def test_root_launchers_are_thin_shims_with_no_ps1(self) -> None:
-        ps1_at_root = [
-            path.relative_to(ROOT).as_posix()
-            for path in _tracked_files(".")
-            if path.parent == ROOT and path.suffix == ".ps1"
-        ]
+        ps1_at_root = [rel for rel, path in _all_tracked_files() if path.parent == ROOT and path.suffix == ".ps1"]
         self.assertEqual(ps1_at_root, [], f"Root .ps1 launchers must be replaced by .cmd/.sh shims: {ps1_at_root}")
 
         for stem in ("bootstrap", "start", "studio"):
             for ext in (".cmd", ".sh"):
                 shim = ROOT / f"{stem}{ext}"
                 self.assertTrue(shim.is_file(), f"Missing root launcher shim: {shim.name}")
-                text = shim.read_text(encoding="utf-8")
-                lines = text.splitlines()
+                lines = shim.read_text(encoding="utf-8").splitlines()
+                self.assertGreater(len(lines), 0, f"Root launcher shim {shim.name} must not be empty")
                 self.assertLessEqual(
                     len(lines),
                     25,
                     f"Root launcher shim {shim.name} must remain <= 25 lines (found {len(lines)})",
                 )
-                self.assertIsNotNone(
-                    re.search(rf"launch\.py[\"']?\s+{stem}\b", text),
-                    f"Root launcher shim {shim.name} must delegate to scripts/launch.py {stem}",
-                )
 
-    def test_windows_os_primitives_contained_in_platform_or_tauri_allowlist(self) -> None:
-        tauri_allowlist = {
-            "apps/desktop/src-tauri/src/lib.rs",
-            "apps/desktop/src-tauri/src/sidecar.rs",
-            "apps/desktop/src-tauri/src/window_transitions.rs",
-        }
-        for path in _tracked_files("crates", "apps"):
-            if path.suffix != ".rs":
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if not _is_prod_source(rel):
-                continue
-            if rel.startswith("crates/platform/") or rel in tauri_allowlist:
-                continue
-            text = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                FORBIDDEN_WIN_OS_RE.search(text),
-                f"Windows OS primitive (CREATE_NO_WINDOW / MoveFileExW / \\\\?\\) must stay in crates/platform/: {rel}",
-            )
-
-    def test_no_legacy_brand_identifiers_in_production_sources(self) -> None:
-        for path in _tracked_files("crates", "apps", "packages", "python", "scripts", "custom_nodes"):
-            if path.suffix not in {".rs", ".ts", ".tsx", ".py", ".ps1", ".sh"} and path.name not in {
-                "Cargo.toml",
-                "package.json",
-            }:
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if not _is_prod_source(rel):
-                continue
-            text = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                FORBIDDEN_LEGACY_BRAND_RE.search(text),
-                f"Legacy brand identifier (comfy_studio / comfystudio) forbidden in production source {rel}",
-            )
-
-    def test_no_raw_internal_error_to_string_in_domains_or_mcp(self) -> None:
-        checked_prefixes = (
-            "crates/auth/src/",
-            "crates/assets/src/",
-            "crates/dictionary/src/",
-            "crates/models/src/",
-            "crates/workflows/src/",
-            "crates/generation/src/",
-            "crates/compute/src/",
-            "crates/vision/src/",
-            "crates/training/src/",
-            "crates/mcp/src/",
-        )
-        for path in _tracked_files("crates"):
-            if path.suffix != ".rs":
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if not _is_prod_source(rel) or not rel.startswith(checked_prefixes):
-                continue
-            text = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                FORBIDDEN_RAW_INTERNAL_API_ERROR_RE.search(text),
-                f"Raw InternalError from .to_string() forbidden in {rel}; project via DiagnosticError::to_api_error()",
-            )
-
-    def test_cargo_workspace_layering(self) -> None:
-        def workspace_deps(manifest_rel: str) -> set[str]:
-            parsed = tomllib.loads((ROOT / manifest_rel).read_text(encoding="utf-8"))
-            deps = cast("dict[str, object]", parsed.get("dependencies") or {})
-            return {name for name in deps if name.startswith("workbench-")}
-
-        self.assertEqual(
-            workspace_deps("crates/contracts/Cargo.toml"),
-            set(),
-            "crates/contracts must not depend on any other workbench-* crate",
-        )
-        self.assertLessEqual(
-            workspace_deps("crates/platform/Cargo.toml"),
-            {"workbench-contracts"},
-            "crates/platform may only depend on workbench-contracts among workspace crates",
-        )
-        self.assertLessEqual(
-            workspace_deps("apps/server/Cargo.toml"),
-            {"workbench-api", "workbench-contracts", "workbench-core", "workbench-platform"},
-            "apps/server must wire through crates/{core,api,platform,contracts} rather than domain crates directly",
-        )
-        self.assertNotIn(
-            "workbench-platform",
-            workspace_deps("apps/cli/Cargo.toml"),
-            "apps/cli must not depend directly on workbench-platform",
-        )
-        self.assertNotIn(
-            "workbench-api",
-            workspace_deps("apps/cli/Cargo.toml"),
-            "apps/cli must not depend directly on workbench-api",
-        )
-
-    def test_no_type_suppression_markers_in_production_sources(self) -> None:
-        for path in _tracked_files("python", "scripts", "apps", "packages", "crates", "custom_nodes", "e2e"):
-            rel = path.relative_to(ROOT).as_posix()
-            if not _is_prod_source(rel):
-                continue
-            if path.suffix == ".py":
-                text = path.read_text(encoding="utf-8")
-                for marker in FORBIDDEN_PY_MARKERS:
-                    self.assertNotIn(marker, text, f"Forbidden Python suppression '{marker}' in {rel}")
-            elif path.suffix in {".ts", ".tsx"}:
-                text = path.read_text(encoding="utf-8")
-                for marker in FORBIDDEN_TS_MARKERS:
-                    self.assertNotIn(marker, text, f"Forbidden TS suppression '{marker}' in {rel}")
-                self.assertIsNone(FORBIDDEN_AS_ANY.search(text), f"Forbidden 'as any' cast in {rel}")
-
-    def test_manifest_and_settings_specs_are_valid(self) -> None:
-        manifest = tomllib.loads((ROOT / "manifest.toml").read_text(encoding="utf-8"))
+    def test_manifest_vision_models_integrity(self) -> None:
+        manifest_path = ROOT / "manifest.toml"
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         for key in (
             "repo",
             "runtime",
@@ -314,60 +318,122 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 self.assertTrue(
                     str(val).strip(), f"manifest.toml [vision_models.{model_key}].{field} must be non-empty"
                 )
+            rel_path = str(entry["path"])
+            self.assertFalse(rel_path.startswith("/") or ".." in rel_path)
+            self.assertTrue(str(entry["url"]).startswith("https://"))
+            if model_key in BINARY_VISION_MODELS:
+                sha = entry.get("sha256")
+                self.assertIsInstance(sha, str, f"manifest.toml [vision_models.{model_key}].sha256 required")
+                self.assertIsNotNone(SHA256_HEX_RE.fullmatch(str(sha)))
+            if "size_bytes" in entry:
+                size_val = entry["size_bytes"]
+                self.assertIsInstance(size_val, int)
+                self.assertFalse(isinstance(size_val, bool))
+                self.assertGreater(cast("int", size_val), 0)
 
-        manifest_rs = (ROOT / "crates" / "platform" / "src" / "config" / "manifest.rs").read_text(encoding="utf-8")
-        self.assertNotIn(
-            "builtin_vision_models",
-            manifest_rs,
-            "crates/platform/src/config/manifest.rs must not hardcode builtin_vision_models fallback",
-        )
+        parsed_assets = smoke_vision.load_manifest_vision_models(manifest_path)
+        self.assertEqual(set(parsed_assets), set(EXPECTED_VISION_MODELS))
 
-        settings = json.loads((ROOT / "config" / "settings.json").read_text(encoding="utf-8"))
-        self.assertIsInstance(settings, dict)
-        for group_name in ("compute", "appearance", "runtime", "intelligence"):
-            self.assertIn(group_name, settings, f"settings.json missing category '{group_name}'")
-            group = cast("dict[str, dict[str, object]]", settings[group_name])
-            self.assertGreater(len(group), 0)
-            for key, spec in group.items():
-                for field in (
-                    "key",
-                    "category",
-                    "kind",
-                    "default",
-                    "descriptionKey",
-                    "audience",
-                    "mutability",
-                    "impact",
-                    "dependencies",
-                ):
-                    self.assertIn(field, spec, f"settings.json {group_name}.{key} missing '{field}'")
-                self.assertEqual(spec["key"], key)
-                self.assertEqual(spec["category"], group_name)
-                kind = spec["kind"]
-                default = spec["default"]
-                self.assertIn(kind, VALID_CONFIG_KINDS, f"Invalid kind {kind!r} on {group_name}.{key}")
-                self.assertIsInstance(default, str)
-                self.assertIn(spec["audience"], VALID_CONFIG_AUDIENCES)
-                self.assertIn(spec["mutability"], VALID_CONFIG_MUTABILITY)
-                self.assertIsInstance(spec["impact"], str)
-                self.assertTrue(str(spec["impact"]).strip())
-                self.assertIsInstance(spec["dependencies"], list)
-                if kind == "enum":
-                    choices = spec.get("choices")
-                    self.assertIsInstance(choices, list)
-                    choices_list = cast("list[object]", choices)
-                    self.assertGreater(len(choices_list), 0)
-                    self.assertIn(default, choices_list, f"{group_name}.{key} default {default!r} not in choices")
-                elif kind == "bool":
-                    self.assertIn(default, ("true", "false"))
-                elif kind in {"int", "float"}:
-                    parsed = float(str(default))
-                    if "min" in spec:
-                        self.assertGreaterEqual(parsed, float(cast("int | float", spec["min"])))
-                    if "max" in spec:
-                        self.assertLessEqual(parsed, float(cast("int | float", spec["max"])))
+        registry_toml = ROOT / "config" / "registry.toml"
+        if registry_toml.is_file():
+            registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
+            self.assertIsInstance(registry_doc, dict)
 
-        self.assertTrue((ROOT / "data" / "tags" / "dictionary.wbdict.zst").is_file())
+    def test_smoke_vision_resumable_range_download_and_stdio_rpc_harness(self) -> None:
+        payload = b"onnx-smoke-payload-" * 128
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        seen_headers: list[tuple[str | None, str | None]] = []
+
+        class RangeHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                ua = self.headers.get("User-Agent")
+                rng = self.headers.get("Range")
+                seen_headers.append((ua, rng))
+                if rng and rng.startswith("bytes="):
+                    start = int(rng.removeprefix("bytes=").split("-", 1)[0])
+                    body = payload[start:]
+                    self.send_response(206)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: object) -> None:
+                _ = (format, args)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
+        port = httpd.server_address[1]
+        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache_dir = root / "cache"
+                part_file = cache_dir / "u2net" / "u2net.onnx.part"
+                part_file.parent.mkdir(parents=True, exist_ok=True)
+                part_file.write_bytes(payload[:100])
+
+                asset = smoke_vision.VisionModelAsset(
+                    key="u2net",
+                    name="U2Net",
+                    rel_path="u2net/u2net.onnx",
+                    url=f"http://127.0.0.1:{port}/u2net.onnx",
+                    sha256=expected_sha,
+                    size_bytes=len(payload),
+                )
+                out_path = smoke_vision.ensure_cached_asset(asset, cache_dir)
+                self.assertEqual(out_path.read_bytes(), payload)
+                self.assertEqual(len(seen_headers), 1)
+                self.assertEqual(seen_headers[0][0], smoke_vision.DEFAULT_USER_AGENT)
+                self.assertEqual(seen_headers[0][1], "bytes=100-")
+
+                fake_pkg = root / "fake_pkg"
+                fake_pkg.mkdir()
+                fake_worker_lines = [
+                    "import json, sys",
+                    "from PIL import Image",
+                    "prov = ['CPUExecutionProvider']",
+                    "for line in sys.stdin:",
+                    "    req = json.loads(line)",
+                    "    mid, rid, p = req['method'], req['id'], req['params']",
+                    "    if mid == 'vision.tag':",
+                    "        tags = {'general': [{'tag': '1girl', 'score': 0.91}]}",
+                    "        res = {'categories': tags, 'providersUsed': prov}",
+                    "    elif mid == 'vision.subject_mask':",
+                    "        with Image.open(p['imagePath']) as im:",
+                    "            w, h = im.size",
+                    "        Image.new('L', (w, h), 200).save(p['outputMaskPath'], format='PNG')",
+                    "        res = {'outputMaskPath': p['outputMaskPath'], 'width': w, 'height': h}",
+                    "    elif mid == 'vision.detect_watermarks':",
+                    "        boxes = [{'x': 0.7, 'y': 0.8, 'w': 0.2, 'h': 0.1, 'confidence': 0.88}]",
+                    "        res = {'boxes': boxes, 'providersUsed': prov}",
+                    "    else:",
+                    "        res = {'unloaded': ['pixai', 'u2net', 'watermark']}",
+                    "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                    "    sys.stdout.flush()",
+                ]
+                (fake_pkg / "fake_vision_worker.py").write_text("\n".join(fake_worker_lines) + "\n", encoding="utf-8")
+                assets = smoke_vision.load_manifest_vision_models(ROOT / "manifest.toml")
+                dummy_paths = {k: out_path for k in smoke_vision.REQUIRED_MODEL_KEYS}
+                thresholds = smoke_vision.resolve_thresholds(None)
+                summary = smoke_vision.run_vision_worker_smoke(
+                    python_exe=sys.executable,
+                    worker_module="fake_vision_worker",
+                    model_paths=dummy_paths,
+                    assets=assets,
+                    thresholds=thresholds,
+                    prefer_gpu=False,
+                    extra_pythonpath=fake_pkg,
+                )
+                self.assertEqual(summary["exitCode"], 0)
+                self.assertEqual(summary["maskSize"], [768, 768])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

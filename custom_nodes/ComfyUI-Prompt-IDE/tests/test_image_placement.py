@@ -3,10 +3,12 @@ from __future__ import annotations
 import sys
 import types
 import unittest
-from typing import override
 from unittest.mock import patch
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    raise unittest.SkipTest("torch is required for PromptIDEImagePlacement tensor tests") from exc
 
 from prompt_ide.workflow_nodes import PromptIDEImagePlacement
 
@@ -27,7 +29,6 @@ class ImagePlacementTests(unittest.TestCase):
     sample: torch.Tensor
     placement: PromptIDEImagePlacement
 
-    @override
     def setUp(self) -> None:
         comfy_utils_mod = types.SimpleNamespace(repeat_to_batch_size=_repeat_to_batch_size)
         fake_modules = {

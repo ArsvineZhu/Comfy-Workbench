@@ -12,14 +12,52 @@ import urllib.error
 import urllib.request
 from typing import cast
 
-MIN_FREE_VRAM_MIB = 18000
+DEFAULT_TUNING_PATH = pathlib.Path("/content/workbench_tuning.json")
+_GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 
-def vram_tier(gpu_vram_mib: int | None) -> str:
-    """Classify GPU VRAM into standard (<21 GiB), high-vram (<70 GiB), or ultra-vram."""
-    if gpu_vram_mib is None or gpu_vram_mib < 21000:
+def load_remote_tuning(tuning_path: pathlib.Path | None = None) -> dict[str, object]:
+    """Load remote `workbench_tuning.json` written by Go host setup when available."""
+    resolved = (
+        tuning_path
+        if tuning_path is not None
+        else pathlib.Path(os.environ.get("WORKBENCH_TUNING_PATH", str(DEFAULT_TUNING_PATH)))
+    )
+    if not resolved.is_file():
+        return {}
+    raw: object = json.loads(resolved.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {resolved}")
+    return {str(k): v for k, v in cast("dict[object, object]", raw).items()}
+
+
+def resolve_tuning_int(
+    tuning: dict[str, object],
+    *keys: str,
+    explicit: int | None = None,
+) -> int:
+    if explicit is not None:
+        if explicit <= 0:
+            raise ValueError(f"Expected positive integer for {keys[0] if keys else 'tuning parameter'}")
+        return explicit
+    for key in keys:
+        val = tuning.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    joined = "/".join(keys)
+    raise ValueError(f"Missing required positive integer tuning parameter ({joined}) in workbench_tuning.json")
+
+
+def vram_tier(
+    gpu_vram_mib: int | None,
+    *,
+    high_vram_mib: int,
+    ultra_vram_mib: int,
+) -> str:
+    """Classify GPU VRAM into standard, high-vram, or ultra-vram using configured MiB cutoffs."""
+    if gpu_vram_mib is None or gpu_vram_mib < high_vram_mib:
         return "standard"
-    if gpu_vram_mib < 70000:
+    if gpu_vram_mib < ultra_vram_mib:
         return "high-vram"
     return "ultra-vram"
 
@@ -78,11 +116,15 @@ def _find_comfy_process() -> tuple[int, list[str], str] | None:
     return None
 
 
-def ensure_vram_handoff() -> tuple[list[str], str] | None:
-    if query_free_vram_mib() >= MIN_FREE_VRAM_MIB:
+def ensure_vram_handoff(*, min_free_vram_mib: int, comfy_port: int = 8188) -> tuple[list[str], str] | None:
+    if min_free_vram_mib <= 0:
+        raise ValueError("min_free_vram_mib must be positive.")
+    if query_free_vram_mib() >= min_free_vram_mib:
         return None
+    base_url = f"http://127.0.0.1:{comfy_port}"
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=2.0) as resp:
+        q_req = urllib.request.Request(f"{base_url}/queue", headers={"User-Agent": _GOOGLE_AGENT_UA})
+        with urllib.request.urlopen(q_req, timeout=2.0) as resp:
             queue_data = json.loads(resp.read())
         if queue_data.get("queue_running", []):
             raise RuntimeError("ComfyUI is currently executing generation jobs; wait for completion before training.")
@@ -90,9 +132,9 @@ def ensure_vram_handoff() -> tuple[list[str], str] | None:
         pass
     try:
         req = urllib.request.Request(
-            "http://127.0.0.1:8188/free",
+            f"{base_url}/free",
             data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "User-Agent": _GOOGLE_AGENT_UA},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5.0):
@@ -100,7 +142,7 @@ def ensure_vram_handoff() -> tuple[list[str], str] | None:
         time.sleep(2.0)
     except (OSError, urllib.error.URLError):
         pass
-    if query_free_vram_mib() >= MIN_FREE_VRAM_MIB:
+    if query_free_vram_mib() >= min_free_vram_mib:
         return None
     comfy_proc = _find_comfy_process()
     if comfy_proc is None:
@@ -116,7 +158,7 @@ def ensure_vram_handoff() -> tuple[list[str], str] | None:
         os.kill(pid, sigkill)
         time.sleep(1.0)
     for _ in range(15):
-        if query_free_vram_mib() >= MIN_FREE_VRAM_MIB:
+        if query_free_vram_mib() >= min_free_vram_mib:
             break
         time.sleep(1.0)
     print(f"[run_train] VRAM ready: {query_free_vram_mib()} MiB free", flush=True)
@@ -158,7 +200,7 @@ def probe_venv_torch(venv_python: pathlib.Path) -> str:
         raw: object = json.loads(proc.stdout.strip().splitlines()[-1])
         if not isinstance(raw, dict):
             return "torch=probe-invalid"
-        info = cast(dict[str, object], raw)
+        info = cast("dict[str, object]", raw)
         return (
             f"torch={info.get('torch')} cuda={info.get('cuda')} "
             f"flash_sdp={info.get('flash_sdp')} tf32={info.get('tf32')}"

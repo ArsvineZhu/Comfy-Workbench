@@ -17,6 +17,16 @@ from . import palette_core as palette
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
+Int32Array = NDArray[np.int32]
+Uint8Array = NDArray[np.uint8]
+
+
+def connected_components_with_stats(mask: Uint8Array) -> tuple[int, Int32Array, Int32Array, FloatArray]:
+    fn = cast(
+        "Callable[..., tuple[int, Int32Array, Int32Array, FloatArray]]",
+        cv2.connectedComponentsWithStats,
+    )
+    return fn(mask, connectivity=8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +47,13 @@ class AccentCandidate:
 
 
 def lab_delta_e(first: FloatArray, second: FloatArray) -> float:
-    fn = cast(Callable[[FloatArray, FloatArray], float], import_module("skimage.color").deltaE_ciede2000)
+    fn = cast("Callable[[FloatArray, FloatArray], float]", import_module("skimage.color").deltaE_ciede2000)
     return float(fn(first, second))
 
 
 def hex_to_lab(hex_color: str) -> FloatArray:
     rgb = np.array([list(bytes.fromhex(hex_color[1:]))], dtype=np.uint8)
-    return cast(FloatArray, palette.rgb_to_lab(rgb)[0])
+    return cast("FloatArray", palette.rgb_to_lab(rgb)[0])
 
 
 def weighted_quantile(values: FloatArray, weights: FloatArray, quantile: float) -> float:
@@ -83,9 +93,9 @@ def hue_candidates(
         outside = visible & (weights == 0) & ~outside_skin
         weights = np.where(outside, 0.05, weights)
     lab = palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)
-    chroma = np.linalg.norm(lab[..., 1:], axis=2)
+    chroma = cast("FloatArray", np.linalg.norm(lab[..., 1:], axis=2))
     hue = (np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) + 360.0) % 360.0
-    hsv = cast(NDArray[np.uint8], cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+    hsv = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
     eligible = (weights > 0) & (chroma >= 5) & (hsv[..., 1] >= 30) & (hsv[..., 2] >= 45)
     if not bool(np.any(eligible)):
         return []
@@ -101,7 +111,7 @@ def hue_candidates(
         group_count = int(group.sum())
         if group_count < 20:
             continue
-        mass = cast(FloatArray, weights[group])
+        mass = cast("FloatArray", weights[group])
         coverage = float(mass.sum() / total)
         if coverage < 0.0002:
             continue
@@ -124,7 +134,7 @@ def hue_candidates(
         rgb_value = rgb[group][representative]
         novelty = float(np.linalg.norm(family[1:] - foreground_center[1:]))
         contrast = float(np.linalg.norm(family - foreground_center))
-        component_count, _, stats, _ = cv2.connectedComponentsWithStats(group.astype(np.uint8), connectivity=8)
+        component_count, _, stats, _ = connected_components_with_stats(group.astype(np.uint8))
         largest = int(stats[1:, cv2.CC_STAT_AREA].max()) if component_count > 1 else 0
         coherence = largest / max(group_count, 1)
         edge_ratio = float(np.mean(group[border]))

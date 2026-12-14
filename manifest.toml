@@ -16,6 +16,8 @@ url = "https://huggingface.co/ayan4m1/Watermark-Detection-YOLO11-ONNX/resolve/7f
 size_bytes = 11068970
 sha256 = "f3638870eedb2ac4ea202d25da35ac2ae520ba33d572479d1d9cfc671aaa253e"
 license = "AGPL-3.0"
+full_side = 960
+crop_side = 640
 
 [vision_models.pixai_onnx]
 name = "PixAI Tagger"
@@ -23,6 +25,8 @@ path = "pixai-tagger-v1.0/model_fp16.onnx"
 url = "https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/resolve/0800778563144a0e6fdf41ddadd84aae3cb0dbcf/model_fp16.onnx?download=true"
 size_bytes = 992916002
 sha256 = "cd668e6760bb58ec400ce1b0286e5c9133f83b543caac6a378406b7d56f8c303"
+input_side = 1008
+num_classes = 30877
 
 [vision_models.pixai_config]
 name = "PixAI Tagger Configuration"
@@ -34,6 +38,7 @@ name = "U2Net"
 path = "u2net/u2net.onnx"
 url = "https://huggingface.co/skillsafe-ai/u2net/resolve/main/u2net.onnx"
 sha256 = "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491"
+input_side = 320
 
 [runtime.cuda_minimum_drivers.cu130]
 win32 = "580"

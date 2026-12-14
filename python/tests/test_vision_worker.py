@@ -42,8 +42,8 @@ class _FakePixaiSession:
         assert input_feed["input"].shape == (1, 3, 1008, 1008)
         scores = np.zeros((1, 30_877), dtype=np.float32)
         scores[0, 0] = 0.91
-        scores[0, 1] = 0.55
-        scores[0, 30_876] = 0.88
+        scores[0, 1] = 0.25
+        scores[0, 30_876] = 0.18
         return [scores]
 
 
@@ -119,7 +119,7 @@ class VisionWorkerTests(unittest.TestCase):
             config_path = root / "pixai_config.json"
             tags = [f"tag_{i}" for i in range(30_877)]
             tags[0] = "1girl"
-            tags[1] = "sunlight"
+            tags[1] = "low_conf_general"
             tags[30_876] = "rating:general"
             config_path.write_text(
                 json.dumps(
@@ -136,11 +136,24 @@ class VisionWorkerTests(unittest.TestCase):
             pixai_loads = 0
             fake_pixai_session = _FakePixaiSession()
 
-            def make_tagger(mp: Path, cp: Path, prefer_gpu: bool, allow_dml: bool) -> PixaiOnnxTagger:
+            def make_tagger(
+                mp: Path,
+                cp: Path,
+                input_side: int | None,
+                num_classes: int | None,
+                prefer_gpu: bool,
+                allow_dml: bool,
+            ) -> PixaiOnnxTagger:
                 nonlocal pixai_loads
                 pixai_loads += 1
                 return PixaiOnnxTagger(
-                    mp, cp, prefer_gpu=prefer_gpu, allow_directml=allow_dml, session=fake_pixai_session
+                    mp,
+                    cp,
+                    input_side=input_side,
+                    num_classes=num_classes,
+                    prefer_gpu=prefer_gpu,
+                    allow_directml=allow_dml,
+                    session=fake_pixai_session,
                 )
 
             pool = VisionSessionPool(
@@ -166,44 +179,73 @@ class VisionWorkerTests(unittest.TestCase):
                     )
                 )
                 c_in.flush()
-                return cast(dict[str, object], json.loads(c_out.readline().decode("utf-8")))
+                return cast("dict[str, object]", json.loads(c_out.readline().decode("utf-8")))
 
             try:
                 tag_params: dict[str, object] = {
                     "imagePath": str(img_path),
                     "modelPath": str(model_path),
                     "configPath": str(config_path),
-                    "rawThreshold": 0.2,
+                    "rawThreshold": 0.10,
+                    "generalThreshold": 0.35,
+                    "inputSide": 1008,
+                    "numClasses": 30_877,
                 }
                 r1 = call(1, "vision.tag", tag_params)
                 r2 = call(2, "vision.tag", tag_params)
                 self.assertEqual(pixai_loads, 1)
                 self.assertEqual(fake_pixai_session.calls, 2)
-                cats = cast(dict[str, dict[str, float]], cast(dict[str, object], r1["result"])["categories"])
+                cats = cast("dict[str, dict[str, float]]", cast("dict[str, object]", r1["result"])["categories"])
                 self.assertIn("1girl", cats["general"])
+                self.assertNotIn("low_conf_general", cats["general"])
                 self.assertIn("rating:general", cats["rating"])
-                self.assertEqual(cast(dict[str, object], r2["result"])["providersUsed"], ["CPUExecutionProvider"])
+                self.assertEqual(cast("dict[str, object]", r2["result"])["providersUsed"], ["CPUExecutionProvider"])
 
                 rm = call(
                     3,
                     "vision.subject_mask",
-                    {"imagePath": str(img_path), "modelPath": str(model_path), "outputMaskPath": str(mask_out)},
+                    {
+                        "imagePath": str(img_path),
+                        "modelPath": str(model_path),
+                        "outputMaskPath": str(mask_out),
+                        "inputSide": 320,
+                    },
                 )
                 self.assertTrue(mask_out.is_file())
-                self.assertEqual(cast(dict[str, object], rm["result"])["width"], 320)
+                self.assertEqual(cast("dict[str, object]", rm["result"])["width"], 320)
 
-                ro = call(4, "vision.oklab", {"imagePath": str(img_path), "maskPath": str(mask_out), "colorCount": 3})
-                oklab_res = cast(dict[str, object], ro["result"])
+                ro = call(
+                    4,
+                    "vision.oklab",
+                    {
+                        "imagePath": str(img_path),
+                        "maskPath": str(mask_out),
+                        "threshold": 0.5,
+                        "colorCount": 3,
+                    },
+                )
+                oklab_res = cast("dict[str, object]", ro["result"])
                 self.assertTrue(oklab_res["isSubject"])
-                self.assertGreater(len(cast(list[object], oklab_res["swatches"])), 0)
+                self.assertGreater(len(cast("list[object]", oklab_res["swatches"])), 0)
 
-                rw = call(5, "vision.detect_watermarks", {"imagePath": str(img_path), "modelPath": str(model_path)})
-                boxes = cast(list[dict[str, float]], cast(dict[str, object], rw["result"])["boxes"])
+                rw = call(
+                    5,
+                    "vision.detect_watermarks",
+                    {
+                        "imagePath": str(img_path),
+                        "modelPath": str(model_path),
+                        "confidenceMin": 0.25,
+                        "maxRegions": 32,
+                        "fullSide": 960,
+                        "cropSide": 640,
+                    },
+                )
+                boxes = cast("list[dict[str, float]]", cast("dict[str, object]", rw["result"])["boxes"])
                 self.assertEqual(len(boxes), 1)
                 self.assertGreaterEqual(boxes[0]["confidence"], 0.8)
 
                 ru = call(6, "vision.unload", {"modelKind": "all"})
-                unloaded = cast(list[str], cast(dict[str, object], ru["result"])["unloaded"])
+                unloaded = cast("list[str]", cast("dict[str, object]", ru["result"])["unloaded"])
                 self.assertEqual(sorted(unloaded), ["pixai", "u2net", "watermark"])
             finally:
                 c_in.close()

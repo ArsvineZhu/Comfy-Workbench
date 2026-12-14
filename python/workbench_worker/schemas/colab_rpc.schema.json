@@ -173,12 +173,17 @@
     "ColabClearSshParams": {
       "type": "object",
       "properties": {
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "session": {
           "type": "string"
         }
       },
       "required": [
-        "session"
+        "session",
+        "queryTimeout"
       ]
     },
     "ColabClearSshResult": {
@@ -200,13 +205,25 @@
         "driveRoot": {
           "type": "string"
         },
+        "promptTimeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "session": {
           "type": "string"
         }
       },
       "required": [
         "session",
-        "driveRoot"
+        "driveRoot",
+        "queryTimeout"
       ]
     },
     "ColabDriveResult": {
@@ -239,6 +256,13 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "queryTimeout": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         },
         "script": {
           "type": "string"
@@ -287,13 +311,18 @@
         "kernelId": {
           "type": "string"
         },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "session": {
           "type": "string"
         }
       },
       "required": [
         "session",
-        "kernelId"
+        "kernelId",
+        "queryTimeout"
       ]
     },
     "ColabKernelDeleteResult": {
@@ -329,12 +358,17 @@
     "ColabKernelListParams": {
       "type": "object",
       "properties": {
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "session": {
           "type": "string"
         }
       },
       "required": [
-        "session"
+        "session",
+        "queryTimeout"
       ]
     },
     "ColabKernelListResult": {
@@ -370,10 +404,7 @@
           "type": "string"
         },
         "readyTimeoutS": {
-          "type": [
-            "number",
-            "null"
-          ],
+          "type": "number",
           "format": "double"
         },
         "session": {
@@ -383,7 +414,8 @@
       "required": [
         "session",
         "code",
-        "readyMarker"
+        "readyMarker",
+        "readyTimeoutS"
       ]
     },
     "ColabKernelStartBgResult": {
@@ -415,11 +447,19 @@
     "ColabSessionCreateParams": {
       "type": "object",
       "properties": {
+        "assignTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "gpu": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
         },
         "retries": {
           "type": [
@@ -434,7 +474,9 @@
         }
       },
       "required": [
-        "session"
+        "session",
+        "assignTimeout",
+        "queryTimeout"
       ]
     },
     "ColabSessionCreateResult": {
@@ -494,6 +536,10 @@
             "null"
           ]
         },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "session": {
           "type": [
             "string",
@@ -501,13 +547,14 @@
           ]
         },
         "verifyTimeoutS": {
-          "type": [
-            "number",
-            "null"
-          ],
+          "type": "number",
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "queryTimeout",
+        "verifyTimeoutS"
+      ]
     },
     "ColabSessionStopResult": {
       "type": "object",
@@ -540,22 +587,12 @@
         "existingParts": {
           "type": [
             "array",
+            "object",
             "null"
-          ],
-          "items": {
-            "type": "string"
-          }
+          ]
         },
         "localPath": {
           "type": "string"
-        },
-        "partBytes": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
         },
         "partPrefix": {
           "type": "string"
@@ -571,13 +608,26 @@
             "string",
             "null"
           ]
+        },
+        "uploadPartBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "uploadTimeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         }
       },
       "required": [
         "session",
         "localPath",
         "remoteTmpPath",
-        "partPrefix"
+        "partPrefix",
+        "uploadPartBytes"
       ]
     },
     "ColabUploadChunkedResult": {
@@ -645,7 +695,26 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
+        },
+        "execTimeoutS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "generalThreshold": {
+          "type": "number",
+          "format": "double"
+        },
+        "inputSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "items": {
           "type": "array",
@@ -665,17 +734,26 @@
             }
           }
         },
+        "numClasses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
         "outputMaskDir": {
           "type": [
             "string",
             "null"
           ]
         },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double"
+        },
         "rawThreshold": {
-          "type": [
-            "number",
-            "null"
-          ],
+          "type": "number",
           "format": "double"
         },
         "session": {
@@ -690,6 +768,14 @@
             "null"
           ],
           "format": "double"
+        },
+        "u2netInputSide": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "useSubjectMask": {
           "type": [
@@ -706,7 +792,10 @@
       },
       "required": [
         "items",
-        "modelSpecs"
+        "modelSpecs",
+        "rawThreshold",
+        "generalThreshold",
+        "queryTimeout"
       ]
     },
     "ColabVisionBatchResult": {

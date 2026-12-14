@@ -71,12 +71,12 @@ def _round_rgb(rgb: NDArray[np.float64]) -> Rgb:
 
 
 def _weighted_sums(
-    keys: NDArray[np.signedinteger],
+    keys: NDArray[np.int32] | NDArray[np.intp],
     channels: NDArray[np.float64],
     size: int,
 ) -> NDArray[np.float64]:
     return np.stack(
-        [cast(NDArray[np.float64], np.bincount(keys, weights=channel, minlength=size)) for channel in channels],
+        [cast("NDArray[np.float64]", np.bincount(keys, weights=channel, minlength=size)) for channel in channels],
         axis=1,
     )
 
@@ -104,8 +104,8 @@ def _cluster(
     iteration = 1
     while True:
         distances = np.square(lab[:, None, :] - centroids).sum(axis=2)
-        assignments = distances.argmin(axis=1)
-        mass = np.bincount(assignments, weights=weights, minlength=size)
+        assignments = cast("NDArray[np.intp]", distances.argmin(axis=1))
+        mass = cast("NDArray[np.float64]", np.bincount(assignments, weights=weights, minlength=size))
         if iteration == 9:
             break
         active = mass > 0
@@ -123,13 +123,15 @@ def _cluster(
 
 def analyze_image(
     image: Image.Image,
+    *,
+    threshold: float,
+    color_count: int,
     mask: SubjectMask | None = None,
-    threshold: float = 0.5,
-    color_count: int = 5,
 ) -> ColorAnalysis:
-    threshold = min(max(threshold, 0.05), 0.95)
-    color_count = min(max(color_count, 2), 8)
-    rgba = ImageOps.exif_transpose(image).convert("RGBA")
+    clamped_threshold = min(max(threshold, 0.05), 0.95)
+    clamped_count = min(max(color_count, 2), 8)
+    transposed = ImageOps.exif_transpose(image)
+    rgba = (transposed if transposed is not None else image).convert("RGBA")
     width, height = rgba.size
     pixels = np.asarray(rgba, dtype=np.uint8).reshape(-1, 4)
     rgb = pixels[:, :3]
@@ -145,7 +147,7 @@ def analyze_image(
         rgb, weights = rgb[positive], alpha[positive]
     else:
         confidence = mask.sample_grid(width, height).ravel()
-        selected = (alpha > 0) & (confidence >= threshold)
+        selected = (alpha > 0) & (confidence >= clamped_threshold)
         rgb = rgb[selected]
         selected_alpha = alpha[selected]
         selected_area = float(selected_alpha.sum())
@@ -157,11 +159,11 @@ def analyze_image(
     selected_average = _round_rgb(weights @ rgb / total_weight)
 
     red, green, blue = rgb.astype(np.int32).T >> 3
-    keys = (red << 10) | (green << 5) | blue
-    bin_weights = np.bincount(keys, weights=weights, minlength=32768)
+    keys = cast("NDArray[np.int32]", (red << 10) | (green << 5) | blue)
+    bin_weights = cast("NDArray[np.float64]", np.bincount(keys, weights=weights, minlength=32768))
     occupied = bin_weights > 0
     bin_rgb_sums = _weighted_sums(keys, (rgb * weights[:, None]).T, 32768)[occupied]
-    palette = _cluster(bin_rgb_sums, bin_weights[occupied], color_count, total_weight)
+    palette = _cluster(bin_rgb_sums, bin_weights[occupied], clamped_count, total_weight)
     return ColorAnalysis(
         average, selected_average, palette, width, height, selected_area / visible_area, mask is not None
     )

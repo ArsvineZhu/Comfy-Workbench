@@ -1,4 +1,4 @@
-"""Contract parity tests validating Python worker RPC shapes against Rust-exported JSON Schemas."""
+"""Contract parity tests validating Python worker RPC shapes against exported JSON Schemas."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ _SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "workbench_worker" / "sc
 
 
 def _load_defs(filename: str) -> dict[str, dict[str, object]]:
-    raw = cast(dict[str, object], json.loads((_SCHEMAS_DIR / filename).read_text(encoding="utf-8")))
+    raw = cast("dict[str, object]", json.loads((_SCHEMAS_DIR / filename).read_text(encoding="utf-8")))
     defs = raw.get("$defs")
     assert isinstance(defs, dict), f"{filename} missing $defs"
     return {
-        str(name): cast(dict[str, object], spec)
-        for name, spec in cast(dict[object, object], defs).items()
+        str(name): cast("dict[str, object]", spec)
+        for name, spec in cast("dict[object, object]", defs).items()
         if isinstance(spec, dict)
     }
 
@@ -33,12 +33,13 @@ def _assert_matches_schema_object(
     schema_def: dict[str, object],
     label: str,
 ) -> None:
-    props = cast(dict[str, object], schema_def.get("properties") or {})
-    required = [str(x) for x in cast(list[object], schema_def.get("required") or [])]
+    props = cast("dict[str, object]", schema_def.get("properties") or {})
+    required = [str(x) for x in cast("list[object]", schema_def.get("required") or [])]
     for req_key in required:
         tc.assertIn(req_key, payload, f"{label} missing required schema key '{req_key}'")
-    unknown = set(payload.keys()) - set(props.keys())
-    tc.assertEqual(unknown, set(), f"{label} emitted keys not declared in schema: {sorted(unknown)}")
+    if not schema_def.get("additionalProperties"):
+        unknown = set(payload.keys()) - set(props.keys())
+        tc.assertEqual(unknown, set(), f"{label} emitted keys not declared in schema: {sorted(unknown)}")
 
 
 class SchemaParityTests(unittest.TestCase):
@@ -95,17 +96,23 @@ class SchemaParityTests(unittest.TestCase):
         ):
             self.assertIn(name, colab_defs)
 
-        # Verify error payload emitted by WorkerRpcError matches RpcError / RpcErrorData schema.
         err_payload = WorkerRpcError("GPU busy", error_code="GPU_UNAVAILABLE", details={"gpu": "L4"}).to_payload()
         _assert_matches_schema_object(self, err_payload, envelope_defs["RpcError"], "WorkerRpcError")
-        err_data = cast(dict[str, object], err_payload["data"])
+        err_data = cast("dict[str, object]", err_payload["data"])
         _assert_matches_schema_object(self, err_data, envelope_defs["RpcErrorData"], "WorkerRpcError.data")
 
-    def test_trace_id_propagates_from_rpc_request_to_log_and_progress_schemas(self) -> None:
+    def test_four_channel_notifications_match_envelope_schema(self) -> None:
         envelope_defs = _load_defs("rpc_envelope.schema.json")
-        self.assertIn("traceId", cast(dict[str, object], envelope_defs["RpcRequest"]["properties"]))
-        self.assertIn("traceId", cast(dict[str, object], envelope_defs["LogParams"]["properties"]))
-        self.assertIn("traceId", cast(dict[str, object], envelope_defs["ProgressParams"]["properties"]))
+        for def_name in (
+            "RpcRequest",
+            "LogParams",
+            "OutputParams",
+            "ProgressParams",
+            "PromptRequestParams",
+            "PromptReplyParams",
+            "CancelParams",
+        ):
+            self.assertIn(def_name, envelope_defs)
 
         req_payload: dict[str, object] = {
             "jsonrpc": "2.0",
@@ -121,25 +128,33 @@ class SchemaParityTests(unittest.TestCase):
         srv = JsonRpcServer(stdin=stdin, stdout=out)
 
         def _handler(params: JsonDict, ctx: RequestContext) -> JsonDict:
-            ctx.log("info", "starting")
-            ctx.progress("stage-1", 1, 2, "halfway")
+            ctx.log("info", "demo.start", {"step": 1})
+            ctx.output("building runtime...", stream="stdout")
+            ctx.progress("stage-1", 1, 2, "halfway", unit="steps")
             return {"traceId": ctx.trace_id, "echo": params.get("hello")}
 
         srv.register("demo.echo", _handler)
         srv.serve_forever(protect_stdio=False)
 
-        frames = [cast(dict[str, object], json.loads(line)) for line in out.getvalue().decode("utf-8").splitlines()]
+        frames = [cast("dict[str, object]", json.loads(line)) for line in out.getvalue().decode("utf-8").splitlines()]
         log_frame = next(f for f in frames if f.get("method") == "$/log")
+        out_frame = next(f for f in frames if f.get("method") == "$/output")
         prog_frame = next(f for f in frames if f.get("method") == "$/progress")
         res_frame = next(f for f in frames if "result" in f)
 
-        log_params = cast(dict[str, object], log_frame["params"])
-        prog_params = cast(dict[str, object], prog_frame["params"])
+        log_params = cast("dict[str, object]", log_frame["params"])
+        out_params = cast("dict[str, object]", out_frame["params"])
+        prog_params = cast("dict[str, object]", prog_frame["params"])
         _assert_matches_schema_object(self, log_params, envelope_defs["LogParams"], "LogParams")
+        _assert_matches_schema_object(self, out_params, envelope_defs["OutputParams"], "OutputParams")
         _assert_matches_schema_object(self, prog_params, envelope_defs["ProgressParams"], "ProgressParams")
         self.assertEqual(log_params.get("traceId"), "trace-py-42")
-        self.assertEqual(prog_params.get("traceId"), "trace-py-42")
-        self.assertEqual(cast(dict[str, object], res_frame["result"]).get("traceId"), "trace-py-42")
+        self.assertEqual(log_params.get("name"), "demo.start")
+        self.assertEqual(log_params.get("fields"), {"step": 1})
+        self.assertEqual(out_params, {"id": 42, "stream": "stdout", "line": "building runtime..."})
+        self.assertEqual(prog_params.get("id"), 42)
+        self.assertEqual(prog_params.get("phase"), "stage-1")
+        self.assertEqual(cast("dict[str, object]", res_frame["result"]).get("traceId"), "trace-py-42")
 
     def test_worker_servers_register_expected_rpc_methods(self) -> None:
         vision_srv = build_vision_server()

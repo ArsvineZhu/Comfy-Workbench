@@ -69,7 +69,7 @@ class ColabWorkerTests(unittest.TestCase):
             "sess",
             b"abcdefghij",
             part_prefix="_ds_test",
-            part_bytes=4,
+            upload_part_bytes=4,
             remote_tmp_path="/content/out.tar.gz",
             existing_parts={"_ds_test.part0000"},
             upload_fn=fake_upload,
@@ -93,7 +93,7 @@ class ColabWorkerTests(unittest.TestCase):
             "sess",
             b"payload",
             part_prefix="_ds_fb",
-            part_bytes=4,
+            upload_part_bytes=4,
             remote_tmp_path="/content/out.tar.gz",
             ssh_key_path=Path("/tmp/key"),
             upload_fn=fail_upload,
@@ -116,7 +116,7 @@ class ColabWorkerTests(unittest.TestCase):
                 "sess",
                 src,
                 part_prefix="_ds_stream",
-                part_bytes=6,
+                upload_part_bytes=6,
                 remote_tmp_path="/content/out.tar.gz",
                 existing_parts={"_ds_stream.part0001": 6},
                 upload_fn=capture_upload,
@@ -131,7 +131,6 @@ class ColabWorkerTests(unittest.TestCase):
                 [("content/_ds_stream.part0000", b"012345"), ("content/_ds_stream.part0002", b"CDEF")],
             )
 
-            # Verify SSH fallback streams via stdin_path when using default runner.ssh_run
             def fail_upload(_s: str, _lp: Path, _rp: str) -> None:
                 raise sdk_adapter.ColabCliError("upload blocked")
 
@@ -142,7 +141,7 @@ class ColabWorkerTests(unittest.TestCase):
                     "sess",
                     src,
                     part_prefix="_ds_fb_path",
-                    part_bytes=6,
+                    upload_part_bytes=6,
                     remote_tmp_path="/content/out.tar.gz",
                     ssh_key_path=root / "id_ed25519",
                     upload_fn=fail_upload,
@@ -198,10 +197,9 @@ class ColabWorkerTests(unittest.TestCase):
             c_in.flush()
 
         def recv() -> dict[str, object]:
-            return cast(dict[str, object], json.loads(c_out.readline().decode("utf-8")))
+            return cast("dict[str, object]", json.loads(c_out.readline().decode("utf-8")))
 
         try:
-            # 1. Interactive drivemount prompt bridge + 120s retry-once heal
             mount_checks = iter([False, True])
             replies_seen: list[str] = []
 
@@ -229,52 +227,56 @@ class ColabWorkerTests(unittest.TestCase):
                         "jsonrpc": "2.0",
                         "id": 1,
                         "method": "colab.drive.mount",
-                        "params": {"session": "gpu-1", "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud"},
+                        "params": {
+                            "session": "gpu-1",
+                            "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                            "queryTimeout": 20.0,
+                        },
                     }
                 )
-                # Attempt 1 prompt
                 msg1 = recv()
                 self.assertEqual(msg1["method"], "$/prompt_request")
-                p1 = cast(dict[str, object], msg1["params"])
+                p1 = cast("dict[str, object]", msg1["params"])
+                self.assertEqual(p1["title"], "Google Drive Authorization")
+                self.assertFalse(p1["secret"])
+                self.assertIn("https://accounts.google.com/o/oauth2/auth", str(p1["message"]))
                 send(
                     {
                         "jsonrpc": "2.0",
                         "method": "$/prompt_reply",
-                        "params": {"promptId": p1["promptId"], "reply": "", "cancelled": False},
+                        "params": {"promptId": p1["promptId"], "value": "", "cancelled": False},
                     }
                 )
-                # Retry log + Attempt 2 prompt
                 msg2 = recv()
-                if msg2.get("method") == "$/log":
+                if msg2.get("method") == "$/output":
+                    self.assertEqual(cast("dict[str, object]", msg2["params"])["stream"], "stdout")
                     msg2 = recv()
                 self.assertEqual(msg2["method"], "$/prompt_request")
-                p2 = cast(dict[str, object], msg2["params"])
+                p2 = cast("dict[str, object]", msg2["params"])
                 send(
                     {
                         "jsonrpc": "2.0",
                         "method": "$/prompt_reply",
-                        "params": {"promptId": p2["promptId"], "reply": "", "cancelled": False},
+                        "params": {"promptId": p2["promptId"], "value": "", "cancelled": False},
                     }
                 )
                 done = recv()
                 self.assertEqual(done, {"jsonrpc": "2.0", "id": 1, "result": {"mounted": True}})
                 self.assertEqual(len(replies_seen), 2)
 
-            # 2. Error mapping for 503 GPU_UNAVAILABLE
             with mock.patch.object(runner, "create_session", side_effect=runner.GpuUnavailableError("503 busy")):
                 send(
                     {
                         "jsonrpc": "2.0",
                         "id": 2,
                         "method": "colab.sessions.create",
-                        "params": {"session": "s1", "gpu": "L4"},
+                        "params": {"session": "s1", "gpu": "L4", "assignTimeout": 180.0, "queryTimeout": 20.0},
                     }
                 )
                 err_resp = recv()
-                err_data = cast(dict[str, object], cast(dict[str, object], err_resp["error"])["data"])
+                err_data = cast("dict[str, object]", cast("dict[str, object]", err_resp["error"])["data"])
                 self.assertEqual(err_data["errorCode"], "GPU_UNAVAILABLE")
 
-            # 3. Kernel list camelCase normalization + delete + clear_ssh_sessions
             with (
                 mock.patch.object(
                     kernel, "list_kernels", return_value=[{"id": "k1", "name": "python3", "execution_state": "busy"}]
@@ -282,7 +284,14 @@ class ColabWorkerTests(unittest.TestCase):
                 mock.patch.object(kernel, "delete_kernel") as del_mock,
                 mock.patch.object(remote_io, "clear_remote_ssh_sessions", return_value=2),
             ):
-                send({"jsonrpc": "2.0", "id": 3, "method": "colab.kernel.list", "params": {"session": "s1"}})
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "colab.kernel.list",
+                        "params": {"session": "s1", "queryTimeout": 20.0},
+                    }
+                )
                 k_resp = recv()
                 self.assertEqual(
                     k_resp["result"],
@@ -294,16 +303,22 @@ class ColabWorkerTests(unittest.TestCase):
                         "jsonrpc": "2.0",
                         "id": 4,
                         "method": "colab.kernel.delete",
-                        "params": {"session": "s1", "kernelId": "k1"},
+                        "params": {"session": "s1", "kernelId": "k1", "queryTimeout": 20.0},
                     }
                 )
                 self.assertEqual(recv()["result"], {"deleted": True})
-                del_mock.assert_called_once_with("s1", "k1")
+                del_mock.assert_called_once_with("s1", "k1", query_timeout=20.0)
 
-                send({"jsonrpc": "2.0", "id": 5, "method": "colab.clear_ssh_sessions", "params": {"session": "s1"}})
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "colab.clear_ssh_sessions",
+                        "params": {"session": "s1", "queryTimeout": 20.0},
+                    }
+                )
                 self.assertEqual(recv()["result"], {"cleared": 2})
 
-            # 4. Chunked upload RPC over file path
             with tempfile.TemporaryDirectory() as tmp:
                 local_file = Path(tmp) / "bundle.tar.gz"
                 local_file.write_bytes(b"0123456789")
@@ -320,6 +335,7 @@ class ColabWorkerTests(unittest.TestCase):
                                 "localPath": str(local_file),
                                 "remoteTmpPath": "/content/_ds.tar.gz",
                                 "partPrefix": "p",
+                                "uploadPartBytes": 4 * 1024 * 1024,
                                 "existingParts": [],
                             },
                         }
@@ -340,8 +356,10 @@ class ColabWorkerTests(unittest.TestCase):
             return 0, "DRIVE_MOUNTED_OK\n"
 
         with mock.patch.object(runner, "exec_script", side_effect=fake_exec):
-            self.assertTrue(runner.check_drive_mounted("comfy-a100", "/content/drive/MyDrive/ComfyUI_Cloud/"))
-            self.assertTrue(runner.check_drive_mounted("comfy-a100", "/custom/drive"))
+            self.assertTrue(
+                runner.check_drive_mounted("comfy-a100", "/content/drive/MyDrive/ComfyUI_Cloud/", query_timeout=20.0)
+            )
+            self.assertTrue(runner.check_drive_mounted("comfy-a100", "/custom/drive", query_timeout=20.0))
 
         self.assertIn("mount_base = '/content/drive/MyDrive'", captured[0])
         self.assertIn("drive_root = '/content/drive/MyDrive/ComfyUI_Cloud'", captured[0])
@@ -365,8 +383,11 @@ class ColabWorkerTests(unittest.TestCase):
             cfg_path = proj_dir / "04_output" / "train_config.toml"
             cfg_path.parent.mkdir(parents=True)
             cfg_path.write_text("[training_arguments]\nmixed_precision = 'bf16'\n", encoding="utf-8")
+            tuning_path = root / "workbench_tuning.json"
+            tuning_path.write_text(json.dumps({"minFreeVramMib": 18000}), encoding="utf-8")
 
-            work_root = root / "work" / "proj"
+            work_dir = root / "work"
+            work_root = work_dir / "proj"
             captured_cmds: list[list[str]] = []
 
             class FakeProc:
@@ -383,24 +404,12 @@ class ColabWorkerTests(unittest.TestCase):
                 captured_cmds.append(cmd)
                 return FakeProc()
 
-            orig_path = run_train.pathlib.Path
-
-            def _pathed(*args: str | os.PathLike[str]) -> Path:
-                if args == ("/content/lora_work",):
-                    return root / "work"
-                return orig_path(*args)
-
             with (
-                mock.patch.object(run_train, "ensure_vram_handoff", return_value=None),
+                mock.patch.object(run_train, "ensure_vram_handoff", return_value=None) as handoff_mock,
                 mock.patch.object(run_train, "query_gpu_info", return_value=("A100", 81920)),
                 mock.patch.object(run_train, "probe_venv_torch", return_value="torch=2.6"),
-                mock.patch.object(
-                    run_train,
-                    "resolve_model",
-                    return_value=model_file,
-                ),
+                mock.patch.object(run_train, "resolve_model", return_value=model_file),
                 mock.patch.object(run_train.subprocess, "Popen", side_effect=fake_popen),
-                mock.patch.object(run_train.pathlib, "Path", side_effect=_pathed),
                 mock.patch.object(
                     sys,
                     "argv",
@@ -414,11 +423,16 @@ class ColabWorkerTests(unittest.TestCase):
                         str(cfg_path),
                         "--base-model",
                         "base.safetensors",
+                        "--work-dir",
+                        str(work_dir),
+                        "--tuning-config",
+                        str(tuning_path),
                     ],
                 ),
             ):
                 run_train.main()
 
+            handoff_mock.assert_called_once_with(min_free_vram_mib=18000)
             self.assertEqual(len(captured_cmds), 1)
             cmd = captured_cmds[0]
             self.assertIn("--pretrained_model_name_or_path", cmd)

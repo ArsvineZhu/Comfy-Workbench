@@ -18,20 +18,28 @@
     "CvExtractCharacterColorsParams": {
       "type": "object",
       "properties": {
+        "familyThreshold": {
+          "type": "number",
+          "format": "double"
+        },
         "imagePath": {
           "type": "string"
         },
+        "jnd": {
+          "type": "number",
+          "format": "double"
+        },
         "maxColors": {
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
         }
       },
       "required": [
-        "imagePath"
+        "imagePath",
+        "maxColors",
+        "familyThreshold",
+        "jnd"
       ]
     },
     "CvExtractCharacterColorsResult": {

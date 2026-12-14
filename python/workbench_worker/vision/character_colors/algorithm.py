@@ -15,6 +15,7 @@ from . import palette_core as palette
 from .accent_colors import (
     ColorCandidate,
     augment_palette,
+    connected_components_with_stats,
     hex_to_lab,
     hue_candidates,
     lab_delta_e,
@@ -27,8 +28,8 @@ Uint8Array = NDArray[np.uint8]
 
 
 def skin_candidates(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
-    ycrcb = cast(Uint8Array, cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb))
-    hsv = cast(Uint8Array, cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+    ycrcb = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb))
+    hsv = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
     y, cr, cb = ycrcb[..., 0], ycrcb[..., 1], ycrcb[..., 2]
     return (y > 100) & (cr >= 136) & (cr <= 180) & (cb >= 92) & (cb <= 128) & (hsv[..., 1] >= 20) & foreground
 
@@ -38,8 +39,8 @@ def skin_mask(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
     if not bool(np.any(broad)):
         return broad
     lab = palette.rgb_to_lab(rgb.reshape(-1, 3)).reshape(rgb.shape)
-    chroma = np.linalg.norm(lab[..., 1:], axis=2)
-    y = cast(Uint8Array, cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb))[..., 0]
+    chroma = cast("FloatArray", np.linalg.norm(lab[..., 1:], axis=2))
+    y = cast("Uint8Array", cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb))[..., 0]
     seeds = broad & (y > 150) & (chroma <= 25.0)
     minimum_seeds = max(50, int(foreground.sum() * 0.005))
     if int(seeds.sum()) < minimum_seeds:
@@ -49,7 +50,7 @@ def skin_mask(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
     threshold = max(30.0, float(np.percentile(chroma[seeds], 95)) + 8.0)
     uncertain = broad & (chroma > threshold)
     core = broad & ~uncertain
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(uncertain.astype(np.uint8), connectivity=8)
+    count, labels, stats, _ = connected_components_with_stats(uncertain.astype(np.uint8))
     skin = broad.copy()
     minimum = max(30, int(foreground.size * 0.001))
     height, width = int(foreground.shape[0]), int(foreground.shape[1])
@@ -61,8 +62,8 @@ def skin_mask(rgb: Uint8Array, foreground: BoolArray) -> BoolArray:
         w = int(stats[label_id, cv2.CC_STAT_WIDTH])
         h = int(stats[label_id, cv2.CC_STAT_HEIGHT])
         left, top, right, bottom = max(0, x - 1), max(0, y0 - 1), min(width, x + w + 1), min(height, y0 + h + 1)
-        component = labels[top:bottom, left:right] == label_id
-        dilated = cast(Uint8Array, cv2.dilate(component.astype(np.uint8), np.ones((3, 3), np.uint8)))
+        component = cast("BoolArray", labels[top:bottom, left:right] == label_id)
+        dilated = cast("Uint8Array", cv2.dilate(component.astype(np.uint8), np.ones((3, 3), np.uint8)))
         boundary = (dilated > 0) & ~component
         if bool(boundary.any()) and float(np.mean(core[top:bottom, left:right][boundary])) >= 0.9:
             continue
@@ -113,7 +114,7 @@ def automatic_mask(image: Image.Image) -> BoolArray:
         )
     except cv2.error as error:
         raise ValueError("The image's subject could not be separated for color extraction.") from error
-    foreground = cast(BoolArray, (cut == cv2.GC_FGD) | (cut == cv2.GC_PR_FGD))
+    foreground = cast("BoolArray", (cut == cv2.GC_FGD) | (cut == cv2.GC_PR_FGD))
     if float(np.mean(foreground)) < 0.01:
         candidates: list[BoolArray] = []
         for seed in (1, 7, 23):
@@ -131,7 +132,7 @@ def automatic_mask(image: Image.Image) -> BoolArray:
                 )
             except cv2.error:
                 continue
-            candidate = cast(BoolArray, (retry == cv2.GC_FGD) | (retry == cv2.GC_PR_FGD))
+            candidate = cast("BoolArray", (retry == cv2.GC_FGD) | (retry == cv2.GC_PR_FGD))
             if 0.01 <= float(np.mean(candidate)) <= 0.9:
                 candidates.append(candidate)
         best: BoolArray | None = None
@@ -159,10 +160,10 @@ def foreground_weights(image: Image.Image, foreground: BoolArray) -> FloatArray:
     else:
         radius = max(2, round(min(w, h) * 0.05))
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
-        region = cast(Uint8Array, cv2.dilate(foreground.astype(np.uint8), kernel)) > 0
+        region = cast("Uint8Array", cv2.dilate(foreground.astype(np.uint8), kernel)) > 0
     region = region & (rgba[..., 3] > 127)
     skin = skin_mask(rgba[..., :3].copy(), region)
-    return cast(FloatArray, np.where(foreground, 1.0, 0.35) * (region & ~skin))
+    return cast("FloatArray", np.where(foreground, 1.0, 0.35) * (region & ~skin))
 
 
 def select_colors(colors: list[ColorCandidate], max_colors: int) -> list[ColorCandidate]:
@@ -222,10 +223,16 @@ def select_colors(colors: list[ColorCandidate], max_colors: int) -> list[ColorCa
     return result
 
 
-def extract(path: Path, max_colors: int = 3) -> list[ColorCandidate]:
+def extract(
+    path: Path,
+    *,
+    max_colors: int,
+    family_threshold: float,
+    jnd: float,
+) -> list[ColorCandidate]:
     try:
         with Image.open(path) as source:
-            data = palette.prepare_data(source)
+            data = palette.prepare_data(source, jnd=jnd)
             image = source.convert("RGBA")
     except UnidentifiedImageError as error:
         raise ValueError(f"Not a valid image file: {error}") from error
@@ -245,7 +252,7 @@ def extract(path: Path, max_colors: int = 3) -> list[ColorCandidate]:
         raise ValueError("The selected foreground contains too few usable pixels")
     bins, inverse = np.unique(data.coarse_binned[valid], axis=0, return_inverse=True)
     inv_idx = inverse
-    mass = cast(FloatArray, np.bincount(inv_idx, weights=pixel_weights, minlength=len(bins)))
+    mass = cast("FloatArray", np.bincount(inv_idx, weights=pixel_weights, minlength=len(bins)))
     rgb_values = pixels[valid].astype(np.float64)
     sums = np.stack(
         [np.bincount(inv_idx, weights=rgb_values[:, i] * pixel_weights, minlength=len(bins)) for i in range(3)],
@@ -259,10 +266,10 @@ def extract(path: Path, max_colors: int = 3) -> list[ColorCandidate]:
         if float(mass[i]) < 5.0 or key not in source_metrics:
             continue
         metrics[key] = dataclasses.replace(source_metrics[key], coverage=float(mass[i] / total_weight))
-        average_rgb[key] = cast(FloatArray, sums[i] / mass[i])
+        average_rgb[key] = cast("FloatArray", sums[i] / mass[i])
     if not metrics:
         raise ValueError("No stable color candidates found in the selected foreground")
-    groups = palette.cluster_into_families(metrics, threshold=22.0)
+    groups = palette.cluster_into_families(metrics, family_threshold=family_threshold)
     opaque_auto = float(np.mean(rgba[..., 3] < 128)) <= 0.01
     encoded = palette.encode_bins(data.coarse_binned) if opaque_auto else None
     border = np.zeros((h, w), dtype=bool)

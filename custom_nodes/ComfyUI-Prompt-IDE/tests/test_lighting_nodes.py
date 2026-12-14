@@ -12,7 +12,10 @@ import unittest
 from collections.abc import Mapping
 from unittest.mock import patch
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    raise unittest.SkipTest("torch is required for lighting and grading tensor tests") from exc
 
 from prompt_ide.color import (
     compress_chroma_to_linear_srgb,
@@ -366,7 +369,6 @@ class TestLightingNodes(unittest.TestCase):
         from prompt_ide.color_profiles import list_profile_names
 
         profile_payload = {
-            "version": 1,
             "name": "test_style",
             "strategy": "semantic",
             "regimes": [

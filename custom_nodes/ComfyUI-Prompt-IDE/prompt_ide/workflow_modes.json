@@ -1,5 +1,4 @@
 {
-  "schemaVersion": 1,
   "modeClass": "PromptIDEWorkflowModes",
   "switchClass": "ComfySwitchNode",
   "primitiveFloatClass": "PrimitiveFloat",

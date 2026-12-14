@@ -1,4 +1,4 @@
-"""Remote output parsing, ANSI traceback detection, 4 MiB chunked upload, and remote sshd cleanup."""
+"""Remote output parsing, ANSI traceback detection, resumable chunked upload, and remote sshd cleanup."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from . import runner
 from .runner import SessionInfo
 from .sdk_adapter import ColabCliError
 
-DEFAULT_PART_BYTES = 4 * 1024 * 1024
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _IPYTHON_TRACEBACK_RE = re.compile(r"Traceback\s*\(most recent call\s+last\)")
 
@@ -85,7 +84,7 @@ def parse_marker_json(output: str, begin_marker: str, end_marker: str, *, label:
     parsed: object = json.loads(raw)
     if not isinstance(parsed, dict):
         raise ColabCliError(f"{label} returned invalid JSON object payload.")
-    return {str(k): v for k, v in cast(dict[object, object], parsed).items()}
+    return {str(k): v for k, v in cast("dict[object, object]", parsed).items()}
 
 
 def find_session(sessions: Sequence[SessionInfo], selector: str) -> SessionInfo | None:
@@ -112,10 +111,21 @@ def pick_session(
     return pool[0]
 
 
-def clear_remote_ssh_sessions(session: str, *, cancel_event: threading.Event | None = None) -> int:
+def clear_remote_ssh_sessions(
+    session: str,
+    *,
+    query_timeout: float,
+    cancel_event: threading.Event | None = None,
+) -> int:
     """Terminate orphaned remote sshd worker children without stopping the sshd listener daemon."""
     rc, out = runner.exec_script(
-        session, _CLEAR_REMOTE_SSH_SCRIPT, timeout=25.0, max_retries=4, stream=False, cancel_event=cancel_event
+        session,
+        _CLEAR_REMOTE_SSH_SCRIPT,
+        timeout=query_timeout,
+        query_timeout=query_timeout,
+        max_retries=4,
+        stream=False,
+        cancel_event=cancel_event,
     )
     if rc != 0 or has_remote_traceback(out):
         raise ColabCliError(f"Failed clearing remote SSH sessions on '{session}' (exit {rc}):\n{out}")
@@ -148,8 +158,9 @@ def upload_chunked_or_ssh(
     payload: bytes | Path,
     *,
     part_prefix: str,
-    part_bytes: int = DEFAULT_PART_BYTES,
+    upload_part_bytes: int,
     remote_tmp_path: str,
+    upload_timeout: float | None = None,
     existing_parts: dict[str, int] | set[str] | None = None,
     cancel_event: threading.Event | None = None,
     ssh_key_path: Path | None = None,
@@ -158,14 +169,16 @@ def upload_chunked_or_ssh(
     progress_cb: Callable[[int, int, int], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
 ) -> tuple[list[str], bool]:
-    """Stream binary payload in resumable 4 MiB `.partNNNN` chunks, falling back to SSH stdin."""
-    if part_bytes <= 0:
-        raise ValueError("partBytes must be positive.")
+    """Stream binary payload in resumable `.partNNNN` chunks, falling back to SSH stdin."""
+    if upload_part_bytes <= 0:
+        raise ValueError("uploadPartBytes must be positive.")
     do_upload: UploadFn = (
-        (lambda s, lp, rp: runner.upload_file(s, lp, rp, cancel_event=cancel_event)) if upload_fn is None else upload_fn
+        (lambda s, lp, rp: runner.upload_file(s, lp, rp, timeout=upload_timeout, cancel_event=cancel_event))
+        if upload_fn is None
+        else upload_fn
     )
     stream_ctx, total_size = _open_payload(payload)
-    total_parts = max(1, math.ceil(total_size / part_bytes))
+    total_parts = max(1, math.ceil(total_size / upload_part_bytes))
     part_fs_paths: list[str] = []
     try:
         with tempfile.TemporaryDirectory(prefix="colab_parts_") as tmp_dir, stream_ctx as stream:
@@ -175,7 +188,7 @@ def upload_chunked_or_ssh(
                     err = ColabCliError("Upload cancelled.")
                     err.error_code = "CANCELLED"
                     raise err
-                chunk = stream.read(part_bytes) if total_size > 0 else b""
+                chunk = stream.read(upload_part_bytes) if total_size > 0 else b""
                 part_name = f"{part_prefix}.part{idx:04d}"
                 part_fs_paths.append(f"/content/{part_name}")
                 already_present = (

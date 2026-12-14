@@ -17,7 +17,8 @@ from .rpc import (
     JsonRpcServer,
     RequestContext,
     WorkerRpcError,
-    optional_int,
+    require_float,
+    require_int,
     require_str,
 )
 
@@ -47,12 +48,19 @@ def build_cv_server(
         image_path = Path(require_str(params, "imagePath"))
         if not image_path.is_file():
             raise WorkerRpcError(f"Image not found: {image_path}", error_code="INVALID_INPUT", code=INVALID_PARAMS)
-        max_colors = optional_int(params, "maxColors", 3)
+        max_colors = require_int(params, "maxColors", min_value=1, max_value=12)
+        family_threshold = require_float(params, "familyThreshold", min_value=0.01)
+        jnd = require_float(params, "jnd", min_value=0.01)
         ctx.check_cancelled()
         _preload_native_libs()
         from .vision.character_colors import extract_character_colors
 
-        colors = extract_character_colors(image_path, max_colors=max_colors)
+        colors = extract_character_colors(
+            image_path,
+            max_colors=max_colors,
+            family_threshold=family_threshold,
+            jnd=jnd,
+        )
         return {"colors": colors}
 
     server.register("cv.extract_character_colors", handle_extract_character_colors)

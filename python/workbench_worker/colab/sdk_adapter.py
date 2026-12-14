@@ -271,6 +271,10 @@ def run_drivemount_interactive(
         raise
     finally:
         done_event.set()
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        with contextlib.suppress(OSError):
+            proc.stdout.close()
 
 
 def resolve_session(session_name: str) -> ColabSessionRecord:

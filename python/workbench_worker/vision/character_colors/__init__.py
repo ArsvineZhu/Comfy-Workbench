@@ -5,7 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 
-def extract_character_colors(image: Path, *, max_colors: int = 3) -> list[str]:
+def extract_character_colors(
+    image: Path,
+    *,
+    max_colors: int,
+    family_threshold: float,
+    jnd: float,
+) -> list[str]:
     """Extract representative non-skin character hex colors from an image path."""
     from .algorithm import extract
 
@@ -13,7 +19,7 @@ def extract_character_colors(image: Path, *, max_colors: int = 3) -> list[str]:
         raise ValueError("maxColors must be between 1 and 12.")
 
     colors: list[str] = []
-    for candidate in extract(image, max_colors=max_colors):
+    for candidate in extract(image, max_colors=max_colors, family_threshold=family_threshold, jnd=jnd):
         value = candidate.hex
         if len(value) == 7 and value[0] == "#":
             try:

@@ -33,21 +33,20 @@
     "LogParams": {
       "type": "object",
       "properties": {
+        "fields": {
+          "type": "object"
+        },
         "level": {
-          "type": "string"
-        },
-        "message": {
-          "type": "string"
-        },
-        "requestId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RpcId"
-            },
-            {
-              "type": "null"
-            }
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
           ]
+        },
+        "name": {
+          "type": "string"
         },
         "traceId": {
           "type": [
@@ -57,8 +56,33 @@
         }
       },
       "required": [
+        "traceId",
         "level",
-        "message"
+        "name",
+        "fields"
+      ]
+    },
+    "OutputParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RpcId"
+        },
+        "line": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string",
+          "enum": [
+            "stdout",
+            "milestone"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "line"
       ]
     },
     "ProgressParams": {
@@ -69,14 +93,13 @@
           "format": "uint64",
           "minimum": 0
         },
-        "message": {
-          "type": "string",
-          "default": ""
-        },
-        "requestId": {
+        "id": {
           "$ref": "#/$defs/RpcId"
         },
-        "stage": {
+        "message": {
+          "type": "string"
+        },
+        "phase": {
           "type": "string"
         },
         "total": {
@@ -92,11 +115,12 @@
         }
       },
       "required": [
-        "requestId",
-        "stage",
+        "id",
+        "phase",
         "current",
         "total"
-      ]
+      ],
+      "additionalProperties": true
     },
     "PromptReplyParams": {
       "type": "object",
@@ -108,42 +132,40 @@
         "promptId": {
           "type": "string"
         },
-        "reply": {
+        "value": {
           "type": "string"
         }
       },
       "required": [
         "promptId",
-        "reply"
+        "value"
       ]
     },
     "PromptRequestParams": {
       "type": "object",
       "properties": {
-        "kind": {
-          "type": "string"
+        "id": {
+          "$ref": "#/$defs/RpcId"
         },
-        "prompt": {
+        "message": {
           "type": "string"
         },
         "promptId": {
           "type": "string"
         },
-        "requestId": {
-          "$ref": "#/$defs/RpcId"
+        "secret": {
+          "type": "boolean"
         },
-        "url": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "title": {
+          "type": "string"
         }
       },
       "required": [
-        "requestId",
+        "id",
         "promptId",
-        "kind",
-        "prompt"
+        "title",
+        "message",
+        "secret"
       ]
     },
     "RpcError": {
@@ -206,6 +228,22 @@
             },
             "params": {
               "$ref": "#/$defs/ProgressParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "$/output"
+            },
+            "params": {
+              "$ref": "#/$defs/OutputParams"
             }
           },
           "required": [

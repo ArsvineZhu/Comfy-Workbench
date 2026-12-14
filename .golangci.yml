@@ -1,0 +1,68 @@
+version: "2"
+
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - errchkjson
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocritic
+    - govet
+    - nilerr
+    - revive
+    - rowserrcheck
+    - staticcheck
+    - unparam
+    - unused
+
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    forbidigo:
+      forbid:
+        - pattern: ^fmt\.Print(|f|ln)$
+          msg: use structured diagnostics via internal/diag instead of fmt.Print*
+        - pattern: ^log\.(Print|Fatal|Panic)(|f|ln)$
+          msg: use structured diagnostics via internal/diag instead of stdlib log
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: unused-parameter
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: ^tools/
+        linters:
+          - forbidigo
+      - path: ^tests/
+        linters:
+          - forbidigo
+          - errchkjson

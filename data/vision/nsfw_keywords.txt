@@ -1,0 +1,158 @@
+# Editable NSFW Tag Classification Vocabulary
+# Format: <level>:<canonical space-separated tag or prefix*>
+# Levels: explicit | suggestive | prefix
+
+explicit:nude
+explicit:completely nude
+explicit:naked
+explicit:topless
+explicit:bottomless
+explicit:nipples
+explicit:erect nipples
+explicit:puffy nipples
+explicit:inverted nipples
+explicit:areolae
+explicit:areola
+explicit:areola slip
+explicit:nipple slip
+explicit:nipslip
+explicit:exposed breasts
+explicit:breasts out
+explicit:breast slip
+explicit:pussy
+explicit:vaginal
+explicit:clitoris
+explicit:labia
+explicit:vulva
+explicit:mons pubis
+explicit:pubic hair
+explicit:female pubic hair
+explicit:male pubic hair
+explicit:penis
+explicit:erection
+explicit:erect penis
+explicit:testicles
+explicit:scrotum
+explicit:glans
+explicit:anus
+explicit:butthole
+explicit:genitals
+explicit:perineum
+explicit:genital peek
+explicit:pussy peek
+explicit:no panties
+explicit:no underwear
+explicit:pussy juice
+explicit:precum
+explicit:cum
+explicit:cumshot
+explicit:creampie
+explicit:internal cumshot
+explicit:bukkake
+explicit:facial
+explicit:cumdrip
+explicit:gokkun
+explicit:ejaculation
+explicit:orgasm
+explicit:female orgasm
+explicit:squirting
+explicit:lactation
+explicit:lactating
+explicit:futanari
+explicit:sex
+explicit:group sex
+explicit:threesome
+explicit:orgy
+explicit:gangbang
+explicit:penetration
+explicit:double penetration
+explicit:vaginal sex
+explicit:anal
+explicit:anal sex
+explicit:oral
+explicit:fellatio
+explicit:cunnilingus
+explicit:irrumatio
+explicit:deepthroat
+explicit:paizuri
+explicit:titjob
+explicit:handjob
+explicit:footjob
+explicit:thighjob
+explicit:thigh sex
+explicit:intercrural
+explicit:buttjob
+explicit:masturbation
+explicit:female masturbation
+explicit:male masturbation
+explicit:fingering
+explicit:clitoral stimulation
+explicit:imminent penetration
+explicit:imminent sex
+explicit:after sex
+explicit:missionary
+explicit:doggy style
+explicit:cowgirl position
+explicit:reverse cowgirl position
+explicit:mating press
+explicit:sex from behind
+explicit:ahegao
+explicit:fucked silly
+explicit:spread pussy
+explicit:spread ass
+explicit:spread anus
+explicit:vibrator
+explicit:dildo
+explicit:sex toy
+explicit:anal beads
+explicit:butt plug
+explicit:uncensored
+explicit:censored
+explicit:mosaic censoring
+explicit:bar censor
+explicit:censor bar
+explicit:convenient censoring
+explicit:hentai
+explicit:r-18
+explicit:r18
+explicit:nsfw
+
+prefix:naked 
+prefix:cum 
+prefix:spread pussy
+prefix:spread anus
+prefix:no panties
+
+suggestive:underboob
+suggestive:sideboob
+suggestive:panty peek
+suggestive:upskirt
+suggestive:cameltoe
+suggestive:no bra
+suggestive:see-through
+suggestive:micro bikini
+suggestive:lingerie
+suggestive:bondage
+suggestive:bdsm
+suggestive:torn clothes
+suggestive:ass visible through thighs
+suggestive:nipple cutout
+suggestive:breast press
+suggestive:straddling
+suggestive:groping
+suggestive:breast grab
+suggestive:ass grab
+suggestive:clothes lift
+suggestive:panties aside
+suggestive:skirt lift
+suggestive:spread legs
+suggestive:open clothes
+suggestive:unbuttoned
+suggestive:partially unbuttoned
+suggestive:naked apron
+suggestive:naked ribbon
+suggestive:naked towel
+suggestive:naked shirt
+suggestive:naked coat
+suggestive:naked sweater
+suggestive:bikini aside
