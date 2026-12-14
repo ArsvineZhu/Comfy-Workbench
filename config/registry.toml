@@ -6,7 +6,7 @@
 key = "appearance.locale"
 kind = "enum"
 default = "zh-CN"
-choices = ["zh-CN", "en-US", "ja-JP"]
+choices = ["zh-CN", "en-US"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"

@@ -1,0 +1,21 @@
+{
+  "RT_GROUP_ICON": {
+    "#3": {
+      "0000": "icon.ico"
+    },
+    "#32512": {
+      "0000": "icon.ico"
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "ComfyWorkbench"
+        },
+        "description": "Comfy Workbench",
+        "dpi-awareness": "per monitor v2"
+      }
+    }
+  }
+}

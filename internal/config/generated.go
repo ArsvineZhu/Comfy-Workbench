@@ -651,7 +651,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Key:      "appearance.locale",
 			Kind:     contract.KindEnum,
 			Default:  "zh-CN",
-			Choices:  []string{"zh-CN", "en-US", "ja-JP"},
+			Choices:  []string{"zh-CN", "en-US"},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,

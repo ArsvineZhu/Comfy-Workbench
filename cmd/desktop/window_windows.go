@@ -6,6 +6,7 @@ import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/host"
 	"context"
+	_ "embed"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +16,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"golang.org/x/sys/windows"
 )
+
+//go:embed assets/icon.png
+var trayIconPNG []byte
 
 func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *DesktopBridge) error {
 	var quitting atomic.Bool
@@ -94,6 +98,7 @@ func runPlatformShell(ctx context.Context, cfg host.DesktopConfig, bridge *Deskt
 		},
 	)
 	tray, trayMenu := app.SystemTray.New(), application.NewMenu()
+	tray.SetIcon(trayIconPNG)
 	tray.SetTooltip("Comfy Workbench")
 	trayMenu.Add("Open Comfy Workbench").OnClick(func(_ *application.Context) { showWin() })
 	trayMenu.AddSeparator()

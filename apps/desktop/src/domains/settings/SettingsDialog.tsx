@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { ConfigDescriptor, ConfigEntryView } from "@comfy-workbench/protocol";
 import { CheckCircle2, RotateCcw, Settings2, Sparkles } from "lucide-react";
 import { MONO_FONT_PRESETS, UI_FONT_PRESETS } from "@/infra/appearance";
-import { useI18n } from "@/infra/i18n";
+import { isMessageKey, useI18n, type Translate } from "@/infra/i18n";
 import { useOpMutation, useOpQuery } from "@/infra/query";
 import {
   Badge, Button, Dialog, DialogContent, DialogTitle, ErrorCard, FontCombobox,
@@ -28,6 +28,21 @@ function classifyKeySection(key: string): SectionKey {
 function humanizeConfigKey(key: string): string {
   const leaf = key.split(".").slice(1).join(" · ") || key;
   return leaf.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+}
+
+function resolveSettingLabel(t: Translate, key: string): string {
+  const msgKey = `cfg.label.${key}`;
+  return isMessageKey(msgKey) ? t(msgKey) : humanizeConfigKey(key);
+}
+
+function resolveSettingDescription(t: Translate, descriptor: ConfigDescriptor): string {
+  const msgKey = `cfg.desc.${descriptor.key}`;
+  return isMessageKey(msgKey) ? t(msgKey) : descriptor.impact;
+}
+
+function resolveSettingChoice(t: Translate, key: string, choice: string): string {
+  const msgKey = `cfg.choice.${key}.${choice}`;
+  return isMessageKey(msgKey) ? t(msgKey) : choice;
 }
 
 function isFontKey(key: string): boolean {
@@ -76,26 +91,38 @@ function ConfigFieldRow({
     }
   };
 
+  const label = resolveSettingLabel(t, descriptor.key);
+  const description = resolveSettingDescription(t, descriptor);
+  const fontPresets =
+    descriptor.key === "appearance.monoFontFamily"
+      ? [
+          ...MONO_FONT_PRESETS.map((p) => (p.value === "system" ? { value: p.value, label: t("cfg.font.systemMono") } : p)),
+          { value: "custom", label: t("cfg.font.custom") },
+        ]
+      : [
+          ...UI_FONT_PRESETS.map((p) => (p.value === "system" ? { value: p.value, label: t("cfg.font.systemSans") } : p)),
+          { value: "custom", label: t("cfg.font.custom") },
+        ];
+
   return (
     <div className="settings-row" data-config-key={descriptor.key}>
       <div className="settings-row__meta">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-medium text-[var(--fg-primary)]">{humanizeConfigKey(descriptor.key)}</span>
-          <Badge variant="outline" className="tabular-mono">{descriptor.carrier}</Badge>
+          <span className="text-xs font-medium text-[var(--fg-primary)]">{label}</span>
+          {descriptor.effect === "restart" && !showPendingRestart ? (
+            <Badge variant="outline">{t("cfg.effect.restart")}</Badge>
+          ) : null}
           {!isDefault ? <Badge variant="blue">{t("settings.modifiedBadge")}</Badge> : null}
           {showPendingRestart ? <Badge variant="amber" data-testid={`pending-restart-${descriptor.key}`}>{t("settings.pendingRestart")}</Badge> : null}
         </div>
-        <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
-          <span className="tabular-mono">{descriptor.key}</span>
-          {descriptor.impact ? ` — ${descriptor.impact}` : ""}
-        </p>
+        {description ? <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">{description}</p> : null}
       </div>
 
       <div className="settings-row__control">
-        {isFontKey(descriptor.key) ? (
+        {isFontKey(descriptor.key) && descriptor.kind !== "enum" ? (
           <FontCombobox
-            label={descriptor.key}
-            presets={descriptor.key === "appearance.monoFontFamily" ? [...MONO_FONT_PRESETS, { value: "custom", label: "Custom" }] : [...UI_FONT_PRESETS, { value: "custom", label: "Custom" }]}
+            label={label}
+            presets={fontPresets}
             preset={typeof value === "string" && value !== "" && value !== "system" ? "custom" : "system"}
             custom={typeof value === "string" ? value : ""}
             fonts={fonts}
@@ -103,28 +130,39 @@ function ConfigFieldRow({
             onFont={(family) => onSet(descriptor.key, family)}
           />
         ) : descriptor.kind === "bool" ? (
-          <Switch aria-label={descriptor.key} checked={Boolean(value)} disabled={disabled} onCheckedChange={(checked) => onSet(descriptor.key, checked)} />
+          <Switch aria-label={label} checked={Boolean(value)} disabled={disabled} onCheckedChange={(checked) => onSet(descriptor.key, checked)} />
         ) : descriptor.kind === "enum" && descriptor.choices?.length ? (
           descriptor.choices.length <= 3 ? (
-            <SegmentedControl size="sm" kind="selection" aria-label={descriptor.key} value={String(value ?? descriptor.choices[0])} onValueChange={(next) => onSet(descriptor.key, next)} options={descriptor.choices.map((c) => ({ value: c, label: c, disabled }))} />
+            <SegmentedControl
+              size="sm"
+              kind="selection"
+              aria-label={label}
+              value={String(value ?? descriptor.choices[0])}
+              onValueChange={(next) => onSet(descriptor.key, next)}
+              options={descriptor.choices.map((c) => ({ value: c, label: resolveSettingChoice(t, descriptor.key, c), disabled }))}
+            />
           ) : (
             <div className="w-44">
               <Select value={String(value ?? descriptor.choices[0])} onValueChange={(next) => onSet(descriptor.key, next)} disabled={disabled}>
-                <SelectTrigger aria-label={descriptor.key}><SelectValue /></SelectTrigger>
-                <SelectContent>{descriptor.choices.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {descriptor.choices.map((c) => (
+                    <SelectItem key={c} value={c}>{resolveSettingChoice(t, descriptor.key, c)}</SelectItem>
+                  ))}
+                </SelectContent>
               </Select>
             </div>
           )
         ) : (descriptor.kind === "int" || descriptor.kind === "float") && descriptor.min !== undefined && descriptor.max !== undefined ? (
           <div className="flex w-52 items-center gap-2">
-            <Slider aria-label={descriptor.key} value={typeof value === "number" ? value : Number(descriptor.default ?? descriptor.min)} min={descriptor.min} max={descriptor.max} step={descriptor.step ?? (descriptor.kind === "float" ? 0.05 : 1)} disabled={disabled} onValueChange={(next) => onSet(descriptor.key, next)} />
+            <Slider aria-label={label} value={typeof value === "number" ? value : Number(descriptor.default ?? descriptor.min)} min={descriptor.min} max={descriptor.max} step={descriptor.step ?? (descriptor.kind === "float" ? 0.05 : 1)} disabled={disabled} onValueChange={(next) => onSet(descriptor.key, next)} />
             <span className="tabular-mono w-12 text-right text-[11px] text-[var(--fg-secondary)]">{typeof value === "number" ? value : String(value ?? "")}</span>
           </div>
         ) : (
-          <Input aria-label={descriptor.key} value={draftText} disabled={disabled} onChange={(e) => setEditingText(e.target.value)} onBlur={commitText} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitText(); } }} className="w-52" />
+          <Input aria-label={label} value={draftText} disabled={disabled} onChange={(e) => setEditingText(e.target.value)} onBlur={commitText} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitText(); } }} className="w-52" />
         )}
         {!isDefault ? (
-          <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={`${t("common.reset")} ${descriptor.key}`} title={t("common.reset")} onClick={() => { setEditingText(null); onReset(descriptor.key); }}>
+          <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={`${t("common.reset")} ${label}`} title={t("common.reset")} onClick={() => { setEditingText(null); onReset(descriptor.key); }}>
             <RotateCcw className="h-3.5 w-3.5" />
           </Button>
         ) : null}
@@ -255,19 +293,21 @@ export function SettingsDialog({ open, onOpenChange, initialSection = "appearanc
 
   const visibleDescriptors = useMemo(() => {
     const raw = schemaQuery.data?.length ? schemaQuery.data : (listQuery.data ?? []).map((e) => e.descriptor);
-    return raw.filter((d) => d.audience !== "internal");
+    return raw.filter((d) => d.audience !== "internal" && !d.key.startsWith("intelligence."));
   }, [listQuery.data, schemaQuery.data]);
 
   const grouped = useMemo(() => {
     const buckets = new Map<SectionKey, ConfigDescriptor[]>(SECTION_ORDER.map((sec) => [sec, []]));
     const q = search.trim().toLowerCase();
     for (const desc of visibleDescriptors) {
-      if (!q || desc.key.toLowerCase().includes(q) || desc.impact.toLowerCase().includes(q)) {
+      const labelText = resolveSettingLabel(t, desc.key).toLowerCase();
+      const descText = resolveSettingDescription(t, desc).toLowerCase();
+      if (!q || labelText.includes(q) || descText.includes(q) || desc.key.toLowerCase().includes(q)) {
         buckets.get(classifyKeySection(desc.key))?.push(desc);
       }
     }
     return buckets;
-  }, [search, visibleDescriptors]);
+  }, [search, t, visibleDescriptors]);
 
   const availableSections = useMemo(() => SECTION_ORDER.filter((sec) => sec === "llm" || (grouped.get(sec)?.length ?? 0) > 0), [grouped]);
   const effectiveSection = availableSections.includes(activeSection) ? activeSection : (availableSections[0] ?? "appearance");

@@ -1,6 +1,7 @@
 import { agentMessages } from "./messages/agent";
 import { commonMessages } from "./messages/common";
 import { domainMessages } from "./messages/domains";
+import { settingsMessages } from "./messages/settings";
 import { studioMessages } from "./messages/studio";
 
 export type Locale = "zh-CN" | "en-US";
@@ -10,6 +11,7 @@ const ALL_MESSAGES = {
   ...agentMessages,
   ...studioMessages,
   ...domainMessages,
+  ...settingsMessages,
 } as const;
 
 export type MessageKey = keyof typeof ALL_MESSAGES;

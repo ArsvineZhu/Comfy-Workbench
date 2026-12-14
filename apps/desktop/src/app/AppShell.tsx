@@ -137,7 +137,10 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
     <div className="app-shell" data-testid="app-shell">
       <header className="app-toolbar surface-glass">
         <div className="app-toolbar__navigation">
-          <span className="app-toolbar__brand">Comfy Workbench</span>
+          <span className="app-toolbar__brand">
+            <img src="/app-icon.svg" alt="" className="h-5 w-5 rounded-[5px]" />
+            <span>Comfy Workbench</span>
+          </span>
           <SegmentedControl size="sm" variant="glass" kind="tabs" aria-label="Workspaces" value={activeTab} onValueChange={handleSelectTab} options={tabOptions} />
         </div>
         <div className="app-toolbar__actions">
