@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -120,7 +121,7 @@ type WorkerClient struct {
 	proc                *Proc
 	procCancel          context.CancelFunc
 	stream              *diag.Stream
-	rpcTimeout          time.Duration
+	rpcTimeoutNs        atomic.Int64
 	nextID              atomic.Int64
 	writeMu, mu         sync.Mutex
 	stdinClosed, closed bool
@@ -146,10 +147,17 @@ func StartWorker(ctx context.Context, spec WorkerSpec, stream *diag.Stream) (*Wo
 	}
 	wc := &WorkerClient{
 		name: cmp.Or(spec.Name, "worker"), proc: proc, procCancel: procCancel, stream: stream,
-		rpcTimeout: posDur(spec.RpcTimeout, 120*time.Second), pending: map[int64]*pendingCall{}, readerEnd: make(chan struct{}),
+		pending: map[int64]*pendingCall{}, readerEnd: make(chan struct{}),
 	}
+	wc.rpcTimeoutNs.Store(int64(posDur(spec.RpcTimeout, 120*time.Second)))
 	go wc.readLoop()
 	return wc, nil
+}
+
+func (w *WorkerClient) SetRPCTimeout(d time.Duration) {
+	if d > 0 {
+		w.rpcTimeoutNs.Store(int64(d))
+	}
 }
 
 func (w *WorkerClient) writeJSON(v any) error {
@@ -189,13 +197,26 @@ func encodeRPCParams(params any) (json.RawMessage, error) {
 }
 
 var workerErrCodeMap = map[string]contract.ErrorCode{
-	"CANCELLED": contract.ErrCancelled, "TIMEOUT": contract.ErrTimeout,
-	"INVALID_INPUT": contract.ErrValidation, "INTERNAL": contract.ErrInternal,
+	"CANCELLED":       contract.ErrCancelled,
+	"TIMEOUT":         contract.ErrTimeout,
+	"INVALID_INPUT":   contract.ErrValidation,
+	"INTERNAL":        contract.ErrInternal,
+	"GPU_UNAVAILABLE": contract.ErrGpuUnavailable,
+}
+
+func isPreservedWorkerUpstreamCode(code string) bool {
+	return code == "TOO_MANY_SESSIONS" || code == "ASSIGNMENT_UNCERTAIN" || code == "TRANSIENT_NETWORK"
 }
 
 func mapWorkerErrorCode(rpcCode int, data map[string]any) contract.ErrorCode {
 	if data != nil {
 		if cs, ok := data["code"].(string); ok && cs != "" {
+			if mapped, found := workerErrCodeMap[cs]; found {
+				return mapped
+			}
+			if isPreservedWorkerUpstreamCode(cs) {
+				return contract.ErrUpstream
+			}
 			return contract.ErrorCode(cs)
 		}
 		if ec, ok := data["errorCode"].(string); ok && ec != "" {
@@ -212,6 +233,28 @@ func mapWorkerErrorCode(rpcCode int, data map[string]any) contract.ErrorCode {
 	default:
 		return contract.ErrUpstream
 	}
+}
+
+func buildWorkerFault(rpcErr *rpcErrorObj) error {
+	var params map[string]any
+	if len(rpcErr.Data) > 0 {
+		params = maps.Clone(rpcErr.Data)
+	}
+	rawCode, _ := rpcErr.Data["errorCode"].(string)
+	if rawCode == "" {
+		rawCode, _ = rpcErr.Data["code"].(string)
+	}
+	if isPreservedWorkerUpstreamCode(rawCode) {
+		if params == nil {
+			params = map[string]any{}
+		}
+		params["workerErrorCode"] = rawCode
+	}
+	fault := diag.NewFault(mapWorkerErrorCode(rpcErr.Code, rpcErr.Data), rpcErr.Message, params)
+	if rawCode == "TRANSIENT_NETWORK" {
+		fault = diag.WithSuggestion(fault, "", "", true)
+	}
+	return fault
 }
 
 func (w *WorkerClient) Call(ctx context.Context, method string, params any, result any, hooks *WorkerHooks) error {
@@ -246,10 +289,11 @@ func (w *WorkerClient) Call(ctx context.Context, method string, params any, resu
 	if err := w.writeJSON(req); err != nil {
 		return diag.Wrap(err, contract.ErrWorkerUnavailable, "failed to write worker request", map[string]any{"stderr": w.proc.Stderr()})
 	}
+	rpcTimeout := time.Duration(w.rpcTimeoutNs.Load())
 	var timer *time.Timer
 	var timerC <-chan time.Time
-	if w.rpcTimeout > 0 {
-		timer = time.NewTimer(w.rpcTimeout)
+	if rpcTimeout > 0 {
+		timer = time.NewTimer(rpcTimeout)
 		defer timer.Stop()
 		timerC = timer.C
 	}
@@ -266,7 +310,7 @@ func (w *WorkerClient) Call(ctx context.Context, method string, params any, resu
 				return diag.NewFault(contract.ErrWorkerUnavailable, "worker exited unexpectedly", map[string]any{"stderr": w.proc.Stderr()})
 			}
 			if env.Error != nil {
-				return diag.NewFault(mapWorkerErrorCode(env.Error.Code, env.Error.Data), env.Error.Message, env.Error.Data)
+				return buildWorkerFault(env.Error)
 			}
 			if result != nil && len(env.Result) > 0 && string(env.Result) != "null" {
 				if err := json.Unmarshal(env.Result, result); err != nil {
@@ -285,7 +329,11 @@ func (w *WorkerClient) Call(ctx context.Context, method string, params any, resu
 				if paused {
 					timerC = nil
 				} else {
-					timer.Reset(w.rpcTimeout)
+					curTimeout := time.Duration(w.rpcTimeoutNs.Load())
+					if curTimeout <= 0 {
+						curTimeout = rpcTimeout
+					}
+					timer.Reset(curTimeout)
 					timerC = timer.C
 				}
 			}
@@ -359,13 +407,7 @@ func (w *WorkerClient) resolveTargetCall(raw json.RawMessage) *pendingCall {
 			}
 		}
 	}
-	var latest *pendingCall
-	for _, pc := range w.pending {
-		if latest == nil || pc.id > latest.id {
-			latest = pc
-		}
-	}
-	return latest
+	return nil
 }
 
 func notifyActivity(pc *pendingCall, paused bool) {

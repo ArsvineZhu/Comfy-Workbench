@@ -17,31 +17,22 @@ const (
 )
 
 type linkEdge struct {
-	ID         int
-	OriginID   string
-	OriginSlot int
-	TargetID   string
-	TargetSlot int
+	ID, OriginSlot, TargetSlot int
+	OriginID, TargetID         string
 }
 
 type lgInputPin struct {
-	Name      string
-	Label     string
-	PinType   string
-	LinkID    *int
-	HasWidget bool
+	Name, Label, PinType string
+	LinkID               *int
+	HasWidget            bool
 }
 
 type lgOutputPin struct {
-	Name    string
-	Label   string
-	PinType string
+	Name, Label, PinType string
 }
 
 type lgNode struct {
-	ID                 string
-	Type               string
-	Title              string
+	ID, Type, Title    string
 	Mode               int
 	Inputs             []lgInputPin
 	Outputs            []lgOutputPin
@@ -50,31 +41,22 @@ type lgNode struct {
 }
 
 type sgPortDef struct {
-	Name    string
-	Label   string
-	PinType string
+	Name, Label, PinType string
 }
 
 type lgSubgraph struct {
-	ID           string
-	Name         string
-	InputNodeID  string
-	OutputNodeID string
-	Inputs       []sgPortDef
-	Outputs      []sgPortDef
-	Nodes        []lgNode
-	Links        []linkEdge
+	ID, Name, InputNodeID, OutputNodeID string
+	Inputs, Outputs                     []sgPortDef
+	Nodes                               []lgNode
+	Links                               []linkEdge
 }
 
 type promptBindingSpec struct {
-	Key           string
-	NodeLocatorID string
-	InputName     string
+	Key, NodeLocatorID, InputName string
 }
 
 type inputTarget struct {
-	NodeID    string
-	InputName string
+	NodeID, InputName string
 }
 
 type resolvedWire struct {

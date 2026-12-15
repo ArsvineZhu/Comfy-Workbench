@@ -36,6 +36,9 @@ func (c *Client) Options() Options {
 func (c *Client) UpdateOptions(opts Options) {
 	c.mu.Lock()
 	c.opts = normalizeOptions(opts)
+	if c.resident != nil && c.opts.RPCTimeout > 0 {
+		c.resident.SetRPCTimeout(c.opts.RPCTimeout)
+	}
 	c.mu.Unlock()
 }
 

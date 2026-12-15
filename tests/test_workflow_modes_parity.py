@@ -19,6 +19,7 @@ GOLDEN_PATH = ROOT / "tests" / "fixtures" / "workflow_modes_golden.json"
 
 
 class _PromptIdeModesModule(Protocol):
+    link: Callable[[object], tuple[str, int] | None]
     normalize_production_prompt: Callable[
         [dict[str, dict[str, object]], list[str] | None], dict[str, dict[str, object]]
     ]
@@ -84,6 +85,12 @@ class WorkflowModesParityTests(unittest.TestCase):
                 with self.subTest(case=name), patch.dict(sys.modules, {"nodes": fake_nodes}):
                     actual = modes_mod.normalize_production_prompt(prompt, targets)
                     self.assertEqual(actual, expected)
+        with self.subTest("test_whitespace_only_link_node_ids_match_go_modes_rejection"):
+            modes_mod = _load_prompt_ide_modes()
+            for bad in (["", 0], ["   ", 0], ["\t\n", 1], ["m", True], ["m", 1.5], ["m"]):
+                self.assertIsNone(modes_mod.link(bad))
+            self.assertEqual(modes_mod.link(["node_1", 0]), ("node_1", 0))
+            self.assertEqual(modes_mod.link(["node_1", 2.0]), ("node_1", 2))
 
 
 if __name__ == "__main__":

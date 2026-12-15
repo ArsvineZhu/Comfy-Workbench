@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import type {
   PromptCollection,
@@ -6,7 +7,8 @@ import type {
   ProposalView,
   StoredCollection,
 } from "@comfy-workbench/protocol";
-import { callOp, subscribeEvents } from "../../../infra/ipc";
+import { callOp } from "../../../infra/ipc";
+import { opQueryKey, useOpMutation, useOpQuery } from "../../../infra/query";
 import { Badge, Button } from "../../../ui";
 import { formatWorkbenchErrorMessage, useStudioText } from "../model/studioText";
 
@@ -16,65 +18,44 @@ export interface ProposalDiffBannerProps {
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }
 
-async function fetchOpenCollectionProposals(
-  collectionId: string,
-): Promise<readonly ProposalView[]> {
-  const list = await callOp("proposal.list", { status: "open", limit: 50 });
-  if (!Array.isArray(list)) return [];
-  return list.filter(
-    (p) =>
-      p.status === "open" && p.resource.kind === "collection" && p.resource.id === collectionId,
-  );
-}
-
 export function ProposalDiffBanner({
   collection,
   onApplyServerCollection,
   onNotify,
 }: ProposalDiffBannerProps): React.JSX.Element | null {
   const { t } = useStudioText();
-  const [proposals, setProposals] = useState<readonly ProposalView[]>([]);
+  const queryClient = useQueryClient();
   const [diffsById, setDiffsById] = useState<Readonly<Record<string, ProposalDiff>>>({});
   const [expandedIds, setExpandedIds] = useState<Readonly<Record<string, boolean>>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const loadOpenProposals = useCallback(async () => {
-    try {
-      setProposals(await fetchOpenCollectionProposals(collection.id));
-    } catch {
-      // Non-fatal if caller cannot list proposals.
-    }
-  }, [collection.id]);
+  const proposalsQuery = useOpQuery("proposal.list", { status: "open", limit: 50 });
+  const mergeMut = useOpMutation("proposal.merge", {
+    invalidateDomains: ["proposals", "studio"],
+  });
+  const closeMut = useOpMutation("proposal.close", {
+    invalidateDomains: ["proposals"],
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    void fetchOpenCollectionProposals(collection.id)
-      .then((items) => {
-        if (!cancelled) setProposals(items);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [collection.id]);
-
-  useEffect(() => {
-    return subscribeEvents((ev) => {
-      if (ev.event.kind === "proposalUpdated") {
-        const p = ev.event.proposal;
-        if (p.resource.kind === "collection" && p.resource.id === collection.id) {
-          void loadOpenProposals();
-        }
-      }
-    });
-  }, [collection.id, loadOpenProposals]);
+  const proposals = useMemo<readonly ProposalView[]>(() => {
+    const list = proposalsQuery.data;
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (p) =>
+        p.status === "open" && p.resource.kind === "collection" && p.resource.id === collection.id,
+    );
+  }, [collection.id, proposalsQuery.data]);
 
   const handleToggleDiff = async (proposalId: string) => {
     const nextOpen = !expandedIds[proposalId];
     setExpandedIds((prev) => ({ ...prev, [proposalId]: nextOpen }));
     if (nextOpen && !diffsById[proposalId]) {
       try {
-        const diff = await callOp("proposal.diff", { id: proposalId });
+        const diff = await queryClient.fetchQuery({
+          queryKey: opQueryKey("proposal.diff", { id: proposalId }),
+          queryFn: () => callOp("proposal.diff", { id: proposalId }),
+          staleTime: 0,
+        });
         if (diff && Array.isArray(diff.entries)) {
           setDiffsById((prev) => ({ ...prev, [proposalId]: diff }));
         }
@@ -87,12 +68,15 @@ export function ProposalDiffBanner({
   const handleMerge = async (proposal: ProposalView) => {
     setBusyId(proposal.id);
     try {
-      await callOp("proposal.merge", { id: proposal.id });
-      const refreshed = await callOp("collections.get", { id: collection.id });
+      await mergeMut.mutateAsync({ id: proposal.id });
+      const refreshed = await queryClient.fetchQuery({
+        queryKey: opQueryKey("collections.get", { id: collection.id }),
+        queryFn: () => callOp("collections.get", { id: collection.id }),
+        staleTime: 0,
+      });
       if (refreshed?.collection) {
         onApplyServerCollection(refreshed);
       }
-      await loadOpenProposals();
       onNotify(t("agent.proposalApplied"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -104,8 +88,7 @@ export function ProposalDiffBanner({
   const handleClose = async (proposal: ProposalView) => {
     setBusyId(proposal.id);
     try {
-      await callOp("proposal.close", { id: proposal.id });
-      await loadOpenProposals();
+      await closeMut.mutateAsync({ id: proposal.id });
       onNotify(t("agent.proposalDiscarded"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");

@@ -2,17 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
-  Copy,
   Cpu,
   Eye,
   History,
   Image as ImageIcon,
   Maximize2,
-  Pin,
   Play,
-  RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Square,
   X,
 } from "lucide-react";
@@ -30,19 +26,15 @@ import type {
 } from "@comfy-workbench/protocol";
 import { mediaUrl } from "../../../infra/ipc";
 import type { WorkspaceTab } from "../../../infra/navigation";
+import { useUiTuning } from "../../../infra/query";
 import {
   Badge,
   Button,
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
   ImageLightbox,
   OpticalRevealCanvas,
   SafeImage,
   SegmentedControl,
   cn,
-  copyToClipboard,
 } from "../../../ui";
 import type { StudioNodeFailure } from "../hooks/useStudioGeneration";
 import {
@@ -60,14 +52,8 @@ import {
   resolveDisplayAspectRatio,
 } from "../model/workflowBindings";
 import { CollectionBatchDialog } from "./CollectionBatchDialog";
+import { StudioRunArchiveDialog } from "./StudioRunArchiveDialog";
 import { WorkflowImageInputDock } from "./WorkflowImageInputCard";
-
-const PALETTE_THROTTLE_MS = 140;
-
-function extractLatestRunSeed(run: RunView): number | null {
-  const raw = run.params["seed"] ?? run.params["seedUsed"];
-  return typeof raw === "number" && Number.isFinite(raw) ? Math.trunc(raw) : null;
-}
 
 export interface LivePreviewStageProps {
   readonly collection: PromptCollection | null;
@@ -133,6 +119,7 @@ export function LivePreviewStage({
   onNotify,
 }: LivePreviewStageProps): React.JSX.Element {
   const { t } = useStudioText();
+  const uiTuning = useUiTuning();
   const [selectedPosition, setSelectedPosition] = useState<number>(0);
   const [lightboxSrc, setLightboxSrc] = useState<{
     src: string;
@@ -174,11 +161,15 @@ export function LivePreviewStage({
     const sampleNow = () => {
       sampleTimerRef.current = null;
       if (!img.complete || img.naturalWidth <= 0) return;
-      const ctx = (colorCtxRef.current ??= createPreviewColorContext());
+      const ctx = (colorCtxRef.current ??= createPreviewColorContext(uiTuning.sampleSide));
       if (!ctx) return;
       lastSampleTsRef.current = Date.now();
       try {
-        const next = extractDominantPreviewPalette(ctx, img);
+        const next = extractDominantPreviewPalette(ctx, img, {
+          sampleSide: uiTuning.sampleSide,
+          hueFamilies: uiTuning.hueFamilies,
+          maxColors: uiTuning.previewMaxColors,
+        });
         if (next) {
           setSampledFrame((prev) => ({ palette: next, textureId: prev.textureId + 1 }));
         }
@@ -186,7 +177,8 @@ export function LivePreviewStage({
         // Ignore canvas security exceptions in restricted environments.
       }
     };
-    const remaining = PALETTE_THROTTLE_MS - (Date.now() - lastSampleTsRef.current);
+    const throttleMs = Math.max(16, uiTuning.paletteIntervalMs);
+    const remaining = throttleMs - (Date.now() - lastSampleTsRef.current);
     if (remaining > 0) sampleTimerRef.current = setTimeout(sampleNow, remaining);
     else sampleNow();
   };
@@ -243,7 +235,12 @@ export function LivePreviewStage({
     "--optical-aspect-ratio": String(aspectRatio),
   } as React.CSSProperties;
 
-  const latestRunSeed = latestRun ? extractLatestRunSeed(latestRun) : null;
+  const visiblePaletteDots = previewPalette
+    ? previewPalette.slice(
+        0,
+        Math.max(1, Math.min(previewPalette.length, uiTuning.previewMaxColors)),
+      )
+    : null;
 
   return (
     <section aria-label={t("studio.livePreview")} style={stageStyle} className="studio-stage">
@@ -264,9 +261,9 @@ export function LivePreviewStage({
               )}
             />
           </button>
-          {previewPalette ? (
+          {visiblePaletteDots ? (
             <div className="studio-palette-dots" aria-label={t("studio.previewPaletteAria")}>
-              {previewPalette.map((swatch, idx) => {
+              {visiblePaletteDots.map((swatch, idx) => {
                 const hex = rgbTupleToHex(swatch);
                 return (
                   <span
@@ -355,25 +352,48 @@ export function LivePreviewStage({
         data-has-palette={previewPalette ? "true" : "false"}
       >
         {displayUrl ? (
-          <>
-            <div className="preview-stage__image-slot studio-stage__canvas-wrap">
-              <div
-                className="preview-stage__image studio-stage__media-box"
-                data-live={isLiveSampling}
-              >
-                <SafeImage
-                  src={displayUrl}
-                  alt={
-                    shownCompleted
-                      ? `${t(outputStageMessageKey(shownCompleted.stage))} · ${shownCompleted.filename}`
-                      : t("studio.livePreview")
-                  }
-                  safety={shownCompleted?.safety}
-                  allowReveal
-                  wrapperClassName="w-fit max-w-full"
-                  onLoad={
-                    isLiveSampling ? (e) => handleLiveImageLoaded(e.currentTarget) : undefined
-                  }
+          <div className="preview-stage__image-slot studio-stage__canvas-wrap">
+            <div
+              className="preview-stage__image studio-stage__media-box"
+              data-live={isLiveSampling}
+            >
+              <SafeImage
+                src={displayUrl}
+                alt={
+                  shownCompleted
+                    ? `${t(outputStageMessageKey(shownCompleted.stage))} · ${shownCompleted.filename}`
+                    : t("studio.livePreview")
+                }
+                sha256={shownCompleted?.assetSha256}
+                safety={shownCompleted?.safety}
+                allowReveal
+                wrapperClassName="w-fit max-w-full"
+                onLoad={isLiveSampling ? (e) => handleLiveImageLoaded(e.currentTarget) : undefined}
+                onClick={() =>
+                  setLightboxSrc({
+                    src: displayUrl,
+                    alt: shownCompleted?.filename ?? t("studio.livePreview"),
+                    sha256: shownCompleted?.assetSha256,
+                    safety: shownCompleted?.safety,
+                  })
+                }
+                className="studio-stage__image"
+              />
+              {isLiveSampling ? (
+                <OpticalRevealCanvas
+                  mode="reveal"
+                  progress={progressFraction}
+                  sampleCanvas={colorCtxRef.current?.canvas ?? null}
+                  palette={previewPalette}
+                  textureId={textureId}
+                  className="studio-stage__optical-overlay preview-stage__optical-overlay"
+                />
+              ) : null}
+              <div className="safe-media__top-right">
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("studio.fullScreen")}
                   onClick={() =>
                     setLightboxSrc({
                       src: displayUrl,
@@ -382,38 +402,12 @@ export function LivePreviewStage({
                       safety: shownCompleted?.safety,
                     })
                   }
-                  className="studio-stage__image"
-                />
-                {isLiveSampling ? (
-                  <OpticalRevealCanvas
-                    mode="reveal"
-                    progress={progressFraction}
-                    sampleCanvas={colorCtxRef.current?.canvas ?? null}
-                    palette={previewPalette}
-                    textureId={textureId}
-                    className="studio-stage__optical-overlay preview-stage__optical-overlay"
-                  />
-                ) : null}
-                <div className="safe-media__top-right">
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("studio.fullScreen")}
-                    onClick={() =>
-                      setLightboxSrc({
-                        src: displayUrl,
-                        alt: shownCompleted?.filename ?? t("studio.livePreview"),
-                        sha256: shownCompleted?.assetSha256,
-                        safety: shownCompleted?.safety,
-                      })
-                    }
-                  >
-                    <Maximize2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </Button>
               </div>
             </div>
-          </>
+          </div>
         ) : isRunning ? (
           <div className="preview-stage__image-slot">
             <div className="studio-stage__wait-frame preview-stage__optical-wait">
@@ -491,6 +485,7 @@ export function LivePreviewStage({
                 <SafeImage
                   src={mediaUrl("thumb", out.assetSha256)}
                   alt={`${stageText} ${out.filename}`}
+                  sha256={out.assetSha256}
                   safety={out.safety}
                   allowReveal={false}
                   className="h-12 w-12 rounded object-cover"
@@ -564,105 +559,15 @@ export function LivePreviewStage({
         </div>
       </div>
 
-      <Dialog open={recordOpen} onOpenChange={setRecordOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[var(--geist-blue)]" />
-              <span>{t("studio.runArchive")}</span>
-            </DialogTitle>
-          </DialogHeader>
-          {latestRun ? (
-            <div className="space-y-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline" className="font-mono">
-                    #{latestRun.submissionId.slice(0, 10)}
-                  </Badge>
-                  <Badge variant="outline">{latestRun.workflowId}</Badge>
-                  <Badge variant="default">{latestRun.instanceName}</Badge>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {onNavigateTab ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setRecordOpen(false);
-                        onNavigateTab("runs");
-                      }}
-                    >
-                      <History className="h-3.5 w-3.5" />
-                      <span>{t("nav.history")}</span>
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setRecordOpen(false);
-                      onRestoreRun(latestRun);
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>{t("run.params.restore")}</span>
-                  </Button>
-                </div>
-              </div>
-
-              {latestRunSeed !== null ? (
-                <div className="studio-panel-card">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{t("run.params.seedLabel")}</span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={t("run.params.copySeed")}
-                        title={t("run.params.copySeed")}
-                        onClick={() => {
-                          void copyToClipboard(String(latestRunSeed));
-                          onNotify(t("studio.copiedValue", { value: String(latestRunSeed) }));
-                        }}
-                        className="studio-icon-btn studio-icon-btn--tiny"
-                      >
-                        <Copy className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t("run.params.pinSeed")}
-                        title={t("run.params.pinSeed")}
-                        onClick={() => {
-                          onPinSeed(latestRunSeed);
-                          onNotify(t("studio.seedPinned", { seed: latestRunSeed }));
-                        }}
-                        className="studio-icon-btn studio-icon-btn--tiny text-[var(--geist-blue)]"
-                      >
-                        <Pin className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="font-mono text-xs">{latestRunSeed}</div>
-                </div>
-              ) : null}
-
-              <div className="space-y-1">
-                <div className="studio-compiled-drawer__label">{t("studio.positivePrompt")}</div>
-                <pre className="studio-compiled-drawer__pre">
-                  {latestRun.positive || t("studio.emptyText")}
-                </pre>
-              </div>
-              {latestRun.negative ? (
-                <div className="space-y-1">
-                  <div className="studio-compiled-drawer__label">{t("studio.negativePrompt")}</div>
-                  <pre className="studio-compiled-drawer__pre studio-compiled-drawer__pre--muted">
-                    {latestRun.negative}
-                  </pre>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <StudioRunArchiveDialog
+        open={recordOpen}
+        onOpenChange={setRecordOpen}
+        latestRun={latestRun}
+        onNavigateTab={onNavigateTab}
+        onRestoreRun={onRestoreRun}
+        onPinSeed={onPinSeed}
+        onNotify={onNotify}
+      />
 
       <ImageLightbox
         open={lightboxSrc !== null}

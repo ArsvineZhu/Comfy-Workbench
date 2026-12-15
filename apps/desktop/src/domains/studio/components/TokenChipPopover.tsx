@@ -13,7 +13,8 @@ import {
   useSafetyShield,
   cn,
 } from "../../../ui";
-import { formatWeightedTag, parseTagWeight, type SceneTokenListId } from "../model/studioDocument";
+import { formatWeightedTag, parseTagWeight } from "../../../infra/tagSyntax";
+import type { SceneTokenListId } from "../model/studioDocument";
 import { formatDiagnosticDescription, useStudioText } from "../model/studioText";
 import type {
   DraggableTokenData,

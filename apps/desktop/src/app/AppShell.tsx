@@ -19,7 +19,13 @@ import {
   type NotifyErrorMeta,
   type NotifyFn,
 } from "@/infra/navigation";
-import { useLiveJobOutputs, useOpQuery } from "@/infra/query";
+import {
+  DEFAULT_JOB_LIST_INPUT,
+  selectActiveComputeInstance,
+  syncHostUiTuning,
+  useLiveJobOutputs,
+  useOpQuery,
+} from "@/infra/query";
 import {
   Badge,
   Button,
@@ -304,19 +310,20 @@ export function AppShell({ initialHostStatus }: AppShellProps) {
   }, [hubTab, navigateTo, toggleTerminal]);
 
   const statusQuery = useOpQuery("status");
-  const jobsQuery = useOpQuery("job.list", { limit: 30 });
+  const jobsQuery = useOpQuery("job.list", DEFAULT_JOB_LIST_INPUT);
   const computeQuery = useOpQuery("compute.status");
 
   const hostStatus = statusQuery.data ?? initialHostStatus;
   const jobs = jobsQuery.data ?? EMPTY_JOBS;
 
+  useEffect(() => {
+    if (hostStatus.uiTuning) {
+      syncHostUiTuning(hostStatus.uiTuning);
+    }
+  }, [hostStatus.uiTuning]);
+
   const activeComputeTarget = useMemo(() => {
-    const instances = computeQuery.data?.instances ?? [];
-    const activeId = computeQuery.data?.activeId ?? "";
-    const inst =
-      instances.find((i) => (i.active || (activeId !== "" && i.id === activeId)) && i.online) ??
-      instances.find((i) => i.online) ??
-      null;
+    const inst = selectActiveComputeInstance(computeQuery.data, { requireOnline: true });
     return inst?.name || hostStatus.activeTarget || "";
   }, [computeQuery.data, hostStatus.activeTarget]);
 

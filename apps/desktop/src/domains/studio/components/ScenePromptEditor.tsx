@@ -12,12 +12,11 @@ import type {
   TagToken,
 } from "@comfy-workbench/protocol";
 import { Button, ExpandableField, Input, Switch } from "../../../ui";
+import { canonicalTagName, splitCommaTags } from "../../../infra/tagSyntax";
 import {
   appendUniqueTagTokens,
-  canonicalTagName,
   createTagSection,
   moveTokenAcrossSceneLists,
-  splitCommaTags,
 } from "../model/studioDocument";
 import { useStudioText } from "../model/studioText";
 import { CompiledPromptFooter } from "./CompiledPromptFooter";

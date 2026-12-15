@@ -15,8 +15,12 @@ from workbench_worker.vision_worker import build_vision_server
 _SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "workbench_worker" / "schemas"
 
 
+def _load_schema(filename: str) -> dict[str, object]:
+    return cast("dict[str, object]", json.loads((_SCHEMAS_DIR / filename).read_text(encoding="utf-8")))
+
+
 def _load_defs(filename: str) -> dict[str, dict[str, object]]:
-    raw = cast("dict[str, object]", json.loads((_SCHEMAS_DIR / filename).read_text(encoding="utf-8")))
+    raw = _load_schema(filename)
     defs = raw.get("$defs")
     assert isinstance(defs, dict), f"{filename} missing $defs"
     return {
@@ -33,7 +37,7 @@ def _assert_matches_schema_object(
     required = [str(x) for x in cast("list[object]", schema_def.get("required") or [])]
     for req_key in required:
         tc.assertIn(req_key, payload, f"{label} missing required schema key '{req_key}'")
-    if not schema_def.get("additionalProperties"):
+    if schema_def.get("additionalProperties") is False:
         unknown = set(payload.keys()) - set(props.keys())
         tc.assertEqual(unknown, set(), f"{label} emitted keys not declared in schema: {sorted(unknown)}")
 
@@ -60,20 +64,34 @@ class SchemaParityTests(unittest.TestCase):
         self.assertIn("CvExtractCharacterColorsParams", cv_defs)
         self.assertIn("CvExtractCharacterColorsResult", cv_defs)
         for name in (
+            "ColabEmptyParams",
             "ColabAuthStatusResult",
             "ColabAuthStartResult",
             "ColabAuthCompleteParams",
             "ColabOkResult",
+            "ColabSessionsListParams",
             "ColabSessionsListResult",
             "ColabSessionCreateParams",
             "ColabSessionCreateResult",
             "ColabSessionStopParams",
             "ColabSessionStopResult",
+            "ColabUsageParams",
             "ColabUsageResult",
             "ColabDriveParams",
             "ColabDriveResult",
             "ColabExecParams",
             "ColabExecResult",
+            "ColabModelSpecDto",
+            "ColabStageModelsParams",
+            "ColabStageModelsResult",
+            "ColabSyncShareUrlParams",
+            "ColabLoraReadinessParams",
+            "ColabLoraReadinessResult",
+            "ColabLoraFetchModelsParams",
+            "ColabLoraTrainStartParams",
+            "ColabLoraTrainStartResult",
+            "ColabLoraTrainSyncParams",
+            "ColabLoraTrainSyncResult",
             "ColabUploadChunkedParams",
             "ColabUploadChunkedResult",
             "ColabKernelListParams",
@@ -92,6 +110,44 @@ class SchemaParityTests(unittest.TestCase):
         _assert_matches_schema_object(self, err_payload, envelope_defs["RpcError"], "WorkerRpcError")
         err_data = cast("dict[str, object]", err_payload["data"])
         _assert_matches_schema_object(self, err_data, envelope_defs["RpcErrorData"], "WorkerRpcError.data")
+
+    def test_worker_method_bijection_between_servers_and_schemas(self) -> None:
+        pairs: tuple[tuple[str, JsonRpcServer], ...] = (
+            ("vision_rpc.schema.json", build_vision_server()),
+            ("cv_rpc.schema.json", build_cv_server()),
+            ("colab_rpc.schema.json", build_colab_server()),
+        )
+        for schema_file, server in pairs:
+            with self.subTest(schema=schema_file):
+                raw = _load_schema(schema_file)
+                defs = _load_defs(schema_file)
+                x_methods = raw.get("x-methods")
+                self.assertIsInstance(x_methods, dict, f"{schema_file} missing x-methods map")
+                method_map = cast("dict[str, dict[str, object]]", x_methods)
+                server_methods = set(server.registered_methods())
+                schema_methods = set(method_map.keys())
+                self.assertEqual(
+                    server_methods,
+                    schema_methods,
+                    f"Method bijection mismatch for {schema_file}: "
+                    f"missing_in_schema={sorted(server_methods - schema_methods)}, "
+                    f"extra_in_schema={sorted(schema_methods - server_methods)}",
+                )
+                for method_name, binding in method_map.items():
+                    for slot in ("params", "result"):
+                        slot_val = binding.get(slot)
+                        ref = (
+                            str(cast("dict[str, object]", slot_val).get("$ref") or "")
+                            if isinstance(slot_val, dict)
+                            else str(slot_val or "")
+                        )
+                        self.assertTrue(
+                            ref.startswith("#/$defs/"),
+                            f"{schema_file} {method_name}.{slot} missing #/$defs/ reference: {ref!r}",
+                        )
+                        def_name = ref.removeprefix("#/$defs/")
+                        self.assertIn(def_name, defs, f"{schema_file} {method_name}.{slot} unresolved $ref {def_name}")
+                        self.assertEqual(defs[def_name].get("type"), "object")
 
     def test_four_channel_notifications_match_envelope_schema(self) -> None:
         envelope_defs = _load_defs("rpc_envelope.schema.json")
@@ -132,49 +188,14 @@ class SchemaParityTests(unittest.TestCase):
         _assert_matches_schema_object(self, log_params, envelope_defs["LogParams"], "LogParams")
         _assert_matches_schema_object(self, out_params, envelope_defs["OutputParams"], "OutputParams")
         _assert_matches_schema_object(self, prog_params, envelope_defs["ProgressParams"], "ProgressParams")
-        self.assertEqual((log_params.get("traceId"), log_params.get("name")), ("trace-py-42", "demo.start"))
+        self.assertEqual(
+            (log_params.get("id"), log_params.get("traceId"), log_params.get("name")),
+            (42, "trace-py-42", "demo.start"),
+        )
         self.assertEqual(log_params.get("fields"), {"step": 1})
         self.assertEqual(out_params, {"id": 42, "stream": "stdout", "line": "building runtime..."})
         self.assertEqual((prog_params.get("id"), prog_params.get("phase")), (42, "stage-1"))
         self.assertEqual(cast("dict[str, object]", res_frame["result"]).get("traceId"), "trace-py-42")
-
-    def test_worker_servers_register_expected_rpc_methods(self) -> None:
-        vision_srv = build_vision_server()
-        cv_srv = build_cv_server()
-        colab_srv = build_colab_server()
-        self.assertEqual(
-            set(vision_srv.registered_methods()),
-            {"vision.tag", "vision.subject_mask", "vision.detect_watermarks", "vision.oklab", "vision.unload"},
-        )
-        self.assertEqual(set(cv_srv.registered_methods()), {"cv.extract_character_colors"})
-        self.assertEqual(
-            set(colab_srv.registered_methods()),
-            {
-                "colab.auth.status",
-                "colab.auth.start",
-                "colab.auth.complete",
-                "colab.auth.logout",
-                "colab.sessions.list",
-                "colab.sessions.create",
-                "colab.sessions.stop",
-                "colab.sessions.usage",
-                "colab.drive.check",
-                "colab.drive.mount",
-                "colab.exec",
-                "colab.stage_models",
-                "colab.sync_share_url",
-                "colab.lora.readiness",
-                "colab.lora.fetch_models",
-                "colab.lora.train_start",
-                "colab.lora.train_sync",
-                "colab.upload_chunked",
-                "colab.kernel.list",
-                "colab.kernel.delete",
-                "colab.kernel.start_bg",
-                "colab.vision_batch",
-                "colab.clear_ssh_sessions",
-            },
-        )
 
     def test_go_colab_client_rpcs_are_registered_in_python_worker(self) -> None:
         colab_client_go = Path(__file__).resolve().parents[2] / "internal" / "adapter" / "colab" / "client.go"

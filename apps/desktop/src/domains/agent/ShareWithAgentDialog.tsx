@@ -24,7 +24,9 @@ const EMPTY_TOKENS: readonly TokenView[] = [];
 const RESOURCE_KIND_KEYS: Readonly<Record<ResourceKind, MessageKey>> = {
   asset: "agent.resource.asset",
   collection: "agent.resource.collection",
+  dictionary: "agent.resource.dictionary",
   loraProject: "agent.resource.loraProject",
+  model: "agent.resource.model",
   run: "agent.resource.run",
 };
 

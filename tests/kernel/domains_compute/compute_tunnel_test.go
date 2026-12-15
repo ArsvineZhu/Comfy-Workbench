@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-type directTCPIPReq struct {
+type directTCPIPPayload struct {
 	DestHost string
 	DestPort uint32
 	OrigHost string
@@ -32,11 +32,12 @@ type directTCPIPReq struct {
 
 func startInProcessSSHServer(t *testing.T) (string, func()) {
 	t.Helper()
-	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	mustOK(t, err, err)
-	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	hostSigner, err := ssh.NewSignerFromKey(priv)
 	mustOK(t, err, err)
 	sshCfg := &ssh.ServerConfig{
+		NoClientAuth: true,
 		PublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) {
 			return &ssh.Permissions{}, nil
 		},
@@ -46,32 +47,38 @@ func startInProcessSSHServer(t *testing.T) (string, func()) {
 	mustOK(t, err, err)
 	var wg sync.WaitGroup
 	var connsMu sync.Mutex
-	activeConns := map[io.Closer]struct{}{}
+	activeConns := make(map[io.Closer]struct{})
+	track := func(c io.Closer) {
+		connsMu.Lock()
+		activeConns[c] = struct{}{}
+		connsMu.Unlock()
+	}
+	untrack := func(c io.Closer) {
+		connsMu.Lock()
+		delete(activeConns, c)
+		connsMu.Unlock()
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for {
-			rawConn, err := ln.Accept()
-			if err != nil {
+			tcpConn, aErr := ln.Accept()
+			if aErr != nil {
 				return
 			}
+			track(tcpConn)
 			wg.Add(1)
-			go func(c net.Conn) {
+			go func(raw net.Conn) {
 				defer wg.Done()
-				sConn, chans, reqs, err := ssh.NewServerConn(c, sshCfg)
-				if err != nil {
-					_ = c.Close()
+				defer untrack(raw)
+				defer func() { _ = raw.Close() }()
+				sConn, chans, reqs, sErr := ssh.NewServerConn(raw, sshCfg)
+				if sErr != nil {
 					return
 				}
-				connsMu.Lock()
-				activeConns[sConn] = struct{}{}
-				connsMu.Unlock()
-				defer func() {
-					connsMu.Lock()
-					delete(activeConns, sConn)
-					connsMu.Unlock()
-					_ = sConn.Close()
-				}()
+				track(sConn)
+				defer untrack(sConn)
+				defer func() { _ = sConn.Close() }()
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -82,39 +89,35 @@ func startInProcessSSHServer(t *testing.T) (string, func()) {
 						_ = newCh.Reject(ssh.UnknownChannelType, "unsupported channel")
 						continue
 					}
-					var req directTCPIPReq
-					if err := ssh.Unmarshal(newCh.ExtraData(), &req); err != nil {
-						_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+					var p directTCPIPPayload
+					if uErr := ssh.Unmarshal(newCh.ExtraData(), &p); uErr != nil {
+						_ = newCh.Reject(ssh.Prohibited, "bad payload")
 						continue
 					}
-					target, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", req.DestHost, req.DestPort), 3*time.Second)
-					if err != nil {
-						_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+					upConn, dErr := net.DialTimeout("tcp", net.JoinHostPort(p.DestHost, strconv.Itoa(int(p.DestPort))), 3*time.Second)
+					if dErr != nil {
+						_ = newCh.Reject(ssh.ConnectionFailed, dErr.Error())
 						continue
 					}
-					ch, chReqs, err := newCh.Accept()
-					if err != nil {
-						_ = target.Close()
+					ch, chReqs, cErr := newCh.Accept()
+					if cErr != nil {
+						_ = upConn.Close()
 						continue
 					}
-					wg.Add(1)
+					wg.Add(3)
+					go func() { defer wg.Done(); ssh.DiscardRequests(chReqs) }()
 					go func() {
 						defer wg.Done()
-						ssh.DiscardRequests(chReqs)
-					}()
-					wg.Add(2)
-					go func() {
-						defer wg.Done()
-						_, _ = io.Copy(target, ch)
-						_ = target.Close()
+						_, _ = io.Copy(upConn, ch)
+						_ = upConn.Close()
 					}()
 					go func() {
 						defer wg.Done()
-						_, _ = io.Copy(ch, target)
+						_, _ = io.Copy(ch, upConn)
 						_ = ch.Close()
 					}()
 				}
-			}(rawConn)
+			}(tcpConn)
 		}
 	}()
 	stop := func() {
@@ -157,8 +160,8 @@ func TestColabInteractivePromptNativeSSHTunnel429RecoveryAndLocalComfy(t *testin
 	upJob, err := st.computeSvc.ColabUp(ctx, auth.Access{}, contract.ComputeColabUpInput{SessionName: "sim-a100", GPU: "A100", StageProfile: "none", MountDrive: true})
 	mustOKf(t, err, "ColabUp: %v", err)
 	waitingView := waitJobStatus(t, st.eng, upJob.ID, contract.JobWaitingInput)
-	failIf(t, waitingView.PendingPrompt == nil || !waitingView.PendingPrompt.Secret, "expected secret PendingPrompt on waitingInput job, got %+v", waitingView)
-	mustDoFmt(t, st.eng.SubmitInput(ctx, upJob.ID, waitingView.PendingPrompt.PromptID, "4/0AeanS0-drive-verification"), "SubmitInput: %v")
+	failIf(t, waitingView.PendingPrompt == nil || !waitingView.PendingPrompt.ConfirmOnly || waitingView.PendingPrompt.Secret, "expected ConfirmOnly && !Secret PendingPrompt on waitingInput job, got %+v", waitingView)
+	mustDoFmt(t, st.eng.SubmitInput(ctx, upJob.ID, waitingView.PendingPrompt.PromptID, ""), "SubmitInput: %v")
 	waitJobStatus(t, st.eng, upJob.ID, contract.JobSucceeded)
 	keyView, err := st.computeSvc.CreateSSHKey(ctx, auth.Access{}, contract.ComputeSshKeyInput{Overwrite: true})
 	failIf(t, err != nil || keyView.Fingerprint == "", "CreateSSHKey: %+v err=%v", keyView, err)
@@ -187,11 +190,17 @@ func TestColabInteractivePromptNativeSSHTunnel429RecoveryAndLocalComfy(t *testin
 	localPort := freeLn.Addr().(*net.TCPAddr).Port
 	_ = freeLn.Close()
 	fakeComfy := filepath.Join(st.repoRoot, "tests", "sim", "fake_local_comfy.py")
-	if _, err := st.computeSvc.LocalStart(ctx, auth.Access{}, contract.ComputeLocalStartInput{
+	startIn := contract.ComputeLocalStartInput{
 		PythonPath: "python3", MainPath: fakeComfy, Host: "127.0.0.1", Port: localPort,
 		Env: append(os.Environ(), fmt.Sprintf("E2E_MOCK_COMFY_PORT=%d", comfyPort)),
-	}); err != nil {
+	}
+	firstLocal, err := st.computeSvc.LocalStart(ctx, auth.Access{}, startIn)
+	if err != nil {
 		t.Fatalf("LocalStart: %v", err)
+	}
+	dupLocal, dupErr := st.computeSvc.LocalStart(ctx, auth.Access{}, startIn)
+	if dupErr != nil || dupLocal.BaseURL != firstLocal.BaseURL {
+		t.Fatalf("expected idempotent LocalStart to reuse active child process (%+v), got %+v err=%v", firstLocal, dupLocal, dupErr)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

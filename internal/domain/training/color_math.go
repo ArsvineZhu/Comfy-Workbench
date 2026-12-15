@@ -1,9 +1,9 @@
 package training
 
 import (
+	"comfy-workbench/internal/contract"
 	"image"
 	"math"
-	"strings"
 )
 
 // CIE 1976 L*a*b* and IEC 61966-2-1 sRGB D65 colorimetric constants.
@@ -155,7 +155,5 @@ func ClassifyLightingRegime(stats LabStats, tags []string, nightTags, sunsetTags
 }
 
 func normalizeTagToken(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	s = strings.ReplaceAll(s, "_", " ")
-	return strings.Join(strings.Fields(s), " ")
+	return contract.CanonicalKeywordSpace(raw)
 }

@@ -3,9 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "../../src/infra/i18n";
 import { WorkspaceNavigationProvider } from "../../src/infra/navigation";
+import { WorkbenchEventSync } from "../../src/infra/query";
 import { SafetyShieldProvider, TooltipProvider } from "../../src/ui";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView ??= () => {};
 
 export interface MountedHarness {
   readonly container: HTMLDivElement;
@@ -32,7 +34,10 @@ export async function mountDomainView(ui: ReactElement): Promise<MountedHarness>
         <TooltipProvider delayDuration={0}>
           <SafetyShieldProvider>
             <WorkspaceNavigationProvider initialTab="vision">
-              <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+              <QueryClientProvider client={qc}>
+                <WorkbenchEventSync />
+                {ui}
+              </QueryClientProvider>
             </WorkspaceNavigationProvider>
           </SafetyShieldProvider>
         </TooltipProvider>

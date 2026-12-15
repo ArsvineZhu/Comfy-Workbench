@@ -37,10 +37,7 @@ CREATE TABLE model_entries (
 CREATE INDEX idx_model_entries_group_tier ON model_entries (group_name, tier);
 `
 
-const (
-	resKindModel    contract.ResourceKind = "model"
-	selectModelCols string                = `id, dest, save_as, source, group_name, tier, url, release_asset, bytes, sha256, installed, verified, local_path, updated_at`
-)
+const selectModelCols string = `id, dest, save_as, source, group_name, tier, url, release_asset, bytes, sha256, installed, verified, local_path, updated_at`
 
 // Schema returns the relational DDL fragment owned by the models domain.
 func Schema() store.Fragment {
@@ -131,7 +128,7 @@ func (s *Service) Schema() store.Fragment {
 }
 
 func emitModelEvent(c *work.Change, id string, ev contract.DomainEvent) {
-	ref := contract.ResourceRef{Kind: resKindModel, ID: id}
+	ref := contract.ResourceRef{Kind: contract.ResModel, ID: id}
 	c.Emit(ev, []string{string(contract.AreaModels)}, &ref, contract.SensMetadata)
 }
 
@@ -284,7 +281,7 @@ func (s *Service) UpsertModel(ctx context.Context, spec contract.ModelSpec, loca
 			return execErr
 		}
 		emitModelEvent(c, spec.ID, contract.EventResourceChanged{
-			Resource: contract.ResourceRef{Kind: resKindModel, ID: spec.ID},
+			Resource: contract.ResourceRef{Kind: contract.ResModel, ID: spec.ID},
 			Action:   "updated",
 		})
 		return nil
@@ -314,7 +311,7 @@ func (s *Service) DeleteModel(ctx context.Context, id string, removeFile bool) e
 			return dErr
 		}
 		emitModelEvent(c, entry.Spec.ID, contract.EventResourceDeleted{
-			Resource: contract.ResourceRef{Kind: resKindModel, ID: entry.Spec.ID},
+			Resource: contract.ResourceRef{Kind: contract.ResModel, ID: entry.Spec.ID},
 		})
 		return nil
 	})

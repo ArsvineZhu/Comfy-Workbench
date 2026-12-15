@@ -9,6 +9,8 @@ const (
 	ResRun         ResourceKind = "run"
 	ResLoraProject ResourceKind = "loraProject"
 	ResAsset       ResourceKind = "asset"
+	ResDictionary  ResourceKind = "dictionary"
+	ResModel       ResourceKind = "model"
 )
 
 type ResourceRef struct {

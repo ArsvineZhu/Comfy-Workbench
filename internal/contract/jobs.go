@@ -93,7 +93,7 @@ type JobOutputLine struct {
 }
 
 type ProposalInterceptResult struct {
-	Proposal *ProposalNumberRef `json:"proposal"`
+	Proposal *ProposalNumberRef `json:"proposal,omitempty"`
 }
 
 type ProposalNumberRef struct {

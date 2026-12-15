@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Any, cast
 
 from . import rpc as r
@@ -41,6 +41,13 @@ class _OAuthFlowStore:
 
 def _bad(msg: str) -> r.WorkerRpcError:
     return r.WorkerRpcError(msg, error_code="INVALID_INPUT", code=r.INVALID_PARAMS)
+
+
+def _remote_posix(raw: str, field: str) -> str:
+    try:
+        return cloud_comfy.normalize_remote_posix_path(raw)
+    except ValueError as exc:
+        raise _bad(f"Parameter '{field}' is invalid: {exc}") from exc
 
 
 def _parse_str_dict(raw: object, field: str) -> dict[str, str] | None:
@@ -128,7 +135,8 @@ def _wrap_colab_handler(fn: r.RpcHandler) -> r.RpcHandler:
         try:
             return fn(p, ctx)
         except sdk_adapter.ColabCliError as exc:
-            raise r.WorkerRpcError(str(exc), error_code=exc.error_code) from exc
+            code = r.INVALID_PARAMS if exc.error_code == "INVALID_INPUT" else r.WORKER_ERROR
+            raise r.WorkerRpcError(str(exc), error_code=exc.error_code, code=code) from exc
 
     return _wrapped
 
@@ -169,6 +177,7 @@ class _ColabRpcHandlers:
             assign_timeout=at,
             gpu=gpu,
             retries=r.optional_int_none(p, "retries", min_value=0),
+            retry_delay_s=r.optional_float_none(p, "retryDelayS", min_value=0.0),
             cancel_event=ctx.cancelled,
             on_output=lambda ln: ctx.output(ln, stream="stdout"),
             on_heartbeat=lambda: ctx.progress("assign", 0, 0, "waiting for Colab runtime assignment..."),
@@ -205,9 +214,10 @@ class _ColabRpcHandlers:
 
     def drive_check(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
         mounted = runner.check_drive_mounted(
             r.require_str(p, "session"),
-            r.require_str(p, "driveRoot"),
+            drive_root,
             query_timeout=qt,
             cancel_event=ctx.cancelled,
         )
@@ -215,7 +225,7 @@ class _ColabRpcHandlers:
 
     def drive_mount(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session = r.require_str(p, "session")
-        drive_root = r.require_str(p, "driveRoot")
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         pt = r.optional_float_none(p, "promptTimeoutS", min_value=0.1) or 300.0
         seq = 0
@@ -269,12 +279,14 @@ class _ColabRpcHandlers:
     def stage_models(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session = r.require_str(p, "session")
         profile = r.require_str(p, "profile")
-        drive_root = r.require_str(p, "driveRoot")
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         include_loras = r.optional_bool(p, "includeDriveLoras", False)
         remote_port = r.optional_int_none(p, "remotePort", min_value=1, max_value=65535) or 8188
         stream = r.optional_bool(p, "stream", True)
         force_setup = r.optional_bool(p, "forceSetup", False)
+        raw_pi = r.optional_str(p, "promptIdeDir")
+        prompt_ide_dir = Path(raw_pi) if raw_pi else None
         models = _parse_obj_dict_list(p.get("models"), "models")
         raw_tuning = p.get("tuning")
         tuning: dict[str, object] | None = None
@@ -291,6 +303,7 @@ class _ColabRpcHandlers:
             remote_port=remote_port,
             tuning=tuning,
             force_setup=force_setup,
+            prompt_ide_dir=prompt_ide_dir,
             query_timeout=qt,
             stream=stream,
             on_output=(lambda ln: ctx.output(ln, stream="stdout")) if stream else None,
@@ -300,8 +313,10 @@ class _ColabRpcHandlers:
     def sync_share_url(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session = r.require_str(p, "session")
         share_url = r.require_str(p, "shareUrl")
-        drive_root = r.require_str(p, "driveRoot")
-        dest_subdir = r.optional_str(p, "destSubdir") or "models/loras"
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
+        dest_subdir = PurePosixPath(
+            (r.optional_str(p, "destSubdir") or "models/loras").replace("\\", "/").strip("/")
+        ).as_posix()
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         stream = r.optional_bool(p, "stream", True)
         return cloud_comfy.sync_share_url(
@@ -319,8 +334,13 @@ class _ColabRpcHandlers:
         session = r.require_str(p, "session")
         project_name = r.require_str(p, "projectName")
         base_model = r.require_str(p, "baseModel")
-        drive_root = r.require_str(p, "driveRoot")
-        lora_root = r.optional_str(p, "loraRoot") or str(Path(drive_root) / "LoRA_Projects")
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
+        raw_lora_root = r.optional_str(p, "loraRoot")
+        lora_root = (
+            _remote_posix(raw_lora_root, "loraRoot")
+            if raw_lora_root
+            else (PurePosixPath(drive_root) / "LoRA_Projects").as_posix()
+        )
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         return cloud_lora.lora_readiness(
             session,
@@ -335,7 +355,7 @@ class _ColabRpcHandlers:
     def lora_fetch_models(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session = r.require_str(p, "session")
         project_name = r.require_str(p, "projectName")
-        drive_root = r.require_str(p, "driveRoot")
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
         raw_models = p.get("models")
         if not isinstance(raw_models, list) or not raw_models:
             raise _bad("Parameter 'models' must be a non-empty list.")
@@ -358,12 +378,15 @@ class _ColabRpcHandlers:
         session = r.require_str(p, "session")
         project_name = r.require_str(p, "projectName")
         base_model = r.require_str(p, "baseModel")
-        archive_path = r.require_str(p, "archivePath")
-        drive_root = r.require_str(p, "driveRoot")
-        lora_root = r.require_str(p, "loraRoot")
-        part_paths = _parse_str_list(p.get("partPaths"), "partPaths")
+        archive_path = _remote_posix(r.require_str(p, "archivePath"), "archivePath")
+        drive_root = _remote_posix(r.require_str(p, "driveRoot"), "driveRoot")
+        lora_root = _remote_posix(r.require_str(p, "loraRoot"), "loraRoot")
+        part_paths = [_remote_posix(x, "partPaths") for x in _parse_str_list(p.get("partPaths"), "partPaths")]
         resume = r.optional_bool(p, "resume", False)
-        min_free_vram = r.optional_int_none(p, "minFreeVramMib", min_value=1) or 14000
+        min_free_vram = r.require_int(p, "minFreeVramMib", min_value=1)
+        steps_per_epoch = r.optional_int_none(p, "stepsPerEpoch", min_value=1)
+        max_train_epochs = r.optional_int_none(p, "maxTrainEpochs", min_value=1)
+        total_steps = r.optional_int_none(p, "totalSteps", min_value=1)
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         stream = r.optional_bool(p, "stream", True)
         return cloud_lora.lora_train_start(
@@ -376,6 +399,9 @@ class _ColabRpcHandlers:
             lora_root=lora_root,
             resume=resume,
             min_free_vram_mib=min_free_vram,
+            steps_per_epoch=steps_per_epoch,
+            max_train_epochs=max_train_epochs,
+            total_steps=total_steps,
             model_url=r.optional_str(p, "modelUrl"),
             model_sha256=r.optional_str(p, "modelSha256"),
             query_timeout=qt,
@@ -387,13 +413,21 @@ class _ColabRpcHandlers:
     def lora_train_sync(self, p: r.JsonDict, ctx: r.RequestContext) -> r.JsonDict:
         session = r.require_str(p, "session")
         project_name = r.require_str(p, "projectName")
-        lora_root = r.require_str(p, "loraRoot")
-        tail_lines = r.optional_int_none(p, "tailLines", min_value=1) or 80
+        lora_root = _remote_posix(r.require_str(p, "loraRoot"), "loraRoot")
+        raw_drive_root = r.optional_str(p, "driveRoot")
+        drive_root = _remote_posix(raw_drive_root, "driveRoot") if raw_drive_root else None
+        raw_ckpt = r.optional_str(p, "checkpoint")
+        checkpoint: str | None = None
+        if raw_ckpt and raw_ckpt != "__latest__":
+            checkpoint = cloud_lora.validate_checkpoint_basename(raw_ckpt)
+        tail_lines = r.require_int(p, "tailLines", min_value=1)
         qt = r.require_float(p, "queryTimeout", min_value=0.1)
         return cloud_lora.lora_train_sync(
             session,
             project_name=project_name,
             lora_root=lora_root,
+            drive_root=drive_root,
+            checkpoint=checkpoint,
             tail_lines=tail_lines,
             query_timeout=qt,
             cancel_event=ctx.cancelled,

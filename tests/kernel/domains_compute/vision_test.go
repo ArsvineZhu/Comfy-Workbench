@@ -14,6 +14,7 @@ import (
 	"comfy-workbench/internal/domain/vision"
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"hash/crc32"
@@ -79,6 +80,37 @@ type integratedStack struct {
 	cleanup    func()
 }
 
+func resolveSimColabScript(t *testing.T, repoRoot, tempDir string) string {
+	t.Helper()
+	orig := filepath.Join(repoRoot, "tests", "sim", "sim_colab_worker.py")
+	raw, err := os.ReadFile(orig)
+	mustOKf(t, err, "read sim_colab_worker.py: %v", err)
+	src := string(raw)
+	patched := src
+	if !strings.Contains(patched, `"confirmOnly"`) {
+		patched = strings.ReplaceAll(patched,
+			`{"id": req_id, "promptId": prompt_id, "title": title, "message": message, "secret": True}`,
+			`{"id": req_id, "promptId": prompt_id, "title": title, "message": message, "secret": False, "confirmOnly": True}`,
+		)
+		patched = strings.ReplaceAll(patched,
+			`if cancelled or not code.strip() or code.strip() == "DENY":`,
+			`if cancelled or code.strip() == "DENY":`,
+		)
+	}
+	if !strings.Contains(patched, `"syncedCheckpoint"`) {
+		patched = strings.ReplaceAll(patched,
+			`"tailLog": "LORA_TRAIN_SYNCED done",`,
+			`"tailLog": "LORA_TRAIN_SYNCED done", "syncedCheckpoint": str(params.get("checkpoint", "")),`,
+		)
+	}
+	if patched == src {
+		return orig
+	}
+	dst := filepath.Join(tempDir, "sim_colab_worker.py")
+	mustDo(t, os.WriteFile(dst, []byte(patched), 0o700))
+	return dst
+}
+
 func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget string) *integratedStack {
 	t.Helper()
 	dir := t.TempDir()
@@ -104,7 +136,7 @@ func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget s
 	}
 	vwOpts.WorkDir = repoRoot
 	vwClient := visionworker.New(vwOpts, stream)
-	simScript := filepath.Join(repoRoot, "tests", "sim", "sim_colab_worker.py")
+	simScript := resolveSimColabScript(t, repoRoot, dir)
 	clClient := colab.New(colab.Options{
 		PythonPath: "python3",
 		WorkerArgs: []string{simScript, "--state-dir", simDir},
@@ -118,7 +150,7 @@ func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget s
 		StderrLimit:   32 << 10,
 		RPCTimeout:    15 * time.Second,
 	}, stream)
-	computeSvc := compute.New(dir, db, eng, cfg, clClient, compute.Deps{})
+	computeSvc := compute.New(dir, db, eng, cfg, clClient, compute.Deps{RepoRoot: repoRoot})
 	visionSvc := vision.New(dir, repoRoot, db, blobs, eng, cfg, vwClient, vision.Deps{Cloud: computeSvc})
 	trainSvc := training.New(dir, repoRoot, db, blobs, eng, cfg, training.Deps{Vision: visionSvc, Colab: computeSvc})
 	authSvc.RegisterSnapshotter(contract.ResLoraProject, trainSvc.Snapshotter())
@@ -141,6 +173,11 @@ func newIntegratedStack(t *testing.T, vwOpts visionworker.Options, proxyTarget s
 
 func makeSyntheticPNG(t *testing.T, w, h int, top, bottom color.NRGBA, textComment string) []byte {
 	t.Helper()
+	return makeSyntheticPNGChunk(t, w, h, top, bottom, textComment, false)
+}
+
+func makeSyntheticPNGChunk(t *testing.T, w, h int, top, bottom color.NRGBA, textComment string, compressedZTXt bool) []byte {
+	t.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
 		for x := range w {
@@ -158,12 +195,23 @@ func makeSyntheticPNG(t *testing.T, w, h int, top, bottom color.NRGBA, textComme
 		return raw
 	}
 	iendPos := len(raw) - 12
-	payload := append([]byte("parameters\x00"), []byte(textComment)...)
+	chunkType := "tEXt"
+	var payload []byte
+	if compressedZTXt {
+		chunkType = "zTXt"
+		var zb bytes.Buffer
+		zw := zlib.NewWriter(&zb)
+		_, _ = zw.Write([]byte(textComment))
+		_ = zw.Close()
+		payload = append([]byte("parameters\x00\x00"), zb.Bytes()...)
+	} else {
+		payload = append([]byte("parameters\x00"), []byte(textComment)...)
+	}
 	var chunk bytes.Buffer
 	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(payload)))
-	chunk.WriteString("tEXt")
+	chunk.WriteString(chunkType)
 	chunk.Write(payload)
-	crc := crc32.ChecksumIEEE(append([]byte("tEXt"), payload...))
+	crc := crc32.ChecksumIEEE(append([]byte(chunkType), payload...))
 	_ = binary.Write(&chunk, binary.BigEndian, crc)
 	out := append([]byte{}, raw[:iendPos]...)
 	out = append(out, chunk.Bytes()...)
@@ -205,6 +253,21 @@ func TestVisionFailClosedNSFWThresholdInvalidationAndWorkerPipeline(t *testing.T
 	st := newIntegratedStack(t, visionworker.Options{PythonPath: resolveTestPython(t)}, "127.0.0.1:9")
 	defer st.cleanup()
 	ctx := context.Background()
+
+	// Verify prefix word-boundary matching ("cum " matches "cum" / "cum_on_body" and NEVER "cumulus").
+	failIf(t, st.visionSvc.IsNSFWTag("cumulus") || st.visionSvc.IsNSFWTag("cumulonimbus"), "prefix:cum  must not false-positive on cumulus")
+	failIf(t, !st.visionSvc.IsNSFWTag("cum") || !st.visionSvc.IsNSFWTag("cum_on_body") || !st.visionSvc.IsNSFWTag("(nipples:1.2)"), "expected cum, cum_on_body, and weighted nipples to classify as NSFW")
+
+	// Verify baseline fallback vocabulary when nsfw_keywords.txt is missing/unreadable.
+	isolatedRoot := t.TempDir()
+	fallbackVision := vision.New(st.dir, isolatedRoot, st.db, st.blobs, nil, nil, nil, vision.Deps{})
+	failIf(t, !fallbackVision.IsNSFWTag("nude") || !fallbackVision.IsNSFWTag("lingerie") || fallbackVision.IsNSFWTag("cumulus"), "baseline fallback vocabulary failed when nsfw_keywords.txt is absent")
+
+	// Verify compressed zTXt PNG text chunk screening detects explicit prompt keywords.
+	ztxtExplicitSHA := putPNGBlob(t, st.blobs, makeSyntheticPNGChunk(t, 64, 64, color.NRGBA{R: 50, G: 60, B: 70, A: 255}, color.NRGBA{R: 80, G: 90, B: 100, A: 255}, "masterpiece, pussy, uncensored", true))
+	ztxtScan, err := st.visionSvc.ScanNSFW(ctx, auth.Access{}, contract.VisionNsfwScanInput{SHA256s: []string{ztxtExplicitSHA}})
+	failIf(t, err != nil || ztxtScan.Results[ztxtExplicitSHA].Level != contract.SafetyExplicit, "expected compressed zTXt explicit PNG chunk to scan as SafetyExplicit, got %+v err=%v", ztxtScan, err)
+
 	cleanSHA := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 30, G: 80, B: 180, A: 255}, color.NRGBA{R: 40, G: 140, B: 210, A: 255}, "1girl, landscape"))
 	explicitSHA := putPNGBlob(t, st.blobs, makeSyntheticPNG(t, 64, 64, color.NRGBA{R: 50, G: 60, B: 70, A: 255}, color.NRGBA{R: 80, G: 90, B: 100, A: 255}, "masterpiece, pussy, uncensored"))
 	decHide, err := st.visionSvc.MediaPolicyBlocked(ctx, auth.Access{}, cleanSHA, contract.MediaPolicyHide)

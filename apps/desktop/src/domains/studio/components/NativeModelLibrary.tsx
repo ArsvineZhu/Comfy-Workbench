@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Boxes, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 import type { ModelEntry, PromptCollection } from "@comfy-workbench/protocol";
-import { callOp } from "../../../infra/ipc";
+import { useOpMutation, useOpQuery } from "../../../infra/query";
 import {
   Badge,
   Button,
@@ -108,26 +108,6 @@ function buildUnifiedModelList(
   return [...byKey.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-async function fetchModelInventorySnapshot(): Promise<readonly UnifiedModelCardItem[]> {
-  const [modelsRes, mediaRes] = await Promise.allSettled([
-    callOp("models.list", {}),
-    callOp("assets.studioMedia.models", {}),
-  ]);
-  const catalogItems =
-    modelsRes.status === "fulfilled" && Array.isArray(modelsRes.value?.items)
-      ? modelsRes.value.items
-      : [];
-  const checkpoints =
-    mediaRes.status === "fulfilled" && Array.isArray(mediaRes.value?.checkpoints)
-      ? mediaRes.value.checkpoints
-      : [];
-  const loras =
-    mediaRes.status === "fulfilled" && Array.isArray(mediaRes.value?.loras)
-      ? mediaRes.value.loras
-      : [];
-  return buildUnifiedModelList(catalogItems, checkpoints, loras);
-}
-
 export interface NativeModelLibraryProps {
   readonly collection: PromptCollection | null;
   readonly onBindModel: (
@@ -159,60 +139,65 @@ export function NativeModelLibrary({
     installedOnly: false,
     query: "",
   });
-  const [inventoryState, setInventoryState] = useState<{
-    readonly loading: boolean;
-    readonly scanning: boolean;
-    readonly items: readonly UnifiedModelCardItem[];
-  }>({
-    loading: true,
-    scanning: false,
-    items: [],
+
+  const modelsListQuery = useOpQuery("models.list", {});
+  const mediaModelsQuery = useOpQuery("assets.studioMedia.models", {});
+  const scanMut = useOpMutation("models.scan", {
+    invalidateDomains: ["models", "compute"],
   });
 
+  const lastErrorRef = useRef<unknown>(null);
   useEffect(() => {
-    let cancelled = false;
-    void fetchModelInventorySnapshot()
-      .then((items) => {
-        if (!cancelled) {
-          setInventoryState({ loading: false, scanning: false, items });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setInventoryState({ loading: false, scanning: false, items: [] });
-          onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const err = modelsListQuery.error ?? mediaModelsQuery.error;
+    if (!err || err === lastErrorRef.current) return;
+    lastErrorRef.current = err;
+    onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
+  }, [mediaModelsQuery.error, modelsListQuery.error]);
+
+  const items = useMemo<readonly UnifiedModelCardItem[]>(() => {
+    const catalogItems = Array.isArray(modelsListQuery.data?.items)
+      ? modelsListQuery.data.items
+      : [];
+    const checkpoints = Array.isArray(mediaModelsQuery.data?.checkpoints)
+      ? mediaModelsQuery.data.checkpoints
+      : [];
+    const loras = Array.isArray(mediaModelsQuery.data?.loras) ? mediaModelsQuery.data.loras : [];
+    return buildUnifiedModelList(catalogItems, checkpoints, loras);
+  }, [mediaModelsQuery.data, modelsListQuery.data]);
+
+  const loading = modelsListQuery.isLoading && mediaModelsQuery.isLoading;
+  const scanning = scanMut.isPending;
 
   const handleScanModels = useCallback(async () => {
-    setInventoryState((prev) => ({ ...prev, scanning: true }));
     try {
-      await callOp("models.scan", {});
-      const items = await fetchModelInventorySnapshot();
-      setInventoryState({ loading: false, scanning: false, items });
+      await scanMut.mutateAsync({});
+      const [refreshedModels, refreshedMedia] = await Promise.all([
+        modelsListQuery.refetch(),
+        mediaModelsQuery.refetch(),
+      ]);
+      const nextCount = buildUnifiedModelList(
+        refreshedModels.data?.items ?? [],
+        refreshedMedia.data?.checkpoints ?? [],
+        refreshedMedia.data?.loras ?? [],
+      ).length;
       onModelsRefreshed();
-      onNotifyRef.current(t("studio.modelsScanned", { count: items.length }));
+      onNotifyRef.current(t("studio.modelsScanned", { count: nextCount }));
     } catch (err) {
-      setInventoryState((prev) => ({ ...prev, scanning: false }));
       onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
     }
-  }, [onModelsRefreshed, t]);
+  }, [mediaModelsQuery, modelsListQuery, onModelsRefreshed, scanMut, t]);
 
   const availableGroups = useMemo(() => {
     const groups = new Set<string>();
-    for (const item of inventoryState.items) {
+    for (const item of items) {
       if (item.group) groups.add(item.group);
     }
     return [...groups].sort();
-  }, [inventoryState.items]);
+  }, [items]);
 
   const filteredItems = useMemo(() => {
     const q = filterState.query.trim().toLowerCase();
-    return inventoryState.items.filter((item) => {
+    return items.filter((item) => {
       if (filterState.category !== "all" && item.category !== filterState.category) return false;
       if (filterState.group !== "__all__" && item.group !== filterState.group) return false;
       if (filterState.installedOnly && !item.installed) return false;
@@ -223,7 +208,7 @@ export function NativeModelLibrary({
         item.group.toLowerCase().includes(q)
       );
     });
-  }, [filterState, inventoryState.items]);
+  }, [filterState, items]);
 
   const boundCheckpoint = collection?.modelBinding.checkpoint ?? "";
   const boundCharacterLora = collection?.modelBinding.characterLora?.name ?? "";
@@ -283,23 +268,18 @@ export function NativeModelLibrary({
           <Button
             size="icon-sm"
             variant="ghost"
-            disabled={inventoryState.loading || inventoryState.scanning}
+            disabled={loading || scanning}
             aria-label={t("studio.refreshModels")}
             title={t("studio.refreshModels")}
             onClick={() => void handleScanModels()}
           >
-            <RefreshCw
-              className={cn(
-                "h-3.5 w-3.5",
-                (inventoryState.loading || inventoryState.scanning) && "animate-spin",
-              )}
-            />
+            <RefreshCw className={cn("h-3.5 w-3.5", (loading || scanning) && "animate-spin")} />
           </Button>
         </div>
       </div>
 
       <div className="studio-models-view__body">
-        {inventoryState.loading && filteredItems.length === 0 ? (
+        {loading && filteredItems.length === 0 ? (
           <div className="studio-loading-screen">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>{t("studio.loadingModels")}</span>

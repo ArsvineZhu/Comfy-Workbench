@@ -60,7 +60,7 @@ class RpcServerTests(unittest.TestCase):
         self.assertEqual(frames[3]["method"], "$/log")
         self.assertEqual(
             frames[3]["params"],
-            {"traceId": "tr-1", "level": "info", "name": "demo.diagnostic", "fields": {"attempt": 1}},
+            {"id": 1, "traceId": "tr-1", "level": "info", "name": "demo.diagnostic", "fields": {"attempt": 1}},
         )
         self.assertEqual(frames[4], {"jsonrpc": "2.0", "id": 1, "result": {"echo": "ok"}})
 

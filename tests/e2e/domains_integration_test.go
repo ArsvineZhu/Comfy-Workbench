@@ -8,6 +8,7 @@ import (
 	"comfy-workbench/internal/domain/workflows"
 	"comfy-workbench/internal/host"
 	"comfy-workbench/internal/store"
+	"comfy-workbench/internal/work"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -253,6 +254,10 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 	mustOK(t, err, err)
 	safeCaller, err := h.Auth().AuthenticateToken(ctx, safeTok.Plaintext)
 	mustOK(t, err, err)
+	allTok, err := h.Auth().CreateToken(ctx, auth.CreateTokenReq{Name: "all-images-agent", Grant: contract.GrantSpec{Scope: contract.ScopeAll, Permissions: map[contract.PermissionArea]contract.PermissionLevel{contract.AreaAssets: contract.PermRead, contract.AreaStudio: contract.PermRead}, Images: contract.ImgAllImages}})
+	mustOK(t, err, err)
+	allCaller, err := h.Auth().AuthenticateToken(ctx, allTok.Plaintext)
+	mustOK(t, err, err)
 	metaExpDetail := dispatchOp[contract.AssetDetail](t, h, metaCaller, "assets.get", assets.AssetSHAInput{SHA256: expSHA})
 	failIf(t, slices.Contains(metaExpDetail.EffectiveTags, "nude") || len(metaExpDetail.PromptMeta) != 0, "metadataOnly agent leaked NSFW tags or PromptMeta: tags=%+v meta=%+v", metaExpDetail.EffectiveTags, metaExpDetail.PromptMeta)
 	if _, _, mErr := h.Catalog().ReadMedia(ctx, metaCaller, "cli", contract.MediaBlob, safeSHA); mErr == nil {
@@ -268,6 +273,9 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 	} else {
 		expectAPIErrorCode(t, eErr, contract.ErrGrantRequired)
 	}
+	allRC, _, err := h.Catalog().ReadMedia(ctx, allCaller, "cli", contract.MediaBlob, expSHA)
+	mustOKf(t, err, "expected allImages agent ReadMedia on expSHA to succeed without MediaPolicyBlocked blocking, got %v", err)
+	_ = allRC.Close()
 	safeExpDetail := dispatchOp[contract.AssetDetail](t, h, safeCaller, "assets.get", assets.AssetSHAInput{SHA256: expSHA})
 	failIf(t, slices.Contains(safeExpDetail.EffectiveTags, "nude") || len(safeExpDetail.PromptMeta) != 0, "safeImages agent leaked NSFW tags or PromptMeta on explicit asset: tags=%+v meta=%+v", safeExpDetail.EffectiveTags, safeExpDetail.PromptMeta)
 	if _, err := h.Config().Set(ctx, true, "vision.nsfw.explicitCooccurMin", 0.41); err != nil {
@@ -278,6 +286,15 @@ func TestWave2DomainsIntegrationSeamFailClosedNSFWAndPromptPipeline(t *testing.T
 		t.Fatal(err)
 	}
 	freshSHA := dispatchOp[assets.ImportAssetsOutput](t, h, owner, "assets.import", assets.ImportAssetsInput{Path: freshImgPath}).Items[0].Summary.SHA256
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		if !h.Work().HasActiveJobs() {
+			break
+		}
+	}
+	mustDo(t, h.Work().Change(ctx, func(c *work.Change) error {
+		_, dErr := c.Tx().ExecContext(ctx, `DELETE FROM media_nsfw_cache WHERE sha256 = ?`, freshSHA)
+		return dErr
+	}))
 	if _, _, uErr := h.Catalog().ReadMedia(ctx, safeCaller, "cli", contract.MediaBlob, freshSHA); uErr == nil {
 		t.Fatal("expected fail-closed GRANT_REQUIRED for safeImages agent when threshold_sig / cache is unscanned")
 	} else {

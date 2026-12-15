@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -90,6 +89,105 @@ type ExecutionResult struct {
 	UsedHistoryPoll bool
 }
 
+type wsReadItem struct {
+	opcode  byte
+	payload []byte
+	err     error
+}
+
+func spawnWSTask(wg *sync.WaitGroup, fn func()) {
+	wg.Add(1)
+	time.AfterFunc(0, func() {
+		defer wg.Done()
+		fn()
+	})
+}
+
+func (c *Client) historyWithTimeout(ctx context.Context, baseURL, promptID string, reqTimeout time.Duration) (*HistoryRecord, error) {
+	reqCtx := ctx
+	if reqTimeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, reqTimeout)
+		defer cancel()
+	}
+	return c.History(reqCtx, baseURL, promptID)
+}
+
+func (c *Client) checkIdleHistory(ctx context.Context, baseURL, promptID string, reqTimeout time.Duration, seenOutputs []contract.ComfyImageRef, cachedNodes []string) (ExecutionResult, bool, error) {
+	rec, err := c.historyWithTimeout(ctx, baseURL, promptID, reqTimeout)
+	if err != nil {
+		return ExecutionResult{}, false, err
+	}
+	if rec == nil {
+		return ExecutionResult{}, false, nil
+	}
+	if rec.NodeError != nil {
+		return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, seenOutputs), CachedNodes: cachedNodes}, true, wrapNodeExecutionError(*rec.NodeError)
+	}
+	if rec.Completed {
+		return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, seenOutputs), CachedNodes: cachedNodes}, true, nil
+	}
+	return ExecutionResult{}, false, nil
+}
+
+func (c *Client) processWSFrame(ctx context.Context, baseURL, promptID string, reqTimeout time.Duration, item wsReadItem, seenOutputs *[]contract.ComfyImageRef, cachedNodes *[]string, onProgress func(ProgressUpdate)) (ExecutionResult, bool, error) {
+	switch item.opcode {
+	case 0x02:
+		if len(item.payload) > 0x08 && onProgress != nil && binary.BigEndian.Uint32(item.payload[0:4]) == 1 {
+			mime := "image/jpeg"
+			if binary.BigEndian.Uint32(item.payload[4:8]) == 2 {
+				mime = "image/png"
+			}
+			onProgress(ProgressUpdate{Phase: "preview", PreviewBytes: append([]byte(nil), item.payload[0x08:]...), PreviewMime: mime})
+		}
+	case 0x01:
+		done, termErr := handleWSJSONFrame(promptID, item.payload, seenOutputs, cachedNodes, onProgress)
+		if termErr != nil {
+			return ExecutionResult{PromptID: promptID, Outputs: *seenOutputs, CachedNodes: *cachedNodes}, true, termErr
+		}
+		if done {
+			outputs := *seenOutputs
+			if rec, hErr := c.historyWithTimeout(ctx, baseURL, promptID, reqTimeout); hErr == nil && rec != nil {
+				if rec.NodeError != nil {
+					return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, *seenOutputs), CachedNodes: *cachedNodes}, true, wrapNodeExecutionError(*rec.NodeError)
+				}
+				outputs = mergeOutputs(rec.Outputs, *seenOutputs)
+			}
+			return ExecutionResult{PromptID: promptID, Outputs: outputs, CachedNodes: *cachedNodes}, true, nil
+		}
+	}
+	return ExecutionResult{}, false, nil
+}
+
+func startWSReader(trackCtx context.Context, wsConn *wsClientConn) (<-chan wsReadItem, func()) {
+	stopWS := context.AfterFunc(trackCtx, func() { _ = wsConn.close() })
+	var readerWG sync.WaitGroup
+	var cleanupOnce sync.Once
+	msgCh := make(chan wsReadItem, 0x10)
+	spawnWSTask(&readerWG, func() {
+		defer close(msgCh)
+		for {
+			opcode, payload, readErr := wsConn.readMessage()
+			select {
+			case msgCh <- wsReadItem{opcode: opcode, payload: payload, err: readErr}:
+			case <-trackCtx.Done():
+				return
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	})
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			stopWS()
+			_ = wsConn.close()
+			readerWG.Wait()
+		})
+	}
+	return msgCh, cleanup
+}
+
 func (c *Client) TrackExecution(ctx context.Context, baseURL, clientID, promptID string, pollInterval time.Duration, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
 	return c.TrackExecutionWithOptions(ctx, baseURL, clientID, promptID, TrackOptions{PollInterval: pollInterval}, onProgress)
 }
@@ -117,75 +215,50 @@ func (c *Client) TrackExecutionWithOptions(ctx context.Context, baseURL, clientI
 		}
 		return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, opts.HistoryPollTimeout, nil, nil, onProgress)
 	}
-	defer func() { _ = wsConn.close() }()
-	stopWS := context.AfterFunc(ctx, func() { _ = wsConn.close() })
-	defer stopWS()
+
+	trackCtx, cancelTrack := context.WithCancel(ctx)
+	msgCh, stopReader := startWSReader(trackCtx, wsConn)
+	cleanupWS := func() {
+		cancelTrack()
+		stopReader()
+	}
+	defer cleanupWS()
+
+	idleInterval := max(pollInterval, 2*time.Second)
+	idleTimer := time.NewTimer(idleInterval)
+	defer idleTimer.Stop()
+	resetIdleTimer := func() {
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(idleInterval)
+	}
 
 	var seenOutputs []contract.ComfyImageRef
 	var cachedNodes []string
 	for {
-		if err := ctx.Err(); err != nil {
-			return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, err
-		}
-		opcode, payload, readErr := wsConn.readMessage(pollInterval)
-		if readErr != nil {
-			if ctx.Err() != nil {
-				return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, ctx.Err()
+		select {
+		case <-ctx.Done():
+			return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, ctx.Err()
+		case <-idleTimer.C:
+			if res, finished, err := c.checkIdleHistory(ctx, baseURL, cleanID, opts.HistoryPollTimeout, seenOutputs, cachedNodes); finished {
+				return res, err
 			}
-			var netErr net.Error
-			if errors.As(readErr, &netErr) && netErr.Timeout() {
-				if rec, hErr := c.History(ctx, baseURL, cleanID); hErr == nil && rec != nil {
-					if rec.NodeError != nil {
-						return ExecutionResult{
-							PromptID:    cleanID,
-							Outputs:     mergeOutputs(rec.Outputs, seenOutputs),
-							CachedNodes: cachedNodes,
-						}, wrapNodeExecutionError(*rec.NodeError)
-					}
-					if rec.Completed {
-						return ExecutionResult{
-							PromptID:    cleanID,
-							Outputs:     mergeOutputs(rec.Outputs, seenOutputs),
-							CachedNodes: cachedNodes,
-						}, nil
-					}
+			idleTimer.Reset(idleInterval)
+		case item, ok := <-msgCh:
+			resetIdleTimer()
+			if !ok || item.err != nil {
+				if ctx.Err() != nil {
+					return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, ctx.Err()
 				}
-				continue
+				cleanupWS()
+				return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, opts.HistoryPollTimeout, seenOutputs, cachedNodes, onProgress)
 			}
-			_ = wsConn.close()
-			return c.pollHistoryUntilDone(ctx, baseURL, cleanID, pollInterval, opts.HistoryPollTimeout, seenOutputs, cachedNodes, onProgress)
-		}
-		switch opcode {
-		case 0x02:
-			if len(payload) > 0x08 && onProgress != nil && binary.BigEndian.Uint32(payload[0:4]) == 1 {
-				mime := "image/jpeg"
-				if binary.BigEndian.Uint32(payload[4:8]) == 2 {
-					mime = "image/png"
-				}
-				onProgress(ProgressUpdate{
-					Phase:        "preview",
-					PreviewBytes: append([]byte(nil), payload[0x08:]...),
-					PreviewMime:  mime,
-				})
-			}
-		case 0x01:
-			done, termErr := handleWSJSONFrame(cleanID, payload, &seenOutputs, &cachedNodes, onProgress)
-			if termErr != nil {
-				return ExecutionResult{PromptID: cleanID, Outputs: seenOutputs, CachedNodes: cachedNodes}, termErr
-			}
-			if done {
-				outputs := seenOutputs
-				if rec, hErr := c.History(ctx, baseURL, cleanID); hErr == nil && rec != nil {
-					if rec.NodeError != nil {
-						return ExecutionResult{
-							PromptID:    cleanID,
-							Outputs:     mergeOutputs(rec.Outputs, seenOutputs),
-							CachedNodes: cachedNodes,
-						}, wrapNodeExecutionError(*rec.NodeError)
-					}
-					outputs = mergeOutputs(rec.Outputs, seenOutputs)
-				}
-				return ExecutionResult{PromptID: cleanID, Outputs: outputs, CachedNodes: cachedNodes}, nil
+			if res, finished, err := c.processWSFrame(ctx, baseURL, cleanID, opts.HistoryPollTimeout, item, &seenOutputs, &cachedNodes, onProgress); finished {
+				return res, err
 			}
 		}
 	}
@@ -224,12 +297,7 @@ func handleWSJSONFrame(targetPromptID string, payload []byte, seenOutputs *[]con
 		}
 	case "progress":
 		if onProgress != nil {
-			onProgress(ProgressUpdate{
-				Phase:  "sampling",
-				NodeID: asString(env.Data["node"]),
-				Step:   int(asInt64(env.Data["value"])),
-				Total:  int(asInt64(env.Data["max"])),
-			})
+			onProgress(ProgressUpdate{Phase: "sampling", NodeID: asString(env.Data["node"]), Step: int(asInt64(env.Data["value"])), Total: int(asInt64(env.Data["max"]))})
 		}
 	case "executed":
 		nodeID := asString(env.Data["node"])
@@ -262,54 +330,49 @@ func handleWSJSONFrame(targetPromptID string, payload []byte, seenOutputs *[]con
 	return false, nil
 }
 
-func (c *Client) pollHistoryUntilDone(ctx context.Context, baseURL, promptID string, pollInterval, pollTimeout time.Duration, priorOutputs []contract.ComfyImageRef, cachedNodes []string, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
+func (c *Client) pollHistoryUntilDone(ctx context.Context, baseURL, promptID string, pollInterval, reqTimeout time.Duration, priorOutputs []contract.ComfyImageRef, cachedNodes []string, onProgress func(ProgressUpdate)) (ExecutionResult, error) {
 	if onProgress != nil {
 		onProgress(ProgressUpdate{Phase: "polling"})
 	}
-	var deadline time.Time
-	if pollTimeout > 0 {
-		deadline = time.Now().Add(pollTimeout)
-	}
 	partial := func() ExecutionResult {
-		return ExecutionResult{
-			PromptID:        promptID,
-			Outputs:         priorOutputs,
-			CachedNodes:     cachedNodes,
-			UsedHistoryPoll: true,
-		}
+		return ExecutionResult{PromptID: promptID, Outputs: priorOutputs, CachedNodes: cachedNodes, UsedHistoryPoll: true}
 	}
-	var lastErr error
+	var (
+		lastErr         error
+		errSince        time.Time
+		consecutiveErrs int
+	)
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			return partial(), err
 		}
-		if rec, err := c.History(ctx, baseURL, promptID); err == nil && rec != nil {
-			if rec.NodeError != nil {
-				return ExecutionResult{
-					PromptID:        promptID,
-					Outputs:         mergeOutputs(rec.Outputs, priorOutputs),
-					CachedNodes:     cachedNodes,
-					UsedHistoryPoll: true,
-				}, wrapNodeExecutionError(*rec.NodeError)
+		callStart := time.Now()
+		rec, err := c.historyWithTimeout(ctx, baseURL, promptID, reqTimeout)
+		if err == nil {
+			consecutiveErrs = 0
+			errSince = time.Time{}
+			if rec != nil {
+				if rec.NodeError != nil {
+					return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, priorOutputs), CachedNodes: cachedNodes, UsedHistoryPoll: true}, wrapNodeExecutionError(*rec.NodeError)
+				}
+				if rec.Completed {
+					return ExecutionResult{PromptID: promptID, Outputs: mergeOutputs(rec.Outputs, priorOutputs), CachedNodes: cachedNodes, UsedHistoryPoll: true}, nil
+				}
 			}
-			if rec.Completed {
-				return ExecutionResult{
-					PromptID:        promptID,
-					Outputs:         mergeOutputs(rec.Outputs, priorOutputs),
-					CachedNodes:     cachedNodes,
-					UsedHistoryPoll: true,
-				}, nil
+		} else {
+			if ctx.Err() != nil {
+				return partial(), ctx.Err()
 			}
-		} else if err != nil {
 			lastErr = err
-		}
-		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			if lastErr != nil {
+			if consecutiveErrs == 0 {
+				errSince = callStart
+			}
+			consecutiveErrs++
+			if reqTimeout > 0 && consecutiveErrs >= 2 && !time.Now().Before(errSince.Add(reqTimeout)) {
 				return partial(), diag.Wrap(lastErr, contract.ErrUpstream, "comfyui history polling timed out after websocket disconnect", map[string]any{"promptId": promptID})
 			}
-			return partial(), diag.NewFault(contract.ErrUpstream, "comfyui history polling timed out waiting for completion", map[string]any{"promptId": promptID})
 		}
 		select {
 		case <-ctx.Done():
@@ -396,12 +459,12 @@ func (c *Client) dialWS(ctx context.Context, baseURL, clientID string) (*wsClien
 	return &wsClientConn{conn: conn, br: br}, nil
 }
 
-func (w *wsClientConn) readMessage(readTimeout time.Duration) (byte, []byte, error) {
+func (w *wsClientConn) readMessage() (byte, []byte, error) {
 	var msgOpcode byte
 	var msgBuf []byte
 	assembling := false
+	_ = w.conn.SetReadDeadline(time.Time{})
 	for {
-		_ = w.conn.SetReadDeadline(time.Now().Add(readTimeout))
 		var hdr [0x02]byte
 		if _, err := io.ReadFull(w.br, hdr[:]); err != nil {
 			return 0, nil, err

@@ -10,6 +10,10 @@ export type ConfigEffect = "immediate" | "nextOperation" | "restart";
 
 export type ConfigKind = "bool" | "int" | "float" | "string" | "enum" | "path" | "duration" | "bytes" | "list";
 
+export type ConfigUnit = "px" | "items" | "images" | "jobs" | "tags" | "colors" | "percent" | "lStar" | "deltaL" | "deltaE";
+
+export type ConfigWidget = "preset" | "exact" | "slider" | "font" | "multiChoice" | "modelPicker";
+
 export type ErrorCode = "UNAUTHORIZED" | "FORBIDDEN" | "GRANT_REQUIRED" | "NOT_FOUND" | "CONFLICT" | "VALIDATION_ERROR" | "TIMEOUT" | "CANCELLED" | "UPSTREAM_ERROR" | "WORKER_UNAVAILABLE" | "MODEL_NOT_READY" | "GPU_UNAVAILABLE" | "DATA_DIR_LOCKED" | "DATA_DIR_UNUSABLE" | "DATA_SCHEMA_MISMATCH" | "HOST_BOOT" | "INTERNAL_ERROR";
 
 export type HostStateKind = "starting" | "ready" | "failed";
@@ -38,7 +42,7 @@ export type ProposalStatus = "open" | "merged" | "closed";
 
 export type ResourceDomain = "localGpu" | "remoteSession" | "localCpu" | "network";
 
-export type ResourceKind = "collection" | "run" | "loraProject" | "asset";
+export type ResourceKind = "collection" | "run" | "loraProject" | "asset" | "dictionary" | "model";
 
 export type ResourceScope = "metadataOnly" | "all" | "selected";
 
@@ -62,6 +66,17 @@ export interface APIError {
   readonly suggestion?: string;
 }
 
+export interface UITuningView {
+  readonly paletteIntervalMs: number;
+  readonly sampleSide: number;
+  readonly hueFamilies: number;
+  readonly previewMaxColors: number;
+  readonly jobLogMaxLines: number;
+  readonly subjectCanvasMaxPreviewPx: number;
+  readonly loraGroupChipLimit: number;
+  readonly loraFlatChipLimit: number;
+}
+
 export interface HostStatus {
   readonly kind: HostStateKind;
   readonly build: string;
@@ -71,7 +86,17 @@ export interface HostStatus {
   readonly openProposals: number;
   readonly pendingApprovals: number;
   readonly pendingLogins: number;
+  readonly uiTuning?: UITuningView;
   readonly error?: APIError;
+}
+
+export interface ComfyNodeErrorDetail {
+  readonly promptId?: string;
+  readonly nodeId?: string;
+  readonly nodeType?: string;
+  readonly exceptionType?: string;
+  readonly exceptionMessage?: string;
+  readonly traceback?: readonly (string)[];
 }
 
 export interface FileDialogFilter {
@@ -260,11 +285,14 @@ export interface ConfigDescriptor {
   readonly max?: number;
   readonly step?: number;
   readonly choices?: readonly (string)[];
+  readonly presets?: readonly (number)[];
   readonly pattern?: string;
   readonly carrier: ConfigCarrier;
   readonly audience: ConfigAudience;
   readonly effect: ConfigEffect;
   readonly surface?: string;
+  readonly widget?: ConfigWidget;
+  readonly unit?: ConfigUnit;
   readonly dependsOn?: readonly (string)[];
   readonly impact: string;
 }

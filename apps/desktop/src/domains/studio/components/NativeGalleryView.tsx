@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Copy,
@@ -12,7 +12,8 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AssetSummary, StudioMediaItem } from "@comfy-workbench/protocol";
-import { callOp, mediaUrl } from "../../../infra/ipc";
+import { mediaUrl } from "../../../infra/ipc";
+import { readConfigNumber, useOpMutation, useOpQuery } from "../../../infra/query";
 import {
   Badge,
   Button,
@@ -34,6 +35,8 @@ import {
 type GalleryScope = "output" | "input" | "assets";
 type AssetSafetyProp = AssetSummary["safety"];
 
+const DEFAULT_GALLERY_PAGE_SIZE = 80;
+
 interface UnifiedGalleryEntry {
   readonly id: string;
   readonly scope: GalleryScope;
@@ -48,7 +51,11 @@ interface UnifiedGalleryEntry {
   readonly promptMeta?: Record<string, unknown>;
 }
 
-function fromStudioMedia(item: StudioMediaItem, folder: "output" | "input"): UnifiedGalleryEntry {
+function fromStudioMedia(
+  item: StudioMediaItem,
+  folder: "output" | "input",
+  knownSafety?: AssetSafetyProp,
+): UnifiedGalleryEntry {
   return {
     id: `${folder}:${item.relPath}`,
     scope: folder,
@@ -59,6 +66,7 @@ function fromStudioMedia(item: StudioMediaItem, folder: "output" | "input"): Uni
     width: item.width,
     height: item.height,
     sizeBytes: item.sizeBytes,
+    ...(knownSafety ? { safety: knownSafety } : {}),
     ...(item.promptMeta ? { promptMeta: item.promptMeta } : {}),
   };
 }
@@ -77,17 +85,6 @@ function fromArchivedAsset(asset: AssetSummary): UnifiedGalleryEntry {
   };
 }
 
-async function fetchGalleryEntries(scope: GalleryScope): Promise<readonly UnifiedGalleryEntry[]> {
-  if (scope === "assets") {
-    const res = await callOp("assets.list", { limit: 96 });
-    const items = Array.isArray(res?.items) ? res.items : [];
-    return items.map(fromArchivedAsset);
-  }
-  const res = await callOp("assets.studioMedia.list", { folder: scope });
-  const items = Array.isArray(res?.items) ? res.items : [];
-  return items.map((item) => fromStudioMedia(item, scope));
-}
-
 export interface NativeGalleryViewProps {
   readonly onSendToVision: (sha256: string) => void;
   readonly onSendPromptToScene: (positive: string, negative: string) => void;
@@ -102,126 +99,134 @@ export function NativeGalleryView({
   onNotify,
 }: NativeGalleryViewProps): React.JSX.Element {
   const { t } = useStudioText();
-  const onNotifyRef = useRef(onNotify);
-  onNotifyRef.current = onNotify;
-
   const [scope, setScope] = useState<GalleryScope>("output");
   const [query, setQuery] = useState("");
-  const [galleryState, setGalleryState] = useState<{
-    readonly loading: boolean;
-    readonly ingesting: boolean;
-    readonly entries: readonly UnifiedGalleryEntry[];
-  }>({
-    loading: true,
-    ingesting: false,
-    entries: [],
-  });
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [resolvedMetaById, setResolvedMetaById] = useState<
-    Readonly<Record<string, Record<string, unknown>>>
-  >({});
 
-  const loadScope = useCallback(async (targetScope: GalleryScope) => {
-    setGalleryState((prev) => ({ ...prev, loading: true }));
-    try {
-      const entries = await fetchGalleryEntries(targetScope);
-      setGalleryState((prev) => ({ ...prev, loading: false, entries }));
-    } catch (err) {
-      setGalleryState((prev) => ({ ...prev, loading: false, entries: [] }));
-      onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
-    }
-  }, []);
+  const configQuery = useOpQuery("config.list", {});
+  const pageSize = readConfigNumber(
+    configQuery.data,
+    "ui.gallery.pageSize",
+    DEFAULT_GALLERY_PAGE_SIZE,
+  );
 
+  const assetsQuery = useOpQuery(
+    "assets.list",
+    { limit: pageSize },
+    { enabled: scope === "assets" },
+  );
+  const mediaFolder = scope === "input" ? "input" : "output";
+  const studioMediaQuery = useOpQuery(
+    "assets.studioMedia.list",
+    { folder: mediaFolder },
+    { enabled: scope !== "assets" },
+  );
+
+  const syncMediaMut = useOpMutation("assets.syncStudioMedia", {
+    invalidateDomains: ["assets", "vision"],
+  });
+  const uploadAssetMut = useOpMutation("assets.upload", {
+    invalidateDomains: ["assets", "vision"],
+  });
+  const deleteAssetMut = useOpMutation("assets.delete", {
+    invalidateDomains: ["assets", "vision"],
+  });
+
+  const activeError = scope === "assets" ? assetsQuery.error : studioMediaQuery.error;
+  const lastErrorRef = useRef<unknown>(null);
   useEffect(() => {
-    let cancelled = false;
-    void fetchGalleryEntries(scope)
-      .then((entries) => {
-        if (!cancelled) {
-          setGalleryState((prev) => ({ ...prev, loading: false, entries }));
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setGalleryState((prev) => ({ ...prev, loading: false, entries: [] }));
-          onNotifyRef.current(formatWorkbenchErrorMessage(err), "error");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [scope]);
+    if (!activeError || activeError === lastErrorRef.current) return;
+    lastErrorRef.current = activeError;
+    onNotify(formatWorkbenchErrorMessage(activeError), "error");
+  }, [activeError, onNotify]);
+
+  const safetyBySha = useMemo(() => {
+    const map = new Map<string, AssetSafetyProp>();
+    for (const item of assetsQuery.data?.items ?? []) {
+      if (item.safety) map.set(item.sha256, item.safety);
+    }
+    return map;
+  }, [assetsQuery.data?.items]);
+
+  const entries = useMemo<readonly UnifiedGalleryEntry[]>(() => {
+    if (scope === "assets") {
+      const items = Array.isArray(assetsQuery.data?.items) ? assetsQuery.data.items : [];
+      return items.map(fromArchivedAsset);
+    }
+    const items = Array.isArray(studioMediaQuery.data?.items) ? studioMediaQuery.data.items : [];
+    return items.map((item) =>
+      fromStudioMedia(item, mediaFolder, item.sha256 ? safetyBySha.get(item.sha256) : undefined),
+    );
+  }, [assetsQuery.data?.items, mediaFolder, safetyBySha, scope, studioMediaQuery.data?.items]);
+
+  const loading = scope === "assets" ? assetsQuery.isLoading : studioMediaQuery.isLoading;
+  const refreshing = scope === "assets" ? assetsQuery.isFetching : studioMediaQuery.isFetching;
+  const ingesting = syncMediaMut.isPending;
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return galleryState.entries;
-    return galleryState.entries.filter(
+    if (!q) return entries;
+    return entries.filter(
       (entry) =>
         entry.name.toLowerCase().includes(q) ||
         (entry.relPath ?? "").toLowerCase().includes(q) ||
         (entry.sha256 ?? "").toLowerCase().includes(q),
     );
-  }, [galleryState.entries, query]);
+  }, [entries, query]);
 
   const selectedEntry = useMemo(
     () =>
       filteredEntries.find((item) => item.id === selectedId) ??
-      galleryState.entries.find((item) => item.id === selectedId) ??
+      entries.find((item) => item.id === selectedId) ??
       null,
-    [filteredEntries, galleryState.entries, selectedId],
+    [entries, filteredEntries, selectedId],
   );
 
-  const selectedHasCachedMeta = Boolean(
-    selectedEntry && (selectedEntry.promptMeta || resolvedMetaById[selectedEntry.id] !== undefined),
+  const selectedAssetDetailQuery = useOpQuery(
+    "assets.get",
+    { sha256: selectedEntry?.sha256 ?? "" },
+    {
+      enabled: Boolean(
+        selectedEntry?.sha256 && (!selectedEntry.promptMeta || !selectedEntry.safety),
+      ),
+    },
+  );
+  const selectedMediaMetaQuery = useOpQuery(
+    "assets.studioMedia.metadata",
+    {
+      folder: selectedEntry?.folder ?? "output",
+      relPath: selectedEntry?.relPath ?? "",
+    },
+    {
+      enabled: Boolean(
+        selectedEntry &&
+        selectedEntry.scope !== "assets" &&
+        selectedEntry.folder &&
+        selectedEntry.relPath &&
+        !selectedEntry.promptMeta,
+      ),
+    },
   );
 
-  useEffect(() => {
-    if (!selectedEntry || selectedHasCachedMeta) return;
-    let cancelled = false;
-    const entryId = selectedEntry.id;
-    const loadDetail = async (): Promise<Record<string, unknown>> => {
-      if (selectedEntry.scope === "assets" && selectedEntry.sha256) {
-        const detail = await callOp("assets.get", { sha256: selectedEntry.sha256 });
-        return detail?.promptMeta ?? {};
-      }
-      if (selectedEntry.folder && selectedEntry.relPath) {
-        const item = await callOp("assets.studioMedia.metadata", {
-          folder: selectedEntry.folder,
-          relPath: selectedEntry.relPath,
-        });
-        return item?.promptMeta ?? {};
-      }
-      return {};
-    };
-    void loadDetail()
-      .then((meta) => {
-        if (!cancelled) {
-          setResolvedMetaById((prev) => ({ ...prev, [entryId]: meta }));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setResolvedMetaById((prev) => ({ ...prev, [entryId]: {} }));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedEntry, selectedHasCachedMeta]);
+  const handleRefreshScope = async () => {
+    if (scope === "assets") {
+      await assetsQuery.refetch();
+    } else {
+      await studioMediaQuery.refetch();
+    }
+  };
 
   const handleIngestFolder = async () => {
     if (scope === "assets") {
-      await loadScope("assets");
+      await assetsQuery.refetch();
       return;
     }
-    setGalleryState((prev) => ({ ...prev, ingesting: true }));
     try {
-      const res = await callOp("assets.syncStudioMedia", { folder: scope, ingest: true });
+      const res = await syncMediaMut.mutateAsync({ folder: scope, ingest: true });
       const items = Array.isArray(res?.items) ? res.items : [];
-      const mapped = items.map((item) => fromStudioMedia(item, scope));
-      setGalleryState({ loading: false, ingesting: false, entries: mapped });
-      onNotify(t("studio.ingestFolderDone", { count: mapped.length }));
+      await studioMediaQuery.refetch();
+      onNotify(t("studio.ingestFolderDone", { count: items.length }));
     } catch (err) {
-      setGalleryState((prev) => ({ ...prev, ingesting: false }));
       onNotify(formatWorkbenchErrorMessage(err), "error");
     }
   };
@@ -230,11 +235,10 @@ export function NativeGalleryView({
     if (entry.sha256) return entry.sha256;
     if (!entry.folder) return null;
     try {
-      const res = await callOp("assets.syncStudioMedia", { folder: entry.folder, ingest: true });
+      const res = await syncMediaMut.mutateAsync({ folder: entry.folder, ingest: true });
       const items = Array.isArray(res?.items) ? res.items : [];
-      const mapped = items.map((item) => fromStudioMedia(item, entry.folder!));
-      setGalleryState((prev) => ({ ...prev, entries: mapped }));
-      const matched = mapped.find((m) => m.relPath === entry.relPath);
+      await studioMediaQuery.refetch();
+      const matched = items.find((m) => m.relPath === entry.relPath);
       return matched?.sha256 ?? null;
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -262,14 +266,13 @@ export function NativeGalleryView({
     }
     try {
       const dataB64 = await blobToBase64(file);
-      const uploaded = await callOp("assets.upload", {
+      const uploaded = await uploadAssetMut.mutateAsync({
         dataB64,
         sourceName: file.name,
         originKind: "studioInput",
       });
       const sha = uploaded?.summary?.sha256;
       setScope("assets");
-      await loadScope("assets");
       if (sha) {
         setSelectedId(`asset:${sha}`);
       }
@@ -282,9 +285,8 @@ export function NativeGalleryView({
   const handleDeleteAsset = async (entry: UnifiedGalleryEntry) => {
     if (!entry.sha256) return;
     try {
-      await callOp("assets.delete", { sha256: entry.sha256, deleteBlob: false });
+      await deleteAssetMut.mutateAsync({ sha256: entry.sha256, deleteBlob: false });
       setSelectedId((cur) => (cur === entry.id ? null : cur));
-      await loadScope(scope);
       onNotify(t("studio.imageDeleted"));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
@@ -292,8 +294,11 @@ export function NativeGalleryView({
   };
 
   const activeMeta = selectedEntry
-    ? (selectedEntry.promptMeta ?? resolvedMetaById[selectedEntry.id])
+    ? (selectedEntry.promptMeta ??
+      selectedAssetDetailQuery.data?.promptMeta ??
+      selectedMediaMetaQuery.data?.promptMeta)
     : undefined;
+  const selectedSafety = selectedEntry?.safety ?? selectedAssetDetailQuery.data?.summary?.safety;
   const extractedPrompts = useMemo(() => extractPromptsFromMetadata(activeMeta), [activeMeta]);
 
   return (
@@ -303,7 +308,6 @@ export function NativeGalleryView({
           size="sm"
           value={scope}
           onValueChange={(next) => {
-            setGalleryState((prev) => ({ ...prev, loading: true }));
             setScope(next);
             setSelectedId(null);
           }}
@@ -326,13 +330,11 @@ export function NativeGalleryView({
             <Button
               size="sm"
               variant="outline"
-              disabled={galleryState.ingesting}
+              disabled={ingesting}
               onClick={() => void handleIngestFolder()}
             >
-              <FolderSync className={cn("h-3.5 w-3.5", galleryState.ingesting && "animate-spin")} />
-              <span>
-                {galleryState.ingesting ? t("studio.ingestingFolder") : t("studio.ingestFolder")}
-              </span>
+              <FolderSync className={cn("h-3.5 w-3.5", ingesting && "animate-spin")} />
+              <span>{ingesting ? t("studio.ingestingFolder") : t("studio.ingestFolder")}</span>
             </Button>
           ) : null}
           <label className="studio-gallery-upload-label">
@@ -352,12 +354,12 @@ export function NativeGalleryView({
           <Button
             size="icon-sm"
             variant="ghost"
-            disabled={galleryState.loading}
+            disabled={refreshing}
             aria-label={t("common.refresh")}
             title={t("common.refresh")}
-            onClick={() => void loadScope(scope)}
+            onClick={() => void handleRefreshScope()}
           >
-            <RefreshCw className={cn("h-3.5 w-3.5", galleryState.loading && "animate-spin")} />
+            <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
           </Button>
         </div>
       </div>
@@ -373,7 +375,7 @@ export function NativeGalleryView({
 
       <div className="studio-gallery-view__split">
         <div className="studio-gallery-view__grid-pane">
-          {galleryState.loading && filteredEntries.length === 0 ? (
+          {loading && filteredEntries.length === 0 ? (
             <div className="studio-loading-screen">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>{t("studio.loadingGallery")}</span>
@@ -384,6 +386,7 @@ export function NativeGalleryView({
             <div className="studio-gallery-grid">
               {filteredEntries.map((entry) => {
                 const active = selectedEntry?.id === entry.id;
+                const tileSafety = active ? selectedSafety : entry.safety;
                 return (
                   <button
                     key={entry.id}
@@ -396,7 +399,8 @@ export function NativeGalleryView({
                       <SafeImage
                         src={mediaUrl("thumb", entry.sha256)}
                         alt={entry.name}
-                        safety={entry.safety}
+                        sha256={entry.sha256}
+                        safety={tileSafety}
                         allowReveal={false}
                         loading="lazy"
                         className="h-full w-full object-cover"
@@ -425,7 +429,8 @@ export function NativeGalleryView({
                   <SafeImage
                     src={mediaUrl("blob", selectedEntry.sha256)}
                     alt={selectedEntry.name}
-                    safety={selectedEntry.safety}
+                    sha256={selectedEntry.sha256}
+                    safety={selectedSafety}
                     allowReveal
                     className="max-h-56 w-auto rounded-lg object-contain"
                   />

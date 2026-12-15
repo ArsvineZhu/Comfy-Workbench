@@ -6,7 +6,7 @@ import type {
   TagEntry,
 } from "@comfy-workbench/protocol";
 import { Badge, Disclosure, TagChip, useSafetyShield } from "../../../ui";
-import { canonicalTagName } from "../model/studioDocument";
+import { canonicalTagName } from "../../../infra/tagSyntax";
 import {
   formatDiagnosticDescription,
   formatProvenanceLayer,

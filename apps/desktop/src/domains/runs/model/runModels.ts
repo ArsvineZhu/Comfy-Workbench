@@ -1,5 +1,6 @@
 import type {
   APIError,
+  ComfyNodeErrorDetail,
   JobView,
   RunInputItem,
   RunOutputItem,
@@ -9,17 +10,10 @@ import { isWorkbenchError, mediaUrl } from "../../../infra/ipc";
 import { useI18n, type Locale, type MessageKey, type Translate } from "../../../infra/i18n";
 import type { StudioInboundDraft } from "../../../infra/navigation";
 
+export type { ComfyNodeErrorDetail };
+
 export type OutputStageFilter = "all" | "final" | "hires" | "base";
 export type RunStateFilter = "all" | "active" | "succeeded" | "failed";
-
-export interface ComfyNodeErrorDetail {
-  readonly promptId?: string;
-  readonly nodeId?: string;
-  readonly nodeType?: string;
-  readonly exceptionType?: string;
-  readonly exceptionMessage?: string;
-  readonly traceback?: readonly string[];
-}
 
 export function useRunsText(): {
   readonly locale: Locale;
@@ -148,6 +142,8 @@ export function extractRunNodeError(
   run: RunView,
   job?: JobView | null,
 ): ComfyNodeErrorDetail | null {
+  const fromRun = parseSingleNodeError(run.nodeError);
+  if (fromRun) return fromRun;
   const jobNodeErr = parseSingleNodeError(job?.error?.params?.["nodeError"]);
   if (jobNodeErr) return jobNodeErr;
   const jobNodeErrMap = job?.error?.params?.["nodeErrors"];
@@ -157,37 +153,11 @@ export function extractRunNodeError(
       if (parsed) return parsed;
     }
   }
-  const runDirect = parseSingleNodeError(run.params["nodeError"]);
-  if (runDirect) return runDirect;
-  const runErrObj = run.params["error"];
-  if (runErrObj && typeof runErrObj === "object") {
-    const nested = (runErrObj as Record<string, unknown>)["params"];
-    if (nested && typeof nested === "object") {
-      const fromNested = parseSingleNodeError((nested as Record<string, unknown>)["nodeError"]);
-      if (fromNested) return fromNested;
-    }
-    const directFromErr = parseSingleNodeError(runErrObj);
-    if (directFromErr) return directFromErr;
-  }
   return null;
 }
 
 export function extractRunApiError(run: RunView, job?: JobView | null): APIError | null {
-  if (job?.error) return job.error;
-  const raw = run.params["error"];
-  if (raw && typeof raw === "object") {
-    const rec = raw as Record<string, unknown>;
-    if (typeof rec["code"] === "string") {
-      return {
-        code: rec["code"] as APIError["code"],
-        ...(typeof rec["message"] === "string" ? { message: rec["message"] } : {}),
-        retryable: Boolean(rec["retryable"]),
-        traceId: typeof rec["traceId"] === "string" ? rec["traceId"] : "",
-        ...(typeof rec["suggestion"] === "string" ? { suggestion: rec["suggestion"] } : {}),
-      };
-    }
-  }
-  return null;
+  return run.error ?? job?.error ?? null;
 }
 
 export interface StructuredRunParams {
@@ -338,25 +308,6 @@ export function formatCompactRunMeta(structured: StructuredRunParams): string {
   if (structured.cfg !== null) parts.push(`CFG ${structured.cfg}`);
   if (structured.seed !== null) parts.push(`#${structured.seed}`);
   return parts.join(" · ");
-}
-
-export function diffPromptTags(
-  previousPrompt: string,
-  currentPrompt: string,
-): { readonly added: readonly string[]; readonly removed: readonly string[] } {
-  const split = (text: string) =>
-    text
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  const prevList = split(previousPrompt);
-  const curList = split(currentPrompt);
-  const prevSet = new Set(prevList.map((s) => s.toLowerCase()));
-  const curSet = new Set(curList.map((s) => s.toLowerCase()));
-  return {
-    added: curList.filter((tag) => !prevSet.has(tag.toLowerCase())),
-    removed: prevList.filter((tag) => !curSet.has(tag.toLowerCase())),
-  };
 }
 
 export function isActiveRunState(state: string): boolean {

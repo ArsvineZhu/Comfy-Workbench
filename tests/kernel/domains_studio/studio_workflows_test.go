@@ -14,6 +14,7 @@ import (
 	"comfy-workbench/internal/work"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -180,7 +181,11 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 	spliceDir := t.TempDir()
 	spliceWF := `{"id":"wf-splice","nodes":[{"id":1,"type":"CheckpointLoaderSimple","outputs":[{"name":"MODEL","type":"MODEL"},{"name":"CLIP","type":"CLIP"},{"name":"VAE","type":"VAE"}],"widgets_values":["base.safetensors"]},{"id":2,"type":"Reroute","inputs":[{"name":"","type":"*","link":1}],"outputs":[{"name":"","type":"*"}]},{"id":3,"type":"LoraLoaderModelOnly","mode":4,"inputs":[{"name":"model","type":"MODEL","link":2}],"outputs":[{"name":"MODEL","type":"MODEL"}],"widgets_values":["bypassed.safetensors",1.0]},{"id":4,"type":"PrimitiveNode","outputs":[{"name":"INT","type":"INT"}],"widgets_values":[777]},{"id":5,"type":"EmptyLatentImage","inputs":[{"name":"width","type":"INT","link":4,"widget":{"name":"width"}}],"outputs":[{"name":"LATENT","type":"LATENT"}],"widgets_values":[512,512,1]},{"id":6,"type":"CLIPTextEncode","inputs":[{"name":"clip","type":"CLIP","link":5}],"outputs":[{"name":"CONDITIONING","type":"CONDITIONING"}],"widgets_values":["init"]},{"id":7,"type":"KSampler","inputs":[{"name":"model","type":"MODEL","link":3},{"name":"positive","type":"CONDITIONING","link":6},{"name":"negative","type":"CONDITIONING","link":6},{"name":"latent_image","type":"LATENT","link":7}],"outputs":[{"name":"LATENT","type":"LATENT"}],"widgets_values":[1,"fixed",20,7.0,"euler","normal",1.0]},{"id":8,"type":"VAEDecode","inputs":[{"name":"samples","type":"LATENT","link":8},{"name":"vae","type":"VAE","link":9}],"outputs":[{"name":"IMAGE","type":"IMAGE"}]},{"id":9,"type":"SaveImage","inputs":[{"name":"images","type":"IMAGE","link":10}],"widgets_values":["wb"]},{"id":10,"type":"SaveImage","mode":2,"inputs":[{"name":"images","type":"IMAGE","link":10}],"widgets_values":["muted"]}],"links":[[1,1,0,2,0,"MODEL"],[2,2,0,3,0,"MODEL"],[3,3,0,7,0,"MODEL"],[4,4,0,5,0,"INT"],[5,1,1,6,0,"CLIP"],[6,6,0,7,1,"CONDITIONING"],[7,5,0,7,3,"LATENT"],[8,7,0,8,0,"LATENT"],[9,1,2,8,1,"VAE"],[10,8,0,9,0,"IMAGE"]]}`
 	_ = os.WriteFile(filepath.Join(spliceDir, "Splice.json"), []byte(spliceWF), 0o600)
-	sPlan, err := newStudioEnv(t, spliceDir, nil).wfSvc.CompileWorkflow(ctx, contract.WorkflowCompileRequest{WorkflowName: "Splice", Positive: "compiled tag"})
+	customOutputWF := `{"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"base.safetensors"}},"2":{"class_type":"SaveImage","inputs":{"filename_prefix":"wb","images":["1",0]}},"3":{"class_type":"CustomVideoSave","inputs":{"images":["1",0]}}}`
+	_ = os.WriteFile(filepath.Join(spliceDir, "CustomOutput.json"), []byte(customOutputWF), 0o600)
+	customObjInfo := &stubObjectInfo{info: map[string]any{"CustomVideoSave": map[string]any{"output_node": true}}}
+	customEnv := newStudioEnv(t, spliceDir, customObjInfo)
+	sPlan, err := customEnv.wfSvc.CompileWorkflow(ctx, contract.WorkflowCompileRequest{WorkflowName: "Splice", Positive: "compiled tag"})
 	failIf(t, err != nil || sPlan.PromptGraph["10"] != nil || sPlan.PromptGraph["3"] != nil, "expected muted/bypassed nodes spliced out, err=%v", err)
 	if got := sPlan.PromptGraph["7"].(map[string]any)["inputs"].(map[string]any)["model"]; !reflect.DeepEqual(got, []any{"1", 0}) {
 		t.Fatalf("expected KSampler.model spliced to [\"1\", 0], got %#v", got)
@@ -188,6 +193,11 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 	if got := sPlan.PromptGraph["5"].(map[string]any)["inputs"].(map[string]any)["width"]; got != int64(777) {
 		t.Fatalf("expected PrimitiveNode literal 777 folded, got %#v", got)
 	}
+	coDetail, err := customEnv.wfSvc.WorkflowDetail(ctx, "CustomOutput")
+	failIf(t, err != nil || !slices.Contains(coDetail.OutputNodes, "3"), "expected custom output_node class in OutputNodes, got %+v err=%v", coDetail.OutputNodes, err)
+	coPlan, err := customEnv.wfSvc.CompileWorkflow(ctx, contract.WorkflowCompileRequest{WorkflowName: "CustomOutput", Positive: "tag"})
+	failIf(t, err != nil || coPlan.PromptGraph["3"] == nil, "expected custom output_node '3' preserved during graph sanitization, got %+v err=%v", coPlan.PromptGraph, err)
+
 	func() {
 		env := newStudioEnv(t, filepath.Join("..", "..", "..", "workflows"), nil)
 		ctx := context.Background()
@@ -241,6 +251,19 @@ func TestWorkflowModesGoldenParityAndRealWorkflowCompilation(t *testing.T) {
 		if sv, uErr := env.wfSvc.UpdateLLMSettings(ctx, true, workflows.LLMSettingsUpdateInput{Enabled: &enabled, Endpoint: &llmSrv.URL, Model: &modelName, APIKey: &apiKey}); uErr != nil || !sv.HasAPIKey {
 			t.Fatalf("UpdateLLMSettings: %+v (%v)", sv, uErr)
 		}
+		badTemp := 99.0
+		partialModel := "should-not-persist"
+		badKey := "sk-should-not-persist"
+		if _, badErr := env.wfSvc.UpdateLLMSettings(ctx, true, workflows.LLMSettingsUpdateInput{Model: &partialModel, Temperature: &badTemp, APIKey: &badKey}); diag.CodeOf(badErr) != contract.ErrValidation {
+			t.Fatalf("expected atomic ErrValidation on out-of-range temperature, got %v", badErr)
+		}
+		nanTimeout := math.NaN()
+		if _, nanErr := env.wfSvc.UpdateLLMSettings(ctx, true, workflows.LLMSettingsUpdateInput{Model: &partialModel, TimeoutSeconds: &nanTimeout}); diag.CodeOf(nanErr) != contract.ErrValidation {
+			t.Fatalf("expected atomic ErrValidation on NaN timeoutSeconds, got %v", nanErr)
+		}
+		curSettings := env.wfSvc.GetLLMSettings()
+		storedKey, _ := env.keyring.Get("llm.api_key")
+		failIf(t, curSettings.Model != "gpt-tagger" || storedKey != "sk-studio-secret", "expected atomic UpdateLLMSettings validation to prevent partial mutation, got settings=%+v key=%q", curSettings, storedKey)
 		if _, err := env.cat.Dispatch(ctx, auth.OwnerCaller(), "ui", "llm.testConnection", json.RawMessage(`{}`)); err != nil {
 			t.Fatalf("llm.testConnection: %v", err)
 		}

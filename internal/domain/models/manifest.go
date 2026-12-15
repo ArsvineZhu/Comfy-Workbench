@@ -279,6 +279,27 @@ func normalizeStageTier(rawTier, group string) contract.StageTier {
 	return contract.TierOptionalExtra
 }
 
+func normalizeTierFilter(rawTiers []string) []contract.StageTier {
+	if len(rawTiers) == 0 {
+		return nil
+	}
+	var out []contract.StageTier
+	for _, raw := range rawTiers {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		t, ok := tierByAlias[strings.ToLower(trimmed)]
+		if !ok {
+			t = contract.StageTier(trimmed)
+		}
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func stageTierPriority(t contract.StageTier) int {
 	return max(0, slices.Index(tierRankOrder, t))
 }
@@ -302,48 +323,47 @@ func (s *Service) VisionSpecs(_ context.Context) ([]contract.VisionModelSpec, er
 func (s *Service) StageProfiles(ctx context.Context) ([]contract.StageProfileView, error) {
 	out := make([]contract.StageProfileView, 0, len(s.manifest.profileOrder))
 	for _, name := range s.manifest.profileOrder {
-		prof, ok := s.manifest.profiles[name]
-		if !ok {
+		if _, ok := s.manifest.profiles[name]; !ok {
 			continue
 		}
-		resolved, err := s.ResolveStageProfile(ctx, name, nil, nil)
+		view, err := s.ResolveStageProfile(ctx, name, nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		var totalBytes int64
-		for _, m := range resolved {
-			totalBytes += m.Bytes
-		}
-		out = append(out, contract.StageProfileView{
-			Name:        name,
-			Groups:      slices.Clone(prof.Groups),
-			Include:     slices.Clone(prof.Include),
-			Exclude:     slices.Clone(prof.Exclude),
-			TotalBytes:  totalBytes,
-			ModelsCount: len(resolved),
-			Models:      resolved,
-		})
+		out = append(out, view)
 	}
 	return out, nil
 }
 
-// ResolveStageProfile resolves and deduplicates models for a named stage profile by highest StageTier priority.
-func (s *Service) ResolveStageProfile(ctx context.Context, profile string, includeTiers []contract.StageTier, extraIDs []string) ([]contract.ModelSpec, error) {
-	prof, ok := s.manifest.profiles[profile]
+// ResolveStageProfile resolves and deduplicates models for a named stage profile by highest StageTier priority,
+// filtering group members by includeTiers while retaining explicitly requested extraIDs.
+func (s *Service) ResolveStageProfile(ctx context.Context, profile string, includeTiers, extraIDs []string) (contract.StageProfileView, error) {
+	canonicalName := strings.TrimSpace(profile)
+	prof, ok := s.manifest.profiles[canonicalName]
 	if !ok {
-		return nil, diag.NewFault(contract.ErrNotFound, "stage profile not found", map[string]any{"profile": profile})
+		for k, p := range s.manifest.profiles {
+			if strings.EqualFold(k, canonicalName) {
+				canonicalName = k
+				prof = p
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return contract.StageProfileView{}, diag.NewFault(contract.ErrNotFound, "stage profile not found", map[string]any{"profile": profile})
 	}
 	entries, err := s.ListModels(ctx, "", "", false)
 	if err != nil {
-		return nil, err
+		return contract.StageProfileView{}, err
 	}
 	byID := make(map[string]contract.ModelSpec, len(entries))
 	selected := make(map[string]contract.ModelSpec)
 	for _, e := range entries {
 		byID[e.Spec.ID] = e.Spec
 	}
-	mergeSpec := func(sp contract.ModelSpec, overrideTier contract.StageTier) {
-		if slices.Contains(prof.Exclude, sp.ID) {
+	mergeSpec := func(sp contract.ModelSpec, overrideTier contract.StageTier, ignoreExclude bool) {
+		if !ignoreExclude && slices.Contains(prof.Exclude, sp.ID) {
 			return
 		}
 		if overrideTier != "" && stageTierPriority(overrideTier) > stageTierPriority(sp.Tier) {
@@ -355,27 +375,44 @@ func (s *Service) ResolveStageProfile(ctx context.Context, profile string, inclu
 	}
 	for _, e := range entries {
 		if slices.Contains(prof.Groups, e.Spec.Group) {
-			mergeSpec(e.Spec, "")
+			mergeSpec(e.Spec, "", false)
 		}
 	}
 	for _, incID := range prof.Include {
 		if sp, found := byID[incID]; found {
-			mergeSpec(sp, contract.TierRequired)
+			mergeSpec(sp, contract.TierRequired, false)
 		}
 	}
-	for _, extID := range extraIDs {
+	explicitExtras := make(map[string]bool, len(extraIDs))
+	for _, rawExt := range extraIDs {
+		extID := strings.TrimSpace(rawExt)
+		if extID == "" {
+			continue
+		}
 		if sp, found := byID[extID]; found {
-			mergeSpec(sp, contract.TierOptionalExtra)
+			explicitExtras[sp.ID] = true
+			mergeSpec(sp, contract.TierOptionalExtra, true)
 		}
 	}
+	tierFilter := normalizeTierFilter(includeTiers)
 	out := make([]contract.ModelSpec, 0, len(selected))
+	var totalBytes int64
 	for _, sp := range selected {
-		if len(includeTiers) == 0 || slices.Contains(includeTiers, sp.Tier) {
+		if len(tierFilter) == 0 || slices.Contains(tierFilter, sp.Tier) || explicitExtras[sp.ID] {
 			out = append(out, sp)
+			totalBytes += sp.Bytes
 		}
 	}
 	slices.SortFunc(out, func(a, b contract.ModelSpec) int {
 		return cmp.Or(stageTierPriority(b.Tier)-stageTierPriority(a.Tier), strings.Compare(a.ID, b.ID))
 	})
-	return out, nil
+	return contract.StageProfileView{
+		Name:        canonicalName,
+		Groups:      slices.Clone(prof.Groups),
+		Include:     slices.Clone(prof.Include),
+		Exclude:     slices.Clone(prof.Exclude),
+		TotalBytes:  totalBytes,
+		ModelsCount: len(out),
+		Models:      out,
+	}, nil
 }

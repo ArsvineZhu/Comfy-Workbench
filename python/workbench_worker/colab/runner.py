@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import os
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -12,8 +13,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import IO
 
-from workbench_worker.process_utils import find_tool, run_captured_process
+from workbench_worker.process_utils import child_session, find_tool, run_captured_process, stop_child
 from workbench_worker.rpc import WorkerErrorCode
 
 from . import sdk_adapter
@@ -36,6 +38,7 @@ class TooManySessionsError(sdk_adapter.ColabCliError):
 
 
 UNTRACKED_SESSION_NAME = "?"
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,27 +266,49 @@ def create_session(
     assign_timeout: float,
     gpu: str | None = None,
     retries: int | None = None,
+    retry_delay_s: float | None = None,
     cancel_event: threading.Event | None = None,
     on_output: Callable[[str], None] | None = None,
     on_heartbeat: Callable[[], None] | None = None,
 ) -> None:
     args = ["new", "-s", name, *(["--gpu", gpu.upper()] if gpu and gpu.upper() != "CPU" else [])]
     extra: dict[str, str] = {}
-    if retries is not None:
+    managed_retries = retry_delay_s is not None and retries is not None and retries > 0
+    if managed_retries:
+        extra["COLAB_CLI_ASSIGN_RETRIES"] = "0"
+    elif retries is not None:
         extra["COLAB_CLI_ASSIGN_RETRIES"] = str(retries)
+    if retry_delay_s is not None:
+        extra["COLAB_CLI_ASSIGN_RETRY_DELAY"] = str(retry_delay_s)
     if "COLAB_CLI_REQUEST_TIMEOUT" not in os.environ:
         extra["COLAB_CLI_REQUEST_TIMEOUT"] = str(min(60, max(20, int(assign_timeout // 2))))
-    res = _run_capture(
-        args,
-        extra_env=extra or None,
-        timeout=assign_timeout,
-        cancel_event=cancel_event,
-        on_output=on_output,
-        on_heartbeat=on_heartbeat,
-    )
-    classify_create_session_result(
-        res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}".strip(), args=args, gpu=gpu
-    )
+    attempts = (retries + 1) if (managed_retries and retries is not None) else 1
+    for attempt in range(attempts):
+        res = _run_capture(
+            args,
+            extra_env=extra or None,
+            timeout=assign_timeout,
+            cancel_event=cancel_event,
+            on_output=on_output,
+            on_heartbeat=on_heartbeat,
+        )
+        try:
+            classify_create_session_result(
+                res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}".strip(), args=args, gpu=gpu
+            )
+            return
+        except GpuUnavailableError:
+            if attempt + 1 >= attempts or retry_delay_s is None:
+                raise
+            if on_output is not None:
+                on_output(
+                    f"[colab] GPU unavailable (attempt {attempt + 1}/{attempts}); retrying in {retry_delay_s:.1f}s..."
+                )
+            if cancel_event is not None:
+                if cancel_event.wait(retry_delay_s):
+                    raise sdk_adapter.ColabCliError("Colab command cancelled.", error_code="CANCELLED") from None
+            elif retry_delay_s > 0:
+                time.sleep(retry_delay_s)
 
 
 def stop_session(name: str, *, query_timeout: float | None = None, cancel_event: threading.Event | None = None) -> None:
@@ -367,9 +392,10 @@ def upload_file(
     timeout: float | None = None,
     cancel_event: threading.Event | None = None,
 ) -> None:
+    remote_posix = pathlib.PurePosixPath(remote_path.replace("\\", "/")).as_posix()
     _ = _run_colab_checked(
-        ["upload", "-s", name, str(local_path), remote_path],
-        label=f"upload -s {name} -> {remote_path}",
+        ["upload", "-s", name, str(local_path), remote_posix],
+        label=f"upload -s {name} -> {remote_posix}",
         retries=max_retries,
         timeout=timeout,
         cancel_event=cancel_event,
@@ -379,7 +405,7 @@ def upload_file(
 def check_drive_mounted(
     name: str, drive_root: str, *, query_timeout: float, cancel_event: threading.Event | None = None
 ) -> bool:
-    cleaned = drive_root.rstrip("/") or "/"
+    cleaned = posixpath.normpath(drive_root.replace("\\", "/").rstrip("/") or "/")
     base = (
         "/content/drive/MyDrive"
         if (cleaned == "/content/drive/MyDrive" or cleaned.startswith("/content/drive/MyDrive/"))
@@ -441,6 +467,8 @@ def exec_script(
     on_heartbeat: Callable[[], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[int, str]:
+    if env and (bad_key := next((k for k in env if not _ENV_KEY_RE.fullmatch(k)), None)) is not None:
+        raise sdk_adapter.ColabCliError(f"Invalid environment variable name: {bad_key!r}", error_code="INVALID_INPUT")
     tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -525,6 +553,29 @@ def exec_script(
     return 1, ""
 
 
+def _pump_bytes_stream(
+    src: IO[bytes] | None, raw: bytes | None, dst: IO[bytes], cancel_event: threading.Event | None
+) -> None:
+    try:
+        if src is not None:
+            while chunk := src.read(65536):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                dst.write(chunk)
+        elif raw is not None:
+            view = memoryview(raw)
+            for off in range(0, len(view), 65536):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                dst.write(view[off : off + 65536])
+        dst.flush()
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            dst.close()
+
+
 def ssh_run(
     name: str,
     identity: pathlib.Path,
@@ -532,9 +583,73 @@ def ssh_run(
     *,
     stdin_bytes: bytes | None = None,
     stdin_path: pathlib.Path | None = None,
+    stdin_stream: IO[bytes] | None = None,
+    timeout: float | None = 300.0,
+    cancel_event: threading.Event | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
+    if cancel_event is not None and cancel_event.is_set():
+        raise sdk_adapter.ColabCliError("SSH command cancelled.", error_code="CANCELLED")
     cmd = [*_colab_cmd_prefix(), "ssh", "-s", name, "-i", str(identity), "--", remote_cmd]
-    if stdin_path is not None:
-        with stdin_path.open("rb") as fh:
-            return subprocess.run(cmd, env=_base_env(), stdin=fh, capture_output=True, check=False)
-    return subprocess.run(cmd, env=_base_env(), input=stdin_bytes, capture_output=True, check=False)
+    use_pipe = stdin_stream is not None or stdin_bytes is not None
+    file_ctx = stdin_path.open("rb") if stdin_path is not None else contextlib.nullcontext(None)
+    with file_ctx as fh:
+        stdin_arg: int | IO[bytes] = fh if fh is not None else (subprocess.PIPE if use_pipe else subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            cmd,
+            env=_base_env(),
+            stdin=stdin_arg,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **child_session(hide_window=True),
+        )
+        if proc.stdout is None or proc.stderr is None:
+            stop_child(proc)
+            raise RuntimeError("Failed to open SSH subprocess pipes.")
+        out_chunks = list[bytes]()
+        err_chunks = list[bytes]()
+
+        def _drain(pipe: IO[bytes], target: list[bytes]) -> None:
+            with pipe:
+                while blk := pipe.read(65536):
+                    target.append(blk)
+
+        threads = [
+            threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True),
+            threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True),
+        ]
+        if use_pipe and proc.stdin is not None:
+            threads.append(
+                threading.Thread(
+                    target=_pump_bytes_stream,
+                    args=(stdin_stream, stdin_bytes, proc.stdin, cancel_event),
+                    daemon=True,
+                )
+            )
+        for t in threads:
+            t.start()
+        deadline = (time.monotonic() + timeout) if (timeout is not None and timeout > 0) else None
+        timed_out = cancelled = False
+        try:
+            while proc.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    stop_child(proc)
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    stop_child(proc)
+                    break
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.1)
+        except BaseException:
+            stop_child(proc)
+            raise
+        for t in threads:
+            t.join(timeout=2.0)
+        out_b = b"".join(out_chunks)
+        err_b = b"".join(err_chunks)
+        if cancelled:
+            raise sdk_adapter.ColabCliError("SSH command cancelled.", error_code="CANCELLED")
+        if timed_out:
+            raise subprocess.TimeoutExpired(cmd, timeout or 0.0, output=out_b, stderr=err_b)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out_b, err_b)

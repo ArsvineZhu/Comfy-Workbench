@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { BatchView, JobView, RunInputItem, RunView } from "@comfy-workbench/protocol";
-import { callOp, subscribeEvents } from "../../../infra/ipc";
-import { useOpMutation, useOpQuery } from "../../../infra/query";
+import {
+  DEFAULT_JOB_LIST_INPUT,
+  opQueryKey,
+  useOpMutation,
+  useOpQuery,
+} from "../../../infra/query";
 import {
   filterOutputsByStage,
   formatRunsError,
@@ -42,6 +47,7 @@ function normalizeRunInputsPayload(raw: unknown): readonly RunInputItem[] {
 
 export function useRunsWorkspace() {
   const { t } = useRunsText();
+  const queryClient = useQueryClient();
   const [filterSelection, setFilterSelection] = useState<RunsFilterSelectionState>({
     viewMode: "runs",
     searchQuery: "",
@@ -50,9 +56,6 @@ export function useRunsWorkspace() {
     selectedSubmissionId: null,
     selectedBatchId: null,
   });
-  const [liveJobsByResourceId, setLiveJobsByResourceId] = useState<
-    Readonly<Record<string, JobView>>
-  >({});
   const [notice, setNotice] = useState<RunsNotice | null>(null);
 
   const { viewMode, searchQuery, stageFilter, stateFilter, selectedSubmissionId, selectedBatchId } =
@@ -97,7 +100,7 @@ export function useRunsWorkspace() {
 
   const runsListQuery = useOpQuery("runs.list", { limit: 150 });
   const batchesListQuery = useOpQuery("batches.list", { limit: 60 });
-  const jobsListQuery = useOpQuery("job.list", { limit: 100 });
+  const jobsListQuery = useOpQuery("job.list", DEFAULT_JOB_LIST_INPUT);
 
   const runs = Array.isArray(runsListQuery.data?.runs) ? runsListQuery.data.runs : EMPTY_RUNS;
   const batches = Array.isArray(batchesListQuery.data?.batches)
@@ -110,11 +113,8 @@ export function useRunsWorkspace() {
     for (const j of jobs) {
       if (j.resource?.id && !map.has(j.resource.id)) map.set(j.resource.id, j);
     }
-    for (const [resId, liveJob] of Object.entries(liveJobsByResourceId)) {
-      map.set(resId, liveJob);
-    }
     return map;
-  }, [jobs, liveJobsByResourceId]);
+  }, [jobs]);
 
   const filteredRuns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -209,50 +209,13 @@ export function useRunsWorkspace() {
     viewMode,
   ]);
 
-  const refetchAllRef = useRef(refetchAll);
-  refetchAllRef.current = refetchAll;
-
-  useEffect(() => {
-    return subscribeEvents((ev) => {
-      if (ev.event.kind === "jobUpdated") {
-        const job = ev.event.job;
-        const isGeneration =
-          job.resource?.kind === "run" ||
-          job.kind === "generation.run" ||
-          job.kind === "generation.run.remote" ||
-          job.kind === "generation.batch";
-        if (!isGeneration) return;
-        const key = job.resource?.id ?? job.id;
-        setLiveJobsByResourceId((prev) => ({ ...prev, [key]: job }));
-        if (
-          job.status === "succeeded" ||
-          job.status === "failed" ||
-          job.status === "cancelled" ||
-          job.status === "interrupted"
-        ) {
-          void refetchAllRef.current();
-        }
-        return;
-      }
-      if (
-        (ev.event.kind === "resourceChanged" || ev.event.kind === "resourceDeleted") &&
-        ev.event.resource.kind === "run"
-      ) {
-        void refetchAllRef.current();
-      }
-    });
-  }, []);
-
   const cancelRunMutation = useOpMutation("runs.cancel", {
-    invalidateTopics: ["runs"],
-    onSuccess: () => {
-      void refetchAll();
-    },
+    invalidateDomains: ["runs", "jobs"],
     onError: (err) => notify(formatRunsError(err), "error"),
   });
 
   const deleteRunMutation = useOpMutation("runs.delete", {
-    invalidateTopics: ["runs"],
+    invalidateDomains: ["runs"],
     onSuccess: (res) => {
       setFilterSelection((prev) =>
         prev.selectedSubmissionId === res?.submissionId
@@ -260,29 +223,25 @@ export function useRunsWorkspace() {
           : prev,
       );
       notify(t("prompts.toast.runDeleted"));
-      void refetchAll();
     },
     onError: (err) => notify(formatRunsError(err), "error"),
   });
 
   const cancelBatchMutation = useOpMutation("runs.cancelBatch", {
-    invalidateTopics: ["batches", "runs"],
-    onSuccess: () => {
-      void refetchAll();
-    },
+    invalidateDomains: ["runs", "jobs"],
     onError: (err) => notify(formatRunsError(err), "error"),
   });
 
   const refreshSingleRun = useCallback(
     async (submissionId: string) => {
       try {
-        await callOp("runs.get", { submissionId });
-        await refetchAllRef.current();
+        await queryClient.invalidateQueries({ queryKey: opQueryKey("runs.get", { submissionId }) });
+        await refetchAll();
       } catch (err) {
         notify(formatRunsError(err), "error");
       }
     },
-    [notify],
+    [notify, queryClient, refetchAll],
   );
 
   const activeGenerationJobs = useMemo(() => {

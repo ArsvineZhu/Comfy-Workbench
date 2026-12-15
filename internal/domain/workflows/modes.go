@@ -136,6 +136,23 @@ func toBoolSet(items []string, upper bool) map[string]bool {
 	return m
 }
 
+func isWorkflowOutputClass(spec *workflowModesSpec, classType string, objectInfo map[string]any) bool {
+	if classType == "" {
+		return false
+	}
+	if spec != nil && spec.outputSet[classType] {
+		return true
+	}
+	if len(objectInfo) > 0 {
+		if clsObj, ok := objectInfo[classType].(map[string]any); ok {
+			if outFlag, isBool := clsObj["output_node"].(bool); isBool && outFlag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type promptLinkRef struct {
 	NodeID string
 	Slot   int
@@ -156,7 +173,7 @@ func NormalizeProductionPrompt(prompt map[string]any, partialTargets []string) (
 		}
 		typed[k] = deepCloneAny(nm).(map[string]any)
 	}
-	normalized, _, err := normalizePromptWithSpecs(&specs.modes, typed, partialTargets)
+	normalized, _, err := normalizePromptWithSpecs(&specs.modes, typed, partialTargets, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +281,7 @@ func foldModeOutputsAndRules(spec *workflowModesSpec, prompt map[string]map[stri
 	return normalized, nil
 }
 
-func pruneModeCandidates(spec *workflowModesSpec, prompt, normalized map[string]map[string]any, modeID string, resolvedSwitches, candidateRoots map[string]bool, partialTargets []string) map[string]map[string]any {
+func pruneModeCandidates(spec *workflowModesSpec, prompt, normalized map[string]map[string]any, modeID string, resolvedSwitches, candidateRoots map[string]bool, partialTargets []string, objectInfo map[string]any) map[string]map[string]any {
 	candidates := collectPromptAncestors(prompt, candidateRoots)
 	for nodeID, active := range resolvedSwitches {
 		if nodeIn, ok := normalized[nodeID]["inputs"].(map[string]any); ok {
@@ -278,7 +295,7 @@ func pruneModeCandidates(spec *workflowModesSpec, prompt, normalized map[string]
 	delete(normalized, modeID)
 	preserve := make(map[string]bool)
 	for nodeID, node := range normalized {
-		if !candidates[nodeID] || (partialTargets == nil && spec.outputSet[jsonString(node["class_type"])]) {
+		if !candidates[nodeID] || (partialTargets == nil && isWorkflowOutputClass(spec, jsonString(node["class_type"]), objectInfo)) {
 			preserve[nodeID] = true
 		}
 	}
@@ -297,7 +314,7 @@ func pruneModeCandidates(spec *workflowModesSpec, prompt, normalized map[string]
 	return out
 }
 
-func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[string]any, partialTargets []string) (map[string]map[string]any, map[string]any, error) {
+func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[string]any, partialTargets []string, objectInfo map[string]any) (map[string]map[string]any, map[string]any, error) {
 	modeID, found, err := findSingleModeNode(spec, prompt)
 	if err != nil || !found {
 		if !found && err == nil {
@@ -313,10 +330,10 @@ func normalizePromptWithSpecs(spec *workflowModesSpec, prompt map[string]map[str
 	if err != nil {
 		return nil, nil, err
 	}
-	return pruneModeCandidates(spec, prompt, normalized, modeID, resolvedSwitches, candidateRoots, partialTargets), computedByName, nil
+	return pruneModeCandidates(spec, prompt, normalized, modeID, resolvedSwitches, candidateRoots, partialTargets, objectInfo), computedByName, nil
 }
 
-func sanitizeCompiledGraph(spec *workflowModesSpec, graph map[string]map[string]any, computedModes map[string]any, outputStages map[string]string) map[string]map[string]any {
+func sanitizeCompiledGraph(spec *workflowModesSpec, graph map[string]map[string]any, computedModes map[string]any, outputStages map[string]string, objectInfo map[string]any) map[string]map[string]any {
 	cleaned := graph
 	hasSaveImage := false
 	for _, node := range cleaned {
@@ -334,7 +351,7 @@ func sanitizeCompiledGraph(spec *workflowModesSpec, graph map[string]map[string]
 	}
 	roots := make(map[string]bool)
 	for nodeID, node := range cleaned {
-		if spec.outputSet[jsonString(node["class_type"])] {
+		if isWorkflowOutputClass(spec, jsonString(node["class_type"]), objectInfo) {
 			roots[nodeID] = true
 		}
 	}

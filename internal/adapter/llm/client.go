@@ -215,28 +215,23 @@ func extractGroupSlice(m map[string]any, key string) []string {
 		var raw []string
 		for _, elem := range typed {
 			if s, ok := elem.(string); ok {
-				raw = append(raw, s)
+				raw = append(raw, contract.ParsePromptTokens(s)...)
 			}
 		}
 		return normalizeTagSlice(raw)
 	case string:
-		return normalizeTagSlice(strings.Split(typed, ","))
+		return normalizeTagSlice(contract.ParsePromptTokens(typed))
 	default:
 		return []string{}
 	}
 }
 
 func normalizeTagSlice(in []string) []string {
-	var seenLow, out []string
+	out := make([]string, 0, len(in))
 	for _, item := range in {
-		t := strings.Join(strings.Fields(strings.ReplaceAll(item, "_", " ")), " ")
-		if low := strings.ToLower(t); t != "" && !slices.Contains(seenLow, low) {
-			seenLow = append(seenLow, low)
-			out = append(out, t)
+		if canon := contract.CanonicalKeywordSpace(item); canon != "" && !slices.Contains(out, canon) {
+			out = append(out, canon)
 		}
-	}
-	if out == nil {
-		return []string{}
 	}
 	return out
 }

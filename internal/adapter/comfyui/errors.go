@@ -38,6 +38,7 @@ func wrapNodeExecutionError(d contract.ComfyNodeErrorDetail) error {
 		"nodeType":         d.NodeType,
 		"exceptionType":    d.ExceptionType,
 		"exceptionMessage": d.ExceptionMessage,
+		"nodeError":        d,
 	}
 	if len(d.Traceback) > 0 {
 		params["traceback"] = d.Traceback

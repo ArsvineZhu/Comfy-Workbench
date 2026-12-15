@@ -315,6 +315,20 @@ func (s *Service) CancelBatch(ctx context.Context, batchID string) (contract.Bat
 	return s.GetBatch(ctx, cleanID)
 }
 
+func scanBatchItemRow(scanner interface{ Scan(dest ...any) error }) (string, contract.BatchItemView, error) {
+	var batchID string
+	var item contract.BatchItemView
+	var seedVal sql.NullInt64
+	if err := scanner.Scan(&batchID, &item.ID, &item.Position, &item.SceneID, &item.Title, &item.WorkflowName, &seedVal, &item.Status, &item.ErrorCode, &item.Attempts); err != nil {
+		return "", contract.BatchItemView{}, err
+	}
+	if seedVal.Valid {
+		v := seedVal.Int64
+		item.Seed = &v
+	}
+	return batchID, item, nil
+}
+
 func (s *Service) GetBatch(ctx context.Context, batchID string) (contract.BatchView, error) {
 	cleanID := strings.TrimSpace(batchID)
 	if cleanID == "" {
@@ -333,20 +347,15 @@ func (s *Service) GetBatch(ctx context.Context, batchID string) (contract.BatchV
 		}
 		out.CreatedAt = parseTS(createdStr)
 		out.UpdatedAt = parseTS(updatedStr)
-		rows, err := q.QueryContext(ctx, `SELECT id, position, scene_id, title, workflow_name, seed, status, error_code, attempts FROM batch_items WHERE batch_id = ? ORDER BY position ASC`, cleanID)
+		rows, err := q.QueryContext(ctx, `SELECT batch_id, id, position, scene_id, title, workflow_name, seed, status, error_code, attempts FROM batch_items WHERE batch_id = ? ORDER BY position ASC`, cleanID)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var item contract.BatchItemView
-			var seedVal sql.NullInt64
-			if err := rows.Scan(&item.ID, &item.Position, &item.SceneID, &item.Title, &item.WorkflowName, &seedVal, &item.Status, &item.ErrorCode, &item.Attempts); err != nil {
-				return err
-			}
-			if seedVal.Valid {
-				v := seedVal.Int64
-				item.Seed = &v
+			_, item, sErr := scanBatchItemRow(rows)
+			if sErr != nil {
+				return sErr
 			}
 			out.Items = append(out.Items, item)
 		}
@@ -359,17 +368,63 @@ func (s *Service) ListBatches(ctx context.Context, limit int) ([]contract.BatchV
 	if limit <= 0 {
 		limit = 100
 	}
-	ids, err := s.queryIDs(ctx, `SELECT id FROM batches ORDER BY created_at DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]contract.BatchView, 0, len(ids))
-	for _, id := range ids {
-		if bv, gErr := s.GetBatch(ctx, id); gErr == nil {
+	out := []contract.BatchView{}
+	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
+		rows, err := q.QueryContext(ctx, `SELECT id, kind, collection_id, title, instance_kind, instance_name, created_at, updated_at FROM batches ORDER BY created_at DESC LIMIT ?`, limit)
+		if err != nil {
+			return err
+		}
+		idxByID := make(map[string]int)
+		var ids []string
+		for rows.Next() {
+			bv := contract.BatchView{Items: []contract.BatchItemView{}}
+			var createdStr, updatedStr string
+			if sErr := rows.Scan(&bv.ID, &bv.Kind, &bv.CollectionID, &bv.Title, &bv.InstanceKind, &bv.InstanceName, &createdStr, &updatedStr); sErr != nil {
+				_ = rows.Close()
+				return sErr
+			}
+			bv.CreatedAt = parseTS(createdStr)
+			bv.UpdatedAt = parseTS(updatedStr)
+			idxByID[bv.ID] = len(out)
+			ids = append(ids, bv.ID)
 			out = append(out, bv)
 		}
-	}
-	return out, nil
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return rErr
+		}
+		_ = rows.Close()
+		chunkSize := s.sqlInChunk()
+		for start := 0; start < len(ids); start += chunkSize {
+			chunk := ids[start:min(len(ids), start+chunkSize)]
+			args := make([]any, len(chunk))
+			for i, id := range chunk {
+				args[i] = id
+			}
+			ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+			iRows, iErr := q.QueryContext(ctx, `SELECT batch_id, id, position, scene_id, title, workflow_name, seed, status, error_code, attempts FROM batch_items WHERE batch_id IN (`+ph+`) ORDER BY batch_id ASC, position ASC`, args...)
+			if iErr != nil {
+				return iErr
+			}
+			for iRows.Next() {
+				bID, item, sErr := scanBatchItemRow(iRows)
+				if sErr != nil {
+					_ = iRows.Close()
+					return sErr
+				}
+				if idx, ok := idxByID[bID]; ok {
+					out[idx].Items = append(out[idx].Items, item)
+				}
+			}
+			if rErr := iRows.Err(); rErr != nil {
+				_ = iRows.Close()
+				return rErr
+			}
+			_ = iRows.Close()
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *Service) updateBatchState(batchID, state string) error {

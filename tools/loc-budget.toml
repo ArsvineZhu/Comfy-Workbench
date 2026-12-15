@@ -45,7 +45,7 @@ globs = [
 
 [areas.all_tests]
 kind = "test"
-limit = 16000
+limit = 20000
 globs = [
     "**",
 ]

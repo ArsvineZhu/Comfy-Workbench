@@ -2,6 +2,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppearanceProvider, DEFAULT_APPEARANCE } from "@/infra/appearance";
 import { I18nProvider } from "@/infra/i18n";
 import {
   callOp,
@@ -14,11 +15,19 @@ import {
 import {
   createWorkbenchQueryClient,
   liveJobStreamStore,
+  setJobLogMaxLines,
   useLiveJobOutputs,
   useOpQuery,
   WorkbenchEventSync,
 } from "@/infra/query";
 import { initializeScrollbars } from "@/infra/scrollbars";
+import {
+  canonicalTagName,
+  diffPromptTags,
+  formatWeightedTag,
+  parseTagWeight,
+  splitCommaTags,
+} from "@/infra/tagSyntax";
 import {
   buildDisplacementMap,
   cachedCornerField,
@@ -49,7 +58,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-motion surfaces", () => {
+describe("infra IPC, tagSyntax, WorkbenchEventSync, Liquid Glass physics, and UI primitives", () => {
+  it("parses tag weights, canonical names, comma-delimited tags with nested parens, and prompt diffs", () => {
+    expect(parseTagWeight("(blue eyes:1.25)")).toEqual({ text: "blue eyes", weight: 1.25 });
+    expect(parseTagWeight("(rating:safe)")).toEqual({ text: "(rating:safe)", weight: null });
+    expect(canonicalTagName(" (Pleated Skirt:1.2) ")).toBe("pleated_skirt");
+    expect(formatWeightedTag("blue eyes", 1.2)).toBe("(blue eyes:1.20)");
+    expect(formatWeightedTag("(blue eyes:1.2)", 1.0)).toBe("blue eyes");
+    expect(splitCommaTags("1girl, (sunset, rooftop:1.15)，solo\nblue_sky")).toEqual([
+      "1girl",
+      "(sunset, rooftop:1.15)",
+      "solo",
+      "blue_sky",
+    ]);
+    const diff = diffPromptTags("1girl, rooftop", "1girl, sunset");
+    expect(diff).toEqual({
+      added: ["sunset"],
+      removed: ["rooftop"],
+    });
+  });
+
   it("normalizes mediaUrl variants including preview: tokens and unwraps structured WorkbenchError payloads", async () => {
     expect(mediaUrl("original", "sha/123")).toBe("/_wb/media/blob/sha%2F123");
     expect(mediaUrl("thumb", "abc", 7)).toBe("/_wb/media/thumb/abc?v=7");
@@ -99,23 +127,39 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
     );
   });
 
-  it("invalidates domain queries and streams jobOutput via WorkbenchEventSync without polling", async () => {
+  it("invalidates compute, dictionary, model, and configChanged domain queries and caps jobOutput via setJobLogMaxLines", async () => {
     let statusCalls = 0;
+    let dictCalls = 0;
+    let modelCalls = 0;
     configureTestTransport({
-      callOp: async (name) =>
-        name === "compute.status" ? { activeId: `inst-${++statusCalls}`, instances: [] } : {},
+      callOp: async (name) => {
+        if (name === "compute.status") return { activeId: `inst-${++statusCalls}`, instances: [] };
+        if (name === "dictionary.lintRules.get") {
+          return { exemptPatterns: [`p-${++dictCalls}`], rules: [] };
+        }
+        if (name === "models.list") {
+          ++modelCalls;
+          return { items: [] };
+        }
+        return {};
+      },
     });
 
+    setJobLogMaxLines(120);
     const qc = createWorkbenchQueryClient();
     const host = document.createElement("div");
     const root = createRoot(host);
 
     function Probe() {
       const q = useOpQuery("compute.status");
+      const dq = useOpQuery("dictionary.lintRules.get");
+      const mq = useOpQuery("models.list");
       const lines = useLiveJobOutputs("job-1");
       return (
         <div>
           <span data-testid="active-id">{q.data?.activeId ?? "loading"}</span>
+          <span data-testid="dict-ver">{dq.data?.exemptPatterns[0] ?? "loading"}</span>
+          <span data-testid="model-count">{mq.data ? modelCalls : 0}</span>
           <span data-testid="line-count">{lines.length}</span>
         </div>
       );
@@ -133,6 +177,8 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(host.querySelector("[data-testid='active-id']")?.textContent).toBe("inst-1");
+    expect(host.querySelector("[data-testid='dict-ver']")?.textContent).toBe("p-1");
+    expect(modelCalls).toBe(1);
 
     await act(async () => {
       emitTestEvent({
@@ -143,29 +189,72 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
         sensitivity: "metadata",
         event: { kind: "computeUpdated", activeTarget: "inst-2", state: "online" },
       });
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(host.querySelector("[data-testid='active-id']")?.textContent).toBe("inst-2");
+    expect(modelCalls).toBe(2);
+
+    await act(async () => {
       emitTestEvent({
         seq: 2,
         at: "2026-12-14T00:00:01Z",
         traceId: "t2",
-        domains: ["jobs"],
-        sensitivity: "metadata",
+        domains: [],
+        sensitivity: "public",
         event: {
-          kind: "jobOutput",
-          output: {
-            jobId: "job-1",
-            seq: 1,
-            at: "2026-12-14T00:00:01Z",
-            stream: "stdout",
-            line: "epoch 1/10",
-          },
+          kind: "resourceChanged",
+          action: "updated",
+          resource: { kind: "dictionary", id: "custom" },
         },
       });
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(host.querySelector("[data-testid='active-id']")?.textContent).toBe("inst-2");
-    expect(host.querySelector("[data-testid='line-count']")?.textContent).toBe("1");
+    expect(host.querySelector("[data-testid='dict-ver']")?.textContent).toBe("p-2");
+
+    await act(async () => {
+      emitTestEvent({
+        seq: 3,
+        at: "2026-12-14T00:00:02Z",
+        traceId: "t3",
+        domains: [],
+        sensitivity: "public",
+        event: {
+          kind: "resourceChanged",
+          action: "updated",
+          resource: { kind: "model", id: "lora_1" },
+        },
+      });
+      for (let i = 1; i <= 135; i += 1) {
+        emitTestEvent({
+          seq: 10 + i,
+          at: "2026-12-14T00:00:03Z",
+          traceId: "t4",
+          domains: ["jobs"],
+          sensitivity: "metadata",
+          event: {
+            kind: "jobOutput",
+            output: {
+              jobId: "job-1",
+              seq: i,
+              at: "2026-12-14T00:00:03Z",
+              stream: "stdout",
+              line: `line ${i}`,
+            },
+          },
+        });
+      }
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(host.querySelector("[data-testid='active-id']")?.textContent).toBe("inst-3");
+    expect(host.querySelector("[data-testid='dict-ver']")?.textContent).toBe("p-3");
+    expect(modelCalls).toBe(3);
+    expect(host.querySelector("[data-testid='line-count']")?.textContent).toBe("120");
     await act(async () => root.unmount());
   });
 
@@ -399,31 +488,7 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
     expect(document.documentElement.classList.contains("auto-hide-scrollbars")).toBe(false);
   });
 
-  it("renders unified TagChip with orthogonal NSFW border and diagnostic state", async () => {
-    const host = document.createElement("div");
-    const root = createRoot(host);
-    await act(async () => {
-      root.render(
-        <I18nProvider locale="en-US">
-          <TagChip label="breasts" zh="乳房" nsfw redacted={false} diagnostic="error" />
-          <TagChip label="secret_tag" nsfw redacted diagnostic="warning" tone="negative" />
-        </I18nProvider>,
-      );
-    });
-    const chips = host.querySelectorAll(".ui-tag-chip");
-    expect(chips.length).toBe(2);
-    expect(chips[0]?.getAttribute("data-nsfw")).toBe("true");
-    expect(chips[0]?.getAttribute("data-redacted")).toBeNull();
-    expect(chips[0]?.getAttribute("data-diagnostic")).toBe("error");
-    expect(chips[0]?.textContent).toContain("breasts");
-    expect(chips[1]?.getAttribute("data-nsfw")).toBe("true");
-    expect(chips[1]?.getAttribute("data-redacted")).toBe("true");
-    expect(chips[1]?.getAttribute("data-diagnostic")).toBe("warning");
-    expect(chips[1]?.textContent).toContain("•••");
-    await act(async () => root.unmount());
-  });
-
-  it("renders confirmOnly InteractivePromptBanner with external auth link and empty-value submit", async () => {
+  it("renders unified TagChip respecting AppearanceProvider showTagTranslations and confirmOnly InteractivePromptBanner", async () => {
     const calls: Array<{ name: string; input: unknown }> = [];
     configureTestTransport({
       callOp: async (name, input) => {
@@ -438,6 +503,10 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
       root.render(
         <QueryClientProvider client={qc}>
           <I18nProvider locale="en-US">
+            <AppearanceProvider value={{ ...DEFAULT_APPEARANCE, showTagTranslations: false }}>
+              <TagChip label="breasts" zh="乳房" nsfw redacted={false} diagnostic="error" />
+            </AppearanceProvider>
+            <TagChip label="secret_tag" nsfw redacted diagnostic="warning" tone="negative" />
             <InteractivePromptBanner
               job={{
                 id: "job_drive_1" as never,
@@ -463,10 +532,18 @@ describe("infra IPC, preview mediaUrl, Liquid Glass physics engine, and reduced-
         </QueryClientProvider>,
       );
     });
+    const chips = host.querySelectorAll(".ui-tag-chip");
+    expect(chips.length).toBe(2);
+    expect(chips[0]?.textContent).toContain("breasts");
+    expect(chips[0]?.textContent).not.toContain("乳房");
+    expect(chips[1]?.getAttribute("data-redacted")).toBe("true");
+    expect(chips[1]?.textContent).toContain("•••");
+
     const link = host.querySelector<HTMLAnchorElement>("a[href^='https://accounts.google.com']");
     expect(link?.getAttribute("target")).toBe("_blank");
-    expect(host.querySelector("input")).toBeNull();
-    const btn = host.querySelector<HTMLButtonElement>("button");
+    const btn = host.querySelector<HTMLButtonElement>(
+      "[data-testid='interactive-prompt-banner'] button",
+    );
     expect(btn).not.toBeNull();
     await act(async () => {
       btn?.click();

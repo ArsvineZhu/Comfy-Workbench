@@ -5,7 +5,6 @@ import (
 	"comfy-workbench/internal/contract"
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -38,9 +37,9 @@ type staticIndex struct {
 }
 
 type scoredCandidate struct {
-	entry contract.TagEntry
-	tier  int
-	count int
+	rec    indexedTag
+	custom bool
+	tier   int
 }
 
 func hydrateIndexedTag(rec *indexedTag) {
@@ -208,31 +207,6 @@ func (idx *staticIndex) lookupZhPostings(qLow string) []int32 {
 	return best1
 }
 
-func canonicalTagKey(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	s = strings.ReplaceAll(strings.ReplaceAll(s, `\(`, "\x01"), `\)`, "\x02")
-	for len(s) >= 2 {
-		f := s[0]
-		l := s[len(s)-1]
-		if (f != '(' || l != ')') && (f != '[' || l != ']') && (f != '{' || l != '}') {
-			break
-		}
-		s = strings.TrimSpace(s[1 : len(s)-1])
-	}
-	if colon := strings.LastIndexByte(s, ':'); colon > 0 {
-		if suf := strings.TrimSpace(s[colon+1:]); suf != "" {
-			if _, err := strconv.ParseFloat(suf, 1<<6); err == nil {
-				s = strings.TrimSpace(s[:colon])
-			}
-		}
-	}
-	restored := strings.ReplaceAll(strings.ReplaceAll(s, "\x01", "("), "\x02", ")")
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(restored))), "_")
-}
-
 func generateSingleDeletes(s string) []string {
 	if len(s) <= 1 {
 		return nil
@@ -290,7 +264,7 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 	}
 	limit = cmp.Or(limit, 0x28)
 	rawQuery := strings.TrimSpace(opts.Query)
-	qNorm := canonicalTagKey(rawQuery)
+	qNorm := contract.CanonicalTagKey(rawQuery)
 	qRawLower := strings.ToLower(rawQuery)
 	seen := make(map[string]bool, limit*2)
 	var hits []scoredCandidate
@@ -304,9 +278,9 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 		}
 		seen[rec.Tag] = true
 		hits = append(hits, scoredCandidate{
-			entry: s.toTagEntry(rec, custom, opts.IncludeZh, opts.RedactOnly),
-			tier:  tier,
-			count: rec.Count,
+			rec:    rec,
+			custom: custom,
+			tier:   tier,
 		})
 	}
 	for _, rec := range s.customOverlay().indexed {
@@ -316,7 +290,7 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 		for i := range min(len(s.idx.records), limit*2) {
 			tryAdd(s.idx.records[i], false)
 		}
-		return finalizeRankedHits(hits, limit)
+		return s.finalizeRankedHits(hits, limit, opts.IncludeZh, opts.RedactOnly)
 	}
 	if exactIdx, ok := s.idx.byTag[qNorm]; ok {
 		tryAdd(s.idx.records[exactIdx], false)
@@ -338,7 +312,7 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 		for _, idx32 := range s.idx.lookupZhPostings(qRawLower) {
 			tryAdd(s.idx.records[idx32], false)
 		}
-		return finalizeRankedHits(hits, limit)
+		return s.finalizeRankedHits(hits, limit, opts.IncludeZh, opts.RedactOnly)
 	}
 	if len(qNorm) == 1 {
 		for _, pIdx := range s.idx.prefix1[qNorm[0]][:min(len(s.idx.prefix1[qNorm[0]]), singleCharCap)] {
@@ -356,7 +330,7 @@ func (s *Service) SearchTags(_ context.Context, opts SearchOptions) []contract.T
 	for i := range min(len(s.idx.records), singleCharCap) {
 		tryAdd(s.idx.records[i], false)
 	}
-	return finalizeRankedHits(hits, limit)
+	return s.finalizeRankedHits(hits, limit, opts.IncludeZh, opts.RedactOnly)
 }
 
 func matchTier(rec indexedTag, qNorm, qRawLower string) int {
@@ -406,21 +380,21 @@ func matchTier(rec indexedTag, qNorm, qRawLower string) int {
 	return 0
 }
 
-func finalizeRankedHits(hits []scoredCandidate, limit int) []contract.TagEntry {
+func (s *Service) finalizeRankedHits(hits []scoredCandidate, limit int, includeZh, maskRedacted bool) []contract.TagEntry {
 	slices.SortFunc(hits, func(a, b scoredCandidate) int {
 		customCmp := 0
-		if a.entry.Custom != b.entry.Custom {
+		if a.custom != b.custom {
 			customCmp = 1
-			if a.entry.Custom {
+			if a.custom {
 				customCmp = -1
 			}
 		}
-		return cmp.Or(b.tier-a.tier, customCmp, b.count-a.count, strings.Compare(a.entry.Tag, b.entry.Tag))
+		return cmp.Or(b.tier-a.tier, customCmp, b.rec.Count-a.rec.Count, strings.Compare(a.rec.Tag, b.rec.Tag))
 	})
 	hits = hits[:min(len(hits), limit)]
 	out := make([]contract.TagEntry, len(hits))
 	for i := range hits {
-		out[i] = hits[i].entry
+		out[i] = s.toTagEntry(hits[i].rec, hits[i].custom, includeZh, maskRedacted)
 	}
 	return out
 }
@@ -434,7 +408,7 @@ func (s *Service) lookupTagsWithPolicy(_ context.Context, tags []string, include
 	out := make(map[string]contract.TagEntry, len(tags))
 	customMap := s.customOverlay().byTag
 	for _, raw := range tags {
-		norm := canonicalTagKey(raw)
+		norm := contract.CanonicalTagKey(raw)
 		if norm == "" {
 			continue
 		}
@@ -455,7 +429,7 @@ func (s *Service) SuggestTags(_ context.Context, inputs []string, limit int, hid
 	limit = cmp.Or(limit, defaultSuggestLim)
 	out := make([]contract.SpellSuggestion, 0, len(inputs))
 	for _, raw := range inputs {
-		if norm := canonicalTagKey(raw); norm != "" {
+		if norm := contract.CanonicalTagKey(raw); norm != "" {
 			out = append(out, contract.SpellSuggestion{
 				Input:       raw,
 				Suggestions: s.suggestForSingle(norm, limit, hideNSFW),

@@ -142,6 +142,10 @@ class WorkflowModesTests(unittest.TestCase):
     def test_bad_parameter_and_missing_branch_are_actionable(self) -> None:
         with self.assertRaisesRegex(WorkflowModeError, "lower_erase_ratio"):
             _ = compute_modes({**DEFAULT, "lower_erase_ratio": 1.1})
+        bad_link_graph = deepcopy(self.graph)
+        _inputs(bad_link_graph, "m")["controlnet_strength"] = ["   ", 0]
+        with self.assertRaisesRegex(WorkflowModeError, "controlnet_strength"):
+            _ = normalize_production_prompt(bad_link_graph)
         del _inputs(self.graph, "pose")["image"]
         del _inputs(self.graph, "prepare:pose")["on_true"]
         with self.assertRaisesRegex(WorkflowModeError, "WORKFLOW_MODE_INPUT_MISSING.*on_true"):

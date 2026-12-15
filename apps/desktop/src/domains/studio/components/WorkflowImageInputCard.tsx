@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, Image as ImageIcon, Loader2, Upload, X } from "lucide-react";
 import type {
   AssetSummary,
   ControlField,
+  OperationOutput,
   PromptCollection,
   PromptScene,
+  SafetyView,
   StudioMediaItem,
 } from "@comfy-workbench/protocol";
-import { callOp, mediaUrl } from "../../../infra/ipc";
+import { mediaUrl } from "../../../infra/ipc";
+import { readConfigNumber, useOpMutation, useOpQuery } from "../../../infra/query";
 import {
   Badge,
   Button,
@@ -36,81 +40,87 @@ interface PickerEntry {
   readonly sha256: string;
   readonly width: number;
   readonly height: number;
+  readonly safety?: SafetyView;
 }
 
-const EMPTY_PICKER_ENTRIES: readonly PickerEntry[] = [];
+const DEFAULT_REFERENCE_GALLERY_LIMIT = 24;
 
 function ReferenceAssetPickerPopover({
   onPick,
   onNotify,
 }: {
-  readonly onPick: (filename: string, sha256: string) => void;
+  readonly onPick: (filename: string, sha256: string, safety?: SafetyView) => void;
   readonly onNotify: (message: string, tone?: "default" | "error") => void;
 }): React.JSX.Element {
   const { t } = useStudioText();
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState<"assets" | "output" | "input">("assets");
-  const [loaded, setLoaded] = useState<{
-    readonly source: "assets" | "output" | "input";
-    readonly entries: readonly PickerEntry[];
-  } | null>(null);
 
-  const loading = open && loaded?.source !== source;
-  const entries = loaded?.source === source ? loaded.entries : EMPTY_PICKER_ENTRIES;
+  const configQuery = useOpQuery("config.list", {}, { enabled: open });
+  const refLimit = readConfigNumber(
+    configQuery.data,
+    "studio.referenceGallery.limit",
+    DEFAULT_REFERENCE_GALLERY_LIMIT,
+  );
 
+  const assetsQuery = useOpQuery("assets.list", { limit: refLimit }, { enabled: open });
+  const mediaFolder = source === "input" ? "input" : "output";
+  const studioMediaQuery = useOpQuery(
+    "assets.studioMedia.list",
+    { folder: mediaFolder },
+    { enabled: open && source !== "assets" },
+  );
+
+  const activeError = source === "assets" ? assetsQuery.error : studioMediaQuery.error;
+  const lastErrorRef = useRef<unknown>(null);
   useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    const task =
-      source === "assets"
-        ? callOp("assets.list", { limit: 32 }).then((res) => {
-            const items = Array.isArray(res?.items) ? res.items : [];
-            return items.map((a: AssetSummary): PickerEntry => ({
-              key: a.sha256,
-              name: `${a.sha256.slice(0, 12)}.png`,
-              sha256: a.sha256,
-              width: a.width,
-              height: a.height,
-            }));
-          })
-        : callOp("assets.studioMedia.list", { folder: source }).then((res) => {
-            const items = Array.isArray(res?.items) ? res.items : [];
-            return items
-              .filter((m: StudioMediaItem): m is StudioMediaItem & { sha256: string } =>
-                Boolean(m.sha256),
-              )
-              .slice(0, 32)
-              .map((m): PickerEntry => ({
-                key: `${m.folder}:${m.relPath}`,
-                name: m.name,
-                sha256: m.sha256,
-                width: m.width,
-                height: m.height,
-              }));
-          });
-    void task
-      .then((list) => {
-        if (!cancelled) setLoaded({ source, entries: list });
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setLoaded({ source, entries: EMPTY_PICKER_ENTRIES });
-          onNotify(formatWorkbenchErrorMessage(err), "error");
-        }
+    if (!open || !activeError || activeError === lastErrorRef.current) return;
+    lastErrorRef.current = activeError;
+    onNotify(formatWorkbenchErrorMessage(activeError), "error");
+  }, [activeError, onNotify, open]);
+
+  const safetyBySha = useMemo(() => {
+    const map = new Map<string, SafetyView>();
+    for (const item of assetsQuery.data?.items ?? []) {
+      if (item.safety) map.set(item.sha256, item.safety);
+    }
+    return map;
+  }, [assetsQuery.data?.items]);
+
+  const entries = useMemo<readonly PickerEntry[]>(() => {
+    if (source === "assets") {
+      const items = Array.isArray(assetsQuery.data?.items) ? assetsQuery.data.items : [];
+      return items.slice(0, refLimit).map((a: AssetSummary): PickerEntry => ({
+        key: a.sha256,
+        name: `${a.sha256.slice(0, 12)}.png`,
+        sha256: a.sha256,
+        width: a.width,
+        height: a.height,
+        ...(a.safety ? { safety: a.safety } : {}),
+      }));
+    }
+    const items = Array.isArray(studioMediaQuery.data?.items) ? studioMediaQuery.data.items : [];
+    return items
+      .filter((m: StudioMediaItem): m is StudioMediaItem & { sha256: string } => Boolean(m.sha256))
+      .slice(0, refLimit)
+      .map((m): PickerEntry => {
+        const knownSafety = safetyBySha.get(m.sha256);
+        return {
+          key: `${m.folder}:${m.relPath}`,
+          name: m.name,
+          sha256: m.sha256,
+          width: m.width,
+          height: m.height,
+          ...(knownSafety ? { safety: knownSafety } : {}),
+        };
       });
+  }, [assetsQuery.data?.items, refLimit, safetyBySha, source, studioMediaQuery.data?.items]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [onNotify, open, source]);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) setLoaded(null);
-    setOpen(nextOpen);
-  };
+  const loading =
+    open && (source === "assets" ? assetsQuery.isLoading : studioMediaQuery.isLoading);
 
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" title={t("studio.pickInputImage")} className="studio-picker-trigger">
           <FolderOpen className="h-3 w-3 shrink-0" />
@@ -143,7 +153,7 @@ function ReferenceAssetPickerPopover({
                 type="button"
                 title={`${item.name} (${item.width}×${item.height})`}
                 onClick={() => {
-                  onPick(item.name, item.sha256);
+                  onPick(item.name, item.sha256, item.safety);
                   setOpen(false);
                 }}
                 className="studio-asset-picker-tile"
@@ -151,6 +161,8 @@ function ReferenceAssetPickerPopover({
                 <SafeImage
                   src={mediaUrl("thumb", item.sha256)}
                   alt={item.name}
+                  sha256={item.sha256}
+                  safety={item.safety}
                   allowReveal={false}
                   loading="lazy"
                   className="h-full w-full object-cover"
@@ -184,9 +196,41 @@ export function WorkflowImageInputCard({
   onNotify,
 }: WorkflowImageInputCardProps): React.JSX.Element {
   const { locale, t } = useStudioText();
+  const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [recentSafety, setRecentSafety] = useState<{
+    readonly sha256: string;
+    readonly safety?: SafetyView;
+  } | null>(null);
+
+  const uploadMut = useOpMutation("assets.upload", {
+    invalidateDomains: ["assets", "vision"],
+  });
+  const assetDetailQuery = useOpQuery(
+    "assets.get",
+    { sha256: assetSha256 ?? "" },
+    { enabled: Boolean(assetSha256) },
+  );
+
+  const cachedListSafety = useMemo<SafetyView | undefined>(() => {
+    if (!assetSha256) return undefined;
+    const listEntries = queryClient.getQueriesData<OperationOutput<"assets.list">>({
+      predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "assets.list",
+    });
+    for (const [, data] of listEntries) {
+      const hit = data?.items?.find((item) => item.sha256 === assetSha256);
+      if (hit?.safety) return hit.safety;
+    }
+    return undefined;
+  }, [assetSha256, queryClient]);
+
+  const resolvedSafety =
+    assetDetailQuery.data?.summary?.safety ??
+    cachedListSafety ??
+    (assetSha256 && recentSafety?.sha256 === assetSha256 ? recentSafety.safety : undefined);
+
+  const uploading = uploadMut.isPending;
   const label = formatControlLabel(field, locale);
   const cleanValue = value.trim();
   const hasAsset = Boolean(assetSha256 || cleanValue);
@@ -197,22 +241,20 @@ export function WorkflowImageInputCard({
       onNotify(t("studio.supportedImageFiles"), "error");
       return;
     }
-    setUploading(true);
     try {
       const dataB64 = await blobToBase64(file);
-      const uploaded = await callOp("assets.upload", {
+      const uploaded = await uploadMut.mutateAsync({
         dataB64,
         sourceName: file.name,
         originKind: "studioInput",
       });
       const sha = uploaded.summary.sha256;
       const widgetName = file.name || `${sha.slice(0, 12)}.png`;
+      setRecentSafety({ sha256: sha, safety: uploaded.summary.safety });
       onChange(widgetName, sha);
       onNotify(t("studio.uploadedToInput", { field: label, name: widgetName }));
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
-    } finally {
-      setUploading(false);
     }
   };
 
@@ -266,6 +308,8 @@ export function WorkflowImageInputCard({
             <SafeImage
               src={thumbSrc}
               alt={cleanValue || label}
+              sha256={assetSha256}
+              safety={resolvedSafety}
               allowReveal={false}
               className="h-full w-full object-cover"
             />
@@ -281,6 +325,7 @@ export function WorkflowImageInputCard({
               aria-label={t("studio.clearField", { field: label })}
               onClick={(e) => {
                 e.stopPropagation();
+                setRecentSafety(null);
                 onChange("", null);
               }}
               className="studio-image-slot__clear"
@@ -316,7 +361,10 @@ export function WorkflowImageInputCard({
               <span>{t("studio.upload")}</span>
             </Button>
             <ReferenceAssetPickerPopover
-              onPick={(name, sha) => onChange(name, sha)}
+              onPick={(name, sha, safety) => {
+                setRecentSafety({ sha256: sha, safety });
+                onChange(name, sha);
+              }}
               onNotify={onNotify}
             />
           </div>

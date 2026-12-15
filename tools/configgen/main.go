@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"go/format"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,20 +22,23 @@ type registryFile struct {
 }
 
 type rawSetting struct {
-	Key       string   `toml:"key"`
-	Kind      string   `toml:"kind"`
-	Default   any      `toml:"default"`
-	Min       *float64 `toml:"min"`
-	Max       *float64 `toml:"max"`
-	Step      *float64 `toml:"step"`
-	Choices   []string `toml:"choices"`
-	Pattern   string   `toml:"pattern"`
-	Carrier   string   `toml:"carrier"`
-	Audience  string   `toml:"audience"`
-	Effect    string   `toml:"effect"`
-	Surface   string   `toml:"surface"`
-	DependsOn []string `toml:"dependsOn"`
-	Impact    string   `toml:"impact"`
+	Key       string    `toml:"key"`
+	Kind      string    `toml:"kind"`
+	Default   any       `toml:"default"`
+	Min       *float64  `toml:"min"`
+	Max       *float64  `toml:"max"`
+	Step      *float64  `toml:"step"`
+	Choices   []string  `toml:"choices"`
+	Presets   []float64 `toml:"presets"`
+	Pattern   string    `toml:"pattern"`
+	Carrier   string    `toml:"carrier"`
+	Audience  string    `toml:"audience"`
+	Effect    string    `toml:"effect"`
+	Surface   string    `toml:"surface"`
+	Widget    string    `toml:"widget"`
+	Unit      string    `toml:"unit"`
+	DependsOn []string  `toml:"dependsOn"`
+	Impact    string    `toml:"impact"`
 }
 
 type treeNode struct {
@@ -57,6 +61,44 @@ var (
 	carrierConsts  = map[string]string{"preferences": "contract.CarrierPreferences", "tuning": "contract.CarrierTuning"}
 	audienceConsts = map[string]string{"owner": "contract.AudienceOwner", "token": "contract.AudienceToken", "internal": "contract.AudienceInternal"}
 	effectConsts   = map[string]string{"immediate": "contract.EffectImmediate", "nextOperation": "contract.EffectNextOperation", "restart": "contract.EffectRestart"}
+	widgetConsts   = map[string]string{
+		"preset":      "contract.WidgetPreset",
+		"exact":       "contract.WidgetExact",
+		"slider":      "contract.WidgetSlider",
+		"font":        "contract.WidgetFont",
+		"multiChoice": "contract.WidgetMultiChoice",
+		"modelPicker": "contract.WidgetModelPicker",
+	}
+	unitConsts = map[string]string{
+		"px":      "contract.UnitPx",
+		"items":   "contract.UnitItems",
+		"images":  "contract.UnitImages",
+		"jobs":    "contract.UnitJobs",
+		"tags":    "contract.UnitTags",
+		"colors":  "contract.UnitColors",
+		"percent": "contract.UnitPercent",
+		"lStar":   "contract.UnitLStar",
+		"deltaL":  "contract.UnitDeltaL",
+		"deltaE":  "contract.UnitDeltaE",
+	}
+	allowedSurfaces = map[string]bool{
+		"appearance.theme":        true,
+		"appearance.typography":   true,
+		"studio.generation":       true,
+		"studio.gallery":          true,
+		"vision.safety":           true,
+		"vision.tagging":          true,
+		"vision.worker":           true,
+		"compute.routing":         true,
+		"compute.staging":         true,
+		"compute.local":           true,
+		"lora.audit":              true,
+		"lora.train":              true,
+		"lora.calibration":        true,
+		"lora.cloud":              true,
+		"security.tokens":         true,
+		"intelligence.connection": true,
+	}
 )
 
 func main() {
@@ -131,6 +173,9 @@ func validateSetting(s *rawSetting, seen map[string]bool) error {
 	if s.Key == "" || seen[s.Key] || len(parts) < 2 || slices.Contains(parts, "") || carrierConsts[s.Carrier] == "" || audienceConsts[s.Audience] == "" || effectConsts[s.Effect] == "" || strings.TrimSpace(s.Impact) == "" {
 		return fmt.Errorf("invalid setting metadata for %q", s.Key)
 	}
+	if err := validatePresentationMeta(s); err != nil {
+		return err
+	}
 	var re *regexp.Regexp
 	if s.Pattern != "" {
 		var err error
@@ -139,42 +184,78 @@ func validateSetting(s *rawSetting, seen map[string]bool) error {
 		}
 	}
 	inBounds := func(val float64) bool { return (s.Min == nil || val >= *s.Min) && (s.Max == nil || val <= *s.Max) }
-	ok := false
+	for i, p := range s.Presets {
+		if !inBounds(p) || (i > 0 && p <= s.Presets[i-1]) {
+			return fmt.Errorf("setting %q preset %v out of bounds or unsorted", s.Key, p)
+		}
+		if s.Kind == "int" && math.Trunc(p) != p {
+			return fmt.Errorf("int setting %q has non-integer preset %v", s.Key, p)
+		}
+	}
+	if !validateDefaultValue(s, re, inBounds) {
+		return fmt.Errorf("setting %q (%s) has invalid default %v", s.Key, s.Kind, s.Default)
+	}
+	return nil
+}
+
+func validateDefaultValue(s *rawSetting, re *regexp.Regexp, inBounds func(float64) bool) bool {
 	switch s.Kind {
 	case "bool":
-		_, ok = s.Default.(bool)
+		_, ok := s.Default.(bool)
+		return ok
 	case "int", "bytes":
 		v, isInt := asInt64(s.Default)
-		ok = isInt && inBounds(float64(v))
+		return isInt && inBounds(float64(v))
 	case "float":
 		v, isF := asFloat64(s.Default)
-		ok = isF && inBounds(v)
+		return isF && inBounds(v)
 	case "string", "path":
 		str, isS := s.Default.(string)
-		ok = isS && (re == nil || re.MatchString(str))
+		return isS && (re == nil || re.MatchString(str))
 	case "enum":
 		str, isS := s.Default.(string)
-		ok = isS && len(s.Choices) > 0 && slices.Contains(s.Choices, str)
+		return isS && len(s.Choices) > 0 && slices.Contains(s.Choices, str)
 	case "duration":
 		if str, isS := s.Default.(string); isS {
 			if d, err := time.ParseDuration(str); err == nil {
-				ok = inBounds(d.Seconds())
+				return inBounds(d.Seconds())
 			}
 		}
+		return false
 	case "list":
 		items, isList := asStringSlice(s.Default)
-		ok = isList
-		if ok && len(s.Choices) > 0 {
-			for _, item := range items {
-				if !slices.Contains(s.Choices, item) {
-					ok = false
-					break
-				}
+		if !isList {
+			return false
+		}
+		for _, item := range items {
+			if len(s.Choices) > 0 && !slices.Contains(s.Choices, item) {
+				return false
 			}
 		}
+		return true
+	default:
+		return false
 	}
-	if !ok {
-		return fmt.Errorf("setting %q (%s) has invalid default %v", s.Key, s.Kind, s.Default)
+}
+
+func validatePresentationMeta(s *rawSetting) error {
+	if s.Audience == "internal" {
+		if s.Surface != "" || s.Widget != "" || len(s.Presets) > 0 || s.Unit != "" {
+			return fmt.Errorf("internal setting %q must not declare UI presentation metadata", s.Key)
+		}
+		return nil
+	}
+	if !allowedSurfaces[s.Surface] {
+		return fmt.Errorf("setting %q has invalid or missing two-level surface %q", s.Key, s.Surface)
+	}
+	if s.Widget != "" && widgetConsts[s.Widget] == "" {
+		return fmt.Errorf("setting %q has unknown widget %q", s.Key, s.Widget)
+	}
+	if s.Unit != "" && unitConsts[s.Unit] == "" {
+		return fmt.Errorf("setting %q has unknown unit %q", s.Key, s.Unit)
+	}
+	if (s.Widget == "preset") != (len(s.Presets) > 0) {
+		return fmt.Errorf("setting %q preset widget and presets list must both be set together", s.Key)
 	}
 	return nil
 }
@@ -265,12 +346,21 @@ func emitDescriptorLiteral(b *bytes.Buffer, s rawSetting) {
 	if len(s.Choices) > 0 {
 		fmt.Fprintf(b, "\t\t\tChoices: %s,\n", formatStringSlice(s.Choices))
 	}
+	if len(s.Presets) > 0 {
+		fmt.Fprintf(b, "\t\t\tPresets: %s,\n", formatFloatSlice(s.Presets))
+	}
 	if s.Pattern != "" {
 		fmt.Fprintf(b, "\t\t\tPattern: %s,\n", strconv.Quote(s.Pattern))
 	}
 	fmt.Fprintf(b, "\t\t\tCarrier: %s,\n\t\t\tAudience: %s,\n\t\t\tEffect: %s,\n", carrierConsts[s.Carrier], audienceConsts[s.Audience], effectConsts[s.Effect])
 	if s.Surface != "" {
 		fmt.Fprintf(b, "\t\t\tSurface: %s,\n", strconv.Quote(s.Surface))
+	}
+	if s.Widget != "" {
+		fmt.Fprintf(b, "\t\t\tWidget: %s,\n", widgetConsts[s.Widget])
+	}
+	if s.Unit != "" {
+		fmt.Fprintf(b, "\t\t\tUnit: %s,\n", unitConsts[s.Unit])
 	}
 	if len(s.DependsOn) > 0 {
 		fmt.Fprintf(b, "\t\t\tDependsOn: %s,\n", formatStringSlice(s.DependsOn))
@@ -335,6 +425,14 @@ func formatFloat(v float64) string {
 		s += ".0"
 	}
 	return s
+}
+
+func formatFloatSlice(items []float64) string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = formatFloat(it)
+	}
+	return "[]float64{" + strings.Join(out, ", ") + "}"
 }
 
 func formatStringSlice(items []string) string {

@@ -4,6 +4,7 @@ import type { LoraProjectDetail, ProposalView } from "@comfy-workbench/protocol"
 import * as ipc from "../../src/infra/ipc";
 import { LoraWorkspaceView } from "../../src/domains/lora";
 import { mountDomainView } from "./testHarness";
+
 const DETAIL: LoraProjectDetail = {
   summary: {
     name: "arsvine_vpred_style",
@@ -39,6 +40,7 @@ const DETAIL: LoraProjectDetail = {
     },
   ],
 };
+
 const PROPOSAL: ProposalView = {
   id: "prop-lora-1",
   number: 7,
@@ -54,9 +56,11 @@ const PROPOSAL: ProposalView = {
   canRevert: true,
   createdAt: "2026-12-14T00:00:00Z",
 };
+
 describe("LoraWorkspaceView behavioral integration", () => {
   afterEach(() => vi.restoreAllMocks());
-  it("displays NoobAI-XL V-Pred 1.0 flags, merges Agent proposals, audits/calibrates dataset, and triggers RiskProtected Colab training", async () => {
+
+  it("displays NoobAI-XL V-Pred 1.0 flags, merges Agent proposals, audits/calibrates dataset, forwards remote checkpoint to lora.colab.sync, and triggers RiskProtected Colab training", async () => {
     const callSpy = vi.spyOn(ipc, "callOp").mockImplementation(async (name) => {
       switch (name) {
         case "lora.projects.list":
@@ -65,6 +69,8 @@ describe("LoraWorkspaceView behavioral integration", () => {
           return DETAIL;
         case "lora.baseModels":
           return [];
+        case "dictionary.lookup":
+          return { entries: {} };
         case "proposal.list":
           return [PROPOSAL];
         case "proposal.merge":
@@ -102,7 +108,19 @@ describe("LoraWorkspaceView behavioral integration", () => {
             vramFreeMib: 21500,
             vramTotalMib: 23040,
             trainRunning: false,
-            remoteCheckpoints: [],
+            remoteCheckpoints: [
+              "arsvine_vpred_style-step000900.safetensors",
+              "arsvine_vpred_style-step001800.safetensors",
+            ],
+          };
+        case "lora.colab.sync":
+          return {
+            projectName: "arsvine_vpred_style",
+            remoteCheckpoints: [
+              "arsvine_vpred_style-step000900.safetensors",
+              "arsvine_vpred_style-step001800.safetensors",
+            ],
+            syncedCheckpoint: "arsvine_vpred_style-step000900.safetensors",
           };
         case "lora.prepare":
           return {
@@ -160,6 +178,7 @@ describe("LoraWorkspaceView behavioral integration", () => {
           throw new Error(`Unexpected op ${name}`);
       }
     });
+
     const view = await mountDomainView(<LoraWorkspaceView />);
     try {
       const strip =
@@ -170,6 +189,7 @@ describe("LoraWorkspaceView behavioral integration", () => {
       expect(strip).toContain("scaleVPredLossLikeNoisePred: ON");
       await view.clickText("Merge", true);
       expect(callSpy).toHaveBeenCalledWith("proposal.merge", { id: "prop-lora-1" });
+
       const clickTab = async (idx: number) => {
         await act(async () => {
           view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[idx]?.click();
@@ -179,11 +199,13 @@ describe("LoraWorkspaceView behavioral integration", () => {
       await clickTab(1);
       await view.clickText("Audit", true);
       expect(callSpy).toHaveBeenCalledWith("lora.audit", { projectName: "arsvine_vpred_style" });
+
       await clickTab(2);
       await view.clickText("Run Lab Calibration", true);
       expect(callSpy).toHaveBeenCalledWith("lora.calibrate", {
         projectName: "arsvine_vpred_style",
       });
+
       await clickTab(3);
       await view.clickText("Prepare", true);
       await view.clickText("Plan", true);
@@ -201,6 +223,33 @@ describe("LoraWorkspaceView behavioral integration", () => {
         sessionName: "comfy-l4",
         vramMib: 23040,
         resume: false,
+      });
+
+      // Select specific remote checkpoint and verify it forwards into lora.colab.sync
+      const ckptSelectTrigger = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Checkpoint"]',
+      );
+      expect(ckptSelectTrigger).not.toBeNull();
+      await act(async () => {
+        ckptSelectTrigger?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        );
+      });
+      await view.flush();
+      const ckptOption = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((el) => el.textContent?.includes("step000900"));
+      expect(ckptOption).toBeTruthy();
+      await act(async () => {
+        ckptOption?.click();
+      });
+      await view.flush();
+
+      await view.clickText("Deploy to ComfyUI", true);
+      expect(callSpy).toHaveBeenCalledWith("lora.colab.sync", {
+        projectName: "arsvine_vpred_style",
+        sessionName: "comfy-l4",
+        checkpoint: "arsvine_vpred_style-step000900.safetensors",
       });
     } finally {
       await view.unmount();

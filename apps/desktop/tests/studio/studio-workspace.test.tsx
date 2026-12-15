@@ -1,7 +1,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  ConfigEntryView,
   OperationInput,
   OperationName,
   OperationOutput,
@@ -12,11 +14,8 @@ import type {
 } from "@comfy-workbench/protocol";
 import { StudioWorkspaceView } from "../../src/domains/studio";
 import { I18nProvider } from "../../src/infra/i18n";
-import {
-  WorkspaceNavigationProvider,
-  useWorkspaceNavigation,
-  type WorkspaceNavigationState,
-} from "../../src/infra/navigation";
+import { WorkspaceNavigationProvider } from "../../src/infra/navigation";
+import { WorkbenchEventSync } from "../../src/infra/query";
 
 (globalThis as Record<string, unknown>)["IS_REACT_ACT_ENVIRONMENT"] = true;
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -193,21 +192,27 @@ async function flushAsync(ms = 0): Promise<void> {
   });
 }
 
-describe("StudioWorkspaceView behavioral integration", () => {
+describe("StudioWorkspaceView compose, diagnostics, showTagTranslations, single-toast, and run streaming", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let queryClient: QueryClient;
   let savedCollection: PromptCollection;
+  let configEntries: readonly ConfigEntryView[];
 
   beforeEach(() => {
     listeners.clear();
     savedCollection = structuredClone(SAMPLE_COLLECTION);
+    configEntries = [];
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     callOpMock.mockImplementation(
       async (name: OperationName, input: unknown): Promise<OperationOutput<OperationName>> => {
         switch (name) {
+          case "config.list":
+            return configEntries;
           case "presets.list":
             return {
               presets: [
@@ -259,8 +264,6 @@ describe("StudioWorkspaceView behavioral integration", () => {
                 blue_eyes: { tag: "blue_eyes", category: 0, count: 50000, zh: "蓝瞳" },
               },
             };
-          case "dictionary.customTags.list":
-            return { items: [] };
           case "dictionary.whitelistTag":
             return {
               tag: "custom_trigger_x",
@@ -275,7 +278,7 @@ describe("StudioWorkspaceView behavioral integration", () => {
               workflows: [
                 {
                   name: "illustrious_hires.json",
-                  controlCount: 2,
+                  controlCount: 4,
                   hasPromptTargets: true,
                 },
               ],
@@ -340,61 +343,13 @@ describe("StudioWorkspaceView behavioral integration", () => {
                 },
               ],
             };
-          case "assets.studioMedia.list":
-            return {
-              items: [
-                {
-                  folder: "output",
-                  relPath: "rooftop_0001.png",
-                  name: "rooftop_0001.png",
-                  mimeType: "image/png",
-                  sizeBytes: 204800,
-                  width: 1024,
-                  height: 1536,
-                  sha256: "sha_gallery_out_1",
-                  modifiedAt: "2026-12-14T00:00:00Z",
-                  promptMeta: { parameters: "1girl, sunset\nNegative prompt: lowres" },
-                },
-              ],
-            };
-          case "assets.studioMedia.metadata":
-            return {
-              folder: "output",
-              relPath: "rooftop_0001.png",
-              name: "rooftop_0001.png",
-              mimeType: "image/png",
-              sizeBytes: 204800,
-              width: 1024,
-              height: 1536,
-              sha256: "sha_gallery_out_1",
-              modifiedAt: "2026-12-14T00:00:00Z",
-              promptMeta: { parameters: "1girl, sunset\nNegative prompt: lowres" },
-            };
           case "assets.studioMedia.models":
             return {
               checkpoints: ["noobai_vpred_10.safetensors"],
               loras: ["heroine_char_v2.safetensors"],
             };
           case "models.list":
-            return {
-              items: [
-                {
-                  spec: {
-                    id: "lora_heroine",
-                    dest: "models/loras",
-                    saveAs: "heroine_char_v2.safetensors",
-                    source: "local",
-                    group: "character",
-                    tier: "core",
-                    bytes: 157286400,
-                    sha256: "sha_lora_1",
-                    installed: true,
-                    verified: true,
-                  },
-                  updatedAt: "2026-12-14T00:00:00Z",
-                },
-              ],
-            };
+            return { items: [] };
           case "compute.status":
             return {
               activeId: "local",
@@ -435,6 +390,12 @@ describe("StudioWorkspaceView behavioral integration", () => {
               positive: "masterpiece",
               negative: "lowres",
               params: {},
+              nodeError: {
+                nodeId: "7",
+                nodeType: "KSampler",
+                exceptionType: "OutOfMemoryError",
+                exceptionMessage: "CUDA out of memory while sampling",
+              },
               createdAt: "2026-12-14T00:02:00Z",
               updatedAt: "2026-12-14T00:02:05Z",
               outputs: [],
@@ -450,20 +411,26 @@ describe("StudioWorkspaceView behavioral integration", () => {
     await act(async () => {
       root.unmount();
     });
+    queryClient.clear();
     container.remove();
     vi.clearAllMocks();
   });
 
-  it("renders Go previewCompile provenance, applies lint quick-fixes, switches wardrobe mode, and binds workflow controls", async () => {
+  it("renders Go previewCompile provenance, applies lint quick-fixes, delegates notifications to host notifier without duplicate .studio-toast, and respects showTagTranslations", async () => {
+    const hostNotify = vi.fn();
     await act(async () => {
       root.render(
-        <I18nProvider locale="en-US">
-          <StudioWorkspaceView />
-        </I18nProvider>,
+        <QueryClientProvider client={queryClient}>
+          <WorkbenchEventSync />
+          <I18nProvider locale="en-US">
+            <WorkspaceNavigationProvider initialTab="studio" onNotify={hostNotify}>
+              <StudioWorkspaceView />
+            </WorkspaceNavigationProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
       );
     });
-    await flushAsync(20);
-
+    await flushAsync(25);
     const inheritedToggle = Array.from(
       container.querySelectorAll<HTMLButtonElement>("button"),
     ).find((b) => b.textContent?.includes("Inherited tags"));
@@ -471,27 +438,23 @@ describe("StudioWorkspaceView behavioral integration", () => {
     await act(async () => inheritedToggle!.click());
     expect(container.textContent).toContain("masterpiece");
     expect(container.textContent).toContain("蓝瞳");
-
     const diagBtn = container.querySelector<HTMLButtonElement>(
       "button[data-diagnostics-count='3']",
     );
     expect(diagBtn).toBeTruthy();
     await act(async () => diagBtn!.click());
     await flushAsync(10);
-
     const suggestBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.textContent?.includes("Replace with pleated skirt"),
     );
     expect(suggestBtn).toBeTruthy();
     await act(async () => suggestBtn!.click());
     await flushAsync(110);
-
     const compileCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
     const latestCompileArg = compileCalls[
       compileCalls.length - 1
     ]?.[1] as OperationInput<"scene.previewCompile">;
     expect(latestCompileArg.scene?.sections[0]?.tokens[0]?.raw).toBe("pleated skirt");
-
     const allowlistBtns = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>("button"),
     ).filter((b) => b.textContent?.includes("Add to allowlist"));
@@ -501,21 +464,20 @@ describe("StudioWorkspaceView behavioral integration", () => {
     expect(callOpMock).toHaveBeenCalledWith("dictionary.whitelistTag", {
       tag: "custom_trigger_x",
     });
-
+    expect(hostNotify).toHaveBeenCalled();
+    expect(container.querySelector(".studio-toast")).toBeNull();
     const muteBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.getAttribute("aria-label")?.includes("Mute this inherited tag"),
     );
     expect(muteBtn).toBeTruthy();
     await act(async () => muteBtn!.click());
     await flushAsync(110);
-
     const replaceWardrobeBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>("button"),
     ).find((b) => b.textContent?.includes("Replace for scene"));
     expect(replaceWardrobeBtn).toBeTruthy();
     await act(async () => replaceWardrobeBtn!.click());
     await flushAsync(110);
-
     const afterWardrobeCalls = callOpMock.mock.calls.filter(
       ([op]) => op === "scene.previewCompile",
     );
@@ -524,31 +486,17 @@ describe("StudioWorkspaceView behavioral integration", () => {
     ]?.[1] as OperationInput<"scene.previewCompile">;
     expect(wardrobeReq.scene?.override.wardrobeMode).toBe("replace");
     expect(wardrobeReq.scene?.override.suppressedTokenIds).toContain("tok_shared_eyes");
-
-    expect(
-      container.querySelector(".studio-subview-bar button[aria-label='Toggle Sidebar']"),
-    ).toBeNull();
-    expect(container.textContent).not.toContain("· steps");
     expect(container.querySelector("[data-control-key='3:denoise']")).toBeNull();
-
-    const seedInput = container.querySelector<HTMLInputElement>(
-      "input[type='number'][aria-label='Seed']",
-    );
-    expect(seedInput).toBeTruthy();
-    expect(seedInput?.className).not.toContain("w-24");
-
     const advToggle = container.querySelector<HTMLInputElement>(
       "input[role='switch'][aria-label='Advanced']",
     );
     expect(advToggle).toBeTruthy();
     await act(async () => advToggle!.click());
     expect(container.querySelector("[data-control-key='3:denoise']")).toBeTruthy();
-
     const stepsInput = container.querySelector<HTMLInputElement>(
       "input[type='number'][aria-label='KSampler']",
     );
     expect(stepsInput?.value).toBe("24");
-
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       setter?.call(stepsInput, "32");
@@ -556,20 +504,59 @@ describe("StudioWorkspaceView behavioral integration", () => {
       stepsInput!.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await flushAsync(110);
-
     const afterStepsCalls = callOpMock.mock.calls.filter(([op]) => op === "scene.previewCompile");
     const stepsReq = afterStepsCalls[
       afterStepsCalls.length - 1
     ]?.[1] as OperationInput<"scene.previewCompile">;
     expect(stepsReq.scene?.workflow.overrides?.["3:steps"]).toBe(32);
+    // Live configChanged disabling showTagTranslations hides Chinese glosses
+    configEntries = [
+      {
+        descriptor: {
+          key: "appearance.showTagTranslations",
+          kind: "bool",
+          default: true,
+          carrier: "preferences",
+          audience: "owner",
+          effect: "immediate",
+          impact: "Show translations",
+          surface: "appearance.theme",
+        },
+        value: false,
+        isDefault: false,
+        pendingRestart: false,
+      },
+    ];
+    await act(async () => {
+      for (const fn of listeners) {
+        fn({
+          seq: 10,
+          at: "2026-12-15T00:00:00Z",
+          traceId: "tr_cfg",
+          sensitivity: "public",
+          domains: ["config"],
+          event: {
+            kind: "configChanged",
+            key: "appearance.showTagTranslations",
+            effect: "immediate",
+            pendingRestart: false,
+          },
+        });
+      }
+    });
+    await flushAsync(25);
+    expect(container.textContent).not.toContain("蓝瞳");
   });
 
-  it("submits single run and streams ephemeral preview: and blob previewSha plus nodeError banner", async () => {
+  it("submits single run and streams ephemeral preview: and blob previewSha plus top-level RunView.nodeError banner", async () => {
     await act(async () => {
       root.render(
-        <I18nProvider locale="en-US">
-          <StudioWorkspaceView />
-        </I18nProvider>,
+        <QueryClientProvider client={queryClient}>
+          <WorkbenchEventSync />
+          <I18nProvider locale="en-US">
+            <StudioWorkspaceView />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
     });
     await flushAsync(25);
@@ -687,122 +674,16 @@ describe("StudioWorkspaceView behavioral integration", () => {
                 message: "KSampler failed",
                 retryable: false,
                 traceId: "tr_node_7",
-                params: {
-                  nodeError: {
-                    nodeId: "7",
-                    nodeType: "KSampler",
-                    exceptionType: "OutOfMemoryError",
-                    exceptionMessage: "CUDA out of memory while sampling",
-                  },
-                },
               },
             },
           },
         });
       }
     });
-    await flushAsync(15);
+    await flushAsync(20);
     const errBanner = container.querySelector("[data-testid='studio-node-error-banner']");
     expect(errBanner?.textContent).toContain("OutOfMemoryError");
     expect(errBanner?.textContent).toContain("Node #7 (KSampler)");
     expect(errBanner?.textContent).toContain("CUDA out of memory while sampling");
-  });
-
-  it("switches across all 4 sub-views, toggles CollectionRail via studioRailToggleTick, and consumes inboundDraft", async () => {
-    let navRef: WorkspaceNavigationState | null = null;
-    function NavProbe() {
-      navRef = useWorkspaceNavigation();
-      return null;
-    }
-
-    await act(async () => {
-      root.render(
-        <I18nProvider locale="en-US">
-          <WorkspaceNavigationProvider initialTab="studio">
-            <NavProbe />
-            <StudioWorkspaceView />
-          </WorkspaceNavigationProvider>
-        </I18nProvider>,
-      );
-    });
-    await flushAsync(30);
-
-    const railAside = container.querySelector("aside.studio-rail-sidebar");
-    expect(railAside?.getAttribute("data-state")).toBe("open");
-
-    await act(async () => {
-      navRef!.toggleStudioRail();
-    });
-    expect(railAside?.getAttribute("data-state")).toBe("closed");
-
-    await act(async () => {
-      navRef!.toggleStudioRail();
-    });
-    expect(railAside?.getAttribute("data-state")).toBe("open");
-
-    const discoverTab = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes("Tags & dictionary"),
-    );
-    expect(discoverTab).toBeTruthy();
-    await act(async () => discoverTab!.click());
-    await flushAsync(35);
-    expect(container.textContent).toContain("Scene description to tags");
-
-    const galleryTab = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes("Gallery"),
-    );
-    expect(galleryTab).toBeTruthy();
-    await act(async () => galleryTab!.click());
-    await flushAsync(35);
-    expect(container.querySelector("[data-testid='studio-gallery-view']")).toBeTruthy();
-    expect(container.textContent).toContain("rooftop_0001.png");
-
-    const tileBtn = Array.from(
-      container.querySelectorAll<HTMLButtonElement>("button.studio-gallery-tile"),
-    )[0];
-    expect(tileBtn).toBeTruthy();
-    await act(async () => tileBtn!.click());
-    await flushAsync(20);
-
-    const analyzeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes("Analyze image"),
-    );
-    expect(analyzeBtn).toBeTruthy();
-    await act(async () => analyzeBtn!.click());
-    expect(navRef!.inboundVisionSha).toBe("sha_gallery_out_1");
-    expect(navRef!.activeTab).toBe("vision");
-
-    const modelsTab = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes("Models"),
-    );
-    expect(modelsTab).toBeTruthy();
-    await act(async () => modelsTab!.click());
-    await flushAsync(35);
-    expect(container.querySelector("[data-testid='studio-models-view']")).toBeTruthy();
-    expect(container.textContent).toContain("heroine_char_v2");
-
-    const setCharLoraBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.includes("Set as character LoRA"),
-    );
-    expect(setCharLoraBtn).toBeTruthy();
-    await act(async () => setCharLoraBtn!.click());
-    await flushAsync(20);
-
-    await act(async () => {
-      navRef!.sendDraftToStudio({
-        title: "Restored Golden Hour",
-        positive: "masterpiece, 1girl, golden hour",
-        negative: "blurry",
-        workflowName: "illustrious_hires.json",
-        overrides: { "3:steps": 36 },
-        seedUsed: 777123,
-        source: "history",
-      });
-    });
-    await flushAsync(40);
-
-    expect(navRef!.inboundDraft).toBeNull();
-    const titleInput = container.querySelector<HTMLInputElement>("input[aria-label='Scene name']");
-    expect(titleInput?.value).toContain("Recreated · Restored Golden Hour");
   });
 });

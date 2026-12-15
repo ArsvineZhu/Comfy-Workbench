@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { createContext, useContext, useEffect } from "react";
 import type { ConfigEntryView } from "@comfy-workbench/protocol";
 import type { Locale } from "./i18n";
 
@@ -27,14 +27,21 @@ export const DEFAULT_APPEARANCE: AppearanceSnapshot = {
   theme: "dark",
   palette: "graphite",
   accent: "blue",
-  uiFontFamily: "",
+  uiFontFamily: "system",
   uiFontScale: "normal",
-  monoFontFamily: "",
+  monoFontFamily: "system",
   monoFontSize: 12,
   tagFontFamily: "ui",
-  tagFontSize: 12,
+  tagFontSize: 11,
   showTagTranslations: true,
 };
+
+const AppearanceContext = createContext<AppearanceSnapshot>(DEFAULT_APPEARANCE);
+export const AppearanceProvider = AppearanceContext.Provider;
+
+export function useAppearance(): AppearanceSnapshot {
+  return useContext(AppearanceContext);
+}
 
 const FONT_SCALE_PX: Readonly<Record<FontScaleName, string>> = {
   compact: "14px",
@@ -98,12 +105,12 @@ export function extractAppearance(
     theme: themeRaw === "light" || themeRaw === "system" ? themeRaw : "dark",
     palette: PALETTES.has(paletteRaw) ? paletteRaw : "graphite",
     accent: ACCENTS.has(accentRaw) ? accentRaw : "blue",
-    uiFontFamily: str("appearance.uiFontFamily", ""),
+    uiFontFamily: str("appearance.uiFontFamily", "system"),
     uiFontScale: SCALES.has(scaleRaw) ? scaleRaw : "normal",
-    monoFontFamily: str("appearance.monoFontFamily", ""),
+    monoFontFamily: str("appearance.monoFontFamily", "system"),
     monoFontSize: Math.min(32, Math.max(8, num("appearance.monoFontSize", 12))),
     tagFontFamily: str("appearance.tagFontFamily", "ui"),
-    tagFontSize: Math.min(28, Math.max(8, num("appearance.tagFontSize", 12))),
+    tagFontSize: Math.min(28, Math.max(8, num("appearance.tagFontSize", 11))),
     showTagTranslations:
       typeof byKey.get("appearance.showTagTranslations") === "boolean"
         ? (byKey.get("appearance.showTagTranslations") as boolean)

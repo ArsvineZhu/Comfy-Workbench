@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { useI18n } from "@/infra/i18n";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
@@ -43,7 +43,9 @@ export function FontCombobox<T extends string>({
 }) {
   const { t } = useI18n();
   const listId = useId();
+  const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const [customMode, setCustomMode] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const customName = custom.trim();
@@ -59,9 +61,11 @@ export function FontCombobox<T extends string>({
       customName && !fonts.some((name) => name.toLowerCase() === customName.toLowerCase())
         ? [customName, ...fonts]
         : fonts;
-    const matches: FontChoice<T>[] = presets
-      .filter((option) => option.label.toLowerCase().includes(normalized))
-      .map((option) => ({ kind: "preset", option, label: option.label }));
+    const matches: FontChoice<T>[] = customMode
+      ? []
+      : presets
+          .filter((option) => option.label.toLowerCase().includes(normalized))
+          .map((option) => ({ kind: "preset", option, label: option.label }));
     for (const family of matchFonts(available, normalized))
       matches.push({ kind: "system", family, label: family });
     if (normalized && !matches.some((option) => option.label.toLowerCase() === normalized)) {
@@ -69,7 +73,7 @@ export function FontCombobox<T extends string>({
       matches.push({ kind: "typed", family, label: t("prefs.fontPicker.useFamily", { family }) });
     }
     return matches;
-  }, [customName, fonts, normalized, open, presets, query, t]);
+  }, [customMode, customName, fonts, normalized, open, presets, query, t]);
 
   const isSelected = (choice: FontChoice<T>) =>
     choice.kind === "preset"
@@ -85,8 +89,19 @@ export function FontCombobox<T extends string>({
   }, [activeId, open]);
 
   const pick = (choice: FontChoice<T>) => {
-    if (choice.kind === "preset") onPreset(choice.option.value);
-    else onFont(choice.family);
+    if (choice.kind === "preset") {
+      if (choice.option.value === "custom") {
+        setCustomMode(true);
+        setQuery(customName);
+        setActiveIndex(null);
+        window.requestAnimationFrame(() => searchRef.current?.focus());
+        return;
+      }
+      onPreset(choice.option.value);
+    } else {
+      onFont(choice.family);
+    }
+    setCustomMode(false);
     setOpen(false);
   };
 
@@ -95,6 +110,7 @@ export function FontCombobox<T extends string>({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
+        setCustomMode(false);
         if (next) {
           setQuery("");
           setActiveIndex(null);
@@ -114,6 +130,7 @@ export function FontCombobox<T extends string>({
       </PopoverTrigger>
       <PopoverContent className="font-picker__popover" aria-label={label} collisionPadding={12}>
         <SearchInput
+          ref={searchRef}
           value={query}
           onValueChange={(next) => {
             setQuery(next);

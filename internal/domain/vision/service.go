@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,23 +29,16 @@ type bgScanPayload struct {
 // Service implements content safety gating, ONNX vision tagging, foreground masking,
 // Oklab palette computation, watermark bounding box detection, and character color extraction.
 type Service struct {
-	dataDir  string
-	repoRoot string
-	db       *store.DB
-	blobs    *store.Blobs
-	work     *work.Engine
-	cfg      *config.Handle
-	worker   *visionworker.Client
-	deps     Deps
-
-	vocabMu     sync.Mutex
-	vocabLoaded bool
-	vocabKey    string
-	vocabPath   string
-	vocabMtime  int64
-	vocabSize   int64
-	vocabHash   string
-	vocabCached nsfwVocabulary
+	dataDir   string
+	repoRoot  string
+	db        *store.DB
+	blobs     *store.Blobs
+	work      *work.Engine
+	cfg       *config.Handle
+	worker    *visionworker.Client
+	deps      Deps
+	vocabMu   sync.Mutex
+	vocabSnap atomic.Pointer[nsfwVocabSnapshot]
 }
 
 func New(dataDir, repoRoot string, db *store.DB, blobs *store.Blobs, workEngine *work.Engine, cfg *config.Handle, worker *visionworker.Client, deps Deps) *Service {
@@ -84,40 +78,9 @@ func (s *Service) syncWorkerOptions() {
 
 func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-func hasParentTraversal(raw string) bool {
-	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func isPathWithinRoot(root, candidate string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	if realR, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
-		absRoot = realR
-	}
-	absCand, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
-	}
-	if realC, cErr := filepath.EvalSymlinks(absCand); cErr == nil {
-		absCand = realC
-	}
-	rel, err := filepath.Rel(absRoot, absCand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func (s *Service) resolveRepoOrDataFile(relPath string) (string, os.FileInfo) {
 	clean := strings.TrimSpace(relPath)
-	if clean == "" || hasParentTraversal(clean) {
+	if clean == "" || contract.HasParentTraversal(clean) {
 		return "", nil
 	}
 	var roots []string
@@ -129,7 +92,7 @@ func (s *Service) resolveRepoOrDataFile(relPath string) (string, os.FileInfo) {
 	}
 	if filepath.IsAbs(clean) {
 		for _, root := range roots {
-			if isPathWithinRoot(root, clean) {
+			if contract.IsWithinRoot(root, clean) {
 				if st, err := os.Stat(clean); err == nil && !st.IsDir() {
 					return clean, st
 				}
@@ -139,7 +102,7 @@ func (s *Service) resolveRepoOrDataFile(relPath string) (string, os.FileInfo) {
 	}
 	for _, root := range roots {
 		p := filepath.Join(root, clean)
-		if isPathWithinRoot(root, p) {
+		if contract.IsWithinRoot(root, p) {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				return p, st
 			}
@@ -276,8 +239,6 @@ func (s *Service) Analyze(ctx context.Context, access auth.Access, in contract.V
 	}
 
 	var skippedSteps []string
-	var tags []contract.AssetTagScore
-	var provider string
 	tags, provider, pixErr := s.runPixAITag(ctx, imgPath, in.PreferGPU)
 	if pixErr != nil {
 		if diag.CodeOf(pixErr) != contract.ErrModelNotReady {
@@ -462,8 +423,41 @@ func (s *Service) readStoredAutoTags(ctx context.Context, sha string) ([]contrac
 	return out, err
 }
 
-func canonicalVisionTagKey(raw string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), "_")
+func mergeEffectiveVisionTags(autoTags []contract.AssetTagScore, userTags []contract.AssetUserTag) []string {
+	removed := make(map[string]bool, len(userTags))
+	var added []string
+	for _, ut := range userTags {
+		key := contract.CanonicalTagKey(ut.Tag)
+		if key == "" {
+			continue
+		}
+		switch ut.State {
+		case "removed":
+			removed[key] = true
+		case "added":
+			if !slices.Contains(added, key) {
+				added = append(added, key)
+			}
+		}
+	}
+	slices.Sort(added)
+	seen := make(map[string]bool, len(autoTags)+len(added))
+	out := make([]string, 0, len(autoTags)+len(added))
+	for _, ts := range autoTags {
+		if strings.HasPrefix(strings.ToLower(ts.Category), "rating") || strings.HasPrefix(strings.ToLower(ts.Tag), "rating:") {
+			continue
+		}
+		key := contract.CanonicalTagKey(ts.Tag)
+		if key != "" && !removed[key] && !seen[key] {
+			seen[key], out = true, append(out, key)
+		}
+	}
+	for _, key := range added {
+		if !removed[key] && !seen[key] {
+			seen[key], out = true, append(out, key)
+		}
+	}
+	return out
 }
 
 func (s *Service) ReadEffectiveTags(ctx context.Context, sha string) ([]string, error) {
@@ -483,37 +477,7 @@ func (s *Service) ReadEffectiveTags(ctx context.Context, sha string) ([]string, 
 			userTags = ut
 		}
 	}
-	removed := map[string]bool{}
-	var added []string
-	for _, ut := range userTags {
-		key := canonicalVisionTagKey(ut.Tag)
-		if key == "" {
-			continue
-		}
-		switch ut.State {
-		case "removed":
-			removed[key] = true
-		case "added":
-			added = append(added, key)
-		}
-	}
-	seen := map[string]bool{}
-	out := []string{}
-	for _, ts := range autoTags {
-		if strings.HasPrefix(strings.ToLower(ts.Category), "rating") || strings.HasPrefix(strings.ToLower(ts.Tag), "rating:") {
-			continue
-		}
-		key := canonicalVisionTagKey(ts.Tag)
-		if key != "" && !removed[key] && !seen[key] {
-			seen[key], out = true, append(out, key)
-		}
-	}
-	for _, key := range added {
-		if !removed[key] && !seen[key] {
-			seen[key], out = true, append(out, key)
-		}
-	}
-	return out, nil
+	return mergeEffectiveVisionTags(autoTags, userTags), nil
 }
 
 func (s *Service) Unload(ctx context.Context, _ auth.Access, in contract.VisionUnloadInput) (contract.VisionUnloadOutput, error) {

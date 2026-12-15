@@ -1,13 +1,11 @@
 import { useState } from "react";
 import {
-  Check,
   Cloud,
   Copy,
   HardDriveDownload,
   KeyRound,
   Link2,
   Play,
-  Plus,
   PowerOff,
   Share2,
 } from "lucide-react";
@@ -29,10 +27,6 @@ import {
   CardHeader,
   CardTitle,
   ConfirmDialog,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
   Input,
   Select,
   SelectContent,
@@ -40,356 +34,9 @@ import {
   SelectTrigger,
   SelectValue,
   Switch,
-  formatBinaryBytes,
 } from "../../ui";
-import { COLAB_GPU_OPTIONS, FRIENDLY_MODEL_TITLES, formatTierLabel } from "./computeTypes";
-
-export interface ComputeStageProfileRowProps {
-  readonly profiles: readonly StageProfileView[];
-  readonly models: readonly ModelEntry[];
-  readonly profile: string;
-  readonly stageInclude: readonly string[];
-  readonly stageDriveLoras: boolean;
-  readonly onSelectProfile: (profile: string) => void;
-  readonly onChangeInclude: (include: string[]) => void;
-  readonly onChangeDriveLoras: (enabled: boolean) => void;
-}
-
-export function ComputeStageProfileRow({
-  profiles,
-  models,
-  profile,
-  stageInclude,
-  stageDriveLoras,
-  onSelectProfile,
-  onChangeInclude,
-  onChangeDriveLoras,
-}: ComputeStageProfileRowProps) {
-  const { t } = useI18n();
-  const [showRequired, setShowRequired] = useState(false);
-  const [showOptionalPicker, setShowOptionalPicker] = useState(false);
-
-  const profileOptions =
-    profiles.length > 0
-      ? profiles
-      : [
-          { name: "wai", groups: ["checkpoints"], totalBytes: 0, modelsCount: 0 },
-          { name: "noobai", groups: ["checkpoints"], totalBytes: 0, modelsCount: 0 },
-          { name: "all", groups: ["checkpoints"], totalBytes: 0, modelsCount: 0 },
-          { name: "none", groups: [], totalBytes: 0, modelsCount: 0 },
-        ];
-
-  const activeProfile = profileOptions.find((p) => p.name === profile) ?? profileOptions[0]!;
-
-  const requiredSpecs =
-    activeProfile.models && activeProfile.models.length > 0
-      ? activeProfile.models.filter((m) => m.tier === "required")
-      : models
-          .map((m) => m.spec)
-          .filter(
-            (s) =>
-              s.tier === "required" &&
-              (activeProfile.groups.length === 0 || activeProfile.groups.includes(s.group)),
-          );
-
-  const optionalSpecs = models.map((m) => m.spec).filter((s) => s.tier !== "required");
-
-  const includeSet = new Set(stageInclude);
-  const addedBytes = optionalSpecs
-    .filter((s) => includeSet.has(s.id))
-    .reduce((acc, s) => acc + s.bytes, 0);
-  const totalBytes = activeProfile.totalBytes + addedBytes;
-
-  const toggleOptional = (id: string) => {
-    if (includeSet.has(id)) {
-      onChangeInclude(stageInclude.filter((x) => x !== id));
-    } else {
-      onChangeInclude([...stageInclude, id]);
-    }
-  };
-
-  const profileTitle = (name: string): string => {
-    if (name === "wai") return t("compute.stageProfile.wai.title");
-    if (name === "noobai") return t("compute.stageProfile.noobai.title");
-    if (name === "all") return t("compute.stageProfile.all.title");
-    if (name === "none") return t("compute.stageProfile.none.title");
-    return name;
-  };
-
-  const optionalTiers: readonly StageTier[] = ["styleLora", "characterLora", "optionalExtra"];
-
-  return (
-    <div className="stage-profile text-xs">
-      <div className="stage-profile__top">
-        <div className="space-y-0.5">
-          <div className="font-semibold">{t("compute.stageProfile")}</div>
-          <div className="text-[11px] text-[var(--fg-muted)]">{t("compute.stageProfileSub")}</div>
-        </div>
-        <div className="w-56">
-          <Select value={activeProfile.name} onValueChange={onSelectProfile}>
-            <SelectTrigger aria-label={t("compute.stageProfile")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {profileOptions.map((prof) => (
-                <SelectItem key={prof.name} value={prof.name}>
-                  {profileTitle(prof.name)} ({formatBinaryBytes(prof.totalBytes)})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      <div className="stage-profile__summary">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="stage-profile__chips">
-            <Badge variant="blue">{t("compute.stageProfile.requiredBadge")}</Badge>
-            <span className="stage-profile__chip">
-              {activeProfile.modelsCount} · {formatBinaryBytes(activeProfile.totalBytes)}
-            </span>
-            {stageInclude.map((id) => (
-              <button
-                key={id}
-                type="button"
-                className="stage-profile__chip stage-profile__chip--added"
-                onClick={() => toggleOptional(id)}
-              >
-                <span>+{FRIENDLY_MODEL_TITLES[id] ?? id}</span>
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
-            {requiredSpecs.length > 0 ? (
-              <Button size="sm" variant="ghost" onClick={() => setShowRequired((prev) => !prev)}>
-                {showRequired
-                  ? t("compute.stageProfile.hideRequired")
-                  : t("compute.stageProfile.showRequired")}
-              </Button>
-            ) : null}
-            {optionalSpecs.length > 0 ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowOptionalPicker((prev) => !prev)}
-              >
-                <Plus className="h-3 w-3" />
-                <span>
-                  {showOptionalPicker
-                    ? t("compute.stageProfile.hideMore")
-                    : t("compute.stageProfile.addMore")}
-                </span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        {showRequired && requiredSpecs.length > 0 ? (
-          <div className="grid grid-cols-1 gap-1 border-t border-[var(--border-hairline)] pt-2 text-[11px] sm:grid-cols-2">
-            {requiredSpecs.map((spec) => (
-              <div key={spec.id} className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono">
-                  {FRIENDLY_MODEL_TITLES[spec.id] ?? spec.saveAs}
-                </span>
-                <span className="font-mono text-[var(--fg-muted)]">
-                  {formatBinaryBytes(spec.bytes)}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
-          <div>
-            <div className="font-medium">{t("compute.stageProfile.driveLorasLabel")}</div>
-            <div className="text-[11px] text-[var(--fg-muted)]">
-              {t("compute.stageProfile.driveLorasSub")}
-            </div>
-          </div>
-          <Switch
-            checked={stageDriveLoras}
-            onCheckedChange={onChangeDriveLoras}
-            aria-label={t("compute.includeDriveLoras")}
-          />
-        </div>
-      </div>
-
-      {showOptionalPicker && optionalSpecs.length > 0 ? (
-        <div className="stage-profile__picker">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold">{t("compute.stageProfile.pickerTitle")}</span>
-            {stageInclude.length > 0 ? (
-              <Button size="sm" variant="ghost" onClick={() => onChangeInclude([])}>
-                {t("compute.stageProfile.clearExtra")}
-              </Button>
-            ) : null}
-          </div>
-          {optionalTiers.map((tier) => {
-            const tierModels = optionalSpecs.filter((s) => s.tier === tier);
-            if (tierModels.length === 0) return null;
-            return (
-              <div key={tier} className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--fg-muted)]">
-                  {formatTierLabel(tier, t)}
-                </div>
-                <div className="stage-profile__grid">
-                  {tierModels.map((spec) => {
-                    const checked = includeSet.has(spec.id);
-                    return (
-                      <button
-                        key={spec.id}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={checked}
-                        className="stage-profile__pick"
-                        onClick={() => toggleOptional(spec.id)}
-                      >
-                        <span className="flex items-center gap-1.5 truncate font-mono text-[11px]">
-                          {checked ? <Check className="h-3 w-3 text-[var(--geist-green)]" /> : null}
-                          <span className="truncate">
-                            {FRIENDLY_MODEL_TITLES[spec.id] ?? spec.saveAs}
-                          </span>
-                        </span>
-                        <span className="font-mono text-[11px] text-[var(--fg-muted)]">
-                          {formatBinaryBytes(spec.bytes)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-          <div className="flex justify-between border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--fg-muted)]">
-            <span>
-              {t("compute.stageProfile.totalEstimate", {
-                count: activeProfile.modelsCount + stageInclude.length,
-                size: formatBinaryBytes(totalBytes),
-              })}
-            </span>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export interface ComputeCreateColabDialogProps {
-  readonly open: boolean;
-  readonly profiles: readonly StageProfileView[];
-  readonly models: readonly ModelEntry[];
-  readonly busy: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onLaunchColab: (input: ComputeColabUpInput) => Promise<void>;
-}
-
-export function ComputeCreateColabDialog({
-  open,
-  profiles,
-  models,
-  busy,
-  onOpenChange,
-  onLaunchColab,
-}: ComputeCreateColabDialogProps) {
-  const { t } = useI18n();
-  const [form, setForm] = useState({
-    gpu: "L4",
-    sessionName: "comfy-l4",
-    profile: "wai",
-    include: [] as string[],
-    driveLoras: false,
-  });
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
-        <DialogTitle className="flex items-center gap-2 text-sm">
-          <Cloud className="h-4 w-4 text-[var(--geist-blue)]" />
-          <span>{t("compute.createColabTitle")}</span>
-        </DialogTitle>
-        <DialogDescription>{t("compute.createColabDesc")}</DialogDescription>
-
-        <div className="space-y-3 text-xs">
-          <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)]">
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="text-[var(--fg-secondary)]">{t("compute.gpuSpec")}</span>
-              <div className="w-44">
-                <Select
-                  value={form.gpu}
-                  onValueChange={(gpu) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      gpu,
-                      sessionName: `comfy-${gpu.toLowerCase()}`,
-                    }))
-                  }
-                >
-                  <SelectTrigger aria-label={t("compute.gpuSpec")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {COLAB_GPU_OPTIONS.map((opt) => (
-                      <SelectItem key={opt} value={opt}>
-                        NVIDIA {opt}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="text-[var(--fg-secondary)]">{t("compute.sessionName")}</span>
-              <Input
-                value={form.sessionName}
-                onChange={(e) => {
-                  const sessionName = e.currentTarget.value;
-                  setForm((prev) => ({ ...prev, sessionName }));
-                }}
-                aria-label={t("compute.sessionName")}
-                className="w-44 font-mono"
-              />
-            </div>
-
-            <ComputeStageProfileRow
-              profiles={profiles}
-              models={models}
-              profile={form.profile}
-              stageInclude={form.include}
-              stageDriveLoras={form.driveLoras}
-              onSelectProfile={(profile) => setForm((prev) => ({ ...prev, profile }))}
-              onChangeInclude={(include) => setForm((prev) => ({ ...prev, include }))}
-              onChangeDriveLoras={(driveLoras) => setForm((prev) => ({ ...prev, driveLoras }))}
-            />
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() => {
-                onOpenChange(false);
-                void onLaunchColab({
-                  sessionName: form.sessionName.trim() || `comfy-${form.gpu.toLowerCase()}`,
-                  gpu: form.gpu,
-                  stageProfile: form.profile,
-                  mountDrive: true,
-                  openTunnel: true,
-                });
-              }}
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>{t("compute.createColabSubmit")}</span>
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
+import { ComputeStageProfileRow, DEFAULT_COLAB_STAGE_TIERS } from "./ComputeStageProfileRow";
+import { COLAB_GPU_OPTIONS } from "./computeTypes";
 
 export interface ComputeColabPanelProps {
   readonly colabAuthed: boolean;
@@ -435,6 +82,7 @@ export function ComputeColabPanel({
     sessionName: "comfy-l4",
     gpu: "L4",
     profile: "wai",
+    tiers: [...DEFAULT_COLAB_STAGE_TIERS] as StageTier[],
     include: [] as string[],
     driveLoras: false,
     mountDrive: true,
@@ -456,6 +104,9 @@ export function ComputeColabPanel({
       sessionName: upForm.sessionName.trim() || "comfy-l4",
       gpu: upForm.gpu,
       stageProfile: upForm.profile,
+      tiers: upForm.tiers,
+      ...(upForm.include.length > 0 ? { include: upForm.include } : {}),
+      includeDriveLoras: upForm.driveLoras,
       mountDrive: upForm.mountDrive,
       openTunnel: upForm.openTunnel,
       localPort,
@@ -558,6 +209,8 @@ export function ComputeColabPanel({
                   void onStageColab({
                     sessionName: upForm.sessionName.trim() || undefined,
                     stageProfile: upForm.profile,
+                    tiers: upForm.tiers,
+                    ...(upForm.include.length > 0 ? { include: upForm.include } : {}),
                     includeDriveLoras: upForm.driveLoras,
                   })
                 }
@@ -664,9 +317,11 @@ export function ComputeColabPanel({
               profiles={stageProfiles}
               models={models}
               profile={upForm.profile}
+              stageTiers={upForm.tiers}
               stageInclude={upForm.include}
               stageDriveLoras={upForm.driveLoras}
               onSelectProfile={(profile) => setUpForm((prev) => ({ ...prev, profile }))}
+              onChangeTiers={(tiers) => setUpForm((prev) => ({ ...prev, tiers }))}
               onChangeInclude={(include) => setUpForm((prev) => ({ ...prev, include }))}
               onChangeDriveLoras={(driveLoras) => setUpForm((prev) => ({ ...prev, driveLoras }))}
             />

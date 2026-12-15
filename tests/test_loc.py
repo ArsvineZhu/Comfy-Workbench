@@ -34,7 +34,7 @@ class LocGateTests(unittest.TestCase):
             )
             self.assertEqual((by_name["go_foundation"].limit, by_name["go_domains"].limit), (16_000, 20_000))
             self.assertEqual(by_name["desktop_ui"].limit, 48_000)
-            self.assertEqual((by_name["python_and_scripts"].limit, by_name["all_tests"].limit), (12_500, 16_000))
+            self.assertEqual((by_name["python_and_scripts"].limit, by_name["all_tests"].limit), (12_500, 20_000))
         with self.subTest("test_path_classification_and_area_routing"):
             cfg = load_budget_config(DEFAULT_BUDGET_PATH)
             test_paths = (

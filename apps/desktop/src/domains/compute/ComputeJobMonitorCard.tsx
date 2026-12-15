@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Check, Send, ShieldAlert, Square, Terminal, X } from "lucide-react";
+import { Check, ShieldAlert, Square, Terminal, X } from "lucide-react";
 import type { JobView } from "@comfy-workbench/protocol";
 import { useI18n } from "../../infra/i18n";
 import {
@@ -9,7 +8,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  Input,
+  InteractivePromptBanner,
   JobProgressBar,
   JobStatusBadge,
 } from "../../ui";
@@ -21,7 +20,6 @@ export interface ComputeJobMonitorCardProps {
   readonly busy: boolean;
   readonly onApprove: (jobId: string) => Promise<void>;
   readonly onReject: (jobId: string) => Promise<void>;
-  readonly onReplyInput: (jobId: string, value: string) => Promise<void>;
   readonly onCancel: (jobId: string) => Promise<void>;
   readonly onDismiss: () => void;
 }
@@ -32,13 +30,12 @@ export function ComputeJobMonitorCard({
   busy,
   onApprove,
   onReject,
-  onReplyInput,
   onCancel,
   onDismiss,
 }: ComputeJobMonitorCardProps) {
   const { t } = useI18n();
-  const [replyText, setReplyText] = useState("");
   const terminal = isTerminalJobStatus(job.status);
+  const riskProtectedApproval = isRiskProtectedApprovalJob(job);
 
   return (
     <Card data-testid="compute-job-monitor">
@@ -73,7 +70,7 @@ export function ComputeJobMonitorCard({
       <CardContent className="space-y-2.5 text-xs">
         <JobProgressBar job={job} />
 
-        {isRiskProtectedApprovalJob(job) ? (
+        {riskProtectedApproval ? (
           <div className="compute-approval-banner">
             <div className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 text-[var(--geist-amber)]" />
@@ -101,35 +98,9 @@ export function ComputeJobMonitorCard({
               </Button>
             </div>
           </div>
-        ) : null}
-
-        {job.status === "waitingInput" && job.pendingPrompt ? (
-          <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-app)] p-2.5">
-            <p className="font-medium">{job.pendingPrompt.title}</p>
-            <div className="flex items-center gap-2">
-              <Input
-                type={job.pendingPrompt.secret ? "password" : "text"}
-                value={replyText}
-                onChange={(e) => setReplyText(e.currentTarget.value)}
-                placeholder={t("compute.jobReplyPlaceholder")}
-                aria-label={t("compute.jobReplyPlaceholder")}
-              />
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || !replyText.trim()}
-                onClick={() => {
-                  const val = replyText.trim();
-                  setReplyText("");
-                  void onReplyInput(job.id, val);
-                }}
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>{t("common.confirm")}</span>
-              </Button>
-            </div>
-          </div>
-        ) : null}
+        ) : (
+          <InteractivePromptBanner job={job} />
+        )}
 
         {job.error ? (
           <div className="rounded-md bg-[var(--geist-red-soft)] px-2.5 py-1.5 text-[var(--geist-red)]">

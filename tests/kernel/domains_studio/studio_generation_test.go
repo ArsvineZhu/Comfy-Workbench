@@ -286,6 +286,7 @@ func TestGenerationFourPhaseLifecycleWSDropBatchesCancelAndSlots(t *testing.T) {
 	_ = json.Unmarshal(subRaw, &submitted)
 	doneRun := waitRunTerminal(t, genSvc, submitted.SubmissionID)
 	failIf(t, doneRun.State != "succeeded" || len(doneRun.Outputs) != 1 || doneRun.Outputs[0].AssetSHA256 == "", "expected succeeded 4-phase run with 1 output, got %+v", doneRun)
+	failIf(t, doneRun.Params["overrides"] == nil || doneRun.Params["inputAssets"] == nil, "expected persisted overrides and inputAssets in RunView.Params, got %+v", doneRun.Params)
 	if inputs, iErr := genSvc.GetRunInputs(ctx, submitted.SubmissionID); iErr != nil || len(inputs) == 0 || inputs[0].UploadedName == "" {
 		t.Fatalf("expected uploaded run_inputs snapshot, got %+v (%v)", inputs, iErr)
 	}
@@ -306,9 +307,19 @@ func TestGenerationFourPhaseLifecycleWSDropBatchesCancelAndSlots(t *testing.T) {
 	mockComfy.mu.Unlock()
 	errRun, err := genSvc.SubmitRun(ctx, "owner", contract.RunSubmitRequest{WorkflowName: "NoobAI-VPred-V1", Positive: "oom test"})
 	mustOK(t, err, err)
-	if failedRun := waitRunTerminal(t, genSvc, errRun.SubmissionID); failedRun.State != "failed" || failedRun.InstanceKind != "colab" {
-		t.Fatalf("expected failed colab run, got %+v", failedRun)
+	failedRun := waitRunTerminal(t, genSvc, errRun.SubmissionID)
+	if failedRun.State != "failed" || failedRun.InstanceKind != "colab" || failedRun.Error == nil || failedRun.NodeError == nil || failedRun.NodeError.NodeID != "29" {
+		t.Fatalf("expected failed colab run with hydrated Error and NodeError, got %+v", failedRun)
 	}
+	listedRuns, err := genSvc.ListRuns(ctx, 20)
+	mustOK(t, err, err)
+	var sawHydratedFailed bool
+	for _, lr := range listedRuns {
+		if lr.SubmissionID == errRun.SubmissionID {
+			sawHydratedFailed = lr.Error != nil && lr.NodeError != nil && lr.NodeError.NodeID == "29"
+		}
+	}
+	failIfMsg(t, !sawHydratedFailed, "expected ListRuns to hydrate RunView.Error and RunView.NodeError")
 	jobsList, _ := env.eng.List(ctx, nil, 20)
 	sawRemoteJob := false
 	for _, jv := range jobsList {
@@ -346,6 +357,8 @@ func TestGenerationFourPhaseLifecycleWSDropBatchesCancelAndSlots(t *testing.T) {
 			failIf(t, it.Status != "succeeded", "expected batch %s item %d succeeded, got %+v", bid, it.Position, it)
 		}
 	}
+	listedBatches, err := genSvc.ListBatches(ctx, 10)
+	failIf(t, err != nil || len(listedBatches) < 2 || len(listedBatches[0].Items) == 0, "expected ListBatches to batch-load items, got %+v err=%v", listedBatches, err)
 	mockComfy.interrupted.Store(0)
 	mockComfy.mu.Lock()
 	mockComfy.mode = "slow_cancel"

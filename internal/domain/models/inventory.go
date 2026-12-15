@@ -20,71 +20,16 @@ import (
 
 var modelFileExts = []string{".safetensors", ".ckpt", ".pt", ".pth", ".onnx", ".bin"}
 
-func hasParentTraversal(raw string) bool {
-	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func evalExistingAncestor(absTarget string) (string, error) {
-	cur := absTarget
-	var tail []string
-	for {
-		if _, err := os.Lstat(cur); err == nil {
-			resolved, rErr := filepath.EvalSymlinks(cur)
-			if rErr != nil {
-				return "", rErr
-			}
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return resolved, nil
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return absTarget, nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
-}
-
-func isWithinManagedRoot(root, candidate string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	if realR, rErr := evalExistingAncestor(absRoot); rErr == nil {
-		absRoot = realR
-	}
-	absCand, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
-	}
-	realCand, err := evalExistingAncestor(absCand)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(absRoot, realCand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func (s *Service) validateManagedModelPath(candidate string) (string, error) {
 	clean := strings.TrimSpace(candidate)
-	if clean == "" || hasParentTraversal(clean) {
+	if clean == "" || contract.HasParentTraversal(clean) {
 		return "", diag.NewFault(contract.ErrValidation, "invalid model filesystem path", map[string]any{"path": candidate})
 	}
 	absCand, err := filepath.Abs(clean)
 	if err != nil {
 		return "", diag.Wrap(err, contract.ErrValidation, "invalid model filesystem path", map[string]any{"path": candidate})
 	}
-	if !isWithinManagedRoot(s.comfyRoot, absCand) && !isWithinManagedRoot(s.visionDir, absCand) {
+	if !contract.IsWithinRoot(s.comfyRoot, absCand) && !contract.IsWithinRoot(s.visionDir, absCand) {
 		return "", diag.NewFault(contract.ErrValidation, "model path escapes managed model directories", map[string]any{"path": candidate})
 	}
 	return absCand, nil
@@ -96,7 +41,7 @@ func (s *Service) resolveSafeModelDestPath(dest, saveAs string) (string, error) 
 		return "", diag.NewFault(contract.ErrValidation, "model saveAs must be a single safe filename", map[string]any{"saveAs": saveAs})
 	}
 	cleanDest := strings.TrimPrefix(strings.TrimSpace(filepath.ToSlash(dest)), "/")
-	if cleanDest == "" || cleanDest == "." || hasParentTraversal(cleanDest) || strings.ContainsRune(cleanDest, ':') || filepath.IsAbs(dest) {
+	if cleanDest == "" || cleanDest == "." || contract.HasParentTraversal(cleanDest) || strings.ContainsRune(cleanDest, ':') || filepath.IsAbs(dest) {
 		return "", diag.NewFault(contract.ErrValidation, "model dest must be a clean relative directory path", map[string]any{"dest": dest})
 	}
 	joined := filepath.Join(s.comfyRoot, filepath.FromSlash(cleanDest), cleanSave)
@@ -125,7 +70,7 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 	for _, e := range entries {
 		cand := cmp.Or(e.LocalPath, s.resolveModelDestPath(e.Spec.Dest, e.Spec.SaveAs))
 		knownPaths[filepath.Clean(cand)] = true
-		if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() && isWithinManagedRoot(s.comfyRoot, cand) {
+		if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() && contract.IsWithinRoot(s.comfyRoot, cand) {
 			patches = append(patches, statusPatch{
 				id:        e.Spec.ID,
 				installed: 1,
@@ -174,7 +119,7 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 			}
 		}
 		emitModelEvent(c, "inventory", contract.EventResourceChanged{
-			Resource: contract.ResourceRef{Kind: resKindModel, ID: "inventory"},
+			Resource: contract.ResourceRef{Kind: contract.ResModel, ID: "inventory"},
 			Action:   "updated",
 		})
 		return nil
@@ -186,7 +131,7 @@ func (s *Service) ScanInventory(ctx context.Context) ([]contract.ModelEntry, err
 
 func (s *Service) discoverLocalModelEntry(modelsRoot, path string, d fs.DirEntry, walkErr error, knownPaths map[string]bool) (contract.ModelEntry, bool) {
 	cleanP := filepath.Clean(path)
-	if walkErr != nil || d.IsDir() || knownPaths[cleanP] || !slices.Contains(modelFileExts, strings.ToLower(filepath.Ext(d.Name()))) || !isWithinManagedRoot(modelsRoot, cleanP) {
+	if walkErr != nil || d.IsDir() || knownPaths[cleanP] || !slices.Contains(modelFileExts, strings.ToLower(filepath.Ext(d.Name()))) || !contract.IsWithinRoot(modelsRoot, cleanP) {
 		return contract.ModelEntry{}, false
 	}
 	info, iErr := os.Stat(cleanP)
@@ -252,7 +197,7 @@ func (s *Service) VerifyModel(ctx context.Context, id string) (contract.ModelEnt
 			return uErr
 		}
 		emitModelEvent(c, entry.Spec.ID, contract.EventResourceChanged{
-			Resource: contract.ResourceRef{Kind: resKindModel, ID: entry.Spec.ID},
+			Resource: contract.ResourceRef{Kind: contract.ResModel, ID: entry.Spec.ID},
 			Action:   "updated",
 		})
 		return nil

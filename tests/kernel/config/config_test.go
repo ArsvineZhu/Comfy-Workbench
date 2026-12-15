@@ -48,7 +48,7 @@ func (r *recordingDiskCommitter) last() recordedCommit {
 
 func TestGeneratedRegistryDefaultsAndTypedSnapshots(t *testing.T) {
 	descs := config.RegistryDescriptors()
-	failIf(t, len(descs) != 142, "len(RegistryDescriptors()) = %d, want 142", len(descs))
+	failIf(t, len(descs) != 134, "len(RegistryDescriptors()) = %d, want 134", len(descs))
 	h, err := config.Load(t.TempDir())
 	mustOKf(t, err, "Load empty dir: %v", err)
 	prefs := h.Prefs()
@@ -67,7 +67,7 @@ func TestGeneratedRegistryDefaultsAndTypedSnapshots(t *testing.T) {
 	failIf(t, prefs.Auth.Token.DefaultExpiry != 720*time.Hour || prefs.Ui.Gallery.PageSize != 80, "unexpected auth/ui preference defaults: expiry=%v pageSize=%d", prefs.Auth.Token.DefaultExpiry, prefs.Ui.Gallery.PageSize)
 	failIf(t, tuning.Diag.Stream.MaxBytes != int64(10485760) || tuning.Diag.Stream.KeepFiles != 3, "unexpected diag.stream defaults: %+v", tuning.Diag.Stream)
 	failIf(t, tuning.Work.Slots.LocalGpu != 1 || tuning.Work.Slots.Network != 4 || tuning.Work.ShutdownGrace != 10*time.Second, "unexpected work tuning defaults: %+v", tuning.Work)
-	failIf(t, len(h.List()) != 142 || len(h.Descriptors()) != 142, "List/Descriptors length mismatch")
+	failIf(t, len(h.List()) != 134 || len(h.Descriptors()) != 134, "List/Descriptors length mismatch")
 }
 
 func TestLoadValidationErrorsIncludeFileAndKeyPath(t *testing.T) {
@@ -205,6 +205,90 @@ func TestLockFreeConcurrentSnapshotsUnderRace(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestEveryRegisteredConfigKeyHasLiveProductionConsumer(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	mustOKf(t, err, "resolve repo root: %v", err)
+
+	type prodFile struct {
+		rel  string
+		body string
+		isGo bool
+	}
+	var files []prodFile
+	for _, dir := range []string{"cmd", "internal", "apps/desktop/src", "python"} {
+		base := filepath.Join(repoRoot, filepath.FromSlash(dir))
+		walkErr := filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			ext := filepath.Ext(path)
+			if ext != ".go" && ext != ".ts" && ext != ".tsx" && ext != ".py" {
+				return nil
+			}
+			rel, relErr := filepath.Rel(repoRoot, path)
+			if relErr != nil {
+				return relErr
+			}
+			slashRel := filepath.ToSlash(rel)
+			if strings.HasPrefix(slashRel, "internal/config/") ||
+				strings.HasPrefix(slashRel, "apps/desktop/src/infra/i18n/") ||
+				strings.HasSuffix(slashRel, "_test.go") ||
+				strings.Contains(slashRel, "/tests/") {
+				return nil
+			}
+			raw, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			files = append(files, prodFile{rel: slashRel, body: string(raw), isGo: ext == ".go"})
+			return nil
+		})
+		mustOKf(t, walkErr, "walk %s: %v", dir, walkErr)
+	}
+	failIf(t, len(files) < 50, "expected >= 50 production source files, got %d", len(files))
+
+	pascal := func(seg string) string {
+		if seg == "" {
+			return ""
+		}
+		return strings.ToUpper(seg[:1]) + seg[1:]
+	}
+
+	var deadKeys []string
+	for _, desc := range config.RegistryDescriptors() {
+		rawSegs := strings.Split(desc.Key, ".")
+		parts := make([]string, 0, len(rawSegs))
+		for _, s := range rawSegs {
+			parts = append(parts, pascal(s))
+		}
+		leafSel := "." + parts[len(parts)-1]
+		parentTok := parts[0]
+		if len(parts) >= 2 {
+			parentTok = parts[len(parts)-2]
+		}
+		quotedDouble := `"` + desc.Key + `"`
+		quotedSingle := `'` + desc.Key + `'`
+
+		matched := false
+		for _, f := range files {
+			if strings.Contains(f.body, quotedDouble) || strings.Contains(f.body, quotedSingle) {
+				matched = true
+				break
+			}
+			if f.isGo && strings.Contains(f.body, leafSel) && strings.Contains(f.body, parentTok) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			deadKeys = append(deadKeys, desc.Key)
+		}
+	}
+	if len(deadKeys) > 0 {
+		t.Fatalf("found %d registered config keys with zero production consumers: %v", len(deadKeys), deadKeys)
+	}
 }
 
 func mustOKf(t testing.TB, err error, format string, args ...any) {

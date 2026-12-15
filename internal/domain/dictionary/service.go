@@ -1,7 +1,6 @@
 package dictionary
 
 import (
-	"cmp"
 	"comfy-workbench/internal/config"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/store"
@@ -11,26 +10,24 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
+	"sync/atomic"
 )
 
-var (
-	defaultNSFWExact = []string{
-		"nude", "completely_nude", "naked", "topless", "bottomless", "nipples", "erect_nipples", "puffy_nipples", "areolae", "areola",
-		"pussy", "vaginal", "clitoris", "labia", "vulva", "pubic_hair", "penis", "erection", "testicles", "anus", "genitals",
-		"no_panties", "no_underwear", "cum", "cumshot", "creampie", "bukkake", "orgasm", "futanari", "sex", "group_sex", "penetration",
-		"fellatio", "cunnilingus", "paizuri", "handjob", "masturbation", "fingering", "ahegao", "spread_pussy", "uncensored", "censored",
-		"mosaic_censoring", "hentai", "r-18", "r18", "nsfw", "rating:explicit", "rating:e", "underboob", "sideboob", "panty_peek",
-		"upskirt", "cameltoe", "no_bra", "see-through", "micro_bikini", "lingerie", "bondage", "bdsm",
-		"cleft_of_venus", "breasts", "small_breasts", "undressing", "underwear", "panties", "bra", "pantyhose_pull", "clothes_pull",
-	}
-	defaultNSFWPrefixes = []string{"naked_", "cum_", "spread_pussy", "spread_anus", "no_panties"}
-)
+// NSFWClassifier classifies whether a tag is NSFW without importing sibling domain packages.
+type NSFWClassifier interface {
+	IsNSFWTag(tag string) bool
+}
 
-type nsfwMatcher struct {
-	exact    map[string]bool
-	prefixes []string
+type nsfwClassifierRef struct {
+	classifier NSFWClassifier
+}
+
+var fallbackNSFWExact = []string{
+	"nude", "completely_nude", "naked", "topless", "bottomless", "nipples",
+	"pussy", "penis", "cum", "sex", "hentai", "r-18", "r18", "nsfw",
+	"rating:explicit", "rating:e", "rating:questionable", "rating:q",
+	"lingerie", "cleft_of_venus", "breasts", "small_breasts", "undressing", "underwear", "panties", "bra",
 }
 
 // SearchOptions controls dictionary search filtering, limit, and redaction behavior.
@@ -51,7 +48,7 @@ type Service struct {
 	dataDir         string
 	repoRoot        string
 	idx             *staticIndex
-	nsfw            *nsfwMatcher
+	nsfw            atomic.Pointer[nsfwClassifierRef]
 	customMu        sync.RWMutex
 	custom          customOverlay
 	lintMu          sync.RWMutex
@@ -63,13 +60,11 @@ type Service struct {
 }
 
 // New constructs the dictionary domain service, loading or caching the Danbooru + Chinese CSV corpus.
-func New(db *store.DB, w *work.Engine, cfg *config.Handle, dataDir, repoRoot string) (*Service, error) {
+func New(db *store.DB, w *work.Engine, cfg *config.Handle, dataDir, repoRoot string, classifiers ...NSFWClassifier) (*Service, error) {
 	resolvedRoot := resolveRepoRoot(repoRoot)
 	var maxCSVBytes int64
-	keywordsFile := filepath.Join("data", "vision", "nsfw_keywords.txt")
 	if cfg != nil {
 		maxCSVBytes = cfg.Tuning().Dict.Overlay.MaxCsvBytes
-		keywordsFile = cmp.Or(cfg.Tuning().Vision.Nsfw.KeywordsFile, keywordsFile)
 	}
 	cachePath := ""
 	if dataDir != "" {
@@ -86,23 +81,54 @@ func New(db *store.DB, w *work.Engine, cfg *config.Handle, dataDir, repoRoot str
 		dataDir:  dataDir,
 		repoRoot: resolvedRoot,
 		idx:      idx,
-		nsfw:     loadNSFWMatcher(resolvedRoot, dataDir, keywordsFile),
 		custom:   customOverlay{byTag: make(map[string]contract.CustomTagEntry)},
+	}
+	for _, c := range classifiers {
+		if c != nil {
+			svc.SetNSFWClassifier(c)
+			break
+		}
 	}
 	if dataDir != "" {
 		if err := svc.ensureLintRulesSeeded(); err != nil {
 			return nil, err
 		}
 	}
-	if db != nil {
+	if db != nil || dataDir != "" {
 		_ = svc.reloadCustomTagsFromDB(context.Background())
 	}
 	return svc, nil
 }
 
-// IsRedactedTag reports whether tag is classified as NSFW according to the active NSFW keyword vocabulary.
+// SetNSFWClassifier atomically binds or replaces the shared NSFW tag classifier port.
+func (s *Service) SetNSFWClassifier(c NSFWClassifier) {
+	if s == nil {
+		return
+	}
+	if c == nil {
+		s.nsfw.Store(nil)
+		return
+	}
+	s.nsfw.Store(&nsfwClassifierRef{classifier: c})
+}
+
+// IsRedactedTag reports whether tag is classified as NSFW according to the active NSFW classifier.
 func (s *Service) IsRedactedTag(tag string) bool {
-	return s != nil && s.nsfw != nil && s.nsfw.matches(tag)
+	if s == nil {
+		return false
+	}
+	if ref := s.nsfw.Load(); ref != nil && ref.classifier != nil {
+		return ref.classifier.IsNSFWTag(tag)
+	}
+	norm := contract.CanonicalTagKey(tag)
+	return norm != "" && slices.Contains(fallbackNSFWExact, norm)
+}
+
+func (s *Service) maxOverlayCSVBytes() int64 {
+	if s != nil && s.cfg != nil {
+		return s.cfg.Tuning().Dict.Overlay.MaxCsvBytes
+	}
+	return 0
 }
 
 func (s *Service) showTranslations() bool {
@@ -129,92 +155,4 @@ func resolveRepoRoot(explicit string) string {
 		}
 	}
 	return "."
-}
-
-func isWithinAllowedRoot(candidate, root string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	absRoot, rErr := filepath.Abs(root)
-	absCand, cErr := filepath.Abs(candidate)
-	if rErr != nil || cErr != nil {
-		return false
-	}
-	evalRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		evalRoot = filepath.Clean(absRoot)
-	}
-	evalCand, err := filepath.EvalSymlinks(absCand)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(evalRoot, evalCand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func loadNSFWMatcher(repoRoot, dataDir, keywordsRel string) *nsfwMatcher {
-	m := &nsfwMatcher{
-		exact:    make(map[string]bool, len(defaultNSFWExact)*2),
-		prefixes: slices.Clone(defaultNSFWPrefixes),
-	}
-	for _, w := range defaultNSFWExact {
-		m.exact[w] = true
-	}
-	clean := strings.TrimSpace(keywordsRel)
-	hasTraversal := slices.Contains(strings.FieldsFunc(clean, func(r rune) bool { return r == '/' || r == '\\' }), "..")
-	if clean == "" || hasTraversal {
-		return m
-	}
-	var candidates []string
-	if filepath.IsAbs(clean) {
-		if isWithinAllowedRoot(clean, dataDir) || isWithinAllowedRoot(clean, repoRoot) {
-			candidates = append(candidates, clean)
-		}
-	} else {
-		if dataDir != "" {
-			if p := filepath.Join(dataDir, clean); isWithinAllowedRoot(p, dataDir) {
-				candidates = append(candidates, p)
-			}
-		}
-		if repoRoot != "" {
-			if p := filepath.Join(repoRoot, clean); isWithinAllowedRoot(p, repoRoot) {
-				candidates = append(candidates, p)
-			}
-		}
-	}
-	var raw []byte
-	var err error
-	for _, p := range candidates {
-		if raw, err = os.ReadFile(p); err == nil {
-			break
-		}
-	}
-	if len(raw) == 0 {
-		return m
-	}
-	for _, rawLine := range strings.Split(string(raw), "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		colon := strings.IndexByte(line, ':')
-		if trimmed := strings.TrimSpace(line); trimmed == "" || strings.HasPrefix(trimmed, "#") || colon <= 0 {
-			continue
-		}
-		level := strings.ToLower(strings.TrimSpace(line[:colon]))
-		norm := strings.TrimSuffix(strings.ToLower(strings.ReplaceAll(strings.TrimLeft(line[colon+1:], " \t"), " ", "_")), "*")
-		switch {
-		case norm == "":
-		case level == "explicit" || level == "suggestive":
-			m.exact[strings.TrimRight(norm, "_")] = true
-		case level == "prefix" && !slices.Contains(m.prefixes, norm):
-			m.prefixes = append(m.prefixes, norm)
-		}
-	}
-	return m
-}
-
-func (m *nsfwMatcher) matches(tag string) bool {
-	norm := canonicalTagKey(tag)
-	if m == nil || norm == "" {
-		return false
-	}
-	return m.exact[norm] || slices.ContainsFunc(m.prefixes, func(p string) bool { return strings.HasPrefix(norm, p) })
 }

@@ -1,3 +1,4 @@
+import registryTomlRaw from "../../../config/registry.toml?raw";
 import { describe, expect, it } from "vitest";
 import { commonMessages } from "../src/infra/i18n/messages/common";
 import { agentMessages } from "../src/infra/i18n/messages/agent";
@@ -88,7 +89,6 @@ function isHardcodedMultiWordEnglishUiProse(rawValue: string): boolean {
   if (!value || !/\s/.test(value)) {
     return false;
   }
-  // Technical CLI flags, paths, regexes, env assignments, numeric lists, or tag tuples
   if (
     /^(?:e\.g\.\s*)?[\d.,\s/-]+$/i.test(value) ||
     /^--[a-z0-9-]+/i.test(value) ||
@@ -102,6 +102,35 @@ function isHardcodedMultiWordEnglishUiProse(rawValue: string): boolean {
   const stripped = value.replace(/\.[a-z0-9]{1,12}\b/gi, "");
   const englishWords = stripped.match(/\b[A-Za-z]{2,}\b/g) ?? [];
   return englishWords.length >= 2;
+}
+
+interface ParsedRegistrySetting {
+  readonly key: string;
+  readonly audience: string;
+  readonly surface?: string;
+  readonly unit?: string;
+  readonly choices: readonly string[];
+}
+
+function parseRegistrySettingsToml(rawToml: string): ParsedRegistrySetting[] {
+  const blocks = rawToml.split(/^\[\[setting\]\]\s*$/m).slice(1);
+  return blocks.map((block) => {
+    const readStr = (field: string): string | undefined => {
+      const m = block.match(new RegExp(`^\\s*${field}\\s*=\\s*"([^"]*)"`, "m"));
+      return m?.[1];
+    };
+    const choicesMatch = block.match(/^\s*choices\s*=\s*\[([^\]]*)\]/m);
+    const choices = choicesMatch?.[1]
+      ? Array.from(choicesMatch[1].matchAll(/"([^"]+)"/g), (m) => m[1] ?? "").filter(Boolean)
+      : [];
+    return {
+      key: readStr("key") ?? "",
+      audience: readStr("audience") ?? "owner",
+      surface: readStr("surface"),
+      unit: readStr("unit"),
+      choices,
+    };
+  });
 }
 
 describe("frontend single-topology architecture gates", () => {
@@ -357,5 +386,36 @@ describe("frontend single-topology architecture gates", () => {
       }
     }
     expect(callMismatches).toEqual([]);
+  });
+
+  it("enforces complete bilingual settingsMessages coverage for every non-internal config/registry.toml descriptor", () => {
+    const settings = parseRegistrySettingsToml(registryTomlRaw);
+    expect(settings.length).toBeGreaterThan(40);
+
+    const catalog: Record<string, readonly [string, string]> = {
+      ...commonMessages,
+      ...settingsMessages,
+    };
+    const missing: string[] = [];
+
+    for (const item of settings) {
+      if (item.audience === "internal") continue;
+      for (const k of [`cfg.label.${item.key}`, `cfg.desc.${item.key}`]) {
+        if (!catalog[k]) missing.push(k);
+      }
+      if (item.unit && !catalog[`cfg.unit.${item.unit}`]) {
+        missing.push(`cfg.unit.${item.unit}`);
+      }
+      for (const ch of item.choices) {
+        const ck = `cfg.choice.${item.key}.${ch}`;
+        if (!catalog[ck]) missing.push(ck);
+      }
+      if (item.surface && item.surface.includes(".") && !item.surface.startsWith("intelligence.")) {
+        const [sec, sub] = item.surface.split(".");
+        const sk = `settings.sub.${sec}.${sub}`;
+        if (!catalog[sk]) missing.push(sk);
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

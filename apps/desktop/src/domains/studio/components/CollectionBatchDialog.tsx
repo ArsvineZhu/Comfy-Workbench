@@ -7,8 +7,8 @@ import type {
   PromptScene,
   WorkflowSummary,
 } from "@comfy-workbench/protocol";
-import { callOp } from "../../../infra/ipc";
 import type { WorkspaceTab } from "../../../infra/navigation";
+import { useOpMutation } from "../../../infra/query";
 import {
   Button,
   Dialog,
@@ -92,7 +92,11 @@ export function CollectionBatchDialog({
     sweepControlKey: "__none__",
     sweepValuesRaw: "",
   }));
-  const [submitting, setSubmitting] = useState(false);
+
+  const submitBatchMut = useOpMutation("runs.submitBatch", {
+    invalidateDomains: ["runs", "jobs"],
+  });
+  const submitting = submitBatchMut.isPending;
 
   const { mode, selectedSceneIds, seedCount, explicitSeedsRaw, sweepControlKey, sweepValuesRaw } =
     form;
@@ -117,7 +121,6 @@ export function CollectionBatchDialog({
       onNotify(t("studio.workflowNotSelected"), "error");
       return;
     }
-    setSubmitting(true);
     try {
       const explicitSeeds = parseSeedList(explicitSeedsRaw);
       let controlSweeps: Record<string, readonly unknown[]> | undefined;
@@ -128,7 +131,7 @@ export function CollectionBatchDialog({
         if (parsed.length > 0) controlSweeps = { [sweepControlKey]: parsed };
       }
       if (mode === "collection" && collection) {
-        await callOp("runs.submitBatch", {
+        await submitBatchMut.mutateAsync({
           kind: "collection",
           title: collection.title,
           collectionId: collection.id,
@@ -140,7 +143,7 @@ export function CollectionBatchDialog({
           ...(controlSweeps ? { controlSweeps } : {}),
         });
       } else {
-        await callOp("runs.submitBatch", {
+        await submitBatchMut.mutateAsync({
           kind: "single",
           title: scene ? `${collection?.title ?? t("space.studio")} / ${scene.title}` : wf,
           ...(collection ? { collectionId: collection.id, collection } : {}),
@@ -157,8 +160,6 @@ export function CollectionBatchDialog({
       setOpen(false);
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
-    } finally {
-      setSubmitting(false);
     }
   };
 

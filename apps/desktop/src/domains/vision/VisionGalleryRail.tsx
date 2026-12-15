@@ -134,21 +134,22 @@ export function VisionGalleryRail({
     onImportDialogOpenChange(false);
   };
 
+  const safetyBySha = new Map(items.map((a) => [a.sha256, a.safety]));
   const studioPickerItems = (studioMediaQuery.data?.items ?? [])
     .filter((m): m is typeof m & { sha256: string } => Boolean(m.sha256))
     .map((m) => ({
       sha256: m.sha256,
       label: m.name || m.relPath,
-      safety: undefined,
+      safety: safetyBySha.get(m.sha256),
     }));
 
   const mergedPickerEntries = [
-    ...studioPickerItems,
     ...items.map((a) => ({
       sha256: a.sha256,
       label: `${a.width}×${a.height}`,
       safety: a.safety,
     })),
+    ...studioPickerItems,
   ].filter((entry, idx, arr) => arr.findIndex((x) => x.sha256 === entry.sha256) === idx);
 
   return (

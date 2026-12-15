@@ -22,16 +22,16 @@
 | `internal/catalog` | `kernel` | 6 |
 | `internal/cli` | `kernel` | 7 |
 | `internal/config` | `kernel` | 3 |
-| `internal/contract` | `kernel` | 12 |
+| `internal/contract` | `kernel` | 14 |
 | `internal/diag` | `kernel` | 6 |
 | `internal/domain/assets` | `domain` | 7 |
-| `internal/domain/compute` | `domain` | 5 |
+| `internal/domain/compute` | `domain` | 6 |
 | `internal/domain/dictionary` | `domain` | 7 |
-| `internal/domain/generation` | `domain` | 4 |
+| `internal/domain/generation` | `domain` | 5 |
 | `internal/domain/models` | `domain` | 5 |
 | `internal/domain/training` | `domain` | 11 |
-| `internal/domain/vision` | `domain` | 7 |
-| `internal/domain/workflows` | `domain` | 7 |
+| `internal/domain/vision` | `domain` | 9 |
+| `internal/domain/workflows` | `domain` | 8 |
 | `internal/external` | `kernel` | 9 |
 | `internal/host` | `kernel` | 7 |
 | `internal/store` | `kernel` | 4 |
@@ -103,12 +103,12 @@
 | Domain | Files | Public Exports |
 | --- | ---: | --- |
 | `agent` | 5 | `AgentAccessPopover, AgentAccessPopoverProps, AgentMintTokenDialog, AgentMintTokenDialogProps, AgentProposalsDrawer, AgentProposalsDrawerProps, ShareWithAgentDialog, ShareWithAgentDialogProps` |
-| `compute` | 9 | `ComputeWorkspaceView` |
-| `lora` | 9 | `LoraWorkspaceView` |
+| `compute` | 11 | `ComputeWorkspaceView` |
+| `lora` | 11 | `LoraWorkspaceView` |
 | `runs` | 8 | `RunsWorkspaceView` |
-| `settings` | 3 | `SettingsDialog, SettingsDialogProps` |
-| `studio` | 31 | `StudioWorkspaceView` |
-| `vision` | 8 | `VisionWorkspaceView` |
+| `settings` | 4 | `SettingsDialog, SettingsDialogProps` |
+| `studio` | 36 | `StudioWorkspaceView` |
+| `vision` | 10 | `VisionWorkspaceView` |
 
 ## Stateless Python Workers & RPC Schemas
 - Worker: `python/workbench_worker/colab_worker.py`

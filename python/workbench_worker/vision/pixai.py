@@ -95,7 +95,8 @@ class TagCatalog:
         result: dict[str, dict[str, float]] = {}
         for grp in self._categories:
             vals = scores[grp.start : grp.stop]
-            if (idx := np.flatnonzero(vals >= (gen_c if grp.name == "general" else raw_c))).size:
+            cutoff = min(raw_c, gen_c) if grp.name == "general" else raw_c
+            if (idx := np.flatnonzero(vals >= cutoff)).size:
                 tags: dict[str, float] = {}
                 for i in idx[np.argsort(-vals[idx], kind="stable")]:
                     tags.setdefault(self._tags[grp.start + int(i)], round(float(vals[i]), 4))

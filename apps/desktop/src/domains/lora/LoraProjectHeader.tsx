@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
-  X,
 } from "lucide-react";
 import type {
   LoraProjectConfig,
@@ -16,30 +15,17 @@ import type {
   TrainingPlanView,
 } from "@comfy-workbench/protocol";
 import { useI18n } from "../../infra/i18n";
+import { Badge, Button, ConfirmDialog, Input } from "../../ui";
 import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  SegmentedControl,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../ui";
+  LoraCreateProjectDialog,
+  type LoraCreateProjectFormInput,
+} from "./LoraCreateProjectDialog";
+import { LoraTagPolicyPanel } from "./LoraTagPolicyPanel";
 import {
   computeGroupBalance,
   defaultProjectConfig,
-  isVPredModelName,
   resolveVPredFlags,
   splitCaptionTags,
-  type LoraPredictionKind,
   type LoraPresetKind,
 } from "./loraTypes";
 
@@ -52,13 +38,7 @@ export interface LoraProjectHeaderProps {
   readonly busy: boolean;
   readonly onCreateOpenChange: (open: boolean) => void;
   readonly onDeleteOpenChange: (open: boolean) => void;
-  readonly onCreateProject: (input: {
-    name: string;
-    preset: LoraPresetKind;
-    baseModel: string;
-    predictionType: LoraPredictionKind;
-    triggerWord: string;
-  }) => Promise<void>;
+  readonly onCreateProject: (input: LoraCreateProjectFormInput) => Promise<void>;
   readonly onUpdateConfig: (
     config: LoraProjectConfig,
     triggerWord?: string,
@@ -89,19 +69,6 @@ export function LoraProjectHeader({
   const { t } = useI18n();
   const [capacityOpen, setCapacityOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [createForm, setCreateForm] = useState<{
-    name: string;
-    preset: LoraPresetKind;
-    baseModel: string;
-    predictionType: LoraPredictionKind;
-    triggerWord: string;
-  }>({
-    name: "",
-    preset: "locon",
-    baseModel: "NoobAI-XL-vpred-v1.0.safetensors",
-    predictionType: "vpred",
-    triggerWord: "",
-  });
 
   const activePreset: LoraPresetKind = detail?.summary.preset === "lora" ? "lora" : "locon";
   const fallback = defaultProjectConfig(activePreset);
@@ -182,22 +149,6 @@ export function LoraProjectHeader({
     );
     setCfgOverrides({});
   };
-
-  const handleSubmitCreate = async () => {
-    const trimmed = createForm.name.trim();
-    if (!trimmed) return;
-    await onCreateProject({
-      ...createForm,
-      name: trimmed,
-      baseModel: createForm.baseModel.trim() || "NoobAI-XL-vpred-v1.0.safetensors",
-      triggerWord: createForm.triggerWord.trim(),
-    });
-    setCreateForm((prev) => ({ ...prev, name: "", triggerWord: "" }));
-    onCreateOpenChange(false);
-  };
-
-  const blacklistTags = splitCaptionTags(cfgDraft.blacklistText);
-  const keepTags = splitCaptionTags(cfgDraft.keepTagsText);
 
   return (
     <div className="space-y-3">
@@ -494,226 +445,29 @@ export function LoraProjectHeader({
           </div>
 
           {filterOpen ? (
-            <div className="space-y-2.5 border-t border-[var(--border-hairline)] p-3 text-xs">
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="lora-tag-settings__section">
-                  <span className="font-medium text-[var(--fg-secondary)]">
-                    {t("lora.filter.blacklistTitle")}
-                  </span>
-                  <div className="flex flex-wrap gap-1">
-                    {blacklistTags.length === 0 ? (
-                      <span className="text-[11px] text-[var(--fg-muted)]">
-                        {t("lora.filter.blacklistEmpty")}
-                      </span>
-                    ) : (
-                      blacklistTags.map((tg) => (
-                        <span key={tg} className="lora-tag-settings__tag font-mono">
-                          <span>{tg}</span>
-                          <button
-                            type="button"
-                            aria-label={t("common.delete")}
-                            onClick={() =>
-                              setCfgOverrides((prev) => ({
-                                ...prev,
-                                blacklistText: blacklistTags.filter((x) => x !== tg).join(", "),
-                              }))
-                            }
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                  <Input
-                    value={cfgDraft.blacklistText}
-                    onChange={(e) => {
-                      const blacklistText = e.currentTarget.value;
-                      setCfgOverrides((prev) => ({ ...prev, blacklistText }));
-                    }}
-                    placeholder={t("lora.filter.blacklistPlaceholder")}
-                    aria-label={t("lora.filter.blacklistTitle")}
-                  />
-                </div>
-
-                <div className="lora-tag-settings__section">
-                  <span className="font-medium text-[var(--fg-secondary)]">
-                    {t("lora.filter.keepTitle")}
-                  </span>
-                  <div className="flex flex-wrap gap-1">
-                    {keepTags.length === 0 ? (
-                      <span className="text-[11px] text-[var(--fg-muted)]">
-                        {t("lora.filter.keepEmpty")}
-                      </span>
-                    ) : (
-                      keepTags.map((tg) => (
-                        <span
-                          key={tg}
-                          className="lora-tag-settings__tag lora-tag-settings__tag--keep font-mono"
-                        >
-                          <span>{tg}</span>
-                          <button
-                            type="button"
-                            aria-label={t("common.delete")}
-                            onClick={() =>
-                              setCfgOverrides((prev) => ({
-                                ...prev,
-                                keepTagsText: keepTags.filter((x) => x !== tg).join(", "),
-                              }))
-                            }
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                  <Input
-                    value={cfgDraft.keepTagsText}
-                    onChange={(e) => {
-                      const keepTagsText = e.currentTarget.value;
-                      setCfgOverrides((prev) => ({ ...prev, keepTagsText }));
-                    }}
-                    placeholder={t("lora.filter.keepPlaceholder")}
-                    aria-label={t("lora.filter.keepTitle")}
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={busy}
-                  onClick={() => void handleSaveConfig()}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>{t("lora.filter.saveRules")}</span>
-                </Button>
-              </div>
-            </div>
+            <LoraTagPolicyPanel
+              blacklistText={cfgDraft.blacklistText}
+              keepTagsText={cfgDraft.keepTagsText}
+              busy={busy}
+              onChangeBlacklistText={(blacklistText) =>
+                setCfgOverrides((prev) => ({ ...prev, blacklistText }))
+              }
+              onChangeKeepTagsText={(keepTagsText) =>
+                setCfgOverrides((prev) => ({ ...prev, keepTagsText }))
+              }
+              onSave={handleSaveConfig}
+            />
           ) : null}
         </div>
       ) : null}
 
-      <Dialog open={createOpen} onOpenChange={onCreateOpenChange}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("lora.create.title")}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 text-xs">
-            <div className="space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.create.name")}</span>
-              <Input
-                value={createForm.name}
-                onChange={(e) => {
-                  const name = e.currentTarget.value;
-                  setCreateForm((prev) => ({ ...prev, name }));
-                }}
-                placeholder={t("lora.create.namePlaceholder")}
-                aria-label={t("lora.create.name")}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <span className="text-[var(--fg-secondary)]">{t("lora.create.preset")}</span>
-                <SegmentedControl<LoraPresetKind>
-                  size="sm"
-                  value={createForm.preset}
-                  onValueChange={(preset) => setCreateForm((prev) => ({ ...prev, preset }))}
-                  aria-label={t("lora.create.preset")}
-                  options={[
-                    { value: "locon", label: t("lora.create.presetLocon") },
-                    { value: "lora", label: t("lora.create.presetLora") },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[var(--fg-secondary)]">{t("lora.create.predType")}</span>
-                <SegmentedControl<LoraPredictionKind>
-                  size="sm"
-                  value={createForm.predictionType}
-                  onValueChange={(predictionType) =>
-                    setCreateForm((prev) => ({ ...prev, predictionType }))
-                  }
-                  aria-label={t("lora.create.predType")}
-                  options={[
-                    { value: "vpred", label: t("lora.create.predVpred") },
-                    { value: "eps", label: t("lora.create.predEps") },
-                  ]}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.create.baseModel")}</span>
-              {baseModels.length > 0 ? (
-                <Select
-                  value={createForm.baseModel}
-                  onValueChange={(baseModel) =>
-                    setCreateForm((prev) => ({
-                      ...prev,
-                      baseModel,
-                      predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
-                    }))
-                  }
-                >
-                  <SelectTrigger aria-label={t("lora.create.baseModel")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {baseModels.map((bm) => (
-                      <SelectItem key={bm.saveAs} value={bm.saveAs}>
-                        {bm.saveAs}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Input
-                  value={createForm.baseModel}
-                  onChange={(e) => {
-                    const baseModel = e.currentTarget.value;
-                    setCreateForm((prev) => ({
-                      ...prev,
-                      baseModel,
-                      predictionType: isVPredModelName(baseModel) ? "vpred" : prev.predictionType,
-                    }));
-                  }}
-                  aria-label={t("lora.create.baseModel")}
-                />
-              )}
-            </div>
-
-            <div className="space-y-1">
-              <span className="text-[var(--fg-secondary)]">{t("lora.create.trigger")}</span>
-              <Input
-                value={createForm.triggerWord}
-                onChange={(e) => {
-                  const triggerWord = e.currentTarget.value;
-                  setCreateForm((prev) => ({ ...prev, triggerWord }));
-                }}
-                placeholder={t("lora.create.triggerPlaceholder")}
-                aria-label={t("lora.create.trigger")}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => onCreateOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={busy || !createForm.name.trim()}
-              onClick={() => void handleSubmitCreate()}
-            >
-              {t("lora.create.submit")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <LoraCreateProjectDialog
+        open={createOpen}
+        baseModels={baseModels}
+        busy={busy}
+        onOpenChange={onCreateOpenChange}
+        onCreateProject={onCreateProject}
+      />
 
       <ConfirmDialog
         open={deleteOpen}

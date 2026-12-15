@@ -37,6 +37,32 @@ const (
 	EffectRestart       ConfigEffect = "restart"
 )
 
+type ConfigWidget string
+
+const (
+	WidgetPreset      ConfigWidget = "preset"
+	WidgetExact       ConfigWidget = "exact"
+	WidgetSlider      ConfigWidget = "slider"
+	WidgetFont        ConfigWidget = "font"
+	WidgetMultiChoice ConfigWidget = "multiChoice"
+	WidgetModelPicker ConfigWidget = "modelPicker"
+)
+
+type ConfigUnit string
+
+const (
+	UnitPx      ConfigUnit = "px"
+	UnitItems   ConfigUnit = "items"
+	UnitImages  ConfigUnit = "images"
+	UnitJobs    ConfigUnit = "jobs"
+	UnitTags    ConfigUnit = "tags"
+	UnitColors  ConfigUnit = "colors"
+	UnitPercent ConfigUnit = "percent"
+	UnitLStar   ConfigUnit = "lStar"
+	UnitDeltaL  ConfigUnit = "deltaL"
+	UnitDeltaE  ConfigUnit = "deltaE"
+)
+
 type ConfigDescriptor struct {
 	Key       string         `json:"key"`
 	Kind      ConfigKind     `json:"kind"`
@@ -45,11 +71,14 @@ type ConfigDescriptor struct {
 	Max       *float64       `json:"max,omitempty"`
 	Step      *float64       `json:"step,omitempty"`
 	Choices   []string       `json:"choices,omitempty"`
+	Presets   []float64      `json:"presets,omitempty"`
 	Pattern   string         `json:"pattern,omitempty"`
 	Carrier   ConfigCarrier  `json:"carrier"`
 	Audience  ConfigAudience `json:"audience"`
 	Effect    ConfigEffect   `json:"effect"`
 	Surface   string         `json:"surface,omitempty"`
+	Widget    ConfigWidget   `json:"widget,omitempty"`
+	Unit      ConfigUnit     `json:"unit,omitempty"`
 	DependsOn []string       `json:"dependsOn,omitempty"`
 	Impact    string         `json:"impact"`
 }

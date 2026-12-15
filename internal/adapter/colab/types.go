@@ -69,11 +69,12 @@ type ListSessionsRequest struct {
 }
 
 type CreateSessionRequest struct {
-	Session       string  `json:"session"`
-	AssignTimeout float64 `json:"assignTimeout"`
-	QueryTimeout  float64 `json:"queryTimeout"`
-	GPU           string  `json:"gpu,omitempty"`
-	Retries       *int    `json:"retries,omitempty"`
+	Session       string   `json:"session"`
+	AssignTimeout float64  `json:"assignTimeout"`
+	QueryTimeout  float64  `json:"queryTimeout"`
+	GPU           string   `json:"gpu,omitempty"`
+	Retries       *int     `json:"retries,omitempty"`
+	RetryDelayS   *float64 `json:"retryDelayS,omitempty"`
 }
 
 type StopSessionRequest struct {
@@ -122,6 +123,7 @@ type StageModelsRequest struct {
 	QueryTimeout      float64              `json:"queryTimeout"`
 	Stream            bool                 `json:"stream"`
 	ForceSetup        bool                 `json:"forceSetup,omitempty"`
+	PromptIdeDir      string               `json:"promptIdeDir,omitempty"`
 	Tuning            map[string]any       `json:"tuning,omitempty"`
 }
 
@@ -182,6 +184,9 @@ type LoraTrainStartRequest struct {
 	DriveRoot      string   `json:"driveRoot"`
 	LoraRoot       string   `json:"loraRoot"`
 	Resume         bool     `json:"resume"`
+	StepsPerEpoch  int      `json:"stepsPerEpoch,omitempty"`
+	MaxTrainEpochs int      `json:"maxTrainEpochs,omitempty"`
+	TotalSteps     int      `json:"totalSteps,omitempty"`
 	MinFreeVramMiB int      `json:"minFreeVramMib"`
 	QueryTimeout   float64  `json:"queryTimeout"`
 	Stream         bool     `json:"stream"`
@@ -196,7 +201,9 @@ type LoraTrainStartResult struct {
 type LoraTrainSyncRequest struct {
 	Session      string  `json:"session"`
 	ProjectName  string  `json:"projectName"`
+	DriveRoot    string  `json:"driveRoot,omitempty"`
 	LoraRoot     string  `json:"loraRoot"`
+	Checkpoint   string  `json:"checkpoint,omitempty"`
 	TailLines    int     `json:"tailLines"`
 	QueryTimeout float64 `json:"queryTimeout"`
 }
@@ -207,6 +214,7 @@ type LoraTrainSyncResult struct {
 	TrainPID          *int     `json:"trainPid,omitempty"`
 	ExitCode          *int     `json:"exitCode,omitempty"`
 	RemoteCheckpoints []string `json:"remoteCheckpoints"`
+	SyncedCheckpoint  string   `json:"syncedCheckpoint,omitempty"`
 	TailLog           string   `json:"tailLog,omitempty"`
 }
 

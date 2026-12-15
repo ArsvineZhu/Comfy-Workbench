@@ -24,6 +24,55 @@ type runJobPayload struct {
 	Request      contract.RunSubmitRequest `json:"request"`
 }
 
+func buildRunParamsMap(req contract.RunSubmitRequest, plan *contract.CompiledWorkflowPlan) map[string]any {
+	params := map[string]any{}
+	colID := strings.TrimSpace(req.CollectionID)
+	if colID == "" && req.Collection != nil {
+		colID = strings.TrimSpace(req.Collection.ID)
+	}
+	if colID != "" {
+		params["collectionId"] = colID
+	}
+	sceneID := strings.TrimSpace(req.SceneID)
+	if sceneID == "" && req.Scene != nil {
+		sceneID = strings.TrimSpace(req.Scene.ID)
+	}
+	if sceneID != "" {
+		params["sceneId"] = sceneID
+	}
+	if len(req.Overrides) > 0 {
+		params["overrides"] = req.Overrides
+	} else {
+		params["overrides"] = map[string]any{}
+	}
+	inputAssets := map[string]string{}
+	for k, v := range req.InputAssets {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			inputAssets[k] = trimmed
+		}
+	}
+	if plan != nil {
+		for _, up := range plan.Uploads {
+			if up.BindingKey != "" && up.AssetSHA256 != "" {
+				inputAssets[up.BindingKey] = up.AssetSHA256
+			}
+		}
+		params["workflowName"] = plan.WorkflowName
+		params["seed"] = plan.Seed
+		params["effectiveControls"] = plan.EffectiveControls
+		params["promptGraph"] = plan.PromptGraph
+	} else {
+		if wf := strings.TrimSpace(req.WorkflowName); wf != "" {
+			params["workflowName"] = wf
+		}
+		if req.Seed != nil {
+			params["seed"] = *req.Seed
+		}
+	}
+	params["inputAssets"] = inputAssets
+	return params
+}
+
 func (s *Service) SubmitRun(ctx context.Context, callerID string, req contract.RunSubmitRequest) (contract.RunView, error) {
 	return s.submitRunInternal(ctx, callerID, "", req)
 }
@@ -38,6 +87,10 @@ func (s *Service) submitRunInternal(ctx context.Context, callerID, batchID strin
 	title := firstNonEmpty(req.Title, req.WorkflowName, subID)
 	resRef := contract.ResourceRef{Kind: contract.ResRun, ID: subID}
 	payload := runJobPayload{SubmissionID: subID, BatchID: batchID, Target: target, Request: req}
+	initParamsBytes, err := json.Marshal(buildRunParamsMap(req, nil))
+	if err != nil {
+		initParamsBytes = []byte("{}")
+	}
 	err = s.work.Change(ctx, func(c *work.Change) error {
 		jobID, enqErr := s.work.Enqueue(ctx, c, work.EnqueueReq{
 			Kind:     jobKindForTarget(target.Kind),
@@ -52,8 +105,8 @@ func (s *Service) submitRunInternal(ctx context.Context, callerID, batchID strin
 		_, execErr := c.Tx().ExecContext(
 			ctx,
 			`INSERT INTO runs (submission_id, job_id, batch_id, instance_kind, instance_name, instance_url, prompt_id, workflow_id, state, title, positive, negative, params_json, error_json, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, '', ?, 'queued', ?, ?, ?, '{}', '', ?, ?)`,
-			subID, string(jobID), batchID, target.Kind, target.Name, target.BaseURL, req.WorkflowName, title, req.Positive, req.Negative, now, now,
+			 VALUES (?, ?, ?, ?, ?, ?, '', ?, 'queued', ?, ?, ?, ?, '', ?, ?)`,
+			subID, string(jobID), batchID, target.Kind, target.Name, target.BaseURL, req.WorkflowName, title, req.Positive, req.Negative, string(initParamsBytes), now, now,
 		)
 		if execErr == nil {
 			c.Emit(contract.EventResourceChanged{Resource: resRef, Action: "created"}, []string{"runs", "generation"}, &resRef, contract.SensMetadata)
@@ -121,7 +174,7 @@ func (s *Service) uploadCompiledInputs(runCtx context.Context, j *work.Job, subI
 	return nil
 }
 
-func (s *Service) trackAndPreHarvestRun(runCtx context.Context, j *work.Job, subID, baseURL, clientID, promptID string, wsSession *comfyui.Session, skipDial bool, prefs *config.Preferences) (comfyui.ExecutionResult, map[contract.ComfyImageRef]string, []contract.ComfyImageRef, error) {
+func (s *Service) trackAndPreHarvestRun(runCtx context.Context, j *work.Job, subID, baseURL, clientID, promptID string, wsSession *comfyui.Session, skipDial bool) (comfyui.ExecutionResult, map[contract.ComfyImageRef]string, []contract.ComfyImageRef, error) {
 	preHarvested := map[contract.ComfyImageRef]string{}
 	var preOrder []contract.ComfyImageRef
 	tuning := config.DefaultTuning()
@@ -315,7 +368,7 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	if err := runCtx.Err(); err != nil {
 		return s.failRunJob(runCtx, subID, err)
 	}
-	if err := s.recordCompiledSnapshot(runCtx, subID, plan); err != nil {
+	if err := s.recordCompiledSnapshot(runCtx, subID, req, plan); err != nil {
 		return s.failRunJob(runCtx, subID, err)
 	}
 	if err := s.uploadCompiledInputs(runCtx, j, subID, target.BaseURL, &plan); err != nil {
@@ -343,7 +396,7 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	_ = s.updateRunPromptState(runCtx, subID, submitRes.PromptID, "running")
 
 	skipDial := wsSession == nil && wsDialErr != nil
-	execRes, preHarvested, preOrder, trackErr := s.trackAndPreHarvestRun(runCtx, j, subID, target.BaseURL, clientID, submitRes.PromptID, wsSession, skipDial, prefs)
+	execRes, preHarvested, preOrder, trackErr := s.trackAndPreHarvestRun(runCtx, j, subID, target.BaseURL, clientID, submitRes.PromptID, wsSession, skipDial)
 	if trackErr != nil {
 		if errors.Is(trackErr, context.Canceled) || diag.CodeOf(trackErr) == contract.ErrCancelled {
 			s.interruptBestEffort(target.BaseURL)
@@ -363,13 +416,8 @@ func (s *Service) executeRunJob(ctx context.Context, j *work.Job) (any, error) {
 	return s.GetRun(context.Background(), subID)
 }
 
-func (s *Service) recordCompiledSnapshot(ctx context.Context, subID string, plan contract.CompiledWorkflowPlan) error {
-	paramsBytes, err := json.Marshal(map[string]any{
-		"workflowName":      plan.WorkflowName,
-		"seed":              plan.Seed,
-		"effectiveControls": plan.EffectiveControls,
-		"promptGraph":       plan.PromptGraph,
-	})
+func (s *Service) recordCompiledSnapshot(ctx context.Context, subID string, req contract.RunSubmitRequest, plan contract.CompiledWorkflowPlan) error {
+	paramsBytes, err := json.Marshal(buildRunParamsMap(req, &plan))
 	if err != nil {
 		return diag.Wrap(err, contract.ErrInternal, "failed serializing compiled run parameters", nil)
 	}
@@ -461,9 +509,7 @@ func (s *Service) CancelRun(ctx context.Context, submissionID string) (contract.
 	if cleanID == "" {
 		return contract.RunView{}, diag.NewFault(contract.ErrValidation, "submissionId is required", nil)
 	}
-	var jobIDStr string
-	var state string
-	var baseURL string
+	var jobIDStr, state, baseURL string
 	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
 		scanErr := q.QueryRowContext(ctx, `SELECT job_id, state, instance_url FROM runs WHERE submission_id = ?`, cleanID).Scan(&jobIDStr, &state, &baseURL)
 		if errors.Is(scanErr, sql.ErrNoRows) {
@@ -499,136 +545,6 @@ func (s *Service) interruptBestEffort(baseURL string) {
 	intCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	_ = s.comfy.Interrupt(intCtx, baseURL)
-}
-
-func (s *Service) GetRun(ctx context.Context, submissionID string) (contract.RunView, error) {
-	cleanID := strings.TrimSpace(submissionID)
-	if cleanID == "" {
-		return contract.RunView{}, diag.NewFault(contract.ErrValidation, "submissionId is required", nil)
-	}
-	view := contract.RunView{Outputs: []contract.RunOutputItem{}}
-	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		var paramsStr string
-		var createdStr string
-		var updatedStr string
-		err := q.QueryRowContext(
-			ctx,
-			`SELECT submission_id, instance_kind, instance_name, workflow_id, state, title, positive, negative, params_json, created_at, updated_at FROM runs WHERE submission_id = ?`,
-			cleanID,
-		).Scan(&view.SubmissionID, &view.InstanceKind, &view.InstanceName, &view.WorkflowID, &view.State, &view.Title, &view.Positive, &view.Negative, &paramsStr, &createdStr, &updatedStr)
-		if errors.Is(err, sql.ErrNoRows) {
-			return diag.NewFault(contract.ErrNotFound, fmt.Sprintf("run %s not found", cleanID), map[string]any{"submissionId": cleanID})
-		}
-		if err != nil {
-			return err
-		}
-		view.CreatedAt = parseTS(createdStr)
-		view.UpdatedAt = parseTS(updatedStr)
-		view.Params = map[string]any{}
-		if paramsStr != "" {
-			_ = json.Unmarshal([]byte(paramsStr), &view.Params)
-		}
-		outRows, err := q.QueryContext(ctx, `SELECT position, node_id, filename, subfolder, stage, asset_sha256 FROM run_outputs WHERE run_id = ? ORDER BY position ASC`, cleanID)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = outRows.Close() }()
-		for outRows.Next() {
-			var item contract.RunOutputItem
-			if err := outRows.Scan(&item.Position, &item.NodeID, &item.Filename, &item.Subfolder, &item.Stage, &item.AssetSHA256); err != nil {
-				return err
-			}
-			view.Outputs = append(view.Outputs, item)
-		}
-		return outRows.Err()
-	})
-	return view, err
-}
-
-func (s *Service) GetRunInputs(ctx context.Context, submissionID string) ([]contract.RunInputItem, error) {
-	out := []contract.RunInputItem{}
-	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		rows, err := q.QueryContext(
-			ctx,
-			`SELECT position, binding_key, node_id, input_name, filename, uploaded_name, asset_sha256 FROM run_inputs WHERE run_id = ? ORDER BY position ASC`,
-			strings.TrimSpace(submissionID),
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var item contract.RunInputItem
-			if err := rows.Scan(&item.Position, &item.BindingKey, &item.NodeID, &item.InputName, &item.Filename, &item.UploadedName, &item.AssetSHA256); err != nil {
-				return err
-			}
-			out = append(out, item)
-		}
-		return rows.Err()
-	})
-	return out, err
-}
-
-func (s *Service) ListRuns(ctx context.Context, limit int) ([]contract.RunView, error) {
-	if limit <= 0 {
-		limit = 100
-		if s.cfg != nil && s.cfg.Prefs().Ui.Gallery.PageSize > 0 {
-			limit = s.cfg.Prefs().Ui.Gallery.PageSize
-		}
-	}
-	ids, err := s.queryIDs(ctx, `SELECT submission_id FROM runs ORDER BY created_at DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]contract.RunView, 0, len(ids))
-	for _, id := range ids {
-		if rv, gErr := s.GetRun(ctx, id); gErr == nil {
-			out = append(out, rv)
-		}
-	}
-	return out, nil
-}
-
-func (s *Service) queryIDs(ctx context.Context, query string, limit int) ([]string, error) {
-	var ids []string
-	err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		rows, err := q.QueryContext(ctx, query, limit)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	})
-	return ids, err
-}
-
-func (s *Service) DeleteRun(ctx context.Context, submissionID string) error {
-	cleanID := strings.TrimSpace(submissionID)
-	if cleanID == "" {
-		return diag.NewFault(contract.ErrValidation, "submissionId is required", nil)
-	}
-	if _, active := s.getActiveRun(cleanID); active {
-		return diag.NewFault(contract.ErrConflict, "cannot delete an active run; cancel it first", map[string]any{"submissionId": cleanID})
-	}
-	return s.work.Change(ctx, func(c *work.Change) error {
-		resExec, err := c.Tx().ExecContext(ctx, `DELETE FROM runs WHERE submission_id = ?`, cleanID)
-		if err != nil {
-			return err
-		}
-		if n, _ := resExec.RowsAffected(); n == 0 {
-			return diag.NewFault(contract.ErrNotFound, fmt.Sprintf("run %s not found", cleanID), map[string]any{"submissionId": cleanID})
-		}
-		res := contract.ResourceRef{Kind: contract.ResRun, ID: cleanID}
-		c.Emit(contract.EventResourceDeleted{Resource: res}, []string{"runs", "generation"}, &res, contract.SensMetadata)
-		return nil
-	})
 }
 
 func (s *Service) setActiveRun(id string, h activeRunHandle) {

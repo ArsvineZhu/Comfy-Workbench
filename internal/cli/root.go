@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -35,7 +34,7 @@ func (e *cliEnv) connect(ctx context.Context) (*PipeClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Connect(ctx, dataDir, e.tokenFlag, e.ephemeralSecrets, 10*time.Second)
+	return Connect(ctx, dataDir, e.tokenFlag, e.ephemeralSecrets, resolveHostLaunchTimeout(dataDir))
 }
 
 func normalizeJSONFlagArgs(args []string) []string {

@@ -1,19 +1,24 @@
 package dictionary
 
 import (
+	"bytes"
 	"cmp"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
-
-const resKindDictionary contract.ResourceKind = "dictionary"
 
 type customOverlay struct {
 	list    []contract.CustomTagEntry
@@ -27,40 +32,123 @@ func (s *Service) customOverlay() customOverlay {
 	return s.custom
 }
 
-func (s *Service) reloadCustomTagsFromDB(ctx context.Context) error {
-	if s.db == nil {
-		return nil
+func (s *Service) loadDiskCustomCSVOverlay() ([]contract.CustomTagEntry, error) {
+	if s.dataDir == "" {
+		return nil, nil
 	}
-	var loaded []contract.CustomTagEntry
-	if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		rows, qErr := q.QueryContext(ctx, `SELECT tag, category, count, zh, aliases_json, whitelisted, updated_at FROM dictionary_custom_tags ORDER BY count DESC, tag ASC`)
-		if qErr != nil {
-			return qErr
+	csvPath := filepath.Join(s.dataDir, "custom_tags.csv")
+	if !contract.IsWithinRoot(s.dataDir, csvPath) {
+		return nil, diag.NewFault(contract.ErrValidation, "custom overlay csv path escapes dataDir", nil)
+	}
+	st, err := os.Stat(csvPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var entry contract.CustomTagEntry
-			var aliasesJSON string
-			var updatedRaw string
-			var whitelisted int
-			if err := rows.Scan(&entry.Tag, &entry.Category, &entry.Count, &entry.Zh, &aliasesJSON, &whitelisted, &updatedRaw); err != nil {
-				return err
-			}
-			if aliasesJSON != "" {
-				_ = json.Unmarshal([]byte(aliasesJSON), &entry.Aliases)
-			}
-			entry.Whitelisted = whitelisted != 0
-			entry.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
-			loaded = append(loaded, entry)
+		return nil, err
+	}
+	if maxBytes := s.maxOverlayCSVBytes(); maxBytes > 0 && st.Size() > maxBytes {
+		return nil, diag.NewFault(contract.ErrValidation, "custom overlay csv exceeds dict.overlay.maxCsvBytes", map[string]any{"file": "custom_tags.csv", "sizeBytes": st.Size(), "maxCsvBytes": maxBytes})
+	}
+	raw, err := os.ReadFile(csvPath)
+	if err != nil {
+		return nil, err
+	}
+	return parseCustomOverlayCSV(raw)
+}
+
+func parseCustomOverlayCSV(raw []byte) ([]contract.CustomTagEntry, error) {
+	r := csv.NewReader(bytes.NewReader(stripUTF8BOM(raw)))
+	r.FieldsPerRecord = -1
+	var items []contract.CustomTagEntry
+	for lineNo := 1; ; lineNo++ {
+		row, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		return rows.Err()
-	}); err != nil {
+		if err != nil {
+			return nil, diag.Wrap(err, contract.ErrValidation, "invalid custom overlay csv row", map[string]any{"line": lineNo})
+		}
+		if len(row) == 0 || (lineNo == 1 && strings.EqualFold(strings.TrimSpace(row[0]), "tag")) {
+			continue
+		}
+		tag := contract.CanonicalTagKey(row[0])
+		if tag == "" {
+			continue
+		}
+		entry := contract.CustomTagEntry{Tag: tag, Count: 1}
+		if len(row) >= 2 {
+			if cat, cErr := strconv.Atoi(strings.TrimSpace(row[1])); cErr == nil && cat >= 0 {
+				entry.Category = cat
+			}
+		}
+		if len(row) >= 0x03 {
+			if cnt, nErr := strconv.Atoi(strings.TrimSpace(row[2])); nErr == nil && cnt >= 0 {
+				entry.Count = cnt
+			}
+		}
+		if len(row) >= 0x04 {
+			for _, al := range strings.Split(row[0x03], ",") {
+				if normAl := contract.CanonicalTagKey(al); normAl != "" && normAl != tag && !slices.Contains(entry.Aliases, normAl) {
+					entry.Aliases = append(entry.Aliases, normAl)
+				}
+			}
+		}
+		if len(row) >= 0x05 {
+			entry.Zh = strings.TrimSpace(row[0x04])
+		}
+		items = append(items, entry)
+	}
+	return items, nil
+}
+
+func (s *Service) reloadCustomTagsFromDB(ctx context.Context) error {
+	csvItems, err := s.loadDiskCustomCSVOverlay()
+	if err != nil {
 		return err
 	}
-	byTag := make(map[string]contract.CustomTagEntry, len(loaded))
+	var dbItems []contract.CustomTagEntry
+	if s.db != nil {
+		if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
+			rows, qErr := q.QueryContext(ctx, `SELECT tag, category, count, zh, aliases_json, whitelisted, updated_at FROM dictionary_custom_tags ORDER BY count DESC, tag ASC`)
+			if qErr != nil {
+				return qErr
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var entry contract.CustomTagEntry
+				var aliasesJSON string
+				var updatedRaw string
+				var whitelisted int
+				if err := rows.Scan(&entry.Tag, &entry.Category, &entry.Count, &entry.Zh, &aliasesJSON, &whitelisted, &updatedRaw); err != nil {
+					return err
+				}
+				if aliasesJSON != "" {
+					_ = json.Unmarshal([]byte(aliasesJSON), &entry.Aliases)
+				}
+				entry.Whitelisted = whitelisted != 0
+				entry.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+				dbItems = append(dbItems, entry)
+			}
+			return rows.Err()
+		}); err != nil {
+			return err
+		}
+	}
+	byTag := make(map[string]contract.CustomTagEntry, len(csvItems)+len(dbItems))
+	loaded := make([]contract.CustomTagEntry, 0, len(csvItems)+len(dbItems))
+	for _, ct := range dbItems {
+		byTag[ct.Tag] = ct
+		loaded = append(loaded, ct)
+	}
+	for _, ct := range csvItems {
+		if _, exists := byTag[ct.Tag]; !exists {
+			byTag[ct.Tag] = ct
+			loaded = append(loaded, ct)
+		}
+	}
 	indexed := make([]indexedTag, len(loaded))
 	for i, ct := range loaded {
-		byTag[ct.Tag] = ct
 		rec := indexedTag{Tag: ct.Tag, Category: ct.Category, Count: ct.Count, Zh: ct.Zh, Aliases: ct.Aliases}
 		hydrateIndexedTag(&rec)
 		indexed[i] = rec
@@ -91,14 +179,14 @@ func (s *Service) ListCustomTags(ctx context.Context, query string, limit int) (
 }
 
 func (s *Service) requireCustomTagTarget(rawTag string) (string, contract.ResourceRef, error) {
-	tag := canonicalTagKey(rawTag)
+	tag := contract.CanonicalTagKey(rawTag)
 	if tag == "" {
 		return "", contract.ResourceRef{}, diag.NewFault(contract.ErrValidation, "tag cannot be empty", nil)
 	}
 	if s.work == nil {
 		return "", contract.ResourceRef{}, diag.NewFault(contract.ErrInternal, "work engine unavailable", nil)
 	}
-	return tag, contract.ResourceRef{Kind: resKindDictionary, ID: tag}, nil
+	return tag, contract.ResourceRef{Kind: contract.ResDictionary, ID: tag}, nil
 }
 
 // UpsertCustomTag inserts or updates a custom tag overlay row in SQLite via work.Engine.Change.
@@ -111,7 +199,7 @@ func (s *Service) UpsertCustomTag(ctx context.Context, in contract.CustomTagEntr
 	in.Count = max(0, in.Count)
 	var cleanAliases []string
 	for _, al := range in.Aliases {
-		if normAl := canonicalTagKey(al); normAl != "" && normAl != tag && !slices.Contains(cleanAliases, normAl) {
+		if normAl := contract.CanonicalTagKey(al); normAl != "" && normAl != tag && !slices.Contains(cleanAliases, normAl) {
 			cleanAliases = append(cleanAliases, normAl)
 		}
 	}
@@ -119,12 +207,15 @@ func (s *Service) UpsertCustomTag(ctx context.Context, in contract.CustomTagEntr
 	if err != nil {
 		return contract.CustomTagEntry{}, err
 	}
+	zh := strings.TrimSpace(in.Zh)
+	if maxBytes := s.maxOverlayCSVBytes(); maxBytes > 0 && int64(len(tag)+len(zh)+len(aliasesBytes)) > maxBytes {
+		return contract.CustomTagEntry{}, diag.NewFault(contract.ErrValidation, "custom tag entry exceeds dict.overlay.maxCsvBytes", map[string]any{"tag": tag, "maxCsvBytes": maxBytes})
+	}
 	now := time.Now().UTC()
 	wlInt := 0
 	if in.Whitelisted {
 		wlInt = 1
 	}
-	zh := strings.TrimSpace(in.Zh)
 	if err := s.work.Change(ctx, func(c *work.Change) error {
 		var existed int
 		_ = c.Tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM dictionary_custom_tags WHERE tag = ?`, tag).Scan(&existed)
@@ -171,7 +262,7 @@ func (s *Service) UpsertCustomTag(ctx context.Context, in contract.CustomTagEntr
 
 // WhitelistTag marks a custom artist/trigger tag as whitelisted so prompt lint treats it as known.
 func (s *Service) WhitelistTag(ctx context.Context, rawTag string, category int, zh string) (contract.CustomTagEntry, error) {
-	if existing, ok := s.customOverlay().byTag[canonicalTagKey(rawTag)]; ok {
+	if existing, ok := s.customOverlay().byTag[contract.CanonicalTagKey(rawTag)]; ok {
 		existing.Whitelisted = true
 		existing.Zh = cmp.Or(strings.TrimSpace(zh), existing.Zh)
 		if category > 0 {

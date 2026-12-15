@@ -188,19 +188,23 @@ type ComputeSshKeyView struct {
 }
 
 type ComputeColabUpInput struct {
-	SessionName  string `json:"sessionName,omitempty"`
-	GPU          string `json:"gpu,omitempty"`
-	StageProfile string `json:"stageProfile,omitempty"`
-	MountDrive   bool   `json:"mountDrive"`
-	OpenTunnel   bool   `json:"openTunnel"`
-	LocalPort    int    `json:"localPort,omitempty"`
-	RemotePort   int    `json:"remotePort,omitempty"`
+	SessionName     string   `json:"sessionName,omitempty"`
+	GPU             string   `json:"gpu,omitempty"`
+	StageProfile    string   `json:"stageProfile,omitempty"`
+	Tiers           []string `json:"tiers,omitempty"`
+	Include         []string `json:"include,omitempty"`
+	IncludeDriveLoR bool     `json:"includeDriveLoras,omitempty"`
+	MountDrive      bool     `json:"mountDrive"`
+	OpenTunnel      bool     `json:"openTunnel"`
+	LocalPort       int      `json:"localPort,omitempty"`
+	RemotePort      int      `json:"remotePort,omitempty"`
 }
 
 type ComputeColabStageInput struct {
 	SessionName     string   `json:"sessionName,omitempty"`
 	StageProfile    string   `json:"stageProfile"`
 	Tiers           []string `json:"tiers,omitempty"`
+	Include         []string `json:"include,omitempty"`
 	IncludeDriveLoR bool     `json:"includeDriveLoras"`
 }
 
@@ -364,6 +368,7 @@ type LoraColabTrainInput struct {
 type LoraColabSyncInput struct {
 	ProjectName string `json:"projectName"`
 	SessionName string `json:"sessionName,omitempty"`
+	Checkpoint  string `json:"checkpoint,omitempty"`
 }
 
 type LoraColabSyncOutput struct {
@@ -371,6 +376,7 @@ type LoraColabSyncOutput struct {
 	TrainRunning      bool     `json:"trainRunning"`
 	ExitCode          *int     `json:"exitCode,omitempty"`
 	RemoteCheckpoints []string `json:"remoteCheckpoints"`
+	SyncedCheckpoint  string   `json:"syncedCheckpoint,omitempty"`
 	TailLog           string   `json:"tailLog,omitempty"`
 }
 

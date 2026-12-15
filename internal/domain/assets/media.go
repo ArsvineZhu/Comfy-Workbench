@@ -16,7 +16,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings" // Register standard JPEG format decoder for image.Decode and image.DecodeConfig.
+	"strings"
+
+	_ "golang.org/x/image/webp" // register WebP decoder for thumbnail generation
 )
 
 const mediaOriginal contract.MediaVariant = "original"
@@ -32,35 +34,6 @@ func isValidSHA256Hex(sha string) bool {
 		}
 	}
 	return true
-}
-
-func hasParentTraversal(raw string) bool {
-	for _, seg := range strings.FieldsFunc(filepath.ToSlash(raw), func(r rune) bool { return r == '/' }) {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func isWithinResolvedRoot(root, candidate string) bool {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	if realR, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
-		absRoot = realR
-	}
-	absCand, err := filepath.Abs(candidate)
-	if err != nil {
-		return false
-	}
-	realCand, err := filepath.EvalSymlinks(absCand)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(absRoot, realCand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // BlobPath resolves the physical content-addressed path of an asset blob.
@@ -81,6 +54,10 @@ func (s *Service) thumbCachePath(sha string) string {
 
 func (s *Service) maskPath(sha string) string {
 	return filepath.Join(s.dataDir, "assets", "masks", sha+".png")
+}
+
+func (s *Service) paletteFilePath(sha string) string {
+	return filepath.Join(s.dataDir, "assets", "palettes", sha+".json")
 }
 
 func (s *Service) readMediaStream(ctx context.Context, variant contract.MediaVariant, sha string) (*catalog.MediaStream, error) {
@@ -132,10 +109,6 @@ func (s *Service) readMediaStream(ctx context.Context, variant contract.MediaVar
 		rc, err := s.blobs.Open(sha)
 		return wrap(rc, mimeType, err)
 	case contract.MediaThumb:
-		if strings.EqualFold(mimeType, "image/webp") {
-			rc, err := s.blobs.Open(sha)
-			return wrap(rc, mimeType, err)
-		}
 		cachePath := s.thumbCachePath(sha)
 		if f, err := os.Open(cachePath); err == nil {
 			return wrap(f, "image/png", nil)
@@ -155,7 +128,7 @@ func (s *Service) readMediaStream(ctx context.Context, variant contract.MediaVar
 		}
 		pngBytes, tErr := generatePNGThumbnail(srcBytes, thumbDim)
 		if tErr != nil {
-			return wrap(io.NopCloser(bytes.NewReader(srcBytes)), mimeType, nil)
+			return nil, tErr
 		}
 		if s.dataDir != "" {
 			if cErr := store.CommitBytes(cachePath, pngBytes); cErr != nil {

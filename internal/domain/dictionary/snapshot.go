@@ -48,6 +48,9 @@ func loadStaticIndex(repoRoot, cachePath string, maxCSVBytes int64) (*staticInde
 			}
 			return nil, err
 		}
+		if !contract.IsWithinRoot(repoRoot, p) {
+			return nil, diag.NewFault(contract.ErrValidation, "dictionary csv path escapes repository root", map[string]any{"file": filepath.Base(p)})
+		}
 		if maxCSVBytes > 0 && st.Size() > maxCSVBytes {
 			return nil, diag.NewFault(contract.ErrValidation, "dictionary csv exceeds dict.overlay.maxCsvBytes", map[string]any{"file": filepath.Base(p)})
 		}
@@ -126,10 +129,10 @@ func encodeZstdRawFrame(payload []byte) []byte {
 }
 
 func decodeZstdRawFrame(frame []byte) ([]byte, error) {
-	if len(frame) < 0x09 || !bytes.Equal(frame[:0x04], zstdFrameMagic[:]) || frame[4] != zstdSingleSegFCS32 {
+	if len(frame) < 0x09 || !bytes.Equal(frame[:0x04], zstdFrameMagic[:]) || frame[0x04] != zstdSingleSegFCS32 {
 		return nil, errors.New("invalid zstd frame header")
 	}
-	expectedLen := int(binary.LittleEndian.Uint32(frame[5:9]))
+	expectedLen := int(binary.LittleEndian.Uint32(frame[0x05:0x09]))
 	if expectedLen < 0 || expectedLen > (1<<28) {
 		return nil, errors.New("invalid zstd content length")
 	}
@@ -174,16 +177,16 @@ func parseDanbooruCSV(raw []byte, dst map[string]*indexedTag) {
 		if err != nil || len(row) < 0x03 || (lineNo == 1 && strings.EqualFold(strings.TrimSpace(row[0]), "tag")) {
 			continue
 		}
-		tag := canonicalTagKey(row[0])
+		tag := contract.CanonicalTagKey(row[0])
 		cat, catErr := strconv.Atoi(strings.TrimSpace(row[1]))
 		cnt, cntErr := strconv.Atoi(strings.TrimSpace(row[2]))
 		if tag == "" || catErr != nil || cntErr != nil {
 			continue
 		}
 		var aliases []string
-		if len(row) >= 0x04 && strings.TrimSpace(row[3]) != "" {
-			for _, p := range strings.Split(row[3], ",") {
-				al := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(p)), " ", "_")
+		if len(row) >= 0x04 && strings.TrimSpace(row[0x03]) != "" {
+			for _, p := range strings.Split(row[0x03], ",") {
+				al := contract.CanonicalTagKey(p)
 				if al != "" && al != tag && !slices.Contains(aliases, al) {
 					aliases = append(aliases, al)
 				}
@@ -209,7 +212,7 @@ func parseZhPackCSV(raw []byte, dst map[string]*indexedTag) {
 	for _, lineBytes := range bytes.Split(stripUTF8BOM(raw), []byte{'\n'}) {
 		line := strings.TrimSpace(strings.TrimRight(string(lineBytes), "\r"))
 		if comma := strings.IndexByte(line, ','); comma > 0 {
-			tag := canonicalTagKey(line[:comma])
+			tag := contract.CanonicalTagKey(line[:comma])
 			zh := strings.TrimSpace(strings.Trim(line[comma+1:], `"`))
 			if tag != "" && zh != "" && (tag != "tag" || !strings.EqualFold(zh, "zh")) {
 				if ex, ok := dst[tag]; ok {

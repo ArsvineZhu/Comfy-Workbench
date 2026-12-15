@@ -1,11 +1,17 @@
 import type { CSSProperties } from "react";
 
-const SAMPLE_SIDE = 32;
-const HUE_BUCKETS = 24;
+const DEFAULT_SAMPLE_SIDE = 32;
+const DEFAULT_HUE_BUCKETS = 24;
 const PALETTE_SWATCHES = 4;
 
 export type RgbUnitTuple = readonly [number, number, number];
 export type PreviewPalette = readonly [RgbUnitTuple, RgbUnitTuple, RgbUnitTuple, RgbUnitTuple];
+
+export interface PreviewPaletteTuning {
+  readonly sampleSide?: number;
+  readonly hueFamilies?: number;
+  readonly maxColors?: number;
+}
 
 const DEFAULT_PREVIEW_PALETTE: PreviewPalette = [
   [0.38, 0.46, 0.91],
@@ -20,6 +26,11 @@ interface HueAccumulator {
   r: number;
   g: number;
   b: number;
+}
+
+function clampSide(sampleSide?: number): number {
+  if (typeof sampleSide !== "number" || !Number.isFinite(sampleSide)) return DEFAULT_SAMPLE_SIDE;
+  return Math.max(8, Math.min(128, Math.trunc(sampleSide)));
 }
 
 function toNormalizedRgb(acc: { score: number; r: number; g: number; b: number }): RgbUnitTuple {
@@ -50,11 +61,12 @@ export function paletteToStageCssVars(palette: PreviewPalette | null): CSSProper
   } as CSSProperties;
 }
 
-export function createPreviewColorContext(): CanvasRenderingContext2D | null {
+export function createPreviewColorContext(sampleSide?: number): CanvasRenderingContext2D | null {
   if (typeof document === "undefined") return null;
+  const side = clampSide(sampleSide);
   const canvas = document.createElement("canvas");
-  canvas.width = SAMPLE_SIDE;
-  canvas.height = SAMPLE_SIDE;
+  canvas.width = side;
+  canvas.height = side;
   try {
     return canvas.getContext("2d", { willReadFrequently: true });
   } catch {
@@ -65,11 +77,26 @@ export function createPreviewColorContext(): CanvasRenderingContext2D | null {
 export function extractDominantPreviewPalette(
   context: CanvasRenderingContext2D,
   source: CanvasImageSource,
+  tuning?: PreviewPaletteTuning,
 ): PreviewPalette | null {
-  context.clearRect(0, 0, SAMPLE_SIDE, SAMPLE_SIDE);
-  context.drawImage(source, 0, 0, SAMPLE_SIDE, SAMPLE_SIDE);
-  const data = context.getImageData(0, 0, SAMPLE_SIDE, SAMPLE_SIDE).data;
-  const buckets: HueAccumulator[] = Array.from({ length: HUE_BUCKETS }, (_, hue) => ({
+  const side = clampSide(tuning?.sampleSide);
+  const hueBuckets =
+    typeof tuning?.hueFamilies === "number" && Number.isFinite(tuning.hueFamilies)
+      ? Math.max(6, Math.min(72, Math.trunc(tuning.hueFamilies)))
+      : DEFAULT_HUE_BUCKETS;
+  const maxDistinct =
+    typeof tuning?.maxColors === "number" && Number.isFinite(tuning.maxColors)
+      ? Math.max(1, Math.min(PALETTE_SWATCHES, Math.trunc(tuning.maxColors)))
+      : PALETTE_SWATCHES;
+
+  if (context.canvas.width !== side || context.canvas.height !== side) {
+    context.canvas.width = side;
+    context.canvas.height = side;
+  }
+  context.clearRect(0, 0, side, side);
+  context.drawImage(source, 0, 0, side, side);
+  const data = context.getImageData(0, 0, side, side).data;
+  const buckets: HueAccumulator[] = Array.from({ length: hueBuckets }, (_, hue) => ({
     hue,
     score: 0,
     r: 0,
@@ -93,7 +120,7 @@ export function extractDominantPreviewPalette(
     if (hi < 26 || chroma < 12) continue;
     const rawHue =
       hi === r ? (g - b) / chroma : hi === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
-    const bucketIdx = (Math.round(rawHue * (HUE_BUCKETS / 6)) + HUE_BUCKETS) % HUE_BUCKETS;
+    const bucketIdx = (Math.round(rawHue * (hueBuckets / 6)) + hueBuckets) % hueBuckets;
     const bucket = buckets[bucketIdx];
     if (!bucket) continue;
     const weight = (chroma / hi) * (chroma / 255);
@@ -107,10 +134,10 @@ export function extractDominantPreviewPalette(
   const threshold = Math.max(0.45, topScore * 0.1);
   const chosen: HueAccumulator[] = [];
   for (const candidate of buckets) {
-    if (chosen.length >= PALETTE_SWATCHES || candidate.score < threshold) break;
+    if (chosen.length >= maxDistinct || candidate.score < threshold) break;
     const tooClose = chosen.some((existing) => {
       const dist = Math.abs(existing.hue - candidate.hue);
-      return Math.min(dist, HUE_BUCKETS - dist) <= 1;
+      return Math.min(dist, hueBuckets - dist) <= 1;
     });
     if (!tooClose) chosen.push(candidate);
   }

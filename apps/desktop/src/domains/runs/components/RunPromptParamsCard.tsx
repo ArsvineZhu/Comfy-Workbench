@@ -2,13 +2,9 @@ import { useMemo } from "react";
 import { ArrowUpRight, Copy, Image as ImageIcon, Sparkles } from "lucide-react";
 import type { RunInputItem, RunView } from "@comfy-workbench/protocol";
 import { mediaUrl } from "../../../infra/ipc";
+import { diffPromptTags } from "../../../infra/tagSyntax";
 import { Badge, Button, Disclosure, SafeImage } from "../../../ui";
-import {
-  copyRunsText,
-  diffPromptTags,
-  extractStructuredRunParams,
-  useRunsText,
-} from "../model/runModels";
+import { copyRunsText, extractStructuredRunParams, useRunsText } from "../model/runModels";
 
 export interface RunPromptParamsCardProps {
   readonly run: RunView;
@@ -158,6 +154,7 @@ export function RunPromptParamsCard({
                     {inp.assetSha256 ? (
                       <SafeImage
                         src={mediaUrl("thumb", inp.assetSha256)}
+                        sha256={inp.assetSha256}
                         alt={inp.bindingKey || inp.filename}
                         allowReveal={false}
                         loading="lazy"

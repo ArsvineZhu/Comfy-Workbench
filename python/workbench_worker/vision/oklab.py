@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import cast
 
@@ -106,8 +107,11 @@ def _cluster(
 def analyze_image(
     image: Image.Image, *, threshold: float, color_count: int, mask: SubjectMask | None = None
 ) -> ColorAnalysis:
-    ct = min(max(threshold, 0.05), 0.95)
-    cc = min(max(color_count, 2), 8)
+    if isinstance(threshold, bool) or not math.isfinite(ct := float(threshold)) or not 0.0 <= ct <= 1.0:
+        raise ValueError(f"Parameter 'threshold' must be in [0.0, 1.0] (got {threshold}).")
+    if isinstance(color_count, bool) or not 1 <= color_count <= 32:
+        raise ValueError(f"Parameter 'color_count' must be an integer in [1, 32] (got {color_count}).")
+    cc = color_count
     rgba = (ImageOps.exif_transpose(image) or image).convert("RGBA")
     w, h = rgba.size
     px = np.asarray(rgba, dtype=np.uint8).reshape(-1, 4)

@@ -183,11 +183,11 @@
     min-height: 1.625rem;
   }
 
-  .ui-tag-chip[data-token-dragging="true"] {
+  .studio-ide-root .ui-tag-chip[data-token-dragging="true"] {
     opacity: 0.4;
   }
 
-  .ui-tag-chip[data-token-drop-over="true"] {
+  .studio-ide-root .ui-tag-chip[data-token-drop-over="true"] {
     outline: 1.5px solid var(--focus-ring);
   }
 

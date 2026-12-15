@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"math"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -82,7 +81,11 @@ func (s *Service) CompileWorkflow(ctx context.Context, req contract.WorkflowComp
 			}
 		}
 	}
-	graph, usedSeed, uploads, err := s.instantiatePromptGraph(wf, positive, negative, effControls, mergeInputAssets(col, scene, req.InputAssets), req.Seed, req.ObjectInfo)
+	objInfo := req.ObjectInfo
+	if len(objInfo) == 0 && s.objectInfo != nil {
+		objInfo, _ = s.objectInfo.ActiveObjectInfo(ctx)
+	}
+	graph, usedSeed, uploads, err := s.instantiatePromptGraph(wf, positive, negative, effControls, mergeInputAssets(col, scene, req.InputAssets), req.Seed, objInfo)
 	if err != nil {
 		return contract.CompiledWorkflowPlan{}, err
 	}
@@ -161,7 +164,7 @@ func (s *Service) compileThreeLayerPrompt(ctx context.Context, col *contract.Pro
 				continue
 			}
 			isSup := suppressible && tok.ID != "" && suppressedSet[tok.ID]
-			if !tok.Redacted && redactSensitive && s.linter != nil && s.linter.IsRedactedTag(normalizePromptTagKey(tok.Raw)) {
+			if !tok.Redacted && redactSensitive && s.linter != nil && s.linter.IsRedactedTag(contract.CanonicalKeywordSpace(tok.Raw)) {
 				tok.Redacted = true
 			}
 			entry := contract.ResolvedTokenEntry{Token: tok, Layer: layer, SourceLabel: srcLabel, Suppressed: isSup, Polarity: polarity, SectionID: secID, SharedKey: sharedKey}
@@ -350,11 +353,11 @@ func (s *Service) instantiatePromptGraph(wf *parsedWorkflow, positive, negative 
 		}
 	}
 	injectPromptsIntoGraph(graph, positive, negative)
-	normalized, computedModes, err := normalizePromptWithSpecs(&s.specs.modes, graph, nil)
+	normalized, computedModes, err := normalizePromptWithSpecs(&s.specs.modes, graph, nil, objectInfo)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	sanitized := sanitizeCompiledGraph(&s.specs.modes, normalized, computedModes, wf.OutputStages)
+	sanitized := sanitizeCompiledGraph(&s.specs.modes, normalized, computedModes, wf.OutputStages, objectInfo)
 	var activeUploads []contract.CompiledInputUpload
 	for _, up := range uploads {
 		if _, alive := sanitized[up.NodeID]; alive {
@@ -532,54 +535,11 @@ func formatPromptTokens(tokens []contract.TagToken, maskRedacted bool) string {
 	return sb.String()
 }
 
-func normalizePromptTagKey(raw string) string {
-	s := strings.TrimSpace(raw)
-	for len(s) >= 2 && ((s[0] == '(' && s[len(s)-1] == ')') || (s[0] == '[' && s[len(s)-1] == ']')) {
-		inner := strings.TrimSpace(s[1 : len(s)-1])
-		if s[0] == '(' {
-			if colon := strings.LastIndexByte(inner, ':'); colon > 0 {
-				if _, err := strconv.ParseFloat(strings.TrimSpace(inner[colon+1:]), 1<<6); err == nil {
-					inner = strings.TrimSpace(inner[:colon])
-				}
-			}
-		}
-		s = inner
-	}
-	return strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(s, "_", " "))), " ")
-}
-
 func rawStringToTokens(raw string) []contract.TagToken {
-	parts := splitTopLevelPromptTags(raw)
+	parts := contract.ParsePromptTokens(raw)
 	out := make([]contract.TagToken, 0, len(parts))
 	for i, p := range parts {
 		out = append(out, contract.TagToken{ID: "tok_" + jsonIDString(i+1), Raw: p, Enabled: true})
-	}
-	return out
-}
-
-func splitTopLevelPromptTags(raw string) []string {
-	var out []string
-	depth := 0
-	start := 0
-	for i := 0; i < len(raw); i++ {
-		switch raw[i] {
-		case '(', '<', '[':
-			depth++
-		case ')', '>', ']':
-			if depth > 0 {
-				depth--
-			}
-		case ',':
-			if depth == 0 {
-				if seg := strings.TrimSpace(raw[start:i]); seg != "" {
-					out = append(out, seg)
-				}
-				start = i + 1
-			}
-		}
-	}
-	if seg := strings.TrimSpace(raw[start:]); seg != "" {
-		out = append(out, seg)
 	}
 	return out
 }

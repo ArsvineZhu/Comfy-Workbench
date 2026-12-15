@@ -150,7 +150,14 @@ class RequestContext:
 
     def log(self, level: LogLevel, name: str, fields: Mapping[str, object] | None = None) -> None:
         self._emit(
-            "$/log", {"traceId": self.trace_id, "level": level, "name": name, "fields": dict(fields) if fields else {}}
+            "$/log",
+            {
+                "id": self.request_id,
+                "traceId": self.trace_id,
+                "level": level,
+                "name": name,
+                "fields": dict(fields) if fields else {},
+            },
         )
 
     def prompt(

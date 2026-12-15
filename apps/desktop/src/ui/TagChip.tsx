@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { AlertTriangle } from "lucide-react";
+import { useAppearance } from "@/infra/appearance";
 import { cn } from "./utils";
 import "@/styles/ui/tag-chip.css";
 
@@ -37,6 +38,7 @@ export function TagChip({
   title,
   ...rest
 }: TagChipProps) {
+  const { showTagTranslations } = useAppearance();
   const dataAttrs = {
     "data-nsfw": nsfw ? "true" : undefined,
     "data-redacted": redacted ? "true" : undefined,
@@ -53,7 +55,9 @@ export function TagChip({
         <AlertTriangle className="ui-tag-chip__diag-icon h-3 w-3 shrink-0" aria-hidden="true" />
       ) : null}
       <span className="ui-tag-chip__text">{redacted ? "•••" : label}</span>
-      {zh && !redacted ? <span className="ui-tag-chip__zh">{zh}</span> : null}
+      {zh && showTagTranslations && !redacted ? (
+        <span className="ui-tag-chip__zh">{zh}</span>
+      ) : null}
       {meta !== undefined ? <span className="ui-tag-chip__meta">{meta}</span> : null}
     </>
   );

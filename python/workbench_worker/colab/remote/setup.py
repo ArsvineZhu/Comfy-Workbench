@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tarfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import cast
 
@@ -38,6 +40,38 @@ def _safe_node_name(raw: str, ctx: str = "node_name") -> str:
 
 def _as_str_list(val: object) -> list[str]:
     return [str(x) for x in cast("list[object]", val)] if isinstance(val, list) else []
+
+
+def _extract_bundled_tar_b64(tar_b64: str, dest_dir: pathlib.Path) -> None:
+    raw = base64.b64decode(tar_b64)
+    tmp_dir = dest_dir.parent / f".{dest_dir.name}.stage.{os.getpid()}"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_resolved = tmp_dir.resolve()
+    tmp_resolved.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk():
+                    continue
+                target = (tmp_resolved / member.name).resolve()
+                if target != tmp_resolved and tmp_resolved not in target.parents:
+                    raise ValueError(f"Unsafe tar member path: {member.name}")
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    extracted = tf.extractfile(member)
+                    if extracted is not None:
+                        with extracted, open(target, "wb") as out_fh:
+                            shutil.copyfileobj(extracted, out_fh)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp_resolved), str(dest_dir))
+    finally:
+        if tmp_resolved.exists():
+            shutil.rmtree(tmp_resolved, ignore_errors=True)
 
 
 def sync_local_node(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
@@ -165,6 +199,10 @@ def main() -> int:
     if not drive_root.exists():
         print(f"Google Drive not mounted at {drive_root} — run colab drivemount first", file=sys.stderr)
         return 1
+    if isinstance(pi_b64 := cfg.get("prompt_ide_tar_b64"), str) and pi_b64:
+        pi_dest = drive_root / "local_custom_nodes" / "ComfyUI-Prompt-IDE"
+        if not (pi_dest / "__init__.py").is_file():
+            _extract_bundled_tar_b64(pi_b64, pi_dest)
     tuning_path: pathlib.Path | None = None
     if isinstance(tr := cfg.get("tuning"), dict):
         comfy_root.parent.mkdir(parents=True, exist_ok=True)

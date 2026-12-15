@@ -19,7 +19,8 @@ import {
   cn,
   copyToClipboard,
 } from "../../../ui";
-import { appendUniqueTagTokens, canonicalTagName, splitCommaTags } from "../model/studioDocument";
+import { canonicalTagName, splitCommaTags } from "../../../infra/tagSyntax";
+import { appendUniqueTagTokens } from "../model/studioDocument";
 import { useStudioText } from "../model/studioText";
 import {
   SceneTokenDropZone,

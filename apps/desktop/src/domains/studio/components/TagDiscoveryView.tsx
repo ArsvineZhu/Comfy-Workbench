@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookMarked, Check, PlugZap, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import type { CustomTagEntry, SceneTagGroups, TagEntry } from "@comfy-workbench/protocol";
 import type { MessageKey } from "../../../infra/i18n";
-import { callOp } from "../../../infra/ipc";
+import { useOpMutation, useOpQuery } from "../../../infra/query";
 import {
   Button,
   Disclosure,
@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
   Switch,
+  TagChip,
   cn,
 } from "../../../ui";
 import {
@@ -51,14 +52,7 @@ const SCENE_GROUP_SPECS: ReadonlyArray<{
 ];
 
 const EMPTY_DICT_RESULTS: readonly TagEntry[] = [];
-
-async function fetchCustomTagItems(q: string): Promise<readonly CustomTagEntry[]> {
-  const res = await callOp("dictionary.customTags.list", {
-    ...(q.trim() ? { query: q.trim() } : {}),
-    limit: 60,
-  });
-  return Array.isArray(res?.items) ? res.items : [];
-}
+const EMPTY_CUSTOM_ITEMS: readonly CustomTagEntry[] = [];
 
 export interface TagDiscoveryViewProps {
   readonly onInsertPositiveTags: (tags: readonly string[], sectionTitle?: string) => void;
@@ -76,135 +70,116 @@ export function TagDiscoveryView({
   onNotify,
 }: TagDiscoveryViewProps): React.JSX.Element {
   const { t } = useStudioText();
-  const [sceneDecompose, setSceneDecompose] = useState<{
-    description: string;
-    decomposing: boolean;
-    tagGroups: SceneTagGroups | null;
-  }>({
-    description: "",
-    decomposing: false,
-    tagGroups: null,
-  });
+  const [description, setDescription] = useState("");
+  const [tagGroups, setTagGroups] = useState<SceneTagGroups | null>(null);
   const [dictSearch, setDictSearch] = useState<{
     query: string;
+    debouncedQuery: string;
     categoryFilter: "all" | number;
     hideNsfw: boolean;
-    results: readonly TagEntry[];
   }>({
     query: "",
+    debouncedQuery: "",
     categoryFilter: "all",
     hideNsfw: false,
-    results: EMPTY_DICT_RESULTS,
   });
-  const [customState, setCustomState] = useState<{
-    query: string;
-    items: readonly CustomTagEntry[];
-  }>({
-    query: "",
-    items: [],
-  });
+  const [customQuery, setCustomQuery] = useState("");
   const [newCustomForm, setNewCustomForm] = useState({
     tag: "",
     zh: "",
     category: "0",
   });
-  const [llmForm, setLlmForm] = useState<{
-    loaded: boolean;
-    saving: boolean;
-    testing: boolean;
+  const [llmOpen, setLlmOpen] = useState(false);
+  const [llmDraft, setLlmDraft] = useState<{
+    initialized: boolean;
     enabled: boolean;
     endpoint: string;
     model: string;
     apiKey: string;
     hasApiKey: boolean;
   }>({
-    loaded: false,
-    saving: false,
-    testing: false,
+    initialized: false,
     enabled: false,
     endpoint: "",
-    model: "",
+    model: "gpt-4o-mini",
     apiKey: "",
     hasApiKey: false,
   });
 
-  const { description, decomposing, tagGroups } = sceneDecompose;
-  const { query: dictQuery, categoryFilter, hideNsfw } = dictSearch;
-  const cleanDictQuery = dictQuery.trim();
-  const dictResults = cleanDictQuery ? dictSearch.results : EMPTY_DICT_RESULTS;
-
   useEffect(() => {
-    let cancelled = false;
-    void fetchCustomTagItems(customState.query)
-      .then((items) => {
-        if (!cancelled) setCustomState((prev) => ({ ...prev, items }));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [customState.query]);
-
-  useEffect(() => {
-    if (!cleanDictQuery) return;
-    let cancelled = false;
+    const clean = dictSearch.query.trim();
+    if (!clean) return;
     const timer = setTimeout(() => {
-      void callOp("dictionary.search", {
-        query: cleanDictQuery,
-        ...(categoryFilter !== "all" ? { category: categoryFilter } : {}),
-        limit: 48,
-        hideNsfw,
-      })
-        .then((res) => {
-          if (!cancelled) {
-            setDictSearch((prev) => ({
-              ...prev,
-              results: Array.isArray(res?.items) ? res.items : EMPTY_DICT_RESULTS,
-            }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setDictSearch((prev) => ({ ...prev, results: EMPTY_DICT_RESULTS }));
-        });
+      setDictSearch((prev) => ({ ...prev, debouncedQuery: clean }));
     }, 95);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [categoryFilter, cleanDictQuery, hideNsfw]);
+    return () => clearTimeout(timer);
+  }, [dictSearch.query]);
 
-  const handleLoadLlmSettings = async () => {
-    try {
-      const cfg = await callOp("llm.settings.get", {});
-      if (cfg && typeof cfg === "object") {
-        setLlmForm((prev) => ({
-          ...prev,
-          loaded: true,
-          enabled: Boolean(cfg.enabled),
-          endpoint: typeof cfg.endpoint === "string" ? cfg.endpoint : "",
-          model: typeof cfg.model === "string" ? cfg.model : "",
-          hasApiKey: Boolean(cfg.hasApiKey),
-          apiKey: "",
-        }));
-      }
-    } catch (err) {
-      onNotify(formatWorkbenchErrorMessage(err), "error");
-    }
-  };
+  const activeDictQuery = dictSearch.query.trim() ? dictSearch.debouncedQuery : "";
+
+  const cleanCustomQuery = customQuery.trim();
+  const customTagsQuery = useOpQuery("dictionary.customTags.list", {
+    ...(cleanCustomQuery ? { query: cleanCustomQuery } : {}),
+    limit: 60,
+  });
+
+  const dictSearchInput = useMemo(
+    () => ({
+      query: activeDictQuery,
+      ...(dictSearch.categoryFilter !== "all" ? { category: dictSearch.categoryFilter } : {}),
+      limit: 48,
+      hideNsfw: dictSearch.hideNsfw,
+    }),
+    [activeDictQuery, dictSearch.categoryFilter, dictSearch.hideNsfw],
+  );
+  const dictResultsQuery = useOpQuery("dictionary.search", dictSearchInput, {
+    enabled: Boolean(activeDictQuery),
+  });
+
+  const llmSettingsQuery = useOpQuery("llm.settings.get", {}, { enabled: llmOpen });
+  if (llmSettingsQuery.data && !llmDraft.initialized) {
+    const cfg = llmSettingsQuery.data;
+    setLlmDraft({
+      initialized: true,
+      enabled: Boolean(cfg.enabled),
+      endpoint: typeof cfg.endpoint === "string" ? cfg.endpoint : "",
+      model: typeof cfg.model === "string" && cfg.model.trim() ? cfg.model : "gpt-4o-mini",
+      hasApiKey: Boolean(cfg.hasApiKey),
+      apiKey: "",
+    });
+  }
+
+  const sceneToTagsMut = useOpMutation("studio.sceneToTags");
+  const saveLlmMut = useOpMutation("llm.settings.update", {
+    invalidateDomains: ["config", "workflows"],
+  });
+  const testLlmMut = useOpMutation("llm.testConnection");
+  const upsertCustomMut = useOpMutation("dictionary.customTags.upsert", {
+    invalidateDomains: ["dictionary", "studio"],
+  });
+  const deleteCustomMut = useOpMutation("dictionary.customTags.delete", {
+    invalidateDomains: ["dictionary", "studio"],
+  });
+
+  const dictResults =
+    activeDictQuery && Array.isArray(dictResultsQuery.data?.items)
+      ? dictResultsQuery.data.items
+      : EMPTY_DICT_RESULTS;
+  const customItems = Array.isArray(customTagsQuery.data?.items)
+    ? customTagsQuery.data.items
+    : EMPTY_CUSTOM_ITEMS;
 
   const handleSaveLlmSettings = async () => {
-    setLlmForm((prev) => ({ ...prev, saving: true }));
     try {
-      const updated = await callOp("llm.settings.update", {
-        enabled: llmForm.enabled,
-        endpoint: llmForm.endpoint.trim(),
-        model: llmForm.model.trim(),
-        ...(llmForm.apiKey.trim() ? { apiKey: llmForm.apiKey.trim() } : {}),
+      const updated = await saveLlmMut.mutateAsync({
+        enabled: llmDraft.enabled,
+        endpoint: llmDraft.endpoint.trim(),
+        model: llmDraft.model.trim() || "gpt-4o-mini",
+        ...(llmDraft.apiKey.trim() ? { apiKey: llmDraft.apiKey.trim() } : {}),
       });
-      setLlmForm((prev) => ({
+      setLlmDraft((prev) => ({
         ...prev,
-        saving: false,
-        loaded: true,
+        initialized: true,
         enabled: Boolean(updated?.enabled ?? prev.enabled),
         endpoint: typeof updated?.endpoint === "string" ? updated.endpoint : prev.endpoint,
         model: typeof updated?.model === "string" ? updated.model : prev.model,
@@ -213,28 +188,24 @@ export function TagDiscoveryView({
       }));
       onNotify(t("studio.llmSettingsSaved"));
     } catch (err) {
-      setLlmForm((prev) => ({ ...prev, saving: false }));
       onNotify(formatWorkbenchErrorMessage(err), "error");
     }
   };
 
   const handleTestLlmConnection = async () => {
-    setLlmForm((prev) => ({ ...prev, testing: true }));
     try {
-      const res = await callOp("llm.testConnection", {
-        ...(llmForm.endpoint.trim() ? { endpoint: llmForm.endpoint.trim() } : {}),
-        ...(llmForm.model.trim() ? { model: llmForm.model.trim() } : {}),
-        ...(llmForm.apiKey.trim() ? { apiKey: llmForm.apiKey.trim() } : {}),
+      const res = await testLlmMut.mutateAsync({
+        ...(llmDraft.endpoint.trim() ? { endpoint: llmDraft.endpoint.trim() } : {}),
+        ...(llmDraft.model.trim() ? { model: llmDraft.model.trim() } : {}),
+        ...(llmDraft.apiKey.trim() ? { apiKey: llmDraft.apiKey.trim() } : {}),
       });
       if (res?.ok) {
-        onNotify(t("llm.testOk", { model: res.model || llmForm.model }));
+        onNotify(t("llm.testOk", { model: res.model || llmDraft.model }));
       } else {
         onNotify(t("llm.testFail"), "error");
       }
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
-    } finally {
-      setLlmForm((prev) => ({ ...prev, testing: false }));
     }
   };
 
@@ -244,49 +215,40 @@ export function TagDiscoveryView({
       onNotify(t("studio.describeSceneFirst"), "error");
       return;
     }
-    setSceneDecompose((prev) => ({ ...prev, decomposing: true }));
     try {
-      const groups = await callOp("studio.sceneToTags", { description: clean });
-      setSceneDecompose((prev) => ({ ...prev, tagGroups: groups }));
-    } catch (err) {
-      onNotify(formatWorkbenchErrorMessage(err), "error");
-    } finally {
-      setSceneDecompose((prev) => ({ ...prev, decomposing: false }));
-    }
-  };
-
-  const guarded = async (fn: () => Promise<void>) => {
-    try {
-      await fn();
+      const groups = await sceneToTagsMut.mutateAsync({ description: clean });
+      setTagGroups(groups);
     } catch (err) {
       onNotify(formatWorkbenchErrorMessage(err), "error");
     }
   };
 
-  const handleUpsertCustomTag = () =>
-    guarded(async () => {
-      const tag = newCustomForm.tag.trim();
-      if (!tag) return;
-      await callOp("dictionary.customTags.upsert", {
+  const handleUpsertCustomTag = async () => {
+    const tag = newCustomForm.tag.trim();
+    if (!tag) return;
+    try {
+      await upsertCustomMut.mutateAsync({
         tag,
         category: Number(newCustomForm.category) || 0,
         ...(newCustomForm.zh.trim() ? { zh: newCustomForm.zh.trim() } : {}),
         whitelisted: true,
       });
       setNewCustomForm((prev) => ({ ...prev, tag: "", zh: "" }));
-      const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
-      setCustomState((prev) => ({ ...prev, items }));
       onCustomTagsChanged();
       onNotify(t("studio.tagAllowlisted", { tag }));
-    });
+    } catch (err) {
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    }
+  };
 
-  const handleDeleteCustomTag = (tag: string) =>
-    guarded(async () => {
-      await callOp("dictionary.customTags.delete", { tag });
-      const items = await fetchCustomTagItems(customState.query).catch(() => customState.items);
-      setCustomState((prev) => ({ ...prev, items }));
+  const handleDeleteCustomTag = async (tag: string) => {
+    try {
+      await deleteCustomMut.mutateAsync({ tag });
       onCustomTagsChanged();
-    });
+    } catch (err) {
+      onNotify(formatWorkbenchErrorMessage(err), "error");
+    }
+  };
 
   return (
     <div className="studio-subview-scroll">
@@ -301,7 +263,7 @@ export function TagDiscoveryView({
         <textarea
           rows={3}
           value={description}
-          onChange={(e) => setSceneDecompose((prev) => ({ ...prev, description: e.target.value }))}
+          onChange={(e) => setDescription(e.target.value)}
           placeholder={t("studio.sceneToTagsExample")}
           aria-label={t("studio.sceneToTags")}
           className="studio-textarea"
@@ -311,11 +273,13 @@ export function TagDiscoveryView({
             size="sm"
             variant="primary"
             shape="pill"
-            disabled={decomposing}
+            disabled={sceneToTagsMut.isPending}
             onClick={() => void handleSceneToTags()}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>{decomposing ? t("studio.matchingTags") : t("studio.generateTagGroups")}</span>
+            <span>
+              {sceneToTagsMut.isPending ? t("studio.matchingTags") : t("studio.generateTagGroups")}
+            </span>
           </Button>
           {tagGroups ? (
             <Button size="sm" variant="secondary" onClick={() => onApplySceneTagGroups(tagGroups)}>
@@ -325,45 +289,37 @@ export function TagDiscoveryView({
           ) : null}
         </div>
 
-        <Disclosure
-          defaultOpen={false}
-          onOpenChange={(open) => {
-            if (open && !llmForm.loaded) {
-              void handleLoadLlmSettings();
-            }
-          }}
-          title={t("studio.llmSettings")}
-        >
+        <Disclosure defaultOpen={false} onOpenChange={setLlmOpen} title={t("studio.llmSettings")}>
           <div className="space-y-2.5 pt-1">
             <div className="flex items-center justify-between text-xs">
               <span>{t("studio.enableLlm")}</span>
               <Switch
-                checked={llmForm.enabled}
-                onCheckedChange={(enabled) => setLlmForm((prev) => ({ ...prev, enabled }))}
+                checked={llmDraft.enabled}
+                onCheckedChange={(enabled) => setLlmDraft((prev) => ({ ...prev, enabled }))}
                 aria-label={t("studio.enableLlm")}
               />
             </div>
             <div className="studio-llm-grid">
               <Input
-                value={llmForm.endpoint}
-                onChange={(e) => setLlmForm((prev) => ({ ...prev, endpoint: e.target.value }))}
+                value={llmDraft.endpoint}
+                onChange={(e) => setLlmDraft((prev) => ({ ...prev, endpoint: e.target.value }))}
                 placeholder={t("studio.llmEndpointPlaceholder")}
                 aria-label={t("llm.endpoint")}
                 className="font-mono text-xs"
               />
               <Input
-                value={llmForm.model}
-                onChange={(e) => setLlmForm((prev) => ({ ...prev, model: e.target.value }))}
+                value={llmDraft.model}
+                onChange={(e) => setLlmDraft((prev) => ({ ...prev, model: e.target.value }))}
                 placeholder={t("studio.modelPlaceholder")}
                 aria-label={t("llm.model")}
                 className="font-mono text-xs"
               />
               <Input
                 type="password"
-                value={llmForm.apiKey}
-                onChange={(e) => setLlmForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                value={llmDraft.apiKey}
+                onChange={(e) => setLlmDraft((prev) => ({ ...prev, apiKey: e.target.value }))}
                 placeholder={
-                  llmForm.hasApiKey
+                  llmDraft.hasApiKey
                     ? t("llm.apiKeySavedPlaceholder")
                     : t("llm.apiKeyEmptyPlaceholder")
                 }
@@ -375,20 +331,22 @@ export function TagDiscoveryView({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={llmForm.saving}
+                disabled={saveLlmMut.isPending}
                 onClick={() => void handleSaveLlmSettings()}
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>{llmForm.saving ? t("studio.saving") : t("studio.saveConfig")}</span>
+                <span>{saveLlmMut.isPending ? t("studio.saving") : t("studio.saveConfig")}</span>
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={llmForm.testing}
+                disabled={testLlmMut.isPending}
                 onClick={() => void handleTestLlmConnection()}
               >
                 <PlugZap className="h-3.5 w-3.5" />
-                <span>{llmForm.testing ? t("studio.testing") : t("studio.testConnection")}</span>
+                <span>
+                  {testLlmMut.isPending ? t("studio.testing") : t("studio.testConnection")}
+                </span>
               </Button>
             </div>
           </div>
@@ -420,19 +378,17 @@ export function TagDiscoveryView({
                     {items.map((tag) => {
                       const clean = tag.replace(/_/g, " ");
                       return (
-                        <button
+                        <TagChip
                           key={tag}
-                          type="button"
+                          label={clean}
+                          tone={spec.negative ? "negative" : "default"}
+                          leading={<Plus className="h-3 w-3 text-[var(--geist-blue)]" />}
                           onClick={() =>
                             spec.negative
                               ? onInsertNegativeTags([clean])
                               : onInsertPositiveTags([clean], groupTitle)
                           }
-                          className="studio-discover-chip"
-                        >
-                          <Plus className="h-3 w-3 text-[var(--geist-blue)]" />
-                          <span className="font-mono">{clean}</span>
-                        </button>
+                        />
                       );
                     })}
                   </div>
@@ -449,8 +405,8 @@ export function TagDiscoveryView({
           <div className="inline-flex items-center gap-1.5 text-xs">
             <span>{t("studio.hideNsfwTags")}</span>
             <Switch
-              checked={hideNsfw}
-              onCheckedChange={(next) => setDictSearch((prev) => ({ ...prev, hideNsfw: next }))}
+              checked={dictSearch.hideNsfw}
+              onCheckedChange={(hideNsfw) => setDictSearch((prev) => ({ ...prev, hideNsfw }))}
               aria-label={t("studio.hideNsfwTags")}
             />
           </div>
@@ -458,7 +414,7 @@ export function TagDiscoveryView({
         <div className="studio-dict-toolbar">
           <div className="min-w-[220px] flex-1">
             <SearchInput
-              value={dictQuery}
+              value={dictSearch.query}
               onValueChange={(query) => setDictSearch((prev) => ({ ...prev, query }))}
               placeholder={t("studio.dictionarySearch")}
             />
@@ -471,7 +427,7 @@ export function TagDiscoveryView({
                 onClick={() => setDictSearch((prev) => ({ ...prev, categoryFilter: cat.id }))}
                 className={cn(
                   "studio-cat-pill",
-                  categoryFilter === cat.id && "studio-cat-pill--active",
+                  dictSearch.categoryFilter === cat.id && "studio-cat-pill--active",
                 )}
               >
                 {t(cat.key)}
@@ -484,23 +440,15 @@ export function TagDiscoveryView({
             {dictResults.map((hit) => {
               const formatted = hit.tag.replace(/_/g, " ");
               return (
-                <button
+                <TagChip
                   key={hit.tag}
-                  type="button"
+                  label={formatted}
+                  zh={hit.zh}
+                  redacted={hit.redacted}
+                  leading={<Plus className="h-3 w-3 text-[var(--geist-blue)]" />}
+                  meta={hit.count > 0 ? formatTagPostCount(hit.count) : undefined}
                   onClick={() => onInsertPositiveTags([formatted])}
-                  className="studio-discover-chip"
-                >
-                  <Plus className="h-3 w-3 text-[var(--geist-blue)]" />
-                  <span className="font-mono">{hit.redacted ? "•••" : formatted}</span>
-                  {hit.zh && !hit.redacted ? (
-                    <span className="studio-token-chip__zh">{hit.zh}</span>
-                  ) : null}
-                  {hit.count > 0 ? (
-                    <span className="studio-discover-chip__count">
-                      {formatTagPostCount(hit.count)}
-                    </span>
-                  ) : null}
-                </button>
+                />
               );
             })}
           </div>
@@ -517,8 +465,8 @@ export function TagDiscoveryView({
           </div>
           <div className="w-52">
             <SearchInput
-              value={customState.query}
-              onValueChange={(query) => setCustomState((prev) => ({ ...prev, query }))}
+              value={customQuery}
+              onValueChange={setCustomQuery}
               placeholder={t("studio.filterCustomTags")}
             />
           </div>
@@ -553,32 +501,35 @@ export function TagDiscoveryView({
               <SelectItem value="5">{t("studio.metaTags")}</SelectItem>
             </SelectContent>
           </Select>
-          <Button size="sm" variant="secondary" onClick={() => void handleUpsertCustomTag()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={upsertCustomMut.isPending}
+            onClick={() => void handleUpsertCustomTag()}
+          >
             <Plus className="h-3.5 w-3.5" />
             <span>{t("common.add")}</span>
           </Button>
         </div>
-        {customState.items.length > 0 ? (
+        {customItems.length > 0 ? (
           <div className="studio-section-card__tokens">
-            {customState.items.map((item) => (
-              <span key={item.tag} className="studio-shared-token">
-                <button
-                  type="button"
-                  onClick={() => onInsertPositiveTags([item.tag.replace(/_/g, " ")])}
-                  className="studio-shared-token__toggle"
-                >
-                  <span className="font-mono">{item.tag}</span>
-                  {item.zh ? <span className="studio-token-chip__zh">{item.zh}</span> : null}
-                </button>
-                <button
-                  type="button"
-                  aria-label={t("studio.deleteCustomTagAria", { tag: item.tag })}
-                  onClick={() => void handleDeleteCustomTag(item.tag)}
-                  className="studio-shared-token__remove"
-                >
-                  <Trash2 className="h-2.5 w-2.5" />
-                </button>
-              </span>
+            {customItems.map((item) => (
+              <TagChip
+                key={item.tag}
+                label={item.tag}
+                zh={item.zh}
+                onLabelClick={() => onInsertPositiveTags([item.tag.replace(/_/g, " ")])}
+                trailing={
+                  <button
+                    type="button"
+                    aria-label={t("studio.deleteCustomTagAria", { tag: item.tag })}
+                    onClick={() => void handleDeleteCustomTag(item.tag)}
+                    className="studio-shared-token__remove"
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                }
+              />
             ))}
           </div>
         ) : null}

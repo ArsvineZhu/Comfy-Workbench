@@ -17,7 +17,7 @@ import type {
   TagEntry,
 } from "@comfy-workbench/protocol";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Switch, cn } from "../../../ui";
-import { canonicalTagName, formatWeightedTag, parseTagWeight } from "../model/studioDocument";
+import { canonicalTagName, formatWeightedTag, parseTagWeight } from "../../../infra/tagSyntax";
 import {
   formatDiagnosticDescription,
   formatProvenanceLayer,

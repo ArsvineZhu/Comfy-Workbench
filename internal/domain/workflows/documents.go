@@ -320,7 +320,7 @@ func (s *Service) PatchSceneTags(ctx context.Context, in PatchSceneTagsInput) (c
 		existing := make(map[string]bool)
 		for _, sec := range scene.Sections {
 			for _, tok := range sec.Tokens {
-				existing[normalizePromptTagKey(tok.Raw)] = true
+				existing[contract.CanonicalTagKey(tok.Raw)] = true
 			}
 		}
 		scene.Sections[secIdx].Tokens = appendUniqueTokens(scene.Sections[secIdx].Tokens, in.AddPositive, existing)
@@ -331,7 +331,7 @@ func (s *Service) PatchSceneTags(ctx context.Context, in PatchSceneTagsInput) (c
 	if len(in.AddNegative) > 0 {
 		existingNeg := make(map[string]bool, len(scene.Negative))
 		for _, tok := range scene.Negative {
-			existingNeg[normalizePromptTagKey(tok.Raw)] = true
+			existingNeg[contract.CanonicalTagKey(tok.Raw)] = true
 		}
 		scene.Negative = appendUniqueTokens(scene.Negative, in.AddNegative, existingNeg)
 	}
@@ -348,7 +348,7 @@ func (s *Service) PatchSceneTags(ctx context.Context, in PatchSceneTagsInput) (c
 func toNormKeySet(tags []string) map[string]bool {
 	m := make(map[string]bool, len(tags))
 	for _, r := range tags {
-		m[normalizePromptTagKey(r)] = true
+		m[contract.CanonicalTagKey(r)] = true
 	}
 	return m
 }
@@ -356,7 +356,7 @@ func toNormKeySet(tags []string) map[string]bool {
 func filterOutTokens(tokens []contract.TagToken, rmSet map[string]bool) []contract.TagToken {
 	kept := make([]contract.TagToken, 0, len(tokens))
 	for _, tok := range tokens {
-		if !rmSet[normalizePromptTagKey(tok.Raw)] {
+		if !rmSet[contract.CanonicalTagKey(tok.Raw)] {
 			kept = append(kept, tok)
 		}
 	}
@@ -369,7 +369,7 @@ func appendUniqueTokens(dst []contract.TagToken, rawTags []string, existing map[
 	}
 	for _, rawTag := range rawTags {
 		trimmed := strings.TrimSpace(rawTag)
-		if key := normalizePromptTagKey(trimmed); trimmed != "" && !existing[key] {
+		if key := contract.CanonicalTagKey(trimmed); trimmed != "" && !existing[key] {
 			existing[key] = true
 			dst = append(dst, contract.TagToken{ID: mintEntityID("tok"), Raw: trimmed, Enabled: true})
 		}

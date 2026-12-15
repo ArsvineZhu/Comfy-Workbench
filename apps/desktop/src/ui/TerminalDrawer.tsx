@@ -14,7 +14,13 @@ import {
   X,
 } from "lucide-react";
 import { useI18n, type MessageKey } from "@/infra/i18n";
-import { liveJobStreamStore, useLiveJobOutputs, useOpMutation, useOpQuery } from "@/infra/query";
+import {
+  DEFAULT_JOB_LIST_INPUT,
+  liveJobStreamStore,
+  useLiveJobOutputs,
+  useOpMutation,
+  useOpQuery,
+} from "@/infra/query";
 import { Badge } from "./badge";
 import { Button } from "./button";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -101,11 +107,9 @@ export function TerminalDrawer({
   const logRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ y: number; height: number } | null>(null);
 
-  const jobsQuery = useOpQuery(
-    "job.list",
-    { limit: 40 },
-    { enabled: isOpen && jobsProp === undefined },
-  );
+  const jobsQuery = useOpQuery("job.list", DEFAULT_JOB_LIST_INPUT, {
+    enabled: isOpen && jobsProp === undefined,
+  });
   const jobs = jobsProp ?? jobsQuery.data ?? EMPTY_JOBS;
 
   const jobOptions = useMemo<readonly CoalescedJobOption[]>(() => {
@@ -192,13 +196,15 @@ export function TerminalDrawer({
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [isOpen]);
 
-  const cancelMut = useOpMutation("job.cancel", { invalidateDomains: ["jobs"] });
+  const cancelMut = useOpMutation("job.cancel");
 
   if (!isOpen) return null;
 

@@ -38,7 +38,7 @@ func walkFilesByExt(root string, exts []string) []string {
 	var found []string
 	if st, err := os.Stat(root); err == nil && st.IsDir() {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, wErr error) error {
-			if wErr == nil && !d.IsDir() && slices.Contains(exts, strings.ToLower(filepath.Ext(d.Name()))) && isWithinResolvedRoot(root, p) {
+			if wErr == nil && !d.IsDir() && slices.Contains(exts, strings.ToLower(filepath.Ext(d.Name()))) && contract.IsWithinRoot(root, p) {
 				found = append(found, p)
 			}
 			return nil
@@ -65,7 +65,7 @@ func inspectStudioFile(folder, root, fullPath string, withMeta bool) (contract.S
 		return contract.StudioMediaItem{}, err
 	}
 	rel, err := filepath.Rel(root, fullPath)
-	if err != nil || strings.HasPrefix(rel, "..") || !isWithinResolvedRoot(root, fullPath) {
+	if err != nil || strings.HasPrefix(rel, "..") || !contract.IsWithinRoot(root, fullPath) {
 		return contract.StudioMediaItem{}, diag.NewFault(contract.ErrValidation, "path escapes studio media folder", nil)
 	}
 	raw, err := os.ReadFile(fullPath)
@@ -141,7 +141,7 @@ func (s *Service) StudioMediaMetadata(_ context.Context, folder, relPath string)
 	if err != nil {
 		return contract.StudioMediaItem{}, err
 	}
-	if hasParentTraversal(relPath) {
+	if contract.HasParentTraversal(relPath) {
 		return contract.StudioMediaItem{}, diag.NewFault(contract.ErrValidation, "invalid studio media relative path", map[string]any{"relPath": relPath})
 	}
 	cleanRel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(relPath)))
@@ -211,21 +211,21 @@ func parseWebPDimensions(data []byte) (int, int, error) {
 		if len(payload) < 0x0a {
 			return 0, 0, diag.NewFault(contract.ErrValidation, "truncated webp VP8X chunk", nil)
 		}
-		w := 1 + (int(payload[4]) | (int(payload[5]) << 0x08) | (int(payload[6]) << 0x10))
-		h := 1 + (int(payload[7]) | (int(payload[8]) << 0x08) | (int(payload[9]) << 0x10))
+		w := 1 + (int(payload[0x04]) | (int(payload[0x05]) << 0x08) | (int(payload[0x06]) << 0x10))
+		h := 1 + (int(payload[0x07]) | (int(payload[0x08]) << 0x08) | (int(payload[0x09]) << 0x10))
 		return w, h, nil
 	case "VP8L":
 		if len(payload) < 0x05 || payload[0] != 0x2f {
 			return 0, 0, diag.NewFault(contract.ErrValidation, "invalid webp VP8L signature", nil)
 		}
-		bits := binary.LittleEndian.Uint32(payload[1:5])
+		bits := binary.LittleEndian.Uint32(payload[1:0x05])
 		return int(bits&0x3fff) + 1, int((bits>>0x0e)&0x3fff) + 1, nil
 	case "VP8 ":
-		if len(payload) < 0x0a || payload[3] != 0x9d || payload[4] != 0x01 || payload[5] != 0x2a {
+		if len(payload) < 0x0a || payload[0x03] != 0x9d || payload[0x04] != 0x01 || payload[0x05] != 0x2a {
 			return 0, 0, diag.NewFault(contract.ErrValidation, "invalid webp VP8 frame header", nil)
 		}
-		w := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
-		h := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
+		w := int(binary.LittleEndian.Uint16(payload[0x06:0x08]) & 0x3fff)
+		h := int(binary.LittleEndian.Uint16(payload[0x08:0x0a]) & 0x3fff)
 		return w, h, nil
 	default:
 		return 0, 0, diag.NewFault(contract.ErrValidation, "unrecognized webp chunk "+chunkTag, nil)

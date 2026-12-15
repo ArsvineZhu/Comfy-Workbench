@@ -152,7 +152,17 @@ class ColabWorkerTests(unittest.TestCase):
                 )
             self.assertTrue(used_ssh2)
             self.assertEqual(ssh_parts, [])
-            ssh_mock.assert_called_once_with("sess", root / "id_ed25519", "cat > /content/out.tar.gz", stdin_path=src)
+            ssh_mock.assert_called_once_with(
+                "sess",
+                root / "id_ed25519",
+                (
+                    "rm -f /content/_ds_fb_path.part* && "
+                    'mkdir -p "$(dirname /content/out.tar.gz)" && cat > /content/out.tar.gz'
+                ),
+                stdin_path=src,
+                timeout=None,
+                cancel_event=None,
+            )
 
     def test_run_drivemount_interactive_unblocks_on_cancel(self) -> None:
         cancel = threading.Event()

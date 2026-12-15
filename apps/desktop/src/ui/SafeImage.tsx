@@ -19,7 +19,8 @@ import type {
 } from "@comfy-workbench/protocol";
 import { CheckCircle2, Eye, EyeOff, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useI18n } from "@/infra/i18n";
-import { callOp, mediaUrl } from "@/infra/ipc";
+import { mediaUrl } from "@/infra/ipc";
+import { useOpMutation } from "@/infra/query";
 import { Badge } from "./badge";
 import { Button } from "./button";
 import { cn } from "./utils";
@@ -103,6 +104,8 @@ const SAFETY_UI = {
   explicit: { badge: "nsfw.badge", warning: "nsfw.explicitWarning", variant: "red" },
 } as const;
 
+const SAFETY_INVALIDATE_DOMAINS = ["vision", "assets", "runs", "studio", "lora"] as const;
+
 export interface ShieldMediaProps {
   readonly sha256?: string;
   readonly safety?: SafetyView | null;
@@ -128,7 +131,9 @@ function useMediaShield(
   const { policy: contextPolicy } = useSafetyShield();
   const effectivePolicy = props.policy ?? contextPolicy;
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const overrideMut = useOpMutation("vision.nsfw.setOverride", {
+    invalidateDomains: SAFETY_INVALIDATE_DOMAINS,
+  });
 
   const revealed = props.controlledRevealed ?? revealedKey === props.identityKey;
   const evalState = evaluateFailClosedShield(props.safety, effectivePolicy, props.explicitHint);
@@ -200,16 +205,12 @@ function useMediaShield(
               <Button
                 size="sm"
                 variant="outline"
-                disabled={pending}
+                disabled={overrideMut.isPending}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (props.onQuickMarkSafe) return props.onQuickMarkSafe();
                   if (!props.sha256 || props.sha256.startsWith("preview:")) return;
-                  setPending(true);
-                  void callOp("vision.nsfw.setOverride", {
-                    sha256: props.sha256,
-                    level: "safe",
-                  }).finally(() => setPending(false));
+                  overrideMut.mutate({ sha256: props.sha256, level: "safe" });
                 }}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />

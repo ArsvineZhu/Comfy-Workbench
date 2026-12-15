@@ -169,7 +169,7 @@ func (s *Service) IngestBytes(ctx context.Context, data []byte, originKind, sour
 
 // IngestFile reads an image file from disk and ingests it into content-addressed storage.
 func (s *Service) IngestFile(ctx context.Context, path, originKind string) (contract.AssetDetail, error) {
-	if hasParentTraversal(path) {
+	if contract.HasParentTraversal(path) {
 		return contract.AssetDetail{}, diag.NewFault(contract.ErrValidation, "import path must not contain parent traversal segments", map[string]any{"path": path})
 	}
 	raw, err := os.ReadFile(path)
@@ -368,7 +368,7 @@ func (s *Service) getAssetForAccess(ctx context.Context, access auth.Access, sha
 	return det, nil
 }
 
-// DeleteAsset deletes an asset record and optionally removes its underlying blob and thumbnail.
+// DeleteAsset deletes an asset record, cleans up vision derived artifacts, and optionally removes its underlying blob and thumbnail.
 func (s *Service) DeleteAsset(ctx context.Context, sha string, deleteBlob bool) error {
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	if !isValidSHA256Hex(sha) {
@@ -389,34 +389,70 @@ func (s *Service) DeleteAsset(ctx context.Context, sha string, deleteBlob bool) 
 	}); err != nil {
 		return err
 	}
+	if s.vision != nil {
+		_ = s.vision.PurgeAssetArtifacts(ctx, []string{sha})
+	}
 	if deleteBlob && s.blobs != nil {
-		_ = s.blobs.Delete(sha)
+		referenced, _ := s.collectCrossDomainReferencedSHAs(ctx)
+		if !referenced[sha] {
+			_ = s.blobs.Delete(sha)
+		}
 	}
 	_ = os.Remove(s.thumbCachePath(sha))
+	_ = os.Remove(s.maskPath(sha))
+	_ = os.Remove(s.paletteFilePath(sha))
 	return nil
 }
 
-// PurgeOrphans removes any blobs and cached thumbnails that have no referencing row in the assets table.
-func (s *Service) PurgeOrphans(ctx context.Context) (PurgeOrphansOutput, error) {
+func (s *Service) collectCrossDomainReferencedSHAs(ctx context.Context) (map[string]bool, error) {
 	referenced := make(map[string]bool)
-	if err := s.db.Read(ctx, func(ctx context.Context, q store.Querier) error {
-		rows, qErr := q.QueryContext(ctx, `SELECT sha256 FROM assets`)
-		if qErr != nil {
-			return qErr
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var sha string
-			if sErr := rows.Scan(&sha); sErr != nil {
-				return sErr
+	if s.db == nil {
+		return referenced, nil
+	}
+	err := s.db.Read(ctx, func(rctx context.Context, q store.Querier) error {
+		collectOptional := func(query string) error {
+			rows, qErr := q.QueryContext(rctx, query)
+			if qErr != nil {
+				if strings.Contains(qErr.Error(), "no such table") {
+					return nil
+				}
+				return qErr
 			}
-			referenced[sha] = true
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var sha string
+				if sErr := rows.Scan(&sha); sErr != nil {
+					return sErr
+				}
+				if clean := strings.ToLower(strings.TrimSpace(sha)); clean != "" {
+					referenced[clean] = true
+				}
+			}
+			return rows.Err()
 		}
-		return rows.Err()
-	}); err != nil {
+		for _, qStr := range []string{
+			`SELECT sha256 FROM assets`,
+			`SELECT asset_sha256 FROM run_outputs WHERE asset_sha256 <> ''`,
+			`SELECT sha256 FROM lora_project_items WHERE sha256 <> ''`,
+			`SELECT mask_blob_sha256 FROM vision_analyses WHERE mask_blob_sha256 <> ''`,
+		} {
+			if err := collectOptional(qStr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return referenced, err
+}
+
+// PurgeOrphans removes unreferenced blobs, thumbnails, masks, palettes, and vision rows not referenced by assets, runs, or training items.
+func (s *Service) PurgeOrphans(ctx context.Context) (PurgeOrphansOutput, error) {
+	referenced, err := s.collectCrossDomainReferencedSHAs(ctx)
+	if err != nil {
 		return PurgeOrphansOutput{}, err
 	}
 	var report PurgeOrphansOutput
+	purgedSet := make(map[string]bool)
 	if s.blobs != nil {
 		allSHAs, lErr := s.blobs.ListSHAs()
 		if lErr != nil {
@@ -431,20 +467,54 @@ func (s *Service) PurgeOrphans(ctx context.Context) (PurgeOrphansOutput, error) 
 				}
 				if s.blobs.Delete(sha) == nil {
 					report.RemovedBlobs++
+					purgedSet[sha] = true
 				}
 			}
 		}
 	}
-	thumbsDir := filepath.Join(s.dataDir, "cache", "thumbs")
-	entries, _ := os.ReadDir(thumbsDir)
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".png") && !referenced[strings.TrimSuffix(e.Name(), ".png")] {
-			if info, iErr := e.Info(); iErr == nil {
-				report.ReclaimedBytes += info.Size()
+	purgeDirFiles := func(dir, ext string, countAsThumb bool) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ext) {
+				sha := strings.TrimSuffix(e.Name(), ext)
+				if !referenced[sha] {
+					if info, iErr := e.Info(); iErr == nil {
+						report.ReclaimedBytes += info.Size()
+					}
+					if os.Remove(filepath.Join(dir, e.Name())) == nil {
+						if countAsThumb {
+							report.RemovedThumbs++
+						}
+						if isValidSHA256Hex(sha) {
+							purgedSet[sha] = true
+						}
+					}
+				}
 			}
-			if os.Remove(filepath.Join(thumbsDir, e.Name())) == nil {
-				report.RemovedThumbs++
-			}
+		}
+	}
+	if s.dataDir != "" {
+		purgeDirFiles(filepath.Join(s.dataDir, "cache", "thumbs"), ".png", true)
+		purgeDirFiles(filepath.Join(s.dataDir, "assets", "masks"), ".png", false)
+		purgeDirFiles(filepath.Join(s.dataDir, "assets", "palettes"), ".json", false)
+	}
+	if len(purgedSet) > 0 {
+		purgedSHAs := make([]string, 0, len(purgedSet))
+		for sha := range purgedSet {
+			purgedSHAs = append(purgedSHAs, sha)
+		}
+		if s.vision != nil {
+			_ = s.vision.PurgeAssetArtifacts(ctx, purgedSHAs)
+		}
+		if s.work != nil {
+			_ = s.work.Change(ctx, func(c *work.Change) error {
+				for _, sha := range purgedSHAs {
+					emitAssetEvent(c, sha, contract.EventResourceDeleted{
+						Resource: contract.ResourceRef{Kind: contract.ResAsset, ID: sha},
+					})
+				}
+				return nil
+			})
 		}
 	}
 	return report, nil

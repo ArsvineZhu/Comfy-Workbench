@@ -83,6 +83,11 @@ func TestModelsProfilesDownloadResumeHFTokenAndSHARejection(t *testing.T) {
 			URL: "https://huggingface.co/test-org/model/resolve/main/good.safetensors", Bytes: int64(len(payload)), SHA256: goodSHA,
 		},
 	})
+	resolved, err := env.models.ResolveStageProfile(context.Background(), "noobai-vpred", []string{"required"}, []string{"hf_test_lora"})
+	must(t, err)
+	failIf(t, !slices.ContainsFunc(resolved.Models, func(m contract.ModelSpec) bool { return m.ID == "hf_test_lora" }), "expected explicit extraIDs to survive tier filtering, got %+v", resolved.Models)
+	failIf(t, !slices.ContainsFunc(resolved.Models, func(m contract.ModelSpec) bool { return m.ID == "noobai_vpred_10" }), "expected explicit profile include noobai_vpred_10 to survive tier filtering, got %+v", resolved.Models)
+
 	dstPath := filepath.Join(env.dir, "comfyui", "models", "loras", "hf_test_lora.safetensors")
 	must(t, os.MkdirAll(filepath.Dir(dstPath), 0o700))
 	must(t, os.WriteFile(dstPath+".part", payload[:1024], 0o600))
@@ -119,7 +124,7 @@ func TestVisionSpecsDiskSizeBackfillAndDownloadDedup(t *testing.T) {
 	gate := make(chan struct{})
 	payload := bytes.Repeat([]byte("MODEL_WEIGHTS_"), 64)
 	sum := sha256.Sum256(payload)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		<-gate
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)

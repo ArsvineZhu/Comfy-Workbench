@@ -16,6 +16,7 @@ import {
   useWorkspaceNavigation,
   type WorkspaceNavigationState,
 } from "../../src/infra/navigation";
+import { WorkbenchEventSync } from "../../src/infra/query";
 
 (globalThis as Record<string, unknown>)["IS_REACT_ACT_ENVIRONMENT"] = true;
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -89,17 +90,23 @@ const FAILED_RUN: RunView = {
   negative: "lowres",
   params: {
     workflowName: "controlnet_pose.json",
-    nodeError: {
-      promptId: "prompt_99",
-      nodeId: "14",
-      nodeType: "KSamplerAdvanced",
-      exceptionType: "RuntimeError",
-      exceptionMessage: "Expected all tensors to be on the same device, found cuda:0 and cpu",
-      traceback: [
-        'File "/comfy/execution.py", line 312, in execute',
-        'File "/comfy/nodes.py", line 1480, in sample',
-      ],
-    },
+  },
+  error: {
+    code: "UPSTREAM_ERROR",
+    message: "ComfyUI node 14 failed",
+    retryable: false,
+    traceId: "tr_run_fail_2",
+  },
+  nodeError: {
+    promptId: "prompt_99",
+    nodeId: "14",
+    nodeType: "KSamplerAdvanced",
+    exceptionType: "RuntimeError",
+    exceptionMessage: "Expected all tensors to be on the same device, found cuda:0 and cpu",
+    traceback: [
+      'File "/comfy/execution.py", line 312, in execute',
+      'File "/comfy/nodes.py", line 1480, in sample',
+    ],
   },
   createdAt: "2026-12-14T00:01:00Z",
   updatedAt: "2026-12-14T00:01:04Z",
@@ -168,6 +175,7 @@ describe("RunsWorkspaceView stage filtering, compare gallery, navigation handoff
           <WorkspaceNavigationProvider initialTab="runs">
             <NavProbe />
             <QueryClientProvider client={queryClient}>
+              <WorkbenchEventSync />
               <RunsWorkspaceView onSelectScene={onSelectScene} />
             </QueryClientProvider>
           </WorkspaceNavigationProvider>

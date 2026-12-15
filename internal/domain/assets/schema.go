@@ -52,10 +52,11 @@ type SafetyEvaluator interface {
 	EnqueueSafetyScan(ctx context.Context, sha256, reason string) error
 }
 
-// VisionEnricher reads derived vision watermarks, character colors, subject masks, and NSFW tag classifications without sibling imports.
+// VisionEnricher reads derived vision watermarks, character colors, subject masks, NSFW tag classifications, and purges vision artifacts without sibling imports.
 type VisionEnricher interface {
 	ReadAssetVisionMetadata(ctx context.Context, sha256 string) (colors []contract.CharacterColor, confirmed, candidates []contract.WatermarkRect, hasMask bool, err error)
 	IsNSFWTag(tag string) bool
+	PurgeAssetArtifacts(ctx context.Context, shas []string) error
 }
 
 // Options configures paths and optional vision enrichment for the content-addressed assets domain service.

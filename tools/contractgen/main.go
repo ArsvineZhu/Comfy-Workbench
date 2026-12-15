@@ -222,7 +222,7 @@ func generateContractsTS(enums []enumDef, enumMap map[string]bool) ([]byte, map[
 		}
 	}
 	rootStructs := []reflect.Type{
-		reflect.TypeFor[contract.APIError](), reflect.TypeFor[contract.HostStatus](), reflect.TypeFor[contract.FileDialogFilter](), reflect.TypeFor[contract.FileDialogOpts](),
+		reflect.TypeFor[contract.APIError](), reflect.TypeFor[contract.UITuningView](), reflect.TypeFor[contract.HostStatus](), reflect.TypeFor[contract.ComfyNodeErrorDetail](), reflect.TypeFor[contract.FileDialogFilter](), reflect.TypeFor[contract.FileDialogOpts](),
 		reflect.TypeFor[contract.ResourceRef](), reflect.TypeFor[contract.GrantSpec](), reflect.TypeFor[contract.CallerView](), reflect.TypeFor[contract.TokenView](),
 		reflect.TypeFor[contract.MintedTokenView](), reflect.TypeFor[contract.LoginStartOutput](), reflect.TypeFor[contract.LoginPollOutput](), reflect.TypeFor[contract.PendingLoginRequest](),
 		reflect.TypeFor[contract.ProposalDiffEntry](), reflect.TypeFor[contract.ProposalDiff](), reflect.TypeFor[contract.ProposalView](), reflect.TypeFor[contract.AuditEntry](),
@@ -295,7 +295,7 @@ func generateOperationsTS(knownContract map[string]bool) []byte {
 		if d.Proposable != nil {
 			outTS += " | Contracts.ProposalInterceptResult"
 		}
-		if d.Risk == catalog.RiskProtected {
+		if d.Risk == catalog.RiskProtected && outTS != "Contracts.JobView" {
 			outTS += " | Contracts.JobView"
 		}
 		fmt.Fprintf(&buf, "  readonly %s: OperationSpec<%s, %s>;\n", strconv.Quote(d.Name), inTS, outTS)

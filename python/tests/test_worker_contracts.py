@@ -172,6 +172,31 @@ class WorkerContractTests(unittest.TestCase):
                 _colab_builder, "colab.vision_batch", {**base_batch, "rawThreshold": 0.10, "queryTimeout": 20.0}
             )
             self._assert_invalid_params(r_vb_gen, "generalThreshold")
+            _, r_lora_vram = _run_rpc_call(
+                _colab_builder,
+                "colab.lora.train_start",
+                {
+                    "session": "s1",
+                    "projectName": "demo",
+                    "baseModel": "base.safetensors",
+                    "archivePath": "/content/ds.tar.gz",
+                    "driveRoot": "/content/drive/MyDrive/ComfyUI_Cloud",
+                    "loraRoot": "/content/drive/MyDrive/ComfyUI_Cloud/LoRA_Projects",
+                    "queryTimeout": 60.0,
+                },
+            )
+            self._assert_invalid_params(r_lora_vram, "minFreeVramMib")
+            _, r_lora_tail = _run_rpc_call(
+                _colab_builder,
+                "colab.lora.train_sync",
+                {
+                    "session": "s1",
+                    "projectName": "demo",
+                    "loraRoot": "/content/drive/MyDrive/ComfyUI_Cloud/LoRA_Projects",
+                    "queryTimeout": 60.0,
+                },
+            )
+            self._assert_invalid_params(r_lora_tail, "tailLines")
 
     def test_colab_channels_separate_console_output_progress_and_structured_logs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,6 +240,7 @@ class WorkerContractTests(unittest.TestCase):
             self.assertEqual(cast("dict[str, object]", prog_frames[0]["params"])["id"], 7)
             self.assertEqual(len(log_frames), 1)
             log_params = cast("dict[str, object]", log_frames[0]["params"])
+            self.assertEqual(log_params["id"], 7)
             self.assertEqual(log_params["traceId"], "contract-trace-7")
             self.assertEqual(log_params["name"], "colab.upload_chunked")
             self.assertIsInstance(log_params["fields"], dict)

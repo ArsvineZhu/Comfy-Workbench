@@ -20,7 +20,8 @@ import {
   formatWorkbenchError,
 } from "../../ui";
 import "../../styles/domains/compute.css";
-import { ComputeColabPanel, ComputeCreateColabDialog } from "./ComputeColabPanel";
+import { ComputeColabPanel } from "./ComputeColabPanel";
+import { ComputeCreateColabDialog } from "./ComputeCreateColabDialog";
 import { GoogleAuthDialog } from "./ComputeGoogleAuthDialog";
 import { ComputeJobMonitorCard } from "./ComputeJobMonitorCard";
 import { ComputeLocalSupervisorPanel } from "./ComputeLocalSupervisorPanel";
@@ -72,46 +73,33 @@ export function ComputeWorkspaceView() {
   const stageProfilesQuery = useOpQuery("models.stageProfiles", {});
   const visionSpecsQuery = useOpQuery("models.visionSpecs", {});
 
-  const refetchStatus = statusQuery.refetch;
-  const refetchModels = modelsQuery.refetch;
-  const refetchVisionSpecs = visionSpecsQuery.refetch;
-
   useEffect(() => {
-    const unsub = subscribeEvents((ev: TaggedEvent) => {
-      if (ev.event.kind === "computeUpdated") {
-        void refetchStatus();
-      } else if (ev.event.kind === "jobUpdated") {
-        const job = ev.event.job;
-        if (
-          job.kind.startsWith("compute.") ||
-          job.kind.startsWith("models.") ||
-          (monitoredJob && job.id === monitoredJob.id)
-        ) {
-          setMonitoredJob(job);
-          if (job.kind === "models.download") {
-            const modelId = job.resource?.id || job.label.replace(/^models\.download:/, "");
-            if (modelId) {
-              setDownloadingModels((prev) => {
-                if (job.status === "queued" || job.status === "running") {
-                  return { ...prev, [modelId]: job };
-                }
-                if (!(modelId in prev)) return prev;
-                const next = { ...prev };
-                delete next[modelId];
-                return next;
-              });
-            }
-          }
-          if (job.status === "succeeded") {
-            void refetchStatus();
-            void refetchModels();
-            void refetchVisionSpecs();
+    return subscribeEvents((ev: TaggedEvent) => {
+      if (ev.event.kind !== "jobUpdated") return;
+      const job = ev.event.job;
+      if (
+        job.kind.startsWith("compute.") ||
+        job.kind.startsWith("models.") ||
+        (monitoredJob && job.id === monitoredJob.id)
+      ) {
+        setMonitoredJob(job);
+        if (job.kind === "models.download") {
+          const modelId = job.resource?.id || job.label.replace(/^models\.download:/, "");
+          if (modelId) {
+            setDownloadingModels((prev) => {
+              if (job.status === "queued" || job.status === "running") {
+                return { ...prev, [modelId]: job };
+              }
+              if (!(modelId in prev)) return prev;
+              const next = { ...prev };
+              delete next[modelId];
+              return next;
+            });
           }
         }
       }
     });
-    return unsub;
-  }, [monitoredJob, refetchModels, refetchStatus, refetchVisionSpecs]);
+  }, [monitoredJob]);
 
   const liveOutputs = useLiveJobOutputs(monitoredJob?.id);
   const jobLogLines = liveOutputs.map((l) => l.line);
@@ -159,7 +147,6 @@ export function ComputeWorkspaceView() {
 
   const jobApproveMut = useOpMutation("job.approve");
   const jobRejectMut = useOpMutation("job.reject");
-  const jobInputMut = useOpMutation("job.input");
   const jobCancelMut = useOpMutation("job.cancel");
 
   const busy = [
@@ -180,7 +167,6 @@ export function ComputeWorkspaceView() {
     deleteModelMut,
     jobApproveMut,
     jobRejectMut,
-    jobInputMut,
     jobCancelMut,
   ].some((m) => m.isPending);
 
@@ -322,13 +308,6 @@ export function ComputeWorkspaceView() {
                 try {
                   setMonitoredJob(await jobRejectMut.mutateAsync({ id }));
                   notify(t("agent.rejectedToast"));
-                } catch (err) {
-                  reportError(err);
-                }
-              }}
-              onReplyInput={async (id, value) => {
-                try {
-                  await jobInputMut.mutateAsync({ id, value });
                 } catch (err) {
                   reportError(err);
                 }
@@ -509,12 +488,8 @@ export function ComputeWorkspaceView() {
               onDeleteModel={(id, removeFile) =>
                 guarded(() => deleteModelMut.mutateAsync({ id, removeFile }).then(() => undefined))
               }
-              onStageColabProfile={(stageProfile, includeDriveLoras) =>
-                guarded(async () =>
-                  setMonitoredJob(
-                    await colabStageMut.mutateAsync({ stageProfile, includeDriveLoras }),
-                  ),
-                )
+              onStageColabProfile={(input) =>
+                guarded(async () => setMonitoredJob(await colabStageMut.mutateAsync(input)))
               }
             />
           )}

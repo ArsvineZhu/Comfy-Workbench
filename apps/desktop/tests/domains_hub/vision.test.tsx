@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { act, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssetDetail, AssetSummary } from "@comfy-workbench/protocol";
 import * as ipc from "../../src/infra/ipc";
@@ -56,16 +56,21 @@ function VisionShieldProbe() {
 }
 
 function VisionHandoffProbe() {
-  const { sendToVision, inboundDraft, space } = useWorkspaceNavigation();
-  useEffect(() => {
-    sendToVision(INBOUND_SHA);
-  }, [sendToVision]);
+  const { sendToVision, inboundVisionSha, inboundDraft, space } = useWorkspaceNavigation();
+  const [rerenderTick, setRerenderTick] = useState(0);
   return (
     <div>
+      <button type="button" onClick={() => sendToVision(INBOUND_SHA)}>
+        TriggerSendToVision
+      </button>
+      <button type="button" onClick={() => setRerenderTick((n) => n + 1)}>
+        ForceRerender:{rerenderTick}
+      </button>
+      <span data-testid="inbound-sha-probe">{inboundVisionSha ?? "consumed"}</span>
       <span data-testid="nav-probe">
         {space}:{inboundDraft?.positive ?? ""}
       </span>
-      <VisionWorkspaceView />
+      <VisionWorkspaceView initialAssetSha={SAMPLE_SHA} />
     </div>
   );
 }
@@ -73,10 +78,12 @@ function VisionHandoffProbe() {
 describe("VisionWorkspaceView behavioral integration", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("syncs global NSFW shield, uses unified canvas & result tabs, dispatches vision ops, and executes Studio handoffs", async () => {
+  it("syncs global NSFW shield, uses unified canvas & result tabs, dispatches vision ops, and keeps sendToVision(sha) locked without snap-back", async () => {
     let safetyState: AssetSummary["safety"] = SUMMARY.safety;
     const callSpy = vi.spyOn(ipc, "callOp").mockImplementation(async (name, input) => {
       switch (name) {
+        case "config.list":
+          return [];
         case "models.visionSpecs":
           return {
             specs: [
@@ -105,29 +112,35 @@ describe("VisionWorkspaceView behavioral integration", () => {
               {
                 ...SUMMARY,
                 sha256: INBOUND_SHA,
+                originKind: "generated",
                 safety: { level: "questionable", blurred: true, score: 0.7, source: "pixai" },
               },
             ],
           };
-        case "assets.get":
+        case "assets.get": {
+          const sha = (input as { sha256: string }).sha256;
           return {
             ...DETAIL,
+            effectiveTags: sha === INBOUND_SHA ? ["inbound_rooftop_girl"] : ["1girl"],
             summary: {
               ...SUMMARY,
-              sha256: (input as { sha256: string }).sha256,
+              sha256: sha,
               safety:
-                (input as { sha256: string }).sha256 === SAMPLE_SHA
+                sha === SAMPLE_SHA
                   ? safetyState
                   : { level: "questionable", blurred: true, score: 0.7, source: "pixai" },
             },
           };
-        case "assets.tags.get":
+        }
+        case "assets.tags.get": {
+          const sha = (input as { sha256: string }).sha256;
           return {
-            sha256: (input as { sha256: string }).sha256,
+            sha256: sha,
             autoTags: DETAIL.autoTags,
             userTags: [],
-            effectiveTags: ["1girl"],
+            effectiveTags: sha === INBOUND_SHA ? ["inbound_rooftop_girl"] : ["1girl"],
           };
+        }
         case "dictionary.lookup":
           return {
             entries: { "1girl": { tag: "1girl", category: 0, count: 1000, zh: "1个女孩" } },
@@ -171,10 +184,8 @@ describe("VisionWorkspaceView behavioral integration", () => {
 
     const view = await mountDomainView(<VisionShieldProbe />);
     try {
-      // Left rail displays localized badge ("Suggestive") rather than truncated "ques"
       expect(view.container.textContent).not.toContain("ques");
       expect(view.container.textContent).toContain("Suggestive");
-      // Header drops duplicate sha · dimensions text, Info remains accessible even while shielded
       expect(view.container.querySelector(".hub-page-header")?.textContent).not.toContain(
         "1024×1024",
       );
@@ -183,14 +194,12 @@ describe("VisionWorkspaceView behavioral integration", () => {
         view.container.querySelector(".vision-inspector-col .grid-cols-2")?.textContent,
       ).toContain("Add to LoRA");
 
-      // Fail-closed shield active initially (unknown -> blur + unknownWarning)
       const stageFrame = view.container.querySelector(".vision-stage-box");
       expect(stageFrame?.getAttribute("data-safety-mode")).toBe("blur");
       expect(
         view.container.querySelector('[data-testid="vision-failclosed-shield"]')?.textContent,
       ).toContain("Safety status unverified");
 
-      // Manual explicit mark uses opaque blackout and distinct explicit warning (never "unverified")
       await view.clickText("NSFW", true);
       expect(stageFrame?.getAttribute("data-safety-mode")).toBe("blackout");
       const explicitShield = view.container.querySelector(
@@ -199,7 +208,6 @@ describe("VisionWorkspaceView behavioral integration", () => {
       expect(explicitShield?.textContent).toContain("NSFW content shielded");
       expect(explicitShield?.textContent).not.toContain("Safety status unverified");
 
-      // Temporary reveal places "Hide" inside .safe-media frame, not in upper modes toolbar
       await view.clickText("Temporarily reveal");
       expect(view.container.querySelector(".safe-media__toggle--stage")?.textContent).toContain(
         "Hide",
@@ -208,18 +216,22 @@ describe("VisionWorkspaceView behavioral integration", () => {
         "Hide",
       );
 
-      // Fullscreen ImageLightbox opens with zoom controls
-      view.container.querySelector<HTMLButtonElement>('button[aria-label="Zoom Preview"]')?.click();
+      await act(async () => {
+        view.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Zoom Preview"]')
+          ?.click();
+      });
       await view.flush();
       const lightbox = document.body.querySelector(".ui-dialog--fullscreen");
       expect(lightbox).not.toBeNull();
       expect(lightbox?.querySelector('button[aria-label="Zoom in"]')).not.toBeNull();
       expect(lightbox?.querySelector('button[aria-label="Zoom out"]')).not.toBeNull();
       expect(lightbox?.querySelector('button[aria-label="Fit to screen"]')).not.toBeNull();
-      document.body.querySelector<HTMLButtonElement>(".ui-dialog__close")?.click();
+      await act(async () => {
+        document.body.querySelector<HTMLButtonElement>(".ui-dialog__close")?.click();
+      });
       await view.flush();
 
-      // Re-hide then verify global shield toggle & manual Safe/Restore Auto cycle
       await view.clickText("Hide", true);
       await view.clickText("ToggleGlobalShield:blur");
       expect(view.container.querySelector('[data-testid="vision-failclosed-shield"]')).toBeNull();
@@ -228,7 +240,6 @@ describe("VisionWorkspaceView behavioral integration", () => {
         view.container.querySelector('[data-testid="vision-failclosed-shield"]'),
       ).not.toBeNull();
 
-      // Safety panel has 3 valid override buttons (no "Check Policy")
       const safetyButtons = Array.from(view.container.querySelectorAll("button")).map(
         (b) => b.textContent?.trim() ?? "",
       );
@@ -237,10 +248,8 @@ describe("VisionWorkspaceView behavioral integration", () => {
       expect(safetyButtons).toContain("NSFW");
       expect(safetyButtons).not.toContain("Check Policy");
 
-      // Pending Vision model strip renders missing pixai-tagger
       expect(view.container.textContent).toContain("PixAI Tagger");
 
-      // Quick mark safe -> sets manual override -> "Restore Auto" becomes available & clears level
       await view.clickText("Mark Safe");
       expect(callSpy).toHaveBeenCalledWith("vision.nsfw.setOverride", {
         sha256: SAMPLE_SHA,
@@ -249,13 +258,11 @@ describe("VisionWorkspaceView behavioral integration", () => {
       await view.clickText("Restore Auto");
       expect(callSpy).toHaveBeenCalledWith("vision.nsfw.setOverride", { sha256: SAMPLE_SHA });
 
-      // Single right-inspector Display & Parameters sliders exist once
       expect(view.container.querySelectorAll('input[aria-label="Tag Threshold"]').length).toBe(1);
       expect(view.container.querySelectorAll('input[aria-label="Subject Threshold"]').length).toBe(
         1,
       );
 
-      // Unified canvas Watermarks mode + Analyze Image + Tabbed Results (Colors / Watermarks)
       expect(view.container.textContent).toContain("Watermarks");
       await view.clickText("Analyze Image");
       expect(callSpy).toHaveBeenCalledWith("vision.analyze", {
@@ -288,12 +295,22 @@ describe("VisionWorkspaceView behavioral integration", () => {
       await view.unmount();
     }
 
+    // Regression: already-mounted VisionWorkspaceView on SAMPLE_SHA receives sendToVision(INBOUND_SHA),
+    // consumes inboundVisionSha, and stays locked on INBOUND_SHA across subsequent re-renders!
     const handoffView = await mountDomainView(<VisionHandoffProbe />);
     try {
+      expect(callSpy).toHaveBeenCalledWith("assets.get", { sha256: SAMPLE_SHA });
+      await handoffView.clickText("TriggerSendToVision");
+      expect(
+        handoffView.container.querySelector('[data-testid="inbound-sha-probe"]')?.textContent,
+      ).toBe("consumed");
       expect(callSpy).toHaveBeenCalledWith("assets.get", { sha256: INBOUND_SHA });
+
+      await handoffView.clickText("ForceRerender:0");
+      await handoffView.clickText("ForceRerender:1");
       await handoffView.clickText("Send to Studio");
       expect(handoffView.container.querySelector('[data-testid="nav-probe"]')?.textContent).toBe(
-        "studio:1girl",
+        "studio:inbound_rooftop_girl",
       );
     } finally {
       await handoffView.unmount();

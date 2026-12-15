@@ -32,7 +32,6 @@ def build_cv_server(*, stdin: IO[bytes] | None = None, stdout: IO[bytes] | None 
         ft = r.require_float(p, "familyThreshold", min_value=0.01)
         jnd = r.require_float(p, "jnd", min_value=0.01)
         ctx.check_cancelled()
-        _preload_native_libs()
         from .vision.character_colors import extract_character_colors
 
         return {"colors": extract_character_colors(img, max_colors=mc, family_threshold=ft, jnd=jnd)}

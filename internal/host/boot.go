@@ -89,11 +89,11 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	}
 	wireFoundation(rt)
 	teardownRuntime := func(cause error) (*Host, error) {
+		_ = workEngine.Shutdown(bootCtx)
 		for i := len(rt.closers) - 1; i >= 0; i-- {
 			_ = rt.closers[i](bootCtx)
 		}
 		authSvc.Close()
-		_ = workEngine.Shutdown(bootCtx)
 		return abortBoot(cause, lock, wp, db)
 	}
 	for _, m := range modules {

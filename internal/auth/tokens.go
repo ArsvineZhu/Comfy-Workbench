@@ -356,7 +356,7 @@ func (s *Service) ListTokens(ctx context.Context) ([]contract.TokenView, error) 
 		if err != nil {
 			return err
 		}
-		var base []contract.TokenView
+		base := make([]contract.TokenView, 0)
 		for rows.Next() {
 			tv, _, err := scanTokenRow(rows)
 			if err != nil {

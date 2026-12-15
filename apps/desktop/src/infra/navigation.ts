@@ -68,10 +68,12 @@ export interface WorkspaceNavigationState {
   readonly terminalOpenRequestTick: number;
   readonly requestOpenTerminal: () => void;
   readonly notify: NotifyFn;
+  readonly hasNotifier: () => boolean;
   readonly registerNotifier: (fn: NotifyFn | null) => void;
 }
 
 const noop = () => {};
+const returnFalse = () => false;
 
 const NavigationContext = createContext<WorkspaceNavigationState>({
   space: "studio",
@@ -92,6 +94,7 @@ const NavigationContext = createContext<WorkspaceNavigationState>({
   terminalOpenRequestTick: 0,
   requestOpenTerminal: noop,
   notify: noop,
+  hasNotifier: returnFalse,
   registerNotifier: noop,
 });
 
@@ -104,9 +107,11 @@ function createDraftId(): string {
 
 export function WorkspaceNavigationProvider({
   initialTab = "studio",
+  onNotify,
   children,
 }: {
   initialTab?: WorkspaceTab;
+  onNotify?: NotifyFn;
   children: ReactNode;
 }) {
   const [space, setSpace] = useState<AppSpace>(initialTab === "studio" ? "studio" : "hub");
@@ -170,11 +175,16 @@ export function WorkspaceNavigationProvider({
     [notifierBox],
   );
 
+  const hasNotifier = useCallback(
+    () => (notifierBox.fn ?? onNotify ?? null) !== null,
+    [notifierBox, onNotify],
+  );
+
   const notify = useCallback<NotifyFn>(
     (message, tone = "default", detail, meta) => {
-      notifierBox.fn?.(message, tone, detail, meta);
+      (notifierBox.fn ?? onNotify)?.(message, tone, detail, meta);
     },
-    [notifierBox],
+    [notifierBox, onNotify],
   );
 
   const activeTab: WorkspaceTab = space === "studio" ? "studio" : hubTab;
@@ -199,12 +209,14 @@ export function WorkspaceNavigationProvider({
       terminalOpenRequestTick,
       requestOpenTerminal,
       notify,
+      hasNotifier,
       registerNotifier,
     }),
     [
       activeTab,
       consumeInboundDraft,
       consumeVisionSelection,
+      hasNotifier,
       hubSidebarOpen,
       hubTab,
       inboundDraft,

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { ConfigDescriptor, ModelEntry } from "@comfy-workbench/protocol";
-import { useI18n, type MessageKey } from "@/infra/i18n";
+import { isMessageKey, useI18n, type MessageKey, type Translate } from "@/infra/i18n";
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Slider } from "@/ui";
 
 export type DurationUnit = "s" | "m" | "h" | "d";
 type ByteUnit = "MiB" | "GiB" | "TiB";
+
+const CUSTOM_PRESET_SENTINEL = "__custom__";
 
 const DURATION_SECONDS: Record<DurationUnit, number> = {
   s: 1,
@@ -26,47 +28,11 @@ const BYTE_UNITS: Record<ByteUnit, number> = {
   TiB: 1024 ** 4,
 };
 
-const PRESET_NUMBERS: Readonly<
-  Record<string, { readonly values: readonly number[]; readonly unitKey: MessageKey }>
-> = {
-  "lora.train.resolution": { values: [512, 768, 1024, 1280, 1536], unitKey: "cfg.unit.px" },
-  "lora.audit.minShortSideWarn": {
-    values: [256, 384, 512, 640, 768, 1024],
-    unitKey: "cfg.unit.px",
-  },
-  "lora.audit.recommendedShortSide": {
-    values: [512, 640, 768, 896, 1024, 1280],
-    unitKey: "cfg.unit.px",
-  },
-  "lora.audit.maxLongSide": {
-    values: [1024, 1280, 1536, 2048, 2560, 3072, 4096],
-    unitKey: "cfg.unit.px",
-  },
-  "ui.gallery.pageSize": { values: [20, 40, 60, 80, 100, 120, 200], unitKey: "cfg.unit.items" },
-  "studio.referenceGallery.limit": {
-    values: [12, 16, 24, 36, 48, 64, 96],
-    unitKey: "cfg.unit.images",
-  },
-};
-
-const EXACT_INPUT_UNITS: Readonly<Record<string, MessageKey | null>> = {
-  "compute.local.port": null,
-  "lora.train.seed": null,
-  "lora.train.textEncoderLr": null,
-  "generation.batchProtectedThreshold": "cfg.unit.jobs",
-  "lora.audit.cleanedTagMin": "cfg.unit.tags",
-  "lora.audit.cleanedTagMax": "cfg.unit.tags",
-};
-
-const SLIDER_UNITS: Readonly<Record<string, MessageKey>> = {
-  "appearance.monoFontSize": "cfg.unit.px",
-  "appearance.tagFontSize": "cfg.unit.px",
-  "vision.colors.maxColors": "cfg.unit.colors",
-  "lora.audit.charQuotaWarnPct": "cfg.unit.percent",
-  "lora.calibration.targetLMean": "cfg.unit.lStar",
-  "lora.calibration.lTolerance": "cfg.unit.deltaL",
-  "lora.calibration.abCastWarn": "cfg.unit.deltaE",
-};
+function resolveUnitText(t: Translate, unit: ConfigDescriptor["unit"]): string {
+  if (!unit) return "";
+  const msgKey = `cfg.unit.${unit}`;
+  return isMessageKey(msgKey) ? t(msgKey) : unit;
+}
 
 function parseGoDurationSeconds(raw: string): number {
   const tokenRe = /(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g;
@@ -162,6 +128,9 @@ export function DurationControl({
       return;
     }
     const serialized = serializeGoDuration(n, nextUnit, descriptor.min, descriptor.max);
+    const clampedDisplay = splitDurationForDisplay(serialized);
+    setDraftAmount(String(clampedDisplay.amount));
+    setUnit(clampedDisplay.unit);
     if (serialized !== strVal) onCommit(serialized);
   };
 
@@ -253,6 +222,9 @@ export function BytesControl({
     let nextBytes = Math.round(n * BYTE_UNITS[nextUnit]);
     if (descriptor.min !== undefined && nextBytes < descriptor.min) nextBytes = descriptor.min;
     if (descriptor.max !== undefined && nextBytes > descriptor.max) nextBytes = descriptor.max;
+    const clampedDisplay = splitBytesForDisplay(nextBytes);
+    setDraftAmount(String(clampedDisplay.amount));
+    setUnit(clampedDisplay.unit);
     if (nextBytes !== numVal) onCommit(nextBytes);
   };
 
@@ -431,64 +403,107 @@ export function NumericSettingControl({
     typeof value === "number" ? value : Number(descriptor.default ?? descriptor.min ?? 0);
   const [prevVal, setPrevVal] = useState(numVal);
   const [draft, setDraft] = useState(String(numVal));
+  const [dragValue, setDragValue] = useState<number | null>(null);
+  const [customMode, setCustomMode] = useState<boolean>(
+    () =>
+      descriptor.widget === "preset" &&
+      Boolean(descriptor.presets?.length) &&
+      !(descriptor.presets ?? []).includes(numVal),
+  );
 
   if (prevVal !== numVal) {
     setPrevVal(numVal);
     setDraft(String(numVal));
   }
 
-  const presetSpec = PRESET_NUMBERS[descriptor.key];
-  if (presetSpec) {
-    const options = presetSpec.values.includes(numVal)
-      ? presetSpec.values
-      : [...presetSpec.values, numVal].sort((a, b) => a - b);
-    const unitText = t(presetSpec.unitKey);
+  const step = descriptor.step ?? (descriptor.kind === "float" ? 0.05 : 1);
+  const unitText = resolveUnitText(t, descriptor.unit);
+
+  const commitDraftNumber = () => {
+    const parsed =
+      descriptor.kind === "int" ? Number.parseInt(draft, 10) : Number.parseFloat(draft);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(numVal));
+      return;
+    }
+    let next = parsed;
+    if (descriptor.min !== undefined && next < descriptor.min) next = descriptor.min;
+    if (descriptor.max !== undefined && next > descriptor.max) next = descriptor.max;
+    setDraft(String(next));
+    if (next !== numVal) onCommit(next);
+  };
+
+  if (descriptor.widget === "preset" && descriptor.presets?.length) {
+    const presets = descriptor.presets;
+    const isPresetVal = presets.includes(numVal);
+    const showCustom = customMode || !isPresetVal;
     return (
       <div className="settings-compound-control">
         <Select
-          value={String(numVal)}
+          value={showCustom ? CUSTOM_PRESET_SENTINEL : String(numVal)}
           disabled={disabled}
           onValueChange={(next) => {
-            const parsed = Number.parseFloat(next);
-            if (Number.isFinite(parsed)) onCommit(parsed);
+            if (next === CUSTOM_PRESET_SENTINEL) {
+              setCustomMode(true);
+              setDraft(String(numVal));
+              return;
+            }
+            setCustomMode(false);
+            const parsed =
+              descriptor.kind === "int" ? Number.parseInt(next, 10) : Number.parseFloat(next);
+            if (Number.isFinite(parsed)) {
+              setDraft(String(parsed));
+              if (parsed !== numVal) onCommit(parsed);
+            }
           }}
         >
           <SelectTrigger aria-label={label} className="w-36">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {options.map((n) => (
+            {presets.map((n) => (
               <SelectItem key={n} value={String(n)}>
-                {n} {unitText}
+                {unitText ? `${n} ${unitText}` : String(n)}
               </SelectItem>
             ))}
+            <SelectItem value={CUSTOM_PRESET_SENTINEL}>{t("cfg.font.custom")}</SelectItem>
           </SelectContent>
         </Select>
+        {showCustom ? (
+          <>
+            <Input
+              type="number"
+              min={descriptor.min}
+              max={descriptor.max}
+              step={step}
+              aria-label={`${label} (${t("cfg.font.custom")})`}
+              disabled={disabled}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitDraftNumber}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitDraftNumber();
+                }
+              }}
+              className="w-24"
+            />
+            {unitText ? <span className="settings-unit-tag">{unitText}</span> : null}
+          </>
+        ) : null}
       </div>
     );
   }
 
-  const step = descriptor.step ?? (descriptor.kind === "float" ? 0.05 : 1);
   const useExactInput =
-    descriptor.key in EXACT_INPUT_UNITS ||
-    descriptor.min === undefined ||
-    descriptor.max === undefined ||
-    (descriptor.max - descriptor.min) / step > 200;
+    descriptor.widget === "exact" ||
+    (descriptor.widget !== "slider" &&
+      (descriptor.min === undefined ||
+        descriptor.max === undefined ||
+        (descriptor.max - descriptor.min) / step > 200));
 
   if (useExactInput) {
-    const unitKey = EXACT_INPUT_UNITS[descriptor.key] ?? null;
-    const commitExact = () => {
-      const parsed =
-        descriptor.kind === "int" ? Number.parseInt(draft, 10) : Number.parseFloat(draft);
-      if (!Number.isFinite(parsed)) {
-        setDraft(String(numVal));
-        return;
-      }
-      let next = parsed;
-      if (descriptor.min !== undefined && next < descriptor.min) next = descriptor.min;
-      if (descriptor.max !== undefined && next > descriptor.max) next = descriptor.max;
-      if (next !== numVal) onCommit(next);
-    };
     return (
       <div className="settings-compound-control">
         <Input
@@ -500,36 +515,40 @@ export function NumericSettingControl({
           disabled={disabled}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitExact}
+          onBlur={commitDraftNumber}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              commitExact();
+              commitDraftNumber();
             }
           }}
           className="w-32"
         />
-        {unitKey ? <span className="settings-unit-tag">{t(unitKey)}</span> : null}
+        {unitText ? <span className="settings-unit-tag">{unitText}</span> : null}
       </div>
     );
   }
 
-  const sliderUnitKey = SLIDER_UNITS[descriptor.key];
-  const unitText = sliderUnitKey ? t(sliderUnitKey) : "";
+  const displaySliderVal = dragValue ?? numVal;
   const unitSuffix = unitText ? (unitText === "%" ? "%" : ` ${unitText}`) : "";
   return (
     <div className="flex w-56 items-center gap-2">
       <Slider
         aria-label={label}
-        value={numVal}
+        value={displaySliderVal}
         min={descriptor.min}
         max={descriptor.max}
         step={step}
-        disabled={disabled}
-        onValueChange={onCommit}
+        disabled={disabled && dragValue === null}
+        onValueChange={(next) => setDragValue(next)}
+        onValueCommit={(next) => {
+          setDragValue(null);
+          if (next !== numVal) onCommit(next);
+        }}
+        onPointerCancel={() => setDragValue(null)}
       />
       <span className="tabular-mono w-16 text-right text-[11px] text-[var(--fg-secondary)]">
-        {numVal}
+        {displaySliderVal}
         {unitSuffix}
       </span>
     </div>

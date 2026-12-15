@@ -136,11 +136,12 @@ func runDeviceFlow(ctx context.Context, env *cliEnv, isRefresh bool, clientName 
 	if err != nil {
 		return err
 	}
+	launchTimeout := resolveHostLaunchTimeout(dataDir)
 	var client *PipeClient
 	if isRefresh {
-		client, err = Connect(ctx, dataDir, env.tokenFlag, env.ephemeralSecrets, 10*time.Second)
+		client, err = Connect(ctx, dataDir, env.tokenFlag, env.ephemeralSecrets, launchTimeout)
 	} else {
-		client, err = connectWithToken(ctx, dataDir, "", 10*time.Second)
+		client, err = connectWithToken(ctx, dataDir, "", launchTimeout)
 	}
 	if err != nil {
 		return err

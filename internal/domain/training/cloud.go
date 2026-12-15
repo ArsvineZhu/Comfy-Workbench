@@ -121,7 +121,7 @@ func (s *Service) runColabTrainJob(ctx context.Context, job *work.Job) (any, err
 	if err != nil {
 		return nil, err
 	}
-	prep, err := s.Prepare(ctx, auth.Access{}, contract.LoraPrepareInput{
+	prep, plan, err := s.prepareWithPlan(ctx, auth.Access{}, contract.LoraPrepareInput{
 		ProjectName: in.ProjectName,
 		VramMiB:     in.VramMiB,
 	})
@@ -155,6 +155,9 @@ func (s *Service) runColabTrainJob(ctx context.Context, job *work.Job) (any, err
 		DriveRoot:      cloudPrefs.DriveRoot,
 		LoraRoot:       cloudPrefs.LoraRoot,
 		Resume:         in.Resume,
+		StepsPerEpoch:  plan.StepsPerEpoch,
+		MaxTrainEpochs: plan.Epochs,
+		TotalSteps:     plan.TotalSteps,
 		MinFreeVramMiB: s.cfg.Tuning().Compute.Colab.MinFreeVramMib,
 		Stream:         true,
 	}, job)
@@ -182,13 +185,15 @@ func (s *Service) SyncColabOutputs(ctx context.Context, access auth.Access, in c
 	if s.deps.Colab == nil {
 		return contract.LoraColabSyncOutput{}, diag.NewFault(contract.ErrWorkerUnavailable, "colab runner unavailable", nil)
 	}
-	syncRes, err := s.deps.Colab.LoraTrainSync(
-		ctx,
-		in.SessionName,
-		detail.Summary.Name,
-		s.cfg.Prefs().Lora.Cloud.LoraRoot,
-		s.cfg.Tuning().Lora.Progress.TailLines,
-	)
+	cloudPrefs := s.cfg.Prefs().Lora.Cloud
+	syncRes, err := s.deps.Colab.LoraTrainSync(ctx, colab.LoraTrainSyncRequest{
+		Session:     in.SessionName,
+		ProjectName: detail.Summary.Name,
+		DriveRoot:   cloudPrefs.DriveRoot,
+		LoraRoot:    cloudPrefs.LoraRoot,
+		Checkpoint:  strings.TrimSpace(in.Checkpoint),
+		TailLines:   s.cfg.Tuning().Lora.Progress.TailLines,
+	})
 	if err != nil {
 		return contract.LoraColabSyncOutput{}, err
 	}
@@ -202,6 +207,7 @@ func (s *Service) SyncColabOutputs(ctx context.Context, access auth.Access, in c
 		TrainRunning:      syncRes.TrainRunning,
 		ExitCode:          syncRes.ExitCode,
 		RemoteCheckpoints: ckpts,
+		SyncedCheckpoint:  syncRes.SyncedCheckpoint,
 		TailLog:           syncRes.TailLog,
 	}
 	rBytes, err := json.Marshal(remoteProjectState{

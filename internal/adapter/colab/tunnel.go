@@ -59,6 +59,7 @@ type TunnelConfig struct {
 	StartupTimeout   time.Duration
 	CancelGrace      time.Duration
 	StderrLimit      int
+	StderrTailLines  int
 	Max429Recoveries int
 	On429Clear       func(ctx context.Context) (int, error)
 }
@@ -85,6 +86,21 @@ func spawnTask(wg *sync.WaitGroup, fn func()) {
 		defer wg.Done()
 		fn()
 	})
+}
+
+func tailStderrLines(s string, maxLines int) string {
+	if maxLines <= 0 || s == "" {
+		return s
+	}
+	trimmed := strings.TrimRight(s, "\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
@@ -156,7 +172,7 @@ func OpenTunnel(ctx context.Context, cfg TunnelConfig) (*Tunnel, error) {
 			recoveries++
 			continue
 		}
-		return nil, diag.Wrap(hsErr, contract.ErrUpstream, fmt.Sprintf("colab ssh handshake failed: %v", hsErr), map[string]any{"session": cfg.SessionName, "stderr": stderrText})
+		return nil, diag.Wrap(hsErr, contract.ErrUpstream, fmt.Sprintf("colab ssh handshake failed: %v", hsErr), map[string]any{"session": cfg.SessionName, "stderr": tailStderrLines(stderrText, cfg.StderrTailLines)})
 	}
 	ln, boundPort, err := external.ListenLoopback(cfg.LocalPort)
 	if err != nil {

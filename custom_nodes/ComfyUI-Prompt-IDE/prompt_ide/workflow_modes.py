@@ -219,12 +219,24 @@ def compute_modes(inputs: Mapping[str, object]) -> ModeValues:
     return ModeValues(b0, b1, b2, b3, b4, b5, b6, b7, b8, float(c["main_denoise"]))
 
 
+def _parse_slot(raw: object) -> int | None:
+    if type(raw) is int:
+        return raw
+    if type(raw) is float and isfinite(raw) and raw.is_integer():
+        return int(raw)
+    return None
+
+
 def link(value: object) -> tuple[str, int] | None:
-    return (
-        (value[0], value[1])
-        if is_object_list(value) and len(value) == 2 and isinstance(value[0], str) and type(value[1]) is int
-        else None
-    )
+    if (
+        is_object_list(value)
+        and len(value) == 2
+        and isinstance(node_id := value[0], str)
+        and bool(node_id.strip())
+        and (slot := _parse_slot(value[1])) is not None
+    ):
+        return (node_id, slot)
+    return None
 
 
 def _node_inputs(node: Mapping[str, object]) -> JsonObject:

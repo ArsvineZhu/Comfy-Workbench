@@ -6,7 +6,6 @@ import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"context"
-	"encoding/binary"
 	"encoding/csv"
 	"errors"
 	"image"
@@ -16,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	_ "golang.org/x/image/webp" // register WebP decoder for image.Decode fast screening
 )
 
 func (s *Service) fastScreenFile(imgPath string) (contract.SafetyLevel, float64, error) {
@@ -28,10 +29,20 @@ func (s *Service) fastScreenFile(imgPath string) (contract.SafetyLevel, float64,
 	}
 	fastPrefs := s.cfg.Tuning().Vision.Nsfw.Fast
 	vocab, _ := s.loadNSFWVocabulary()
-	for _, metaText := range extractPNGTextChunks(raw) {
-		if lvl, sc := matchMetadataKeywords(metaText, vocab, fastPrefs.ExplicitScore, fastPrefs.SuggestiveScore); lvl != contract.SafetySafe {
+	bestMetaLvl := contract.SafetySafe
+	bestMetaScore := 0.0
+	for _, metaText := range contract.ExtractPNGTextChunks(raw) {
+		lvl, sc := matchMetadataKeywords(metaText, vocab, fastPrefs.ExplicitScore, fastPrefs.SuggestiveScore)
+		if lvl == contract.SafetyExplicit {
 			return lvl, sc, nil
 		}
+		if lvl == contract.SafetyQuestionable {
+			bestMetaLvl = lvl
+			bestMetaScore = max(bestMetaScore, sc)
+		}
+	}
+	if bestMetaLvl != contract.SafetySafe {
+		return bestMetaLvl, bestMetaScore, nil
 	}
 	img, ok := tryDecodeImageBytes(raw)
 	if !ok {
@@ -107,40 +118,27 @@ func tryDecodeImageBytes(raw []byte) (image.Image, bool) {
 	return img, err == nil
 }
 
-func extractPNGTextChunks(raw []byte) []string {
-	pngSig := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
-	if len(raw) < len(pngSig) || !bytes.Equal(raw[:len(pngSig)], pngSig) {
-		return nil
-	}
-	var texts []string
-	for pos := len(pngSig); pos+(1<<3) <= len(raw); {
-		chunkLen := int(binary.BigEndian.Uint32(raw[pos : pos+(1<<2)]))
-		chunkType := string(raw[pos+(1<<2) : pos+(1<<3)])
-		dataStart := pos + (1 << 3)
-		dataEnd := dataStart + chunkLen
-		if chunkLen < 0 || dataEnd+(1<<2) > len(raw) {
-			break
-		}
-		if chunkType == "tEXt" || chunkType == "iTXt" {
-			texts = append(texts, strings.ReplaceAll(string(raw[dataStart:dataEnd]), "\x00", " "))
-		}
-		if chunkType == "IEND" {
-			break
-		}
-		pos = dataEnd + (1 << 2)
-	}
-	return texts
-}
-
 func matchMetadataKeywords(text string, vocab nsfwVocabulary, explicitScore, suggestiveScore float64) (contract.SafetyLevel, float64) {
-	replacer := strings.NewReplacer("\"", ",", "'", ",", "(", ",", ")", ",", "[", ",", "]", ",", "{", ",", "}", ",", "\n", ",", "\r", ",", ";", ",", ":", ",")
 	hasSuggestive := false
-	for _, part := range strings.Split(replacer.Replace(text), ",") {
-		switch vocab.classify(part) {
-		case "explicit":
-			return contract.SafetyExplicit, explicitScore
-		case "suggestive":
+	checkPart := func(part string) bool {
+		switch classifyNSFWTagLevel(vocab, part) {
+		case contract.SafetyExplicit:
+			return true
+		case contract.SafetyQuestionable:
 			hasSuggestive = true
+		default:
+		}
+		return false
+	}
+	for _, tok := range contract.ParsePromptTokens(text) {
+		if checkPart(tok) {
+			return contract.SafetyExplicit, explicitScore
+		}
+	}
+	replacer := strings.NewReplacer("\"", ",", "'", ",", "(", ",", ")", ",", "[", ",", "]", ",", "{", ",", "}", ",", "\n", ",", "\r", ",", ";", ",", ":", ",")
+	for _, part := range strings.Split(replacer.Replace(text), ",") {
+		if checkPart(part) {
+			return contract.SafetyExplicit, explicitScore
 		}
 	}
 	if hasSuggestive {
@@ -153,7 +151,7 @@ func (s *Service) EvaluateNSFW(ctx context.Context, _ auth.Access, csvPath strin
 	if strings.TrimSpace(csvPath) == "" {
 		return contract.NsfwEvaluationReport{}, diag.NewFault(contract.ErrValidation, "csvPath is required", nil)
 	}
-	if hasParentTraversal(csvPath) {
+	if contract.HasParentTraversal(csvPath) {
 		return contract.NsfwEvaluationReport{}, diag.NewFault(contract.ErrValidation, "csvPath must not contain parent traversal segments", map[string]any{"csvPath": csvPath})
 	}
 	f, err := os.Open(csvPath)
@@ -228,11 +226,11 @@ func (s *Service) predictForEvaluation(ctx context.Context, baseDir, target stri
 			return lvl, true
 		}
 	}
-	if hasParentTraversal(target) || filepath.IsAbs(target) {
+	if contract.HasParentTraversal(target) || filepath.IsAbs(target) {
 		return contract.SafetyUnknown, false
 	}
 	candPath := filepath.Join(baseDir, target)
-	if !isPathWithinRoot(baseDir, candPath) {
+	if !contract.IsWithinRoot(baseDir, candPath) {
 		return contract.SafetyUnknown, false
 	}
 	if st, err := os.Stat(candPath); err == nil && !st.IsDir() {

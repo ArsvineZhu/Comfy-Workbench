@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Search } from "lucide-react";
 import type { TagEntry } from "@comfy-workbench/protocol";
+import { useAppearance } from "../../../infra/appearance";
 import type { MessageKey } from "../../../infra/i18n";
-import { callOp } from "../../../infra/ipc";
+import { useOpQuery } from "../../../infra/query";
+import { canonicalTagName } from "../../../infra/tagSyntax";
 import { cn } from "../../../ui";
-import { canonicalTagName } from "../model/studioDocument";
 import { formatTagPostCount, useStudioText } from "../model/studioText";
 
 const CATEGORY_MESSAGE_KEYS: Readonly<Record<number, MessageKey>> = {
@@ -31,45 +32,53 @@ export function TagQuickAddInput({
   onAddRaw,
 }: TagQuickAddInputProps): React.JSX.Element {
   const { t } = useStudioText();
+  const { showTagTranslations } = useAppearance();
   const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<readonly TagEntry[]>(EMPTY_CANDIDATES);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [open, setOpen] = useState(false);
+  const [lastDataRef, setLastDataRef] = useState<unknown>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const reqSeqRef = useRef(0);
+
   const trimmed = query.trim();
   const singleTermQuery = Boolean(
     trimmed && !trimmed.includes(",") && !trimmed.includes("，") && !trimmed.includes("\n"),
   );
-  const visibleCandidates = singleTermQuery ? candidates : EMPTY_CANDIDATES;
-  const dropdownOpen = open && visibleCandidates.length > 0;
 
   useEffect(() => {
     if (!singleTermQuery) return;
-    const seq = ++reqSeqRef.current;
     const timer = setTimeout(() => {
-      void callOp("dictionary.search", {
-        query: trimmed,
-        limit: 14,
-        hideNsfw,
-      })
-        .then((res) => {
-          if (seq !== reqSeqRef.current) return;
-          const items = Array.isArray(res?.items) ? res.items : EMPTY_CANDIDATES;
-          setCandidates(items);
-          setActiveIndex(0);
-          setOpen(items.length > 0);
-        })
-        .catch(() => {
-          if (seq !== reqSeqRef.current) return;
-          setCandidates(EMPTY_CANDIDATES);
-          setOpen(false);
-        });
+      setDebouncedQuery(trimmed);
     }, 85);
     return () => {
       clearTimeout(timer);
     };
-  }, [hideNsfw, singleTermQuery, trimmed]);
+  }, [singleTermQuery, trimmed]);
+
+  const activeSearchTerm = singleTermQuery ? debouncedQuery : "";
+
+  const searchQuery = useOpQuery(
+    "dictionary.search",
+    {
+      query: activeSearchTerm,
+      limit: 14,
+      hideNsfw,
+    },
+    { enabled: Boolean(activeSearchTerm) },
+  );
+
+  const candidates =
+    activeSearchTerm && Array.isArray(searchQuery.data?.items)
+      ? searchQuery.data.items
+      : EMPTY_CANDIDATES;
+
+  if (searchQuery.data !== lastDataRef) {
+    setLastDataRef(searchQuery.data);
+    if (activeSearchTerm) {
+      setActiveIndex(0);
+      setOpen(Array.isArray(searchQuery.data?.items) && searchQuery.data.items.length > 0);
+    }
+  }
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -87,12 +96,17 @@ export function TagQuickAddInput({
     };
   }, []);
 
+  const visibleCandidates = singleTermQuery ? candidates : EMPTY_CANDIDATES;
+  const safeActiveIndex =
+    visibleCandidates.length > 0 ? Math.min(activeIndex, visibleCandidates.length - 1) : 0;
+  const dropdownOpen = open && visibleCandidates.length > 0;
+
   const commitRawInput = () => {
     const clean = query.trim();
     if (!clean) return;
     onAddRaw(clean);
     setQuery("");
-    setCandidates(EMPTY_CANDIDATES);
+    setDebouncedQuery("");
     setOpen(false);
   };
 
@@ -100,7 +114,7 @@ export function TagQuickAddInput({
     const formatted = entry.tag.replace(/_/g, " ");
     onAddRaw(formatted, entry);
     setQuery("");
-    setCandidates(EMPTY_CANDIDATES);
+    setDebouncedQuery("");
     setOpen(false);
   };
 
@@ -118,7 +132,7 @@ export function TagQuickAddInput({
         return;
       }
       if (event.key === "Tab") {
-        const picked = visibleCandidates[activeIndex];
+        const picked = visibleCandidates[safeActiveIndex];
         if (picked) {
           event.preventDefault();
           commitCandidate(picked);
@@ -136,7 +150,7 @@ export function TagQuickAddInput({
       if (dropdownOpen && !query.includes(",") && !query.includes(":")) {
         const needle = canonicalTagName(query);
         const exact = visibleCandidates.find((c) => c.tag.toLowerCase() === needle);
-        const chosen = exact ?? visibleCandidates[activeIndex];
+        const chosen = exact ?? visibleCandidates[safeActiveIndex];
         if (chosen && (event.ctrlKey || event.metaKey || Boolean(exact))) {
           commitCandidate(chosen);
           return;
@@ -193,21 +207,21 @@ export function TagQuickAddInput({
                 key={item.tag}
                 type="button"
                 role="option"
-                aria-selected={idx === activeIndex}
+                aria-selected={idx === safeActiveIndex}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   commitCandidate(item);
                 }}
                 className={cn(
                   "studio-quick-add__option",
-                  idx === activeIndex && "studio-quick-add__option--active",
+                  idx === safeActiveIndex && "studio-quick-add__option--active",
                 )}
               >
                 <span className="studio-quick-add__option-main">
                   <span className="studio-quick-add__option-tag">
                     {item.redacted ? "•••" : item.tag.replace(/_/g, " ")}
                   </span>
-                  {item.zh && !item.redacted ? (
+                  {item.zh && showTagTranslations && !item.redacted ? (
                     <span className="studio-quick-add__option-zh">{item.zh}</span>
                   ) : null}
                   {item.custom ? (

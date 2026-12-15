@@ -4,6 +4,7 @@ import (
 	"comfy-workbench/internal/adapter/visionworker"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/work"
 	"context"
 	"encoding/json"
 	"image/color"
@@ -34,7 +35,7 @@ func TestLoraVPredInvariantsAlphaMaskPrepareAuditCalibrateProposalsAndColabTrain
 	maskBox := []contract.WatermarkRect{{X: 0.75, Y: 0.75, W: 0.25, H: 0.25, Confidence: 1.0}}
 	_, err = st.trainSvc.BatchUpsertItems(ctx, auth.Access{}, contract.LoraBatchUpsertItemsInput{ProjectName: "noobai_char_vpred", Items: []contract.LoraItemSeed{{SHA256: nightA, GroupFolder: "outfit_a", CaptionOverride: "1girl, night, starry_sky, watermark, blue_eyes, solo", MaskRects: maskBox}, {SHA256: nightB, GroupFolder: "outfit_a", CaptionOverride: "arsvine_char, 1girl, night, starry_sky, blue_eyes, solo"}, {SHA256: sunsetLow, GroupFolder: "outfit_b", CaptionOverride: "arsvine_char, 1girl, sunset, golden_hour, warm_lighting, outdoors"}}})
 	mustOKf(t, err, "BatchUpsertItems: %v", err)
-	_, _ = st.trainSvc.BatchUpsertItems(ctx, auth.Access{}, contract.LoraBatchUpsertItemsInput{ProjectName: "wai_eps", Items: []contract.LoraItemSeed{{SHA256: nightB, CaptionOverride: "1girl, solo"}}})
+	_, _ = st.trainSvc.BatchUpsertItems(ctx, auth.Access{}, contract.LoraBatchUpsertItemsInput{ProjectName: "wai_eps", Items: []contract.LoraItemSeed{{SHA256: nightB, CaptionOverride: "1girl, solo"}, {SHA256: nightA}}})
 	auditRep, err := st.trainSvc.Audit(ctx, auth.Access{}, "noobai_char_vpred")
 	mustOKf(t, err, "Audit: %v", err)
 	codes := map[string]bool{}
@@ -45,6 +46,26 @@ func TestLoraVPredInvariantsAlphaMaskPrepareAuditCalibrateProposalsAndColabTrain
 		failIf(t, !codes[want], "expected audit finding %s in %+v", want, auditRep.Findings)
 	}
 	failIf(t, auditRep.MaskedItems != 1 || auditRep.BucketCounts["1024x1024"] < 2, "unexpected audit counts: %+v", auditRep)
+
+	// Verify live lora.audit.{maxLongSide, tagScoreStrong, tagScoreWeak} preference consumption.
+	mustDoFmt(t, st.eng.Change(ctx, func(c *work.Change) error {
+		_, e := c.Tx().ExecContext(ctx, `INSERT INTO vision_tags (sha256, category, tag, score) VALUES (?, 'general', 'weak_tag', 0.40)`, nightA)
+		return e
+	}), "seed vision_tags: %v")
+	_, _ = st.cfg.Set(ctx, true, "lora.audit.maxLongSide", 900)
+	_, _ = st.cfg.Set(ctx, true, "lora.audit.tagScoreStrong", 0.70)
+	_, _ = st.cfg.Set(ctx, true, "lora.audit.tagScoreWeak", 0.50)
+	prefAudit, err := st.trainSvc.Audit(ctx, auth.Access{}, "wai_eps")
+	mustOKf(t, err, "Audit wai_eps: %v", err)
+	prefCodes := map[string]bool{}
+	for _, f := range prefAudit.Findings {
+		prefCodes[f.Code] = true
+	}
+	for _, want := range []string{"RESOLUTION_TOO_LARGE", "NO_STRONG_CONFIDENCE_TAGS", "WEAK_CONFIDENCE_TAGS"} {
+		failIf(t, !prefCodes[want], "expected preference-driven audit finding %s in %+v", want, prefAudit.Findings)
+	}
+	_, _ = st.cfg.Reset(ctx, true, "lora.audit.maxLongSide")
+
 	calRep, err := st.trainSvc.SetCalibrationOverride(ctx, auth.Access{}, contract.LoraCalibrationOverrideInput{ProjectName: "noobai_char_vpred", Override: map[string]any{"lockWhiteBalance": true}})
 	failIf(t, err != nil || calRep.RegimeCounts["night"] < 2 || calRep.RegimeCounts["sunset"] < 1 || calRep.Override["lockWhiteBalance"] != true, "unexpected Calibrate report: %+v err=%v", calRep, err)
 	lowPlan, err := st.trainSvc.Plan(ctx, auth.Access{}, contract.LoraPlanInput{ProjectName: "noobai_char_vpred", VramMiB: 12000})
@@ -132,6 +153,6 @@ func TestLoraVPredInvariantsAlphaMaskPrepareAuditCalibrateProposalsAndColabTrain
 	trainJob, err := st.trainSvc.StartColabTrain(ctx, auth.Access{}, contract.LoraColabTrainInput{ProjectName: "noobai_char_vpred", SessionName: "train-a100", VramMiB: 40000})
 	mustOKf(t, err, "StartColabTrain: %v", err)
 	waitJobStatus(t, st.eng, trainJob.ID, contract.JobSucceeded)
-	syncView, err := st.trainSvc.SyncColabOutputs(ctx, auth.Access{}, contract.LoraColabSyncInput{ProjectName: "noobai_char_vpred", SessionName: "train-a100"})
-	failIf(t, err != nil || len(syncView.RemoteCheckpoints) != 2, "SyncColabOutputs expected 2 checkpoints, got %+v err=%v", syncView, err)
+	syncView, err := st.trainSvc.SyncColabOutputs(ctx, auth.Access{}, contract.LoraColabSyncInput{ProjectName: "noobai_char_vpred", SessionName: "train-a100", Checkpoint: "noobai_char_vpred-000002.safetensors"})
+	failIf(t, err != nil || len(syncView.RemoteCheckpoints) != 2 || syncView.SyncedCheckpoint != "noobai_char_vpred-000002.safetensors", "SyncColabOutputs expected 2 checkpoints and syncedCheckpoint echoed, got %+v err=%v", syncView, err)
 }

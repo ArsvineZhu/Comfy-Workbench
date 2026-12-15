@@ -34,6 +34,7 @@ class _TorchModule(Protocol):
 VENV_DIR = pathlib.Path("/content/lora_train_venv")
 SD_SCRIPTS_DIR = pathlib.Path("/content/sd-scripts")
 _GOOGLE_AGENT_UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"})
 
 
 def _copy_if_newer(item: pathlib.Path, target: pathlib.Path) -> None:
@@ -182,6 +183,82 @@ def _pos_toml_int(sec: dict[str, object], key: str) -> int | None:
     return val if isinstance(val := sec.get(key), int) and not isinstance(val, bool) and val > 0 else None
 
 
+def _count_subset_images(directory: pathlib.Path) -> int:
+    if not directory.is_dir():
+        return 0
+    return sum(1 for f in directory.iterdir() if f.is_file() and f.suffix.lower() in _IMAGE_EXTS)
+
+
+def infer_steps_per_epoch_from_dataset_toml(
+    train_doc: dict[str, object],
+    train_cfg_path: pathlib.Path,
+    proj_dir: pathlib.Path,
+    drive_subset: pathlib.Path,
+) -> int | None:
+    ds_sec = train_doc.get("dataset_arguments")
+    raw_ds_cfg: object = (
+        cast("dict[str, object]", ds_sec).get("dataset_config")
+        if isinstance(ds_sec, dict)
+        else train_doc.get("dataset_config")
+    )
+    candidates: list[pathlib.Path] = []
+    if isinstance(raw_ds_cfg, str) and raw_ds_cfg.strip():
+        p = pathlib.Path(raw_ds_cfg.strip())
+        candidates.append(p if p.is_absolute() else (train_cfg_path.parent / p))
+    candidates.extend([train_cfg_path.parent / "dataset.toml", proj_dir / "dataset.toml"])
+    ds_path = next((c for c in candidates if c.is_file()), None)
+    if ds_path is None:
+        return None
+    try:
+        ds_doc = tomllib.loads(ds_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    general_raw = ds_doc.get("general")
+    general = (
+        {str(k): v for k, v in cast("dict[object, object]", general_raw).items()}
+        if isinstance(general_raw, dict)
+        else {}
+    )
+    train_raw = train_doc.get("training_arguments")
+    train_sec = (
+        {str(k): v for k, v in cast("dict[object, object]", train_raw).items()}
+        if isinstance(train_raw, dict)
+        else train_doc
+    )
+    fallback_batch = _pos_toml_int(general, "batch_size") or _pos_toml_int(train_sec, "train_batch_size") or 1
+    raw_datasets = ds_doc.get("datasets")
+    if not isinstance(raw_datasets, list):
+        return None
+    total_steps = 0
+    for ds_item in cast("list[object]", raw_datasets):
+        if not isinstance(ds_item, dict):
+            continue
+        ds_tbl = {str(k): v for k, v in cast("dict[object, object]", ds_item).items()}
+        batch_size = _pos_toml_int(ds_tbl, "batch_size") or fallback_batch
+        raw_subsets = ds_tbl.get("subsets")
+        if not isinstance(raw_subsets, list):
+            continue
+        ds_samples = 0
+        for sub_item in cast("list[object]", raw_subsets):
+            if not isinstance(sub_item, dict):
+                continue
+            sub_tbl = {str(k): v for k, v in cast("dict[object, object]", sub_item).items()}
+            num_repeats = _pos_toml_int(sub_tbl, "num_repeats") or 1
+            raw_img_dir = str(sub_tbl.get("image_dir") or "").strip()
+            img_count = 0
+            if raw_img_dir:
+                cand_dir = pathlib.Path(raw_img_dir)
+                if not cand_dir.is_absolute():
+                    cand_dir = ds_path.parent / cand_dir
+                img_count = _count_subset_images(cand_dir)
+            if img_count == 0:
+                img_count = _count_subset_images(drive_subset)
+            ds_samples += num_repeats * img_count
+        if ds_samples > 0:
+            total_steps += max(1, ds_samples // batch_size)
+    return total_steps if total_steps > 0 else None
+
+
 def _parse_train_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     for f in ("--project-dir", "--drive-root", "--train-config"):
@@ -206,15 +283,26 @@ def _parse_train_args() -> argparse.Namespace:
 
 def _resolve_resume_target(
     args: argparse.Namespace,
+    train_doc: dict[str, object],
     train_sec: dict[str, object],
+    train_cfg_path: pathlib.Path,
+    proj_dir: pathlib.Path,
+    drive_subset: pathlib.Path,
     drive_ckpts: pathlib.Path,
     drive_state: pathlib.Path,
 ) -> tuple[pathlib.Path, int, int, int, int] | None:
     if not args.resume:
         return None
     steps_ep = args.steps_per_epoch
+    if not steps_ep or steps_ep <= 0:
+        steps_ep = infer_steps_per_epoch_from_dataset_toml(train_doc, train_cfg_path, proj_dir, drive_subset)
     max_ep = args.max_train_epochs or _pos_toml_int(train_sec, "max_train_epochs")
     tot_st = args.total_steps or _pos_toml_int(train_sec, "max_train_steps")
+    if steps_ep and steps_ep > 0:
+        if max_ep is not None and tot_st is None:
+            tot_st = max_ep * steps_ep
+        elif tot_st is not None and max_ep is None:
+            max_ep = max(1, (tot_st + steps_ep - 1) // steps_ep)
     if not steps_ep or steps_ep <= 0 or max_ep is None or tot_st is None:
         raise ValueError("--steps-per-epoch, --max-train-epochs, and --total-steps are required for --resume.")
     if (latest := find_latest_resume_state(drive_ckpts, drive_state, steps_per_epoch=steps_ep)) is None:
@@ -251,8 +339,12 @@ def main() -> None:
     drive_out = proj_dir / "04_output"
     drive_ckpts = drive_out / "checkpoints"
     drive_state = drive_out / "state"
-    train_sec = cast(
-        "dict[str, object]", tomllib.loads(train_cfg_path.read_text(encoding="utf-8")).get("training_arguments", {})
+    train_doc = {str(k): v for k, v in tomllib.loads(train_cfg_path.read_text(encoding="utf-8")).items()}
+    raw_train_sec = train_doc.get("training_arguments")
+    train_sec = (
+        {str(k): v for k, v in cast("dict[object, object]", raw_train_sec).items()}
+        if isinstance(raw_train_sec, dict)
+        else train_doc
     )
     mixed_prec = str(train_sec.get("mixed_precision", "bf16")).strip() or "bf16"
     model_path = resolve_model(args.drive_root.resolve(), args.base_model, args.model_url, args.model_sha256)
@@ -264,7 +356,9 @@ def main() -> None:
         print(
             f"[run_train] Runtime: gpu={gpu_name!r} vram_mib={gpu_mib} tier={tier} model={model_path} {pt}", flush=True
         )
-        resume_target = _resolve_resume_target(args, train_sec, drive_ckpts, drive_state)
+        resume_target = _resolve_resume_target(
+            args, train_doc, train_sec, train_cfg_path, proj_dir, drive_subset, drive_ckpts, drive_state
+        )
         work_root = (args.work_dir or pathlib.Path("/content/lora_work")) / proj_dir.name
         local_subset = work_root / "dataset" / "1_subject"
         local_out = work_root / "output"

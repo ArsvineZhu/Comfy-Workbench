@@ -25,7 +25,8 @@ CREATE TABLE agent_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, token_id TEXT NOT NULL, via TEXT NOT NULL, op TEXT NOT NULL,
     resource_kind TEXT, resource_id TEXT, decision TEXT NOT NULL, trace_id TEXT NOT NULL, created_at TEXT NOT NULL
 );
-CREATE INDEX idx_agent_audit_log_created ON agent_audit_log (id DESC);`
+CREATE INDEX idx_agent_audit_log_created ON agent_audit_log (id DESC);
+CREATE INDEX idx_agent_audit_token_id ON agent_audit_log (token_id, id DESC);`
 
 func Schema() store.Fragment {
 	return store.Fragment{

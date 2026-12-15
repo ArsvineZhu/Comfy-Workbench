@@ -13,9 +13,10 @@ import {
   X,
 } from "lucide-react";
 import type { LoraProjectItemView, QuickTagGroup, WatermarkRect } from "@comfy-workbench/protocol";
+import { useAppearance } from "../../infra/appearance";
 import { useI18n } from "../../infra/i18n";
 import { mediaUrl } from "../../infra/ipc";
-import { useOpMutation, useOpQuery } from "../../infra/query";
+import { useOpMutation, useOpQuery, useUiTuning } from "../../infra/query";
 import {
   Badge,
   Button,
@@ -27,6 +28,7 @@ import {
   ImageLightbox,
   Input,
   SafeMediaFrame,
+  TagChip,
   rectFromDrag,
   toNormalizedPoint,
   type DragPointBox,
@@ -63,6 +65,8 @@ export function LoraCaptionModal({
   onCopyText,
 }: LoraCaptionModalProps) {
   const { t } = useI18n();
+  const { showTagTranslations } = useAppearance();
+  const uiTuning = useUiTuning();
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [captionText, setCaptionText] = useState(() => (item ? itemDisplayCaption(item) : ""));
   const [groupFolder, setGroupFolder] = useState(() => item?.groupFolder || "default");
@@ -82,7 +86,7 @@ export function LoraCaptionModal({
 
   const dictQuery = useOpQuery(
     "dictionary.search",
-    { query: dictNeedle.trim(), limit: 12 },
+    { query: dictNeedle.trim(), limit: uiTuning.loraFlatChipLimit },
     { enabled: dictNeedle.trim().length >= 2 },
   );
 
@@ -144,6 +148,10 @@ export function LoraCaptionModal({
       setMaskRects((prev) => [...prev, { ...rect, label: "mask" }]);
   };
 
+  const handlePointerCancel = () => {
+    setDragBox(null);
+  };
+
   const toggleTag = (tag: string) => {
     const exists = activeTags.some((x) => x.toLowerCase() === tag.toLowerCase());
     const next = exists
@@ -153,6 +161,11 @@ export function LoraCaptionModal({
   };
 
   const groups = quickGroups && quickGroups.length > 0 ? quickGroups : DEFAULT_QUICK_TAG_GROUPS;
+  const quickTagCandidates = groups
+    .flatMap((g) =>
+      g.tags.slice(0, uiTuning.loraGroupChipLimit).map((tg) => ({ group: g.name, tg })),
+    )
+    .slice(0, uiTuning.loraFlatChipLimit);
 
   return (
     <>
@@ -252,6 +265,8 @@ export function LoraCaptionModal({
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerCancel}
+                  onLostPointerCapture={handlePointerCancel}
                 >
                   <img
                     src={mediaUrl("original", item.sha256)}
@@ -336,38 +351,41 @@ export function LoraCaptionModal({
                   activeTags.map((tg) => {
                     const zh = lookupQuery.data?.entries?.[tg]?.zh;
                     return (
-                      <span key={tg} className="lora-tag-settings__tag font-mono">
-                        <span>{tg}</span>
-                        {zh ? <span className="text-[var(--fg-muted)]">{zh}</span> : null}
-                        <button
-                          type="button"
-                          aria-label={t("lora.editor.removeTagTip")}
-                          onClick={() => toggleTag(tg)}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
+                      <TagChip
+                        key={tg}
+                        label={tg}
+                        zh={zh}
+                        onLabelClick={() => toggleTag(tg)}
+                        trailing={
+                          <button
+                            type="button"
+                            className="ui-tag-chip__remove"
+                            aria-label={t("lora.editor.removeTagTip")}
+                            onClick={() => toggleTag(tg)}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        }
+                      />
                     );
                   })
                 )}
               </div>
 
               <div className="flex flex-wrap gap-1">
-                {groups.flatMap((g) =>
-                  g.tags.slice(0, 4).map((tg) => {
-                    const active = activeTags.some((x) => x.toLowerCase() === tg.toLowerCase());
-                    return (
-                      <Button
-                        key={`${g.name}-${tg}`}
-                        size="sm"
-                        variant={active ? "secondary" : "ghost"}
-                        onClick={() => toggleTag(tg)}
-                      >
-                        <span className="font-mono">{tg}</span>
-                      </Button>
-                    );
-                  }),
-                )}
+                {quickTagCandidates.map(({ group, tg }) => {
+                  const active = activeTags.some((x) => x.toLowerCase() === tg.toLowerCase());
+                  return (
+                    <Button
+                      key={`${group}-${tg}`}
+                      size="sm"
+                      variant={active ? "secondary" : "ghost"}
+                      onClick={() => toggleTag(tg)}
+                    >
+                      <span className="font-mono">{tg}</span>
+                    </Button>
+                  );
+                })}
               </div>
 
               <div className="space-y-1">
@@ -395,7 +413,7 @@ export function LoraCaptionModal({
                       >
                         <Plus className="h-3 w-3" />
                         <span className="font-mono">{entry.tag}</span>
-                        {entry.zh ? (
+                        {entry.zh && showTagTranslations ? (
                           <span className="text-[var(--fg-muted)]">{entry.zh}</span>
                         ) : null}
                       </Button>

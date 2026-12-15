@@ -99,8 +99,9 @@ export function VisionTagsAndPalettePanel({
     const names = new Set<string>();
     for (const item of autoTags) names.add(item.tag);
     for (const item of userTags) names.add(item.tag);
+    for (const tag of effectiveTags) names.add(tag);
     return [...names].slice(0, 250);
-  }, [autoTags, userTags]);
+  }, [autoTags, effectiveTags, userTags]);
 
   const dictQuery = useOpQuery(
     "dictionary.lookup",

@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"slices"
 	"sync"
 	"time"
 )
@@ -39,6 +38,9 @@ type stdioConn struct {
 	onClose                     func() error
 	mu                          sync.Mutex
 	readDeadline, writeDeadline time.Time
+	readTimer, writeTimer       *time.Timer
+	reading, writing            bool
+	readTimedOut, writeTimedOut bool
 	closeOnce                   sync.Once
 	closeErr                    error
 }
@@ -47,79 +49,152 @@ func NewStdioConn(r io.ReadCloser, w io.WriteCloser, onClose func() error) net.C
 	return &stdioConn{r: r, w: w, onClose: onClose}
 }
 
-func awaitDeadline[T any](dl time.Time, fn func() T) (T, bool) {
-	var zero T
+func (c *stdioConn) armReadTimerLocked(dl time.Time) {
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	if dl.IsZero() || !c.reading {
+		return
+	}
 	rem := time.Until(dl)
 	if rem <= 0 {
-		return zero, false
+		c.readTimedOut = true
+		go func() { _ = c.Close() }()
+		return
 	}
-	ch := make(chan T, 1)
-	go func() { ch <- fn() }()
-	timer := time.NewTimer(rem)
-	defer timer.Stop()
-	select {
-	case out := <-ch:
-		return out, true
-	case <-timer.C:
-		return zero, false
+	c.readTimer = time.AfterFunc(rem, func() {
+		c.mu.Lock()
+		if !c.reading || c.readDeadline.IsZero() || time.Now().Before(c.readDeadline) {
+			c.mu.Unlock()
+			return
+		}
+		c.readTimedOut = true
+		c.mu.Unlock()
+		_ = c.Close()
+	})
+}
+
+func (c *stdioConn) armWriteTimerLocked(dl time.Time) {
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
 	}
+	if dl.IsZero() || !c.writing {
+		return
+	}
+	rem := time.Until(dl)
+	if rem <= 0 {
+		c.writeTimedOut = true
+		go func() { _ = c.Close() }()
+		return
+	}
+	c.writeTimer = time.AfterFunc(rem, func() {
+		c.mu.Lock()
+		if !c.writing || c.writeDeadline.IsZero() || time.Now().Before(c.writeDeadline) {
+			c.mu.Unlock()
+			return
+		}
+		c.writeTimedOut = true
+		c.mu.Unlock()
+		_ = c.Close()
+	})
 }
 
 func (c *stdioConn) Read(b []byte) (int, error) {
 	c.mu.Lock()
 	dl := c.readDeadline
 	c.mu.Unlock()
-	if dl.IsZero() {
-		return c.r.Read(b)
-	}
+
 	if rd, ok := c.r.(readDeadliner); ok {
-		_ = rd.SetReadDeadline(dl)
-		return c.r.Read(b)
+		if err := rd.SetReadDeadline(dl); err == nil {
+			return c.r.Read(b)
+		}
 	}
-	type res struct {
-		buf []byte
-		err error
-	}
-	sz := len(b)
-	out, ok := awaitDeadline(dl, func() res {
-		tmp := make([]byte, sz)
-		n, err := c.r.Read(tmp)
-		return res{buf: tmp[:n], err: err}
-	})
-	if !ok {
+
+	c.mu.Lock()
+	dl = c.readDeadline
+	if !dl.IsZero() && !time.Now().Before(dl) {
+		c.readTimedOut = true
+		c.mu.Unlock()
+		_ = c.Close()
 		return 0, os.ErrDeadlineExceeded
 	}
-	return copy(b, out.buf), out.err
+	c.reading = true
+	c.readTimedOut = false
+	c.armReadTimerLocked(dl)
+	c.mu.Unlock()
+
+	n, err := c.r.Read(b)
+
+	c.mu.Lock()
+	c.reading = false
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	timedOut := c.readTimedOut
+	c.mu.Unlock()
+
+	if err != nil && timedOut {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
 }
 
 func (c *stdioConn) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	dl := c.writeDeadline
 	c.mu.Unlock()
-	if dl.IsZero() {
-		return c.w.Write(b)
-	}
+
 	if wd, ok := c.w.(writeDeadliner); ok {
-		_ = wd.SetWriteDeadline(dl)
-		return c.w.Write(b)
+		if err := wd.SetWriteDeadline(dl); err == nil {
+			return c.w.Write(b)
+		}
 	}
-	type res struct {
-		n   int
-		err error
-	}
-	owned := slices.Clone(b)
-	out, ok := awaitDeadline(dl, func() res {
-		n, err := c.w.Write(owned)
-		return res{n: n, err: err}
-	})
-	if !ok {
+
+	c.mu.Lock()
+	dl = c.writeDeadline
+	if !dl.IsZero() && !time.Now().Before(dl) {
+		c.writeTimedOut = true
+		c.mu.Unlock()
+		_ = c.Close()
 		return 0, os.ErrDeadlineExceeded
 	}
-	return out.n, out.err
+	c.writing = true
+	c.writeTimedOut = false
+	c.armWriteTimerLocked(dl)
+	c.mu.Unlock()
+
+	n, err := c.w.Write(b)
+
+	c.mu.Lock()
+	c.writing = false
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+	timedOut := c.writeTimedOut
+	c.mu.Unlock()
+
+	if err != nil && timedOut {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
 }
 
 func (c *stdioConn) Close() error {
 	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		if c.readTimer != nil {
+			c.readTimer.Stop()
+			c.readTimer = nil
+		}
+		if c.writeTimer != nil {
+			c.writeTimer.Stop()
+			c.writeTimer = nil
+		}
+		c.mu.Unlock()
 		if c.w != nil {
 			if err := c.w.Close(); err != nil && c.closeErr == nil {
 				c.closeErr = err
@@ -149,21 +224,41 @@ func (c *stdioConn) SetDeadline(t time.Time) error {
 }
 
 func (c *stdioConn) SetReadDeadline(t time.Time) error {
+	if rd, ok := c.r.(readDeadliner); ok {
+		if err := rd.SetReadDeadline(t); err == nil {
+			c.mu.Lock()
+			c.readDeadline = t
+			if c.readTimer != nil {
+				c.readTimer.Stop()
+				c.readTimer = nil
+			}
+			c.mu.Unlock()
+			return nil
+		}
+	}
 	c.mu.Lock()
 	c.readDeadline = t
+	c.armReadTimerLocked(t)
 	c.mu.Unlock()
-	if rd, ok := c.r.(readDeadliner); ok {
-		_ = rd.SetReadDeadline(t)
-	}
 	return nil
 }
 
 func (c *stdioConn) SetWriteDeadline(t time.Time) error {
+	if wd, ok := c.w.(writeDeadliner); ok {
+		if err := wd.SetWriteDeadline(t); err == nil {
+			c.mu.Lock()
+			c.writeDeadline = t
+			if c.writeTimer != nil {
+				c.writeTimer.Stop()
+				c.writeTimer = nil
+			}
+			c.mu.Unlock()
+			return nil
+		}
+	}
 	c.mu.Lock()
 	c.writeDeadline = t
+	c.armWriteTimerLocked(t)
 	c.mu.Unlock()
-	if wd, ok := c.w.(writeDeadliner); ok {
-		_ = wd.SetWriteDeadline(t)
-	}
 	return nil
 }

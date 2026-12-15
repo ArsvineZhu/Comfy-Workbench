@@ -1,15 +1,12 @@
 package training
 
 import (
-	"bytes"
 	"cmp"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
 	"context"
 	"fmt"
 	"image"
-	"image/jpeg"
-	"image/png"
 	"math"
 	"math/bits"
 	"os"
@@ -98,17 +95,12 @@ func AssignSDXLBucket(width, height, targetArea, minSide, maxSide, step int) (in
 }
 
 func decodeTrainingImage(path string) (image.Image, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if isPNGHeader(raw) {
-		return png.Decode(bytes.NewReader(raw))
-	}
-	if len(raw) >= 2 && raw[0] == 0xff && raw[1] == 0xd8 {
-		return jpeg.Decode(bytes.NewReader(raw))
-	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	defer func() { _ = f.Close() }()
+	img, _, err := image.Decode(f)
 	return img, err
 }
 
@@ -121,7 +113,8 @@ func auditFinding(code string, sev contract.LintSeverity, sha string, params map
 	return contract.AuditFinding{Code: code, Severity: sev, SHA256: sha, Params: params}
 }
 
-// Audit evaluates dataset health: dHash near-duplicates, SDXL resolution buckets, corrupt/low-res checks,
+// Audit evaluates dataset health: dHash near-duplicates, SDXL resolution buckets, corrupt/low-res/oversized checks,
+// tag blacklists, trigger presence, and auto-tag confidence distributions.
 func (s *Service) Audit(ctx context.Context, access auth.Access, projectName string) (contract.DatasetAuditReport, error) {
 	detail, err := s.GetProject(ctx, access, projectName)
 	if err != nil {
@@ -131,6 +124,20 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 	auditTuning := s.cfg.Tuning().Lora.Audit
 	bucketPrefs := s.cfg.Tuning().Lora.Bucket
 	blacklist := s.buildBlacklistSet(detail.Config)
+
+	var autoScoresBySHA map[string][]contract.AssetTagScore
+	if s.deps.Vision != nil {
+		var activeSHAs []string
+		for _, item := range detail.Items {
+			if !item.Excluded {
+				activeSHAs = append(activeSHAs, item.SHA256)
+			}
+		}
+		if len(activeSHAs) > 0 {
+			_, autoScoresBySHA, _, _, _ = s.deps.Vision.ReadBatchTrainingMetadata(ctx, activeSHAs)
+		}
+	}
+
 	report := contract.DatasetAuditReport{ProjectName: detail.Summary.Name, BucketCounts: map[string]int{}, Findings: []contract.AuditFinding{}}
 	tagFreq := map[string]int{}
 	folderCounts := map[string]int{}
@@ -167,6 +174,9 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 		} else if shortSide < auditPrefs.RecommendedShortSide {
 			report.Findings = append(report.Findings, auditFinding("SUBOPTIMAL_RESOLUTION", contract.SeverityWarning, item.SHA256, map[string]any{"width": w, "height": h, "recommendedShortSide": auditPrefs.RecommendedShortSide}))
 		}
+		if auditPrefs.MaxLongSide > 0 && max(w, h) > auditPrefs.MaxLongSide {
+			report.Findings = append(report.Findings, auditFinding("RESOLUTION_TOO_LARGE", contract.SeverityWarning, item.SHA256, map[string]any{"width": w, "height": h, "maxLongSide": auditPrefs.MaxLongSide}))
+		}
 		bw, bh := AssignSDXLBucket(w, h, bucketPrefs.Area, bucketPrefs.MinSide, bucketPrefs.MaxSide, bucketPrefs.Step)
 		report.BucketCounts[fmt.Sprintf("%dx%d", bw, bh)]++
 		dh := ComputeDHash(img)
@@ -181,6 +191,7 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 		var blacklistedHits []string
 		hasTrigger := triggerNorm == ""
 		cleanedCount := 0
+		activeNorms := make(map[string]bool)
 		for _, tok := range itemCaptionTokens(item) {
 			norm := normalizeTagToken(tok)
 			if norm == "" {
@@ -193,6 +204,7 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 				blacklistedHits = append(blacklistedHits, tok)
 				continue
 			}
+			activeNorms[norm] = true
 			cleanedCount++
 			tagFreq[norm]++
 		}
@@ -207,10 +219,18 @@ func (s *Service) Audit(ctx context.Context, access auth.Access, projectName str
 		} else if cleanedCount > auditPrefs.CleanedTagMax {
 			report.Findings = append(report.Findings, auditFinding("TOO_MANY_TAGS", contract.SeverityInfo, item.SHA256, map[string]any{"count": cleanedCount, "max": auditPrefs.CleanedTagMax}))
 		}
+		report.Findings = append(report.Findings, evaluateAutoTagScoreFindings(
+			item,
+			autoScoresBySHA[item.SHA256],
+			blacklist,
+			activeNorms,
+			auditPrefs.TagScoreStrong,
+			auditPrefs.TagScoreWeak,
+		)...)
 	}
 	if report.ActiveItems > 1 && len(folderCounts) > 1 {
 		for folder, cnt := range folderCounts {
-			if pct := (float64(cnt) * 100.0) / float64(report.ActiveItems); pct > auditPrefs.CharQuotaWarnPct {
+			if pct := float64(cnt*100) / float64(report.ActiveItems); pct > auditPrefs.CharQuotaWarnPct {
 				report.Findings = append(report.Findings, auditFinding("GROUP_QUOTA_SKEW", contract.SeverityInfo, "", map[string]any{"groupFolder": folder, "percent": pct}))
 			}
 		}
@@ -288,11 +308,43 @@ func itemCaptionTokens(item contract.LoraProjectItemView) []string {
 	if strings.TrimSpace(item.CaptionOverride) == "" {
 		return item.EffectiveTags
 	}
-	var out []string
-	for _, p := range strings.Split(item.CaptionOverride, ",") {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
+	return contract.ParsePromptTokens(item.CaptionOverride)
+}
+
+func evaluateAutoTagScoreFindings(
+	item contract.LoraProjectItemView,
+	scores []contract.AssetTagScore,
+	blacklist map[string]bool,
+	activeNorms map[string]bool,
+	strongThreshold float64,
+	weakThreshold float64,
+) []contract.AuditFinding {
+	if len(scores) == 0 || strings.TrimSpace(item.CaptionOverride) != "" {
+		return nil
+	}
+	strongCount := 0
+	var weakTags []string
+	for _, sc := range scores {
+		if strings.EqualFold(sc.Category, "rating") {
+			continue
+		}
+		norm := normalizeTagToken(sc.Tag)
+		if norm == "" || blacklist[norm] || !activeNorms[norm] {
+			continue
+		}
+		if strongThreshold > 0 && sc.Score >= strongThreshold {
+			strongCount++
+		}
+		if weakThreshold > 0 && sc.Score < weakThreshold {
+			weakTags = append(weakTags, sc.Tag)
 		}
 	}
-	return out
+	var findings []contract.AuditFinding
+	if len(weakTags) > 0 {
+		findings = append(findings, auditFinding("WEAK_CONFIDENCE_TAGS", contract.SeverityInfo, item.SHA256, map[string]any{"tags": weakTags, "weakThreshold": weakThreshold}))
+	}
+	if strongThreshold > 0 && strongCount == 0 && len(activeNorms) > 0 {
+		findings = append(findings, auditFinding("NO_STRONG_CONFIDENCE_TAGS", contract.SeverityWarning, item.SHA256, map[string]any{"strongThreshold": strongThreshold}))
+	}
+	return findings
 }

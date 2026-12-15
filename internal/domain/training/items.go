@@ -1,7 +1,6 @@
 package training
 
 import (
-	"bytes"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
@@ -11,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
-	"image/jpeg"
-	"image/png"
+	_ "image/jpeg" // register JPEG decoder for training dataset items
+	_ "image/png"  // register PNG decoder for training dataset items
 	"os"
 	"strings"
 	"time"
+
+	_ "golang.org/x/image/webp" // register WebP decoder for training dataset items
 )
 
 type rawProjectItem struct {
@@ -49,21 +50,12 @@ func (s *Service) resolveImagePath(ctx context.Context, sha string) (string, err
 }
 
 func readImageDimensions(imgPath string) (int, int) {
-	raw, err := os.ReadFile(imgPath)
+	f, err := os.Open(imgPath)
 	if err != nil {
 		return 0, 0
 	}
-	if isPNGHeader(raw) {
-		if cfg, err := png.DecodeConfig(bytes.NewReader(raw)); err == nil {
-			return cfg.Width, cfg.Height
-		}
-	}
-	if len(raw) >= 2 && raw[0] == 0xff && raw[1] == 0xd8 {
-		if cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
-			return cfg.Width, cfg.Height
-		}
-	}
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil {
+	defer func() { _ = f.Close() }()
+	if cfg, _, err := image.DecodeConfig(f); err == nil {
 		return cfg.Width, cfg.Height
 	}
 	return 0, 0

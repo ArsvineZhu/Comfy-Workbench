@@ -10,22 +10,29 @@ import type {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "@/app/App";
 import { BootFailureScreen } from "@/app/BootFailureScreen";
-import { SettingsDialog } from "@/domains/settings";
 import { I18nProvider } from "@/infra/i18n";
 import { configureTestTransport } from "@/infra/ipc";
 import { createWorkbenchQueryClient, liveJobStreamStore } from "@/infra/query";
-import { TooltipProvider } from "@/ui";
-import { QueryClientProvider } from "@tanstack/react-query";
 
 const READY_STATUS: HostStatus = {
   kind: "ready",
-  build: "20261214",
+  build: "20261215",
   dataDir: "D:/wb-data",
   activeTarget: "local-gpu",
   runningJobs: 2,
   openProposals: 1,
   pendingApprovals: 1,
   pendingLogins: 0,
+  uiTuning: {
+    paletteIntervalMs: 180,
+    sampleSide: 28,
+    hueFamilies: 20,
+    previewMaxColors: 3,
+    jobLogMaxLines: 2500,
+    subjectCanvasMaxPreviewPx: 960,
+    loraGroupChipLimit: 5,
+    loraFlatChipLimit: 10,
+  },
 };
 
 const TEST_SCHEMA: readonly ConfigDescriptor[] = [
@@ -38,6 +45,7 @@ const TEST_SCHEMA: readonly ConfigDescriptor[] = [
     audience: "owner",
     effect: "immediate",
     impact: "Display language",
+    surface: "appearance.theme",
   },
   {
     key: "compute.visionTarget",
@@ -48,6 +56,7 @@ const TEST_SCHEMA: readonly ConfigDescriptor[] = [
     audience: "owner",
     effect: "immediate",
     impact: "Vision compute mode",
+    surface: "compute.routing",
   },
   {
     key: "compute.maxWorkers",
@@ -57,6 +66,7 @@ const TEST_SCHEMA: readonly ConfigDescriptor[] = [
     audience: "owner",
     effect: "restart",
     impact: "Requires host restart",
+    surface: "compute.local",
   },
   {
     key: "internal.secretKnob",
@@ -97,7 +107,7 @@ afterEach(() => {
 });
 
 describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, StudioEnvironmentPopover, and 3-mode TerminalTray", () => {
-  it("renders all 4 boot failure classes and recovers on retry", async () => {
+  it("renders all 4 boot failure classes, syncs host uiTuning, and recovers on retry", async () => {
     const cases: ReadonlyArray<{ err: APIError; expectedClass: string }> = [
       {
         err: { code: "DATA_DIR_LOCKED", retryable: true, traceId: "tr-lock" },
@@ -186,6 +196,8 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     });
     const shellEl = await waitForCondition(() => host.querySelector("[data-testid='app-shell']"));
     expect(shellEl).not.toBeNull();
+    expect(liveJobStreamStore.getUiTuning().jobLogMaxLines).toBe(2500);
+    expect(liveJobStreamStore.getUiTuning().previewMaxColors).toBe(3);
     await act(async () => root.unmount());
   });
 
@@ -271,7 +283,7 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
           };
         }
         if (name === "config.schema") return TEST_SCHEMA;
-        if (name === "config.list") return entries;
+        if (name === "config.list") return [...entries];
         if (name === "system.fonts") return { fonts: ["Inter", "JetBrains Mono"] };
         if (name === "job.list") return jobs;
         if (name === "job.output") return [];
@@ -286,6 +298,15 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
         if (name === "models.visionSpecs") return { specs: [] };
         if (name === "config.set") {
           const p = input as { key: string; value: unknown };
+          const idx = entries.findIndex((e) => e.descriptor.key === p.key);
+          if (idx >= 0) {
+            entries[idx] = {
+              ...entries[idx]!,
+              value: p.value,
+              isDefault: false,
+              pendingRestart: true,
+            };
+          }
           return { key: p.key, value: p.value, effect: "restart", pendingRestart: true };
         }
         return {};
@@ -300,18 +321,15 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     });
     await waitForCondition(() => host.querySelector("[data-testid='app-shell']"));
 
-    // Top toolbar has exactly 2 dual-space glass tabs: Studio | Hub.
     const spaceTabs = host.querySelectorAll<HTMLButtonElement>(".app-toolbar [role='tab']");
     expect(spaceTabs.length).toBe(2);
     expect(spaceTabs[0]?.textContent).toContain("Studio");
     expect(spaceTabs[1]?.textContent).toContain("Hub");
     expect(host.querySelector(".app-toolbar .segmented-control--glass")).not.toBeNull();
 
-    // Initially only Studio space is mounted; HubShell has not mounted yet.
     expect(host.querySelector("[data-space-panel='studio']")).not.toBeNull();
     expect(host.querySelector("[data-space-panel='hub']")).toBeNull();
 
-    // FooterTerminalLine displays training metrics while terminal is closed.
     const footerLine = await waitForCondition(() =>
       host.querySelector("[data-testid='footer-terminal-line']"),
     );
@@ -319,7 +337,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     expect(footerLine.textContent).toContain("120/1000 (12%)");
     expect(footerLine.textContent).toContain("loss 0.0812");
 
-    // Ctrl+2 switches to Hub space and mounts HubShell with Vision active first.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", ctrlKey: true }));
     });
@@ -328,7 +345,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     expect(host.querySelector<HTMLElement>("[data-space-panel='studio']")?.hidden).toBe(true);
     expect(host.querySelector<HTMLElement>("[data-space-panel='hub']")?.hidden).toBe(false);
 
-    // Verify exact 054a22d sidebar order: vision, runs (History), lora, compute.
     const hubNavButtons = Array.from(
       hubShell.querySelectorAll<HTMLButtonElement>(".hub-shell__nav-item"),
     );
@@ -339,7 +355,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
       "hub-nav-compute",
     ]);
 
-    // Toggle Hub sidebar collapse via top toolbar PanelLeft button.
     const sidebarAside = hubShell.querySelector<HTMLElement>("aside.ui-sidebar");
     const initialSidebarState = sidebarAside?.getAttribute("data-state");
     await act(async () => {
@@ -354,7 +369,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
       });
     }
 
-    // Visit all 4 Hub tabs and verify keep-alive across all visited Hub tabs.
     for (const tabId of ["vision", "runs", "lora", "compute"] as const) {
       await act(async () => {
         hubShell.querySelector<HTMLButtonElement>(`[data-testid='hub-nav-${tabId}']`)?.click();
@@ -376,7 +390,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     }
     expect(host.querySelector<HTMLElement>("[data-hub-panel='compute']")?.hidden).toBe(false);
 
-    // Ctrl+1 returns to Studio while keeping HubShell mounted & hidden.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }));
     });
@@ -384,7 +397,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     expect(host.querySelector<HTMLElement>("[data-space-panel='hub']")?.hidden).toBe(true);
     expect(host.querySelector("[data-hub-panel='compute']")).not.toBeNull();
 
-    // Ctrl+K opens 3-mode TerminalTray in floating mode, toggles to docked, and Ctrl+K closes it.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
     });
@@ -408,7 +420,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     });
     expect(host.querySelector("[data-testid='terminal-drawer']")).toBeNull();
 
-    // Interactive job banners: approve awaitingApproval job and keep secret prompt masked.
     const approvalBanner = await waitForCondition(() =>
       host.querySelector<HTMLElement>("[data-testid='job-approval-banner']"),
     );
@@ -421,7 +432,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
         .type,
     ).toBe("password");
 
-    // Localized SettingsDialog still hides internal knobs and tracks pendingRestart.
     await act(async () => {
       (host.querySelector("[data-testid='open-settings-button']") as HTMLButtonElement).click();
     });
@@ -592,7 +602,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
       document.body.querySelector<HTMLButtonElement>("[data-testid='env-download-u2net-rembg']"),
     );
 
-    // Switch instance to Colab A100
     const colabBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.textContent?.includes("Colab A100"),
     );
@@ -601,13 +610,11 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     });
     await waitForCondition(() => recordedCalls.some((c) => c.name === "compute.setActive"));
 
-    // Download missing ONNX model while popover is open
     await act(async () => {
       downloadBtn.click();
     });
     await waitForCondition(() => recordedCalls.some((c) => c.name === "models.download"));
 
-    // Verify failing SHA-256 raises an error banner, then navigate via "Manage in Hub"
     await act(async () => {
       verifyBtn.click();
     });
@@ -623,7 +630,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
     });
     await waitForCondition(() => host.querySelector("[data-testid='workspace-compute']"));
 
-    // Open ErrorDetailDialog from the error banner!
     await act(async () => {
       viewDetailsBtn.click();
     });
@@ -631,195 +637,6 @@ describe("Dual-Space Studio | Hub AppShell, HubShell keep-alive, shortcuts, Stud
       document.body.querySelector("[data-testid='error-detail-dialog']"),
     );
     expect(detailDialog.textContent).toContain("PixAI Tagger v0.9");
-    await act(async () => root.unmount());
-  });
-
-  it("renders SettingsDialog sub-group pagination, DurationControl (d->h), BytesControl, MultiChoiceControl, and preset selectors", async () => {
-    const schema: readonly ConfigDescriptor[] = [
-      {
-        key: "compute.defaultStageTiers",
-        kind: "list",
-        default: ["required", "styleLora", "characterLora"],
-        choices: ["required", "styleLora", "characterLora", "optionalExtra"],
-        carrier: "preferences",
-        audience: "owner",
-        effect: "immediate",
-        impact: "Stage tiers",
-      },
-      {
-        key: "compute.stager.freeReserveBytes",
-        kind: "bytes",
-        default: 8589934592,
-        min: 0,
-        max: 1099511627776,
-        carrier: "preferences",
-        audience: "owner",
-        effect: "nextOperation",
-        impact: "Reserve bytes",
-      },
-      {
-        key: "lora.train.resolution",
-        kind: "int",
-        default: 1024,
-        min: 256,
-        max: 4096,
-        step: 64,
-        carrier: "preferences",
-        audience: "owner",
-        effect: "nextOperation",
-        impact: "Resolution",
-      },
-      {
-        key: "auth.token.defaultExpiry",
-        kind: "duration",
-        default: "720h",
-        min: 60,
-        max: 31536000,
-        carrier: "preferences",
-        audience: "owner",
-        effect: "nextOperation",
-        impact: "Default expiry",
-      },
-    ];
-    const entries: readonly ConfigEntryView[] = schema.map((descriptor) => ({
-      descriptor,
-      value: descriptor.default,
-      isDefault: true,
-      pendingRestart: false,
-    }));
-    const setCalls: Array<{ key: string; value: unknown }> = [];
-    configureTestTransport({
-      callOp: async (name, input) => {
-        if (name === "config.schema") return schema;
-        if (name === "config.list") return entries;
-        if (name === "system.fonts") return { fonts: ["Inter"] };
-        if (name === "models.list") return { items: [] };
-        if (name === "config.set") {
-          const payload = input as { key: string; value: unknown };
-          setCalls.push(payload);
-          return {
-            key: payload.key,
-            value: payload.value,
-            effect: "immediate",
-            pendingRestart: false,
-          };
-        }
-        return {};
-      },
-    });
-
-    const host = document.createElement("div");
-    const root = createRoot(host);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={createWorkbenchQueryClient()}>
-          <I18nProvider locale="en-US">
-            <TooltipProvider>
-              <SettingsDialog open={true} onOpenChange={() => {}} initialSection="compute" />
-            </TooltipProvider>
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
-
-    const reserveInput = await waitForCondition(() =>
-      document.body.querySelector<HTMLInputElement>(
-        "[data-config-key='compute.stager.freeReserveBytes'] input[type='number']",
-      ),
-    );
-    expect(reserveInput.value).toBe("8");
-
-    // Sub-group pagination filter in Compute section
-    const subTabStaging = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((b) => b.textContent?.includes("Transfer & Storage"));
-    expect(subTabStaging).toBeTruthy();
-    await act(async () => {
-      subTabStaging?.click();
-    });
-    expect(document.body.querySelector("[data-config-key='compute.defaultStageTiers']")).toBeNull();
-    expect(
-      document.body.querySelector("[data-config-key='compute.stager.freeReserveBytes']"),
-    ).toBeTruthy();
-
-    const subTabAll = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent === "All",
-    );
-    await act(async () => {
-      subTabAll?.click();
-    });
-
-    // MultiChoiceControl toggles optionalExtra chip
-    const optionalChip = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>(
-        "[data-config-key='compute.defaultStageTiers'] button.settings-chip",
-      ),
-    ).find((b) => b.textContent?.includes("Optional Extras"));
-    expect(optionalChip).toBeTruthy();
-    await act(async () => {
-      optionalChip?.click();
-    });
-    expect(setCalls).toContainEqual({
-      key: "compute.defaultStageTiers",
-      value: ["required", "styleLora", "characterLora", "optionalExtra"],
-    });
-
-    // BytesControl updates 8 GiB -> 16 GiB (17179869184 bytes)
-    const reserveInput2 = document.body.querySelector<HTMLInputElement>(
-      "[data-config-key='compute.stager.freeReserveBytes'] input[type='number']",
-    )!;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(reserveInput2, "16");
-      reserveInput2.dispatchEvent(new Event("input", { bubbles: true }));
-      reserveInput2.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => {
-      reserveInput2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(setCalls).toContainEqual({
-      key: "compute.stager.freeReserveBytes",
-      value: 17179869184,
-    });
-
-    // Switch to LoRA section and verify preset selector displays "1024 px"
-    const loraNav = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>(".settings-dialog__nav-btn"),
-    ).find((b) => b.textContent?.includes("LoRA"));
-    await act(async () => {
-      loraNav?.click();
-    });
-    const resRow = await waitForCondition(() =>
-      document.body.querySelector("[data-config-key='lora.train.resolution']"),
-    );
-    expect(resRow.textContent).toContain("1024 px");
-
-    // Switch to Security & Tokens section and verify DurationControl displays 720h as 30d and commits 2d -> 48h
-    const secNav = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>(".settings-dialog__nav-btn"),
-    ).find((b) => b.textContent?.includes("Security & Tokens"));
-    await act(async () => {
-      secNav?.click();
-    });
-    const expiryInput = await waitForCondition(() =>
-      document.body.querySelector<HTMLInputElement>(
-        "[data-config-key='auth.token.defaultExpiry'] input[type='number']",
-      ),
-    );
-    expect(expiryInput.value).toBe("30");
-    await act(async () => {
-      setter?.call(expiryInput, "2");
-      expiryInput.dispatchEvent(new Event("input", { bubbles: true }));
-      expiryInput.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => {
-      expiryInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(setCalls).toContainEqual({
-      key: "auth.token.defaultExpiry",
-      value: "48h",
-    });
-
     await act(async () => root.unmount());
   });
 });

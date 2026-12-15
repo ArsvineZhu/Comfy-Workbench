@@ -108,6 +108,16 @@ func startPerfHost(t *testing.T, repoRoot string) *host.Host {
 	return h
 }
 
+func waitAllJobsDone(t *testing.T, h *host.Host) {
+	t.Helper()
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		if !h.Work().HasActiveJobs() {
+			return
+		}
+	}
+	t.Fatal("timed out waiting for background jobs to drain")
+}
+
 func TestBackendHotPathStructuralAndLatencyBudgets(t *testing.T) {
 	modRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -131,6 +141,7 @@ func TestBackendHotPathStructuralAndLatencyBudgets(t *testing.T) {
 		if len(imported.Items) != 120 {
 			t.Fatalf("expected 120 imported assets, got %d", len(imported.Items))
 		}
+		waitAllJobsDone(t, h)
 		shas := make([]string, 120)
 		for i, item := range imported.Items {
 			shas[i] = item.Summary.SHA256
@@ -147,6 +158,9 @@ func TestBackendHotPathStructuralAndLatencyBudgets(t *testing.T) {
 		if err := h.Work().Change(ctx, func(c *work.Change) error {
 			now := time.Now().UTC().Format(time.RFC3339Nano)
 			for _, sha := range shas[60:] {
+				if _, e := c.Tx().ExecContext(ctx, `DELETE FROM media_nsfw_cache WHERE sha256 = ?`, sha); e != nil {
+					return e
+				}
 				if _, e := c.Tx().ExecContext(ctx, `INSERT INTO media_nsfw_cache (sha256, threshold_sig, level, score, source, evaluated_at) VALUES (?, 'stale-sig', 'safe', 0.0, 'fast', ?)`, sha, now); e != nil {
 					return e
 				}

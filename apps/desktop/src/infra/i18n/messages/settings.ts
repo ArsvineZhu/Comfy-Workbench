@@ -24,6 +24,10 @@ export const settingsMessages = {
   "cfg.choice.appearance.uiFontScale.compact": ["紧凑", "Compact"],
   "cfg.choice.appearance.uiFontScale.large": ["偏大", "Large"],
   "cfg.choice.appearance.uiFontScale.normal": ["标准", "Normal"],
+  "cfg.choice.compute.defaultGpu.A100": ["NVIDIA A100", "NVIDIA A100"],
+  "cfg.choice.compute.defaultGpu.L4": ["NVIDIA L4", "NVIDIA L4"],
+  "cfg.choice.compute.defaultGpu.T4": ["NVIDIA T4", "NVIDIA T4"],
+  "cfg.choice.compute.defaultGpu.V100": ["NVIDIA V100", "NVIDIA V100"],
   "cfg.choice.compute.defaultGpu.any": ["任意可用", "Any Available"],
   "cfg.choice.compute.defaultStageProfile.all": ["全量常用模型", "All Common Models"],
   "cfg.choice.compute.defaultStageProfile.none": ["不自动预热", "None (Skip)"],
@@ -39,6 +43,31 @@ export const settingsMessages = {
   "cfg.choice.compute.visionTarget.auto": ["自动", "Auto"],
   "cfg.choice.compute.visionTarget.cloud": ["云端", "Cloud"],
   "cfg.choice.compute.visionTarget.local": ["本机", "Local"],
+  "cfg.desc.intelligence.baseUrl": [
+    "兼容 OpenAI API 的服务端基础地址。",
+    "OpenAI-compatible service base URL.",
+  ],
+  "cfg.desc.intelligence.enabled": [
+    "启用用于自然语言场景拆解的智能服务。",
+    "Enable LLM assistance for scene-to-tags decomposition.",
+  ],
+  "cfg.desc.intelligence.model": [
+    "用于结构化标签拆解的语言模型标识符。",
+    "Model identifier used for structured tag decomposition.",
+  ],
+  "cfg.desc.intelligence.temperature": [
+    "采样随机度（越低越稳定）。",
+    "Sampling temperature (lower values yield more deterministic tags).",
+  ],
+  "cfg.desc.intelligence.timeout": [
+    "单次智能请求的最长等待时间。",
+    "Maximum wait duration for a single LLM request.",
+  ],
+  "cfg.label.intelligence.baseUrl": ["智能服务端点", "Intelligence Base URL"],
+  "cfg.label.intelligence.enabled": ["启用智能拆解", "Enable Intelligence"],
+  "cfg.label.intelligence.model": ["默认语言模型", "Default LLM Model"],
+  "cfg.label.intelligence.temperature": ["采样温度", "Sampling Temperature"],
+  "cfg.label.intelligence.timeout": ["请求超时", "Request Timeout"],
   "cfg.desc.appearance.accent": [
     "用于主按钮、开关与选中高亮的强调色。",
     "Primary tint for active controls, switches, and focus states.",

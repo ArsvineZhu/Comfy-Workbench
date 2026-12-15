@@ -2,6 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CvRpcSchemaBundle",
   "type": "object",
+  "x-methods": {
+    "cv.extract_character_colors": {
+      "params": "#/$defs/CvExtractCharacterColorsParams",
+      "result": "#/$defs/CvExtractCharacterColorsResult"
+    }
+  },
   "properties": {
     "extractCharacterColorsParams": {
       "$ref": "#/$defs/CvExtractCharacterColorsParams"
@@ -14,25 +20,29 @@
     "extractCharacterColorsParams",
     "extractCharacterColorsResult"
   ],
+  "additionalProperties": false,
   "$defs": {
     "CvExtractCharacterColorsParams": {
       "type": "object",
       "properties": {
         "familyThreshold": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.01
         },
         "imagePath": {
           "type": "string"
         },
         "jnd": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.01
         },
         "maxColors": {
           "type": "integer",
           "format": "uint32",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 12
         }
       },
       "required": [
@@ -40,7 +50,8 @@
         "maxColors",
         "familyThreshold",
         "jnd"
-      ]
+      ],
+      "additionalProperties": false
     },
     "CvExtractCharacterColorsResult": {
       "type": "object",
@@ -54,7 +65,8 @@
       },
       "required": [
         "colors"
-      ]
+      ],
+      "additionalProperties": false
     }
   }
 }

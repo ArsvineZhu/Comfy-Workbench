@@ -3,9 +3,9 @@ from __future__ import annotations
 import contextlib
 import importlib
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import IO
+from typing import IO, cast
 
 from PIL import Image
 
@@ -41,6 +41,69 @@ def _default_watermark(mp: Path, gpu: bool, dml: bool) -> WatermarkDetector:
     return WatermarkDetector(mp, prefer_gpu=gpu, allow_directml=dml)
 
 
+class _ModelSlot:
+    def __init__(self) -> None:
+        self._cond = threading.Condition(threading.Lock())
+        self._instance: object = None
+        self._key: object = None
+        self._active = 0
+        self._loading = False
+
+    def _acquire_instance(self, key: object, loader: Callable[[], object], *, add_ref: bool) -> object:
+        while True:
+            with self._cond:
+                while self._loading:
+                    self._cond.wait()
+                if self._instance is not None and self._key == key:
+                    if add_ref:
+                        self._active += 1
+                    return self._instance
+                if self._active > 0:
+                    self._cond.wait()
+                    continue
+                self._loading = True
+            try:
+                loaded = loader()
+            except BaseException:
+                with self._cond:
+                    self._loading = False
+                    self._cond.notify_all()
+                raise
+            with self._cond:
+                self._instance = loaded
+                self._key = key
+                self._loading = False
+                if add_ref:
+                    self._active += 1
+                self._cond.notify_all()
+                return loaded
+
+    @contextlib.contextmanager
+    def lease(self, key: object, loader: Callable[[], object]) -> Generator[object, None, None]:
+        inst = self._acquire_instance(key, loader, add_ref=True)
+        try:
+            yield inst
+        finally:
+            with self._cond:
+                self._active = max(0, self._active - 1)
+                if self._active == 0:
+                    self._cond.notify_all()
+
+    def get(self, key: object, loader: Callable[[], object]) -> object:
+        return self._acquire_instance(key, loader, add_ref=False)
+
+    def unload(self) -> bool:
+        with self._cond:
+            while self._loading or self._active > 0:
+                self._cond.wait()
+            if self._instance is None:
+                return False
+            self._instance = None
+            self._key = None
+            self._cond.notify_all()
+            return True
+
+
 class VisionSessionPool:
     def __init__(
         self,
@@ -49,16 +112,29 @@ class VisionSessionPool:
         u2net_factory: U2NetFactory | None = None,
         watermark_factory: WatermarkFactory | None = None,
     ) -> None:
-        self._lock = threading.Lock()
         self._tagger_factory: TaggerFactory = tagger_factory or _default_tagger
         self._u2net_factory: U2NetFactory = u2net_factory or U2NetExtractor
         self._watermark_factory: WatermarkFactory = watermark_factory or _default_watermark
-        self._tagger: PixaiOnnxTagger | None = None
-        self._tagger_key: tuple[Path, Path, int | None, int | None, bool, bool] | None = None
-        self._u2net: U2NetExtractor | None = None
-        self._u2net_key: Path | None = None
-        self._watermark: WatermarkDetector | None = None
-        self._watermark_key: tuple[Path, bool, bool] | None = None
+        self._tagger_slot = _ModelSlot()
+        self._u2net_slot = _ModelSlot()
+        self._watermark_slot = _ModelSlot()
+
+    @contextlib.contextmanager
+    def use_tagger(
+        self,
+        model_path: Path,
+        config_path: Path,
+        *,
+        input_side: int | None,
+        num_classes: int | None,
+        prefer_gpu: bool,
+        allow_directml: bool,
+    ) -> Generator[PixaiOnnxTagger, None, None]:
+        key = (model_path.resolve(), config_path.resolve(), input_side, num_classes, prefer_gpu, allow_directml)
+        with self._tagger_slot.lease(
+            key, lambda: self._tagger_factory(key[0], key[1], input_side, num_classes, prefer_gpu, allow_directml)
+        ) as inst:
+            yield cast("PixaiOnnxTagger", inst)
 
     def get_tagger(
         self,
@@ -71,43 +147,51 @@ class VisionSessionPool:
         allow_directml: bool,
     ) -> PixaiOnnxTagger:
         key = (model_path.resolve(), config_path.resolve(), input_side, num_classes, prefer_gpu, allow_directml)
-        with self._lock:
-            if self._tagger is None or self._tagger_key != key:
-                self._tagger = self._tagger_factory(key[0], key[1], input_side, num_classes, prefer_gpu, allow_directml)
-                self._tagger_key = key
-            return self._tagger
+        return cast(
+            "PixaiOnnxTagger",
+            self._tagger_slot.get(
+                key, lambda: self._tagger_factory(key[0], key[1], input_side, num_classes, prefer_gpu, allow_directml)
+            ),
+        )
+
+    @contextlib.contextmanager
+    def use_u2net(self, model_path: Path) -> Generator[U2NetExtractor, None, None]:
+        key = model_path.resolve()
+        with self._u2net_slot.lease(key, lambda: self._u2net_factory(key)) as inst:
+            yield cast("U2NetExtractor", inst)
 
     def get_u2net(self, model_path: Path) -> U2NetExtractor:
         key = model_path.resolve()
-        with self._lock:
-            if self._u2net is None or self._u2net_key != key:
-                self._u2net = self._u2net_factory(key)
-                self._u2net_key = key
-            return self._u2net
+        return cast("U2NetExtractor", self._u2net_slot.get(key, lambda: self._u2net_factory(key)))
+
+    @contextlib.contextmanager
+    def use_watermark(
+        self, model_path: Path, *, prefer_gpu: bool, allow_directml: bool
+    ) -> Generator[WatermarkDetector, None, None]:
+        key = (model_path.resolve(), prefer_gpu, allow_directml)
+        with self._watermark_slot.lease(
+            key, lambda: self._watermark_factory(key[0], prefer_gpu, allow_directml)
+        ) as inst:
+            yield cast("WatermarkDetector", inst)
 
     def get_watermark(self, model_path: Path, *, prefer_gpu: bool, allow_directml: bool) -> WatermarkDetector:
         key = (model_path.resolve(), prefer_gpu, allow_directml)
-        with self._lock:
-            if self._watermark is None or self._watermark_key != key:
-                self._watermark = self._watermark_factory(key[0], prefer_gpu, allow_directml)
-                self._watermark_key = key
-            return self._watermark
+        return cast(
+            "WatermarkDetector",
+            self._watermark_slot.get(key, lambda: self._watermark_factory(key[0], prefer_gpu, allow_directml)),
+        )
 
     def unload(self, model_kind: str = "all") -> list[str]:
         if model_kind not in {"all", "pixai", "u2net", "watermark"}:
             msg = f"Unsupported modelKind '{model_kind}'. Expected 'all', 'pixai', 'u2net', or 'watermark'."
             raise WorkerRpcError(msg, error_code="INVALID_INPUT", code=INVALID_PARAMS)
         unloaded: list[str] = []
-        with self._lock:
-            if model_kind in {"all", "pixai"} and self._tagger is not None:
-                self._tagger = self._tagger_key = None
-                unloaded.append("pixai")
-            if model_kind in {"all", "u2net"} and self._u2net is not None:
-                self._u2net = self._u2net_key = None
-                unloaded.append("u2net")
-            if model_kind in {"all", "watermark"} and self._watermark is not None:
-                self._watermark = self._watermark_key = None
-                unloaded.append("watermark")
+        if model_kind in {"all", "pixai"} and self._tagger_slot.unload():
+            unloaded.append("pixai")
+        if model_kind in {"all", "u2net"} and self._u2net_slot.unload():
+            unloaded.append("u2net")
+        if model_kind in {"all", "watermark"} and self._watermark_slot.unload():
+            unloaded.append("watermark")
         return unloaded
 
 
@@ -138,15 +222,15 @@ def build_vision_server(
         gpu = optional_bool(params, "preferGpu", True)
         dml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
-        tagger = sessions.get_tagger(
+        with sessions.use_tagger(
             model_path, config_path, input_side=side, num_classes=nc, prefer_gpu=gpu, allow_directml=dml
-        )
-        ctx.check_cancelled()
-        with Image.open(image_path) as image:
-            return {
-                "categories": tagger.tag(image, raw_threshold=raw_t, general_threshold=gen_t),
-                "providersUsed": list(tagger.providers_used),
-            }
+        ) as tagger:
+            ctx.check_cancelled()
+            with Image.open(image_path) as image:
+                return {
+                    "categories": tagger.tag(image, raw_threshold=raw_t, general_threshold=gen_t),
+                    "providersUsed": list(tagger.providers_used),
+                }
 
     def handle_subject_mask(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")
@@ -154,10 +238,10 @@ def build_vision_server(
         out_path = Path(require_str(params, "outputMaskPath"))
         side = optional_int_none(params, "inputSide", min_value=1)
         ctx.check_cancelled()
-        extractor = sessions.get_u2net(model_path)
-        ctx.check_cancelled()
-        with Image.open(image_path) as image:
-            mask = extractor.extract(image, input_side=side)
+        with sessions.use_u2net(model_path) as extractor:
+            ctx.check_cancelled()
+            with Image.open(image_path) as image:
+                mask = extractor.extract(image, input_side=side)
         ctx.check_cancelled()
         mask.write_png_atomic(out_path)
         return {"outputMaskPath": str(out_path), "width": mask.width, "height": mask.height}
@@ -175,18 +259,19 @@ def build_vision_server(
         gpu = optional_bool(params, "preferGpu", True)
         dml = optional_bool(params, "allowDirectml", True)
         ctx.check_cancelled()
-        detector = sessions.get_watermark(model_path, prefer_gpu=gpu, allow_directml=dml)
-        ctx.check_cancelled()
-        with Image.open(image_path) as image:
-            boxes = detector.detect(
-                image,
-                confidence_min=conf_min,
-                max_regions=max_reg,
-                full_side=full_s,
-                crop_side=crop_s,
-                iou_threshold=0.45 if nms is None else nms,
-            )
-        return {"boxes": boxes, "providersUsed": list(detector.providers)}
+        with sessions.use_watermark(model_path, prefer_gpu=gpu, allow_directml=dml) as detector:
+            ctx.check_cancelled()
+            with Image.open(image_path) as image:
+                boxes = detector.detect(
+                    image,
+                    confidence_min=conf_min,
+                    max_regions=max_reg,
+                    full_side=full_s,
+                    crop_side=crop_s,
+                    iou_threshold=0.45 if nms is None else nms,
+                )
+            providers_used = list(detector.providers)
+        return {"boxes": boxes, "providersUsed": providers_used}
 
     def handle_oklab(params: JsonDict, ctx: RequestContext) -> JsonDict:
         image_path = _existing_file(require_str(params, "imagePath"), "Image")

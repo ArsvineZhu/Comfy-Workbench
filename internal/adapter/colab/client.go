@@ -25,6 +25,9 @@ func New(opts Options, stream *diag.Stream) *Client {
 func (c *Client) UpdateOptions(opts Options) {
 	c.mu.Lock()
 	c.opts = normalizeOptions(opts)
+	if c.worker != nil && c.opts.RPCTimeout > 0 {
+		c.worker.SetRPCTimeout(c.opts.RPCTimeout)
+	}
 	c.mu.Unlock()
 }
 

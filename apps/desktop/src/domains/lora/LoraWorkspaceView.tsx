@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Layers, Plus, RefreshCw } from "lucide-react";
 import type {
   ColorCalibrationReport,
@@ -74,6 +74,8 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
     selectedName && projects.some((p) => p.name === selectedName)
       ? selectedName
       : (projects[0]?.name ?? null);
+  const activeNameRef = useRef<string | null>(activeName);
+  activeNameRef.current = activeName;
 
   const detailQuery = useOpQuery(
     "lora.projects.get",
@@ -139,7 +141,6 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
   const closePropMut = useOpMutation("proposal.close", { invalidateDomains: ["proposals"] });
   const jobApproveMut = useOpMutation("job.approve");
   const jobRejectMut = useOpMutation("job.reject");
-  const jobInputMut = useOpMutation("job.input");
   const jobCancelMut = useOpMutation("job.cancel");
 
   const busy = [
@@ -200,6 +201,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               <Select
                 value={activeName ?? ""}
                 onValueChange={(next) => {
+                  activeNameRef.current = next;
                   setSelectedName(next);
                   setReports({ audit: null, calibration: null, prepare: null, plan: null });
                 }}
@@ -286,7 +288,9 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
                   predictionType: form.predictionType,
                   ...(form.triggerWord ? { triggerWord: form.triggerWord } : {}),
                 });
+                activeNameRef.current = created.summary.name;
                 setSelectedName(created.summary.name);
+                setReports({ audit: null, calibration: null, prepare: null, plan: null });
                 notify(t("lora.toast.created", { name: created.summary.name }));
               } catch (err) {
                 reportError(err);
@@ -315,7 +319,10 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
             onDeleteProject={(projectName) =>
               guarded(async () => {
                 await deleteProjectMut.mutateAsync({ projectName });
-                if (selectedName === projectName) setSelectedName(null);
+                if (selectedName === projectName) {
+                  setSelectedName(null);
+                  setReports({ audit: null, calibration: null, prepare: null, plan: null });
+                }
               })
             }
           />
@@ -369,6 +376,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               onOpenItemModal={setModalSha}
               onUploadSampleFiles={(files, groupFolder) =>
                 guarded(async () => {
+                  const targetProject = detail.summary.name;
                   const shas: string[] = [];
                   for (const f of Array.from(files).filter((x) => x.type.startsWith("image/"))) {
                     const up = await uploadAssetMut.mutateAsync({
@@ -380,7 +388,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
                   }
                   if (shas.length > 0) {
                     const res = await batchUpsertMut.mutateAsync({
-                      projectName: detail.summary.name,
+                      projectName: targetProject,
                       items: shas.map((sha256) => ({ sha256, groupFolder, excluded: false })),
                     });
                     notifyOrProposal(res, t("lora.toast.batchImported", { count: shas.length }));
@@ -389,6 +397,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               }
               onImportPathsAndShas={(paths, shas, groupFolder) =>
                 guarded(async () => {
+                  const targetProject = detail.summary.name;
                   const collected = [...shas];
                   if (paths.length > 0) {
                     const imp = await importAssetMut.mutateAsync({ paths, originKind: "lora" });
@@ -397,7 +406,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
                   const unique = [...new Set(collected)];
                   if (unique.length === 0) return;
                   const res = await batchUpsertMut.mutateAsync({
-                    projectName: detail.summary.name,
+                    projectName: targetProject,
                     items: unique.map((sha256) => ({ sha256, groupFolder, excluded: false })),
                   });
                   notifyOrProposal(res, t("lora.toast.batchImported", { count: unique.length }));
@@ -480,7 +489,9 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               busy={busy}
               onRunAudit={() =>
                 guarded(async () => {
-                  const out = await auditMut.mutateAsync({ projectName: detail.summary.name });
+                  const targetProject = detail.summary.name;
+                  const out = await auditMut.mutateAsync({ projectName: targetProject });
+                  if (activeNameRef.current !== targetProject) return;
                   setReports((prev) => ({ ...prev, audit: out }));
                   notify(t("lora.toast.audited"));
                 })
@@ -502,7 +513,9 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               busy={busy}
               onRunCalibrate={() =>
                 guarded(async () => {
-                  const out = await calibrateMut.mutateAsync({ projectName: detail.summary.name });
+                  const targetProject = detail.summary.name;
+                  const out = await calibrateMut.mutateAsync({ projectName: targetProject });
+                  if (activeNameRef.current !== targetProject) return;
                   setReports((prev) => ({ ...prev, calibration: out }));
                   notify(
                     t("lora.toast.calibrated", {
@@ -514,13 +527,17 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               }
               onSaveOverride={(override) =>
                 guarded(async () => {
+                  const targetProject = detail.summary.name;
                   const out = await calibOverrideMut.mutateAsync({
-                    projectName: detail.summary.name,
+                    projectName: targetProject,
                     override,
                   });
-                  if (isProposalIntercept(out)) notify(`#${out.proposal?.number ?? ""}`);
-                  else {
-                    setReports((prev) => ({ ...prev, calibration: out }));
+                  if (isProposalIntercept(out)) {
+                    notify(`#${out.proposal?.number ?? ""}`);
+                  } else {
+                    if (activeNameRef.current === targetProject) {
+                      setReports((prev) => ({ ...prev, calibration: out }));
+                    }
                     notify(t("lora.toast.calibrationUpdated"));
                   }
                 })
@@ -528,6 +545,7 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
             />
           ) : (
             <LoraTrainAndColabPanel
+              key={`train:${detail.summary.name}`}
               projectName={detail.summary.name}
               activeItemCount={detail.items.filter((i) => !i.excluded).length}
               rawItemCount={detail.items.length}
@@ -543,26 +561,31 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               onOpenTerminal={requestOpenTerminal}
               onPrepare={(vramMib, outputDir) =>
                 guarded(async () => {
+                  const targetProject = detail.summary.name;
+                  const totalItems = detail.items.length;
                   const out = await prepareMut.mutateAsync({
-                    projectName: detail.summary.name,
+                    projectName: targetProject,
                     vramMib,
                     ...(outputDir ? { outputDir } : {}),
                   });
+                  if (activeNameRef.current !== targetProject) return;
                   setReports((prev) => ({ ...prev, prepare: out }));
                   notify(
                     t("lora.toast.prepared", {
                       prepared: out.activeImages,
-                      skipped: Math.max(0, detail.items.length - out.activeImages),
+                      skipped: Math.max(0, totalItems - out.activeImages),
                     }),
                   );
                 })
               }
               onPlan={(vramMib) =>
                 guarded(async () => {
+                  const targetProject = detail.summary.name;
                   const out = await planMut.mutateAsync({
-                    projectName: detail.summary.name,
+                    projectName: targetProject,
                     vramMib,
                   });
+                  if (activeNameRef.current !== targetProject) return;
                   setReports((prev) => ({ ...prev, plan: out }));
                   notify(t("lora.toast.planned", { steps: out.totalSteps }));
                 })
@@ -580,13 +603,16 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
                   requestOpenTerminal();
                 })
               }
-              onSyncColab={(sessionName) =>
+              onSyncColab={(sessionName, checkpoint) =>
                 guarded(async () => {
                   const out = await colabSyncMut.mutateAsync({
                     projectName: detail.summary.name,
                     ...(sessionName ? { sessionName } : {}),
+                    ...(checkpoint ? { checkpoint } : {}),
                   });
-                  notify(`${t("lora.trainSyncBtn")}: ${out.remoteCheckpoints.length}`);
+                  notify(
+                    `${t("lora.trainSyncBtn")}: ${out.syncedCheckpoint || out.remoteCheckpoints.length}`,
+                  );
                 })
               }
               onFetchColabModels={(sessionName) =>
@@ -603,11 +629,6 @@ export function LoraWorkspaceView({ initialProjectName = null }: LoraWorkspaceVi
               }
               onRejectJob={(id) =>
                 guarded(async () => setActiveTrainJob(await jobRejectMut.mutateAsync({ id })))
-              }
-              onReplyJobInput={(id, value) =>
-                guarded(async () => {
-                  await jobInputMut.mutateAsync({ id, value });
-                })
               }
               onCancelJob={(id) =>
                 guarded(async () => {

@@ -206,7 +206,6 @@ type TuningComputeColab struct {
 	QueryTimeout     time.Duration
 	MinFreeVramMib   int
 	UploadPartBytes  int64
-	ExecChunkBytes   int64
 }
 
 type TuningComputeStager struct {
@@ -216,7 +215,6 @@ type TuningComputeStager struct {
 
 type TuningComputeTunnel struct {
 	StartupTimeout   time.Duration
-	ReadyTimeout     time.Duration
 	Max429Recoveries int
 	StderrTail       int
 }
@@ -302,7 +300,6 @@ type TuningLoraQuickTags struct {
 }
 
 type TuningLoraProgress struct {
-	HeadLines int
 	TailLines int
 }
 
@@ -380,8 +377,7 @@ type TuningExternalWorker struct {
 }
 
 type TuningAssets struct {
-	ThumbnailDim  int
-	LruEvictEvery int
+	ThumbnailDim int
 }
 
 type TuningAuth struct {
@@ -403,24 +399,12 @@ type TuningCli struct {
 
 type TuningUi struct {
 	JobLog        TuningUiJobLog
-	Trace         TuningUiTrace
-	NsfwGuard     TuningUiNsfwGuard
 	SubjectCanvas TuningUiSubjectCanvas
 	Lora          TuningUiLora
 }
 
 type TuningUiJobLog struct {
 	MaxLines int
-}
-
-type TuningUiTrace struct {
-	RingSize      int
-	FlushInterval time.Duration
-}
-
-type TuningUiNsfwGuard struct {
-	BatchSize     int
-	BatchDebounce time.Duration
 }
 
 type TuningUiSubjectCanvas struct {
@@ -562,7 +546,6 @@ func DefaultTuning() *Tuning {
 				QueryTimeout:     time.Duration(20000000000),
 				MinFreeVramMib:   18000,
 				UploadPartBytes:  int64(4194304),
-				ExecChunkBytes:   int64(524288),
 			},
 			Stager: TuningComputeStager{
 				DirectThresholdBytes: int64(524288000),
@@ -570,7 +553,6 @@ func DefaultTuning() *Tuning {
 			},
 			Tunnel: TuningComputeTunnel{
 				StartupTimeout:   time.Duration(30000000000),
-				ReadyTimeout:     time.Duration(20000000000),
 				Max429Recoveries: 2,
 				StderrTail:       60,
 			},
@@ -632,7 +614,6 @@ func DefaultTuning() *Tuning {
 				MaxTagsPerGroup: 100,
 			},
 			Progress: TuningLoraProgress{
-				HeadLines: 100,
 				TailLines: 2000,
 			},
 		},
@@ -687,8 +668,7 @@ func DefaultTuning() *Tuning {
 			},
 		},
 		Assets: TuningAssets{
-			ThumbnailDim:  384,
-			LruEvictEvery: 32,
+			ThumbnailDim: 384,
 		},
 		Auth: TuningAuth{
 			Proposals: TuningAuthProposals{
@@ -704,14 +684,6 @@ func DefaultTuning() *Tuning {
 		Ui: TuningUi{
 			JobLog: TuningUiJobLog{
 				MaxLines: 5000,
-			},
-			Trace: TuningUiTrace{
-				RingSize:      200,
-				FlushInterval: time.Duration(2000000000),
-			},
-			NsfwGuard: TuningUiNsfwGuard{
-				BatchSize:     12,
-				BatchDebounce: time.Duration(16000000),
 			},
 			SubjectCanvas: TuningUiSubjectCanvas{
 				MaxPreviewDim: 1024,
@@ -739,7 +711,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.theme",
 			Impact:   "Display language used across desktop UI labels and messages.",
 		},
 		{
@@ -750,7 +722,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.theme",
 			Impact:   "Color scheme mode for the workbench interface.",
 		},
 		{
@@ -761,7 +733,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.theme",
 			Impact:   "Neutral surface palette applied to panels and chrome.",
 		},
 		{
@@ -772,7 +744,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.theme",
 			Impact:   "Primary accent color for interactive controls and active states.",
 		},
 		{
@@ -783,7 +755,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
+			Widget:   contract.WidgetFont,
 			Impact:   "Font family stack for general UI typography.",
 		},
 		{
@@ -794,7 +767,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
 			Impact:   "Global UI density and typography scale preset.",
 		},
 		{
@@ -805,7 +778,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
+			Widget:   contract.WidgetFont,
 			Impact:   "Monospace font family used for prompts, logs, and diagnostics.",
 		},
 		{
@@ -818,7 +792,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitPx,
 			Impact:   "Font size in pixels for monospace editors and log streams.",
 		},
 		{
@@ -829,7 +805,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
 			Impact:   "Font family style applied to Danbooru tag chips.",
 		},
 		{
@@ -842,7 +818,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.typography",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitPx,
 			Impact:   "Font size in pixels for prompt and dataset tag chips.",
 		},
 		{
@@ -852,7 +830,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "appearance",
+			Surface:  "appearance.theme",
 			Impact:   "Displays localized tag translations alongside canonical tag tokens.",
 		},
 		{
@@ -864,7 +842,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "generation",
+			Surface:  "studio.generation",
 			Impact:   "Maximum time to wait for a single generation run to finish.",
 		},
 		{
@@ -877,7 +855,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "generation",
+			Surface:  "studio.generation",
+			Widget:   contract.WidgetExact,
+			Unit:     contract.UnitJobs,
 			Impact:   "Batch count above which confirmation is required before queuing.",
 		},
 		{
@@ -921,10 +901,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(8.0),
 			Max:      floatPtr(120.0),
 			Step:     floatPtr(4.0),
+			Presets:  []float64{12.0, 16.0, 24.0, 36.0, 48.0, 64.0, 96.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "studio",
+			Surface:  "studio.gallery",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitImages,
 			Impact:   "Maximum number of pinned reference images displayed in Studio.",
 		},
 		{
@@ -981,7 +964,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceOwner,
 			Effect:   contract.EffectImmediate,
-			Surface:  "intelligence",
+			Surface:  "intelligence.connection",
 			Impact:   "Enables optional OpenAI-compatible LLM prompt assistance.",
 		},
 		{
@@ -992,7 +975,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:   contract.CarrierPreferences,
 			Audience:  contract.AudienceOwner,
 			Effect:    contract.EffectNextOperation,
-			Surface:   "intelligence",
+			Surface:   "intelligence.connection",
 			DependsOn: []string{"intelligence.enabled"},
 			Impact:    "Base URL of the OpenAI-compatible chat completions endpoint.",
 		},
@@ -1004,7 +987,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:   contract.CarrierPreferences,
 			Audience:  contract.AudienceOwner,
 			Effect:    contract.EffectNextOperation,
-			Surface:   "intelligence",
+			Surface:   "intelligence.connection",
 			DependsOn: []string{"intelligence.enabled"},
 			Impact:    "Model identifier requested for prompt refinement tasks.",
 		},
@@ -1017,7 +1000,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:   contract.CarrierPreferences,
 			Audience:  contract.AudienceOwner,
 			Effect:    contract.EffectNextOperation,
-			Surface:   "intelligence",
+			Surface:   "intelligence.connection",
 			DependsOn: []string{"intelligence.enabled"},
 			Impact:    "HTTP request timeout for LLM intelligence calls.",
 		},
@@ -1031,7 +1014,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:   contract.CarrierPreferences,
 			Audience:  contract.AudienceOwner,
 			Effect:    contract.EffectNextOperation,
-			Surface:   "intelligence",
+			Surface:   "intelligence.connection",
+			Widget:    contract.WidgetSlider,
 			DependsOn: []string{"intelligence.enabled"},
 			Impact:    "Sampling temperature passed to the intelligence model.",
 		},
@@ -1043,7 +1027,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
 			Impact:   "Primary execution backend selected for ComfyUI workflows.",
 		},
 		{
@@ -1054,7 +1038,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
 			Impact:   "Execution target policy for vision tagging and NSFW analysis.",
 		},
 		{
@@ -1065,7 +1049,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
 			Impact:   "Preferred cloud GPU accelerator tier requested on session allocation.",
 		},
 		{
@@ -1076,7 +1060,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
 			Impact:   "Default checkpoint staging profile mounted into remote sessions.",
 		},
 		{
@@ -1087,7 +1071,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
+			Widget:   contract.WidgetMultiChoice,
 			Impact:   "Asset tiers staged automatically when provisioning a cloud runtime.",
 		},
 		{
@@ -1097,7 +1082,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
+			Widget:   contract.WidgetModelPicker,
 			Impact:   "Additional model identifiers staged alongside the default profile.",
 		},
 		{
@@ -1107,7 +1093,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.routing",
 			Impact:   "Mounts and symlinks Google Drive LoRA weights during cloud staging.",
 		},
 		{
@@ -1118,7 +1104,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectRestart,
-			Surface:  "compute",
+			Surface:  "compute.local",
 			Impact:   "Hostname or IP address of the local ComfyUI server.",
 		},
 		{
@@ -1131,7 +1117,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectRestart,
-			Surface:  "compute",
+			Surface:  "compute.local",
+			Widget:   contract.WidgetExact,
 			Impact:   "TCP port of the local ComfyUI server.",
 		},
 		{
@@ -1203,17 +1190,6 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Impact:   "Chunk size in bytes for multipart file uploads to remote runtimes.",
 		},
 		{
-			Key:      "compute.colab.execChunkBytes",
-			Kind:     contract.KindBytes,
-			Default:  int64(524288),
-			Min:      floatPtr(16384.0),
-			Max:      floatPtr(33554432.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectNextOperation,
-			Impact:   "Maximum payload bytes streamed per remote kernel execution cell.",
-		},
-		{
 			Key:      "compute.stager.freeReserveBytes",
 			Kind:     contract.KindBytes,
 			Default:  int64(8589934592),
@@ -1222,7 +1198,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "compute",
+			Surface:  "compute.staging",
 			Impact:   "Minimum free disk bytes preserved on remote VM storage during staging.",
 		},
 		{
@@ -1258,17 +1234,6 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
 			Impact:   "Maximum time allowed for tunnel process startup.",
-		},
-		{
-			Key:      "compute.tunnel.readyTimeout",
-			Kind:     contract.KindDuration,
-			Default:  "20s",
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(600.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectNextOperation,
-			Impact:   "Timeout waiting for loopback tunnel readiness probe.",
 		},
 		{
 			Key:      "compute.tunnel.max429Recoveries",
@@ -1326,7 +1291,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
+			Surface:  "vision.safety",
+			Widget:   contract.WidgetSlider,
 			Impact:   "Classifier score threshold flagging explicit NSFW tag detections.",
 		},
 		{
@@ -1469,7 +1435,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "vision",
+			Surface:  "vision.tagging",
+			Widget:   contract.WidgetSlider,
 			Impact:   "Default confidence cutoff displaying general Danbooru tags.",
 		},
 		{
@@ -1482,7 +1449,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
+			Surface:  "vision.tagging",
+			Widget:   contract.WidgetSlider,
 			Impact:   "Minimum detector confidence for watermark bounding boxes.",
 		},
 		{
@@ -1507,7 +1475,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
+			Surface:  "vision.tagging",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitColors,
 			Impact:   "Maximum dominant color clusters persisted per indexed asset.",
 		},
 		{
@@ -1543,7 +1513,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
+			Surface:  "vision.worker",
 			Impact:   "Idle duration before releasing the local Python vision worker.",
 		},
 		{
@@ -1555,7 +1525,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "vision",
+			Surface:  "vision.worker",
 			Impact:   "Per-image timeout for computer-vision inference calls.",
 		},
 		{
@@ -1576,10 +1546,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(256.0),
 			Max:      floatPtr(2048.0),
 			Step:     floatPtr(64.0),
+			Presets:  []float64{256.0, 384.0, 512.0, 640.0, 768.0, 1024.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitPx,
 			Impact:   "Short-side pixel threshold below which dataset audit emits low-res warnings.",
 		},
 		{
@@ -1589,10 +1562,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(256.0),
 			Max:      floatPtr(2048.0),
 			Step:     floatPtr(64.0),
+			Presets:  []float64{512.0, 640.0, 768.0, 896.0, 1024.0, 1280.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitPx,
 			Impact:   "Recommended minimum short-side resolution for SDXL/NoobAI LoRA training.",
 		},
 		{
@@ -1602,10 +1578,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(512.0),
 			Max:      floatPtr(4096.0),
 			Step:     floatPtr(64.0),
+			Presets:  []float64{1024.0, 1280.0, 1536.0, 2048.0, 2560.0, 3072.0, 4096.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitPx,
 			Impact:   "Maximum long-side dimension before dataset downscaling is advised.",
 		},
 		{
@@ -1630,7 +1609,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitPercent,
 			Impact:   "Dataset share percentage above which single-character overrepresentation warns.",
 		},
 		{
@@ -1643,7 +1624,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetSlider,
 			Impact:   "Confidence score above which auto-tags are classified as strong matches.",
 		},
 		{
@@ -1656,7 +1638,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetSlider,
 			Impact:   "Confidence floor for weak reviewable auto-tag suggestions.",
 		},
 		{
@@ -1669,7 +1652,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetExact,
+			Unit:     contract.UnitTags,
 			Impact:   "Minimum cleaned caption tag count expected per training sample.",
 		},
 		{
@@ -1682,7 +1667,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.audit",
+			Widget:   contract.WidgetExact,
+			Unit:     contract.UnitTags,
 			Impact:   "Maximum cleaned caption tag count before over-tagging warnings fire.",
 		},
 		{
@@ -1752,10 +1739,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(256.0),
 			Max:      floatPtr(4096.0),
 			Step:     floatPtr(64.0),
+			Presets:  []float64{512.0, 768.0, 1024.0, 1280.0, 1536.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
+			Surface:  "lora.train",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitPx,
 			Impact:   "Default base training resolution for new LoRA projects.",
 		},
 		{
@@ -1768,7 +1758,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
+			Surface:  "lora.train",
+			Widget:   contract.WidgetExact,
 			Impact:   "Default deterministic PRNG seed for LoRA training runs.",
 		},
 		{
@@ -1781,7 +1772,8 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
+			Surface:  "lora.train",
+			Widget:   contract.WidgetExact,
 			Impact:   "Default text encoder learning rate (0 freezes text encoders).",
 		},
 		{
@@ -1830,7 +1822,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.calibration",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitLStar,
 			Impact:   "Target CIELAB L* lightness mean for balanced illustration datasets.",
 		},
 		{
@@ -1843,7 +1837,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.calibration",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitDeltaL,
 			Impact:   "Allowed deviation around targetLMean before luminance drift warns.",
 		},
 		{
@@ -1856,7 +1852,9 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "lora",
+			Surface:  "lora.calibration",
+			Widget:   contract.WidgetSlider,
+			Unit:     contract.UnitDeltaE,
 			Impact:   "CIELAB a*/b* chromatic cast magnitude triggering color-bias warnings.",
 		},
 		{
@@ -1916,18 +1914,6 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Impact:   "Maximum quick-tag entries allowed inside one group.",
 		},
 		{
-			Key:      "lora.progress.headLines",
-			Kind:     contract.KindInt,
-			Default:  100,
-			Min:      floatPtr(10.0),
-			Max:      floatPtr(10000.0),
-			Step:     floatPtr(10.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectNextOperation,
-			Impact:   "Number of initial trainer stdout lines pinned in training logs.",
-		},
-		{
 			Key:      "lora.progress.tailLines",
 			Kind:     contract.KindInt,
 			Default:  2000,
@@ -1947,7 +1933,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
+			Surface:  "lora.cloud",
 			Impact:   "Mounted Google Drive root directory inside cloud training notebooks.",
 		},
 		{
@@ -1958,7 +1944,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "lora",
+			Surface:  "lora.cloud",
 			Impact:   "Mounted Google Drive output directory for trained LoRA checkpoints.",
 		},
 		{
@@ -2203,7 +2189,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierTuning,
 			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
-			Impact:   "Number of recent stderr lines buffered per managed child process.",
+			Impact:   "Recent stderr ring buffer capacity in KiB per managed child process.",
 		},
 		{
 			Key:      "external.worker.rpcTimeout",
@@ -2227,18 +2213,6 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectNextOperation,
 			Impact:   "Bounding box pixel dimension for generated WebP/PNG asset thumbnails.",
-		},
-		{
-			Key:      "assets.lruEvictEvery",
-			Kind:     contract.KindInt,
-			Default:  32,
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(4096.0),
-			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectImmediate,
-			Impact:   "Write cadence triggering thumbnail/cache LRU eviction checks.",
 		},
 		{
 			Key:      "auth.proposals.maxBatch",
@@ -2272,7 +2246,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceOwner,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "security",
+			Surface:  "security.tokens",
 			Impact:   "Default validity duration assigned to newly minted access tokens.",
 		},
 		{
@@ -2284,7 +2258,7 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceOwner,
 			Effect:   contract.EffectNextOperation,
-			Surface:  "security",
+			Surface:  "security.tokens",
 			Impact:   "Maximum allowed validity duration when minting or refreshing tokens.",
 		},
 		{
@@ -2305,10 +2279,13 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Min:      floatPtr(10.0),
 			Max:      floatPtr(1000.0),
 			Step:     floatPtr(10.0),
+			Presets:  []float64{20.0, 40.0, 60.0, 80.0, 100.0, 120.0, 200.0},
 			Carrier:  contract.CarrierPreferences,
 			Audience: contract.AudienceToken,
 			Effect:   contract.EffectImmediate,
-			Surface:  "gallery",
+			Surface:  "studio.gallery",
+			Widget:   contract.WidgetPreset,
+			Unit:     contract.UnitItems,
 			Impact:   "Number of asset cards fetched per gallery pagination page.",
 		},
 		{
@@ -2322,52 +2299,6 @@ func RegistryDescriptors() []contract.ConfigDescriptor {
 			Audience: contract.AudienceInternal,
 			Effect:   contract.EffectImmediate,
 			Impact:   "Maximum output lines retained in UI job log buffers.",
-		},
-		{
-			Key:      "ui.trace.ringSize",
-			Kind:     contract.KindInt,
-			Default:  200,
-			Min:      floatPtr(16.0),
-			Max:      floatPtr(10000.0),
-			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectImmediate,
-			Impact:   "Client-side diagnostic event ring buffer size before flush.",
-		},
-		{
-			Key:      "ui.trace.flushInterval",
-			Kind:     contract.KindDuration,
-			Default:  "2s",
-			Min:      floatPtr(0.2),
-			Max:      floatPtr(60.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectImmediate,
-			Impact:   "Periodic interval flushing buffered UI diagnostic events to core.",
-		},
-		{
-			Key:      "ui.nsfwGuard.batchSize",
-			Kind:     contract.KindInt,
-			Default:  12,
-			Min:      floatPtr(1.0),
-			Max:      floatPtr(256.0),
-			Step:     floatPtr(1.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectImmediate,
-			Impact:   "Maximum thumbnails evaluated per UI NSFW guard batch.",
-		},
-		{
-			Key:      "ui.nsfwGuard.batchDebounce",
-			Kind:     contract.KindDuration,
-			Default:  "16ms",
-			Min:      floatPtr(0.001),
-			Max:      floatPtr(1.0),
-			Carrier:  contract.CarrierTuning,
-			Audience: contract.AudienceInternal,
-			Effect:   contract.EffectImmediate,
-			Impact:   "Debounce window coalescing UI NSFW guard evaluation requests.",
 		},
 		{
 			Key:      "ui.subjectCanvas.maxPreviewDim",
@@ -2639,8 +2570,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 		t.Compute.Colab.MinFreeVramMib = val.(int)
 	case "compute.colab.uploadPartBytes":
 		t.Compute.Colab.UploadPartBytes = val.(int64)
-	case "compute.colab.execChunkBytes":
-		t.Compute.Colab.ExecChunkBytes = val.(int64)
 	case "compute.stager.directThresholdBytes":
 		t.Compute.Stager.DirectThresholdBytes = val.(int64)
 	case "compute.stager.streamsPerFile":
@@ -2654,15 +2583,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 			d, _ = time.ParseDuration(dv)
 		}
 		t.Compute.Tunnel.StartupTimeout = d
-	case "compute.tunnel.readyTimeout":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		t.Compute.Tunnel.ReadyTimeout = d
 	case "compute.tunnel.max429Recoveries":
 		t.Compute.Tunnel.Max429Recoveries = val.(int)
 	case "compute.tunnel.stderrTail":
@@ -2750,8 +2670,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 		t.Lora.QuickTags.MaxGroupNameLen = val.(int)
 	case "lora.quickTags.maxTagsPerGroup":
 		t.Lora.QuickTags.MaxTagsPerGroup = val.(int)
-	case "lora.progress.headLines":
-		t.Lora.Progress.HeadLines = val.(int)
 	case "lora.progress.tailLines":
 		t.Lora.Progress.TailLines = val.(int)
 	case "dict.search.defaultLimit":
@@ -2842,8 +2760,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 		t.External.Worker.RpcTimeout = d
 	case "assets.thumbnailDim":
 		t.Assets.ThumbnailDim = val.(int)
-	case "assets.lruEvictEvery":
-		t.Assets.LruEvictEvery = val.(int)
 	case "auth.proposals.maxBatch":
 		t.Auth.Proposals.MaxBatch = val.(int)
 	case "auth.login.requestTtl":
@@ -2866,28 +2782,6 @@ func applyTuningValue(t *Tuning, key string, val any) {
 		t.Cli.HostLaunchTimeout = d
 	case "ui.jobLog.maxLines":
 		t.Ui.JobLog.MaxLines = val.(int)
-	case "ui.trace.ringSize":
-		t.Ui.Trace.RingSize = val.(int)
-	case "ui.trace.flushInterval":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		t.Ui.Trace.FlushInterval = d
-	case "ui.nsfwGuard.batchSize":
-		t.Ui.NsfwGuard.BatchSize = val.(int)
-	case "ui.nsfwGuard.batchDebounce":
-		var d time.Duration
-		switch dv := val.(type) {
-		case time.Duration:
-			d = dv
-		case string:
-			d, _ = time.ParseDuration(dv)
-		}
-		t.Ui.NsfwGuard.BatchDebounce = d
 	case "ui.subjectCanvas.maxPreviewDim":
 		t.Ui.SubjectCanvas.MaxPreviewDim = val.(int)
 	case "ui.lora.groupChipLimit":

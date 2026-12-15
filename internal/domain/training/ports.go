@@ -12,11 +12,18 @@ type AssetVault interface {
 	ResolveBlobPath(ctx context.Context, sha256 string) (string, error)
 }
 
-// DatasetVision reads effective tags, watermark masks, safety views, and triggers batch vision scans without importing domain/vision.
+// DatasetVision reads effective tags, auto-tag scores, watermark masks, safety views, and triggers batch vision scans without importing domain/vision.
 type DatasetVision interface {
 	ReadEffectiveTags(ctx context.Context, sha256 string) ([]string, error)
 	ReadWatermarkRects(ctx context.Context, sha256 string) ([]contract.WatermarkRect, error)
 	ResolveSafety(ctx context.Context, sha256 string) (contract.SafetyView, error)
+	ReadBatchTrainingMetadata(ctx context.Context, shas []string) (
+		tagsBySHA map[string][]string,
+		autoScoresBySHA map[string][]contract.AssetTagScore,
+		watermarksBySHA map[string][]contract.WatermarkRect,
+		safetyBySHA map[string]contract.SafetyView,
+		err error,
+	)
 	AnalyzeBatch(ctx context.Context, shas []string, preferGPU bool) error
 	DetectWatermarksBatch(ctx context.Context, shas []string, preferGPU bool) error
 }
@@ -33,7 +40,7 @@ type ColabRunner interface {
 	LoraReadiness(ctx context.Context, sessionName, projectName, baseModel, driveRoot, loraRoot string) (colab.LoraReadinessResult, error)
 	LoraFetchModels(ctx context.Context, sessionName, projectName, driveRoot string, models []any, job *work.Job) (contract.RemoteExecOutput, error)
 	LoraTrainStart(ctx context.Context, req colab.LoraTrainStartRequest, job *work.Job) (colab.LoraTrainStartResult, error)
-	LoraTrainSync(ctx context.Context, sessionName, projectName, loraRoot string, tailLines int) (colab.LoraTrainSyncResult, error)
+	LoraTrainSync(ctx context.Context, req colab.LoraTrainSyncRequest) (colab.LoraTrainSyncResult, error)
 }
 
 // Deps bundles cross-domain consumer ports injected into training.Service.

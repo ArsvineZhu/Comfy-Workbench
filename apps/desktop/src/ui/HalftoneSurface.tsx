@@ -160,8 +160,12 @@ export function HalftoneSurface({
         renderDeterministicFrame(true, 1.25);
       } else {
         setReduced(false);
-        renderDeterministicFrame(false, 0);
-        if (passRef.current && !document.hidden && rafId === null) {
+        if (document.hidden) {
+          cancelRaf();
+          return;
+        }
+        renderDeterministicFrame(false, (performance.now() - startAt) * 0.001);
+        if (passRef.current && rafId === null) {
           rafId = window.requestAnimationFrame(frameLoop);
         }
       }
@@ -169,10 +173,12 @@ export function HalftoneSurface({
 
     sync();
     mq?.addEventListener("change", sync);
+    document.addEventListener("visibilitychange", sync);
     return () => {
       mounted = false;
       cancelRaf();
       mq?.removeEventListener("change", sync);
+      document.removeEventListener("visibilitychange", sync);
       passRef.current?.dispose();
       passRef.current = null;
     };

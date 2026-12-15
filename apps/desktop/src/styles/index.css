@@ -1,10 +1,11 @@
-@layer theme, base, components, utilities;
+@layer properties, theme, base, components, utilities;
 
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @import "./tokens.css";
+@import "./base.css";
 @import "./primitives.css";
 @import "./motion.css";
 @import "./app-shell.css";

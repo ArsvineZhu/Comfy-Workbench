@@ -3,22 +3,61 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
+import posixpath
+import re
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 JsonObj = dict[str, object]
+_PART_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_DRIVE_AUTH_SIM_URL = "https://accounts.google.com/o/oauth2/auth?sim=1"
+
+
+class SimRpcError(RuntimeError):
+    def __init__(self, message: str, *, error_code: str = "INVALID_INPUT", code: int = -32000) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.code = code
 
 
 @dataclass
 class PendingPrompt:
+    req_id: object
     event: threading.Event = field(default_factory=threading.Event)
     value: str = ""
     cancelled: bool = False
+
+
+def _validate_part_prefix(raw: str) -> str:
+    clean = raw.strip()
+    if not clean or clean in {".", ".."} or ".." in clean or _PART_PREFIX_RE.fullmatch(clean) is None:
+        raise SimRpcError(f"Invalid partPrefix '{raw}'", error_code="INVALID_INPUT", code=-32602)
+    return clean
+
+
+def _validate_remote_tmp_path(raw: str) -> str:
+    if not raw or any(ch in raw for ch in ("\x00", "\r", "\n", "\\")) or ".." in raw.split("/"):
+        raise SimRpcError(f"Invalid remoteTmpPath '{raw}'", error_code="INVALID_INPUT", code=-32602)
+    norm = posixpath.normpath(raw if raw.startswith("/") else f"/{raw}")
+    if not norm.startswith("/content/") or norm == "/content":
+        raise SimRpcError(
+            f"remoteTmpPath must reside under /content/: '{raw}'", error_code="INVALID_INPUT", code=-32602
+        )
+    return PurePosixPath(norm).as_posix()
+
+
+def _validate_checkpoint_name(raw: str) -> str:
+    clean = raw.strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or clean in {".", ".."}:
+        raise SimRpcError(f"Invalid checkpoint basename: {raw!r}", error_code="INVALID_INPUT", code=-32602)
+    return clean
 
 
 class SimColabServer:
@@ -29,7 +68,9 @@ class SimColabServer:
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._prompts_lock = threading.Lock()
+        self._active_lock = threading.Lock()
         self._prompts: dict[str, PendingPrompt] = {}
+        self._active: dict[object, threading.Event] = {}
 
     def _load_state(self) -> JsonObj:
         if self._state_file.exists():
@@ -43,7 +84,9 @@ class SimColabServer:
             "driveMounted": False,
             "clearedSsh": 0,
             "sessions": {},
+            "kernels": {},
             "checkpoints": {},
+            "syncedCheckpoints": {},
             "uploads": [],
             "stagedProfiles": [],
             "sharedUrls": [],
@@ -61,6 +104,17 @@ class SimColabServer:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
 
+    def send_error(
+        self, req_id: object, message: str, *, error_code: str = "INVALID_INPUT", code: int = -32000
+    ) -> None:
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": code, "message": message, "data": {"errorCode": error_code}},
+            }
+        )
+
     def notify(self, method: str, params: JsonObj) -> None:
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
@@ -68,48 +122,124 @@ class SimColabServer:
         with self._prompts_lock:
             pending = self._prompts.get(str(params.get("promptId", "")))
         if pending is not None:
-            pending.value = str(params.get("value", ""))
+            val = params.get("value")
+            pending.value = str(val) if val is not None else ""
             pending.cancelled = bool(params.get("cancelled", False))
             pending.event.set()
 
-    def await_prompt(self, req_id: object, title: str, message: str) -> tuple[str, bool]:
+    def handle_cancel(self, params: JsonObj) -> None:
+        target_id = params.get("id")
+        if target_id is None:
+            return
+        with self._active_lock:
+            ev = self._active.get(target_id)
+        if ev is not None:
+            ev.set()
+        with self._prompts_lock:
+            matching = [p for p in self._prompts.values() if p.req_id == target_id]
+        for pending in matching:
+            pending.cancelled = True
+            pending.event.set()
+
+    def await_prompt(
+        self,
+        req_id: object,
+        title: str,
+        message: str,
+        *,
+        secret: bool = False,
+        confirm_only: bool = False,
+        url: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[str, bool]:
         prompt_id = f"sim-prompt-{req_id}"
-        pending = PendingPrompt()
+        pending = PendingPrompt(req_id=req_id)
         with self._prompts_lock:
             self._prompts[prompt_id] = pending
-        self.notify(
-            "$/prompt_request",
-            {"id": req_id, "promptId": prompt_id, "title": title, "message": message, "secret": True},
-        )
-        pending.event.wait(timeout=30.0)
+        payload: JsonObj = {
+            "id": req_id,
+            "promptId": prompt_id,
+            "title": title,
+            "message": message,
+            "secret": secret,
+        }
+        if confirm_only:
+            payload["confirmOnly"] = True
+        if url:
+            payload["url"] = url
+        self.notify("$/prompt_request", payload)
+        deadline = time.monotonic() + 30.0
+        while not pending.event.is_set():
+            if cancel_event is not None and cancel_event.is_set():
+                pending.cancelled = True
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            pending.event.wait(timeout=min(0.05, rem))
         with self._prompts_lock:
             self._prompts.pop(prompt_id, None)
-        return pending.value, pending.cancelled or not pending.event.is_set()
+        is_cancelled = (
+            pending.cancelled or (cancel_event is not None and cancel_event.is_set()) or not pending.event.is_set()
+        )
+        return pending.value, is_cancelled
 
-    def dispatch(self, req_id: object, method: str, params: JsonObj) -> None:
+    def register_active(self, req_id: object, cancel_event: threading.Event) -> None:
+        with self._active_lock:
+            self._active[req_id] = cancel_event
+
+    def dispatch(self, req_id: object, method: str, params: JsonObj, cancel_event: threading.Event) -> None:
         try:
-            result = self._execute(req_id, method, params)
-        except ValueError as exc:
-            self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}})
+            if cancel_event.is_set():
+                raise SimRpcError("Request cancelled.", error_code="CANCELLED", code=-32000)
+            result = self._execute(req_id, method, params, cancel_event)
+            if cancel_event.is_set():
+                raise SimRpcError("Request cancelled.", error_code="CANCELLED", code=-32000)
+        except SimRpcError as exc:
+            self.send_error(req_id, str(exc), error_code=exc.error_code, code=exc.code)
             return
+        except ValueError as exc:
+            self.send_error(req_id, str(exc), error_code="INVALID_INPUT", code=-32602)
+            return
+        finally:
+            with self._active_lock:
+                if self._active.get(req_id) is cancel_event:
+                    self._active.pop(req_id, None)
         self.send({"jsonrpc": "2.0", "id": req_id, "result": result})
 
-    def _execute(self, req_id: object, method: str, params: JsonObj) -> JsonObj:
+    def _execute(self, req_id: object, method: str, params: JsonObj, cancel_event: threading.Event) -> JsonObj:
         if method == "colab.drive.mount":
-            return self._handle_drive_mount(req_id)
+            return self._handle_drive_mount(req_id, cancel_event)
+        if method == "colab.exec":
+            script = str(params.get("script", ""))
+            if "SIM_SLEEP_FOR_CANCEL" in script:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if cancel_event.wait(0.05):
+                        raise SimRpcError("Remote exec cancelled.", error_code="CANCELLED", code=-32000)
         with self._state_lock:
             state = self._load_state()
             out = self._execute_locked(req_id, method, params, state)
             self._save_state(state)
             return out
 
-    def _handle_drive_mount(self, req_id: object) -> JsonObj:
+    def _handle_drive_mount(self, req_id: object, cancel_event: threading.Event) -> JsonObj:
         with self._state_lock:
             already = bool(self._load_state().get("driveMounted", False))
         if not already:
-            code, cancelled = self.await_prompt(req_id, "Google Drive Mount", "Enter Drive verification code:")
-            if cancelled or not code.strip() or code.strip() == "DENY":
-                raise ValueError("drive mount verification cancelled or rejected")
+            code, cancelled = self.await_prompt(
+                req_id,
+                "Google Drive Authorization",
+                "Google Drive access confirmation needed.",
+                secret=False,
+                confirm_only=True,
+                url=_DRIVE_AUTH_SIM_URL,
+                cancel_event=cancel_event,
+            )
+            if cancelled:
+                raise SimRpcError("Interactive drivemount cancelled.", error_code="CANCELLED", code=-32000)
+            if code.strip() == "DENY":
+                raise SimRpcError("drive mount verification rejected", error_code="INVALID_INPUT", code=-32000)
             with self._state_lock:
                 state = self._load_state()
                 state["driveMounted"] = True
@@ -125,7 +255,7 @@ class SimColabServer:
             return {"flowId": "flow-sim-01", "authUrl": "https://accounts.example.test/o/oauth2/v2/auth"}
         if method == "colab.auth.complete":
             if not str(params.get("code", "")).strip():
-                raise ValueError("authorization code is empty")
+                raise SimRpcError("authorization code is empty", error_code="INVALID_INPUT", code=-32602)
             state["authenticated"] = True
             return {"ok": True}
         if method == "colab.auth.logout":
@@ -193,14 +323,41 @@ class SimColabServer:
             return {"exitCode": 0, "output": "detached training launched\n", "trainPid": 4242}
         if method == "colab.lora.train_sync":
             proj = str(params.get("projectName", ""))
-            return {
+            remote_ckpts = checkpoints.get(proj, [])
+            raw_ckpt = str(params.get("checkpoint") or "").strip()
+            res: JsonObj = {
                 "projectName": proj,
                 "trainRunning": False,
                 "trainPid": 4242,
                 "exitCode": 0,
-                "remoteCheckpoints": checkpoints.get(proj, []),
+                "remoteCheckpoints": remote_ckpts,
                 "tailLog": "LORA_TRAIN_SYNCED done",
             }
+            if raw_ckpt and raw_ckpt != "__latest__":
+                selected = _validate_checkpoint_name(raw_ckpt)
+                if remote_ckpts and selected not in remote_ckpts:
+                    raise SimRpcError(f"checkpoint not found: {selected}", error_code="INVALID_INPUT", code=-32000)
+                synced = cast(dict[str, str], state.setdefault("syncedCheckpoints", {}))
+                synced[proj] = selected
+                res["syncedCheckpoint"] = selected
+            return res
+        return None
+
+    def _handle_kernel_rpc(self, method: str, params: JsonObj, state: JsonObj) -> JsonObj | None:
+        kernels = cast(dict[str, JsonObj], state.setdefault("kernels", {}))
+        if method == "colab.kernel.list":
+            return {"kernels": list(kernels.values())}
+        if method == "colab.kernel.delete":
+            kid = str(params.get("kernelId") or "").strip()
+            if not kid:
+                raise SimRpcError("kernelId is required", error_code="INVALID_INPUT", code=-32602)
+            kernels.pop(kid, None)
+            return {"deleted": True}
+        if method == "colab.kernel.start_bg":
+            ready_marker = str(params.get("readyMarker") or "READY")
+            kid = f"k-sim-{len(kernels) + 1}"
+            kernels[kid] = {"id": kid, "name": "python3", "executionState": "busy"}
+            return {"kernelId": kid, "output": f"{ready_marker}\n"}
         return None
 
     def _execute_locked(self, req_id: object, method: str, params: JsonObj, state: JsonObj) -> JsonObj:
@@ -208,6 +365,8 @@ class SimColabServer:
             return sess_res
         if (lora_res := self._handle_lora_rpc(req_id, method, params, state)) is not None:
             return lora_res
+        if (kern_res := self._handle_kernel_rpc(method, params, state)) is not None:
+            return kern_res
         if method == "colab.clear_ssh_sessions":
             marker = self._state_dir / "simulate_429_once"
             if marker.exists():
@@ -217,13 +376,27 @@ class SimColabServer:
         if method == "colab.upload_chunked":
             local_path = Path(str(params.get("localPath", "")))
             if not local_path.is_file():
-                raise ValueError(f"upload localPath missing: {local_path}")
-            remote_tmp = str(params.get("remoteTmpPath", ""))
+                raise SimRpcError(f"upload localPath missing: {local_path}", error_code="INVALID_INPUT", code=-32602)
+            remote_tmp = _validate_remote_tmp_path(str(params.get("remoteTmpPath", "")))
+            clean_prefix = _validate_part_prefix(str(params.get("partPrefix", "")))
+            raw_part_bytes = params.get("uploadPartBytes", params.get("partBytes", 4194304))
+            if isinstance(raw_part_bytes, bool) or not isinstance(raw_part_bytes, int) or raw_part_bytes <= 0:
+                raise SimRpcError("uploadPartBytes must be a positive integer", error_code="INVALID_INPUT", code=-32602)
+            total_size = local_path.stat().st_size
+            total_parts = max(1, math.ceil(total_size / raw_part_bytes))
+            part_paths = [
+                (PurePosixPath("/content") / f"{clean_prefix}.part{i:04d}").as_posix() for i in range(total_parts)
+            ]
             uploads = cast(list[JsonObj], state.setdefault("uploads", []))
             uploads.append(
-                {"localPath": str(local_path), "remoteTmpPath": remote_tmp, "size": local_path.stat().st_size}
+                {
+                    "localPath": str(local_path),
+                    "remoteTmpPath": remote_tmp,
+                    "partPrefix": clean_prefix,
+                    "size": total_size,
+                }
             )
-            return {"partPaths": [f"{remote_tmp}.part0000"], "usedSshFallback": False}
+            return {"partPaths": part_paths, "usedSshFallback": False}
         if method == "colab.stage_models":
             profile = str(params.get("profile", "wai"))
             models = params.get("models")
@@ -243,7 +416,7 @@ class SimColabServer:
         if method == "colab.sync_share_url":
             share_url = str(params.get("shareUrl", "")).strip()
             if not share_url:
-                raise ValueError("shareUrl is required")
+                raise SimRpcError("shareUrl is required", error_code="INVALID_INPUT", code=-32602)
             shared = cast(list[str], state.setdefault("sharedUrls", []))
             shared.append(share_url)
             msg = f"SHARE_SYNC_OK url={share_url}"
@@ -254,9 +427,7 @@ class SimColabServer:
             return {"exitCode": 0, "output": "ok\n"}
         if method == "colab.vision_batch":
             return {"session": str(params.get("session", "sim")), "results": {}}
-        if method in {"colab.kernel.list", "colab.kernel.delete", "colab.kernel.start_bg"}:
-            return {"kernels": [], "deleted": True, "kernelId": "k-sim-1", "output": "READY"}
-        raise ValueError(f"unknown method: {method}")
+        raise SimRpcError(f"unknown method: {method}", error_code="INVALID_INPUT", code=-32601)
 
 
 def run_ssh_proxy(state_dir: Path, target_addr: str) -> int:
@@ -304,8 +475,13 @@ def main() -> int:
         params = cast(JsonObj, msg.get("params") or {})
         if method == "$/prompt_reply":
             srv.handle_prompt_reply(params)
-        elif method != "$/cancel" and "id" in msg:
-            threading.Thread(target=srv.dispatch, args=(msg["id"], method, params), daemon=True).start()
+        elif method == "$/cancel":
+            srv.handle_cancel(params)
+        elif "id" in msg and msg["id"] is not None:
+            req_id = msg["id"]
+            cancel_ev = threading.Event()
+            srv.register_active(req_id, cancel_ev)
+            threading.Thread(target=srv.dispatch, args=(req_id, method, params, cancel_ev), daemon=True).start()
     return 0
 
 

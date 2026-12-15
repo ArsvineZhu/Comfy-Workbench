@@ -16,12 +16,19 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
 
-const jobKindColabTrain = "lora.colab.train"
+const (
+	jobKindColabTrain         = "lora.colab.train"
+	defaultTrainingSQLInChunk = 0x100
+)
+
+type imgDims struct {
+	w int
+	h int
+}
 
 // Service implements LoRA/LoCon project management, dHash/bucket dataset auditing,
 // CIE Lab color calibration, RGBA masked dataset preparation, and VRAM-aware planning.
@@ -55,6 +62,15 @@ func New(dataDir, repoRoot string, db *store.DB, blobs *store.Blobs, workEngine 
 	return svc
 }
 
+func (s *Service) sqlInChunk() int {
+	if s.cfg != nil {
+		if n := s.cfg.Tuning().Store.SqlInChunk; n > 0 {
+			return n
+		}
+	}
+	return defaultTrainingSQLInChunk
+}
+
 func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func parseTS(raw string) time.Time {
@@ -71,72 +87,24 @@ func nextRevision(seed string) string {
 	return hex.EncodeToString(h.Sum(nil))[:1<<4]
 }
 
-func hasParentTraversal(p string) bool {
-	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
-}
-
-func evalExistingAncestor(absTarget string) (string, error) {
-	cur := filepath.Clean(absTarget)
-	var suffix []string
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			for i := len(suffix) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, suffix[i])
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(absTarget), nil
-		}
-		suffix = append(suffix, filepath.Base(cur))
-		cur = parent
-	}
-}
-
-func isWithinRoot(candidate, root string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	absRoot, rErr := filepath.Abs(root)
-	absCand, cErr := filepath.Abs(candidate)
-	if rErr != nil || cErr != nil {
-		return false
-	}
-	evalRoot, err := evalExistingAncestor(absRoot)
-	if err != nil {
-		return false
-	}
-	evalCand, err := evalExistingAncestor(absCand)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(evalRoot, evalCand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func (s *Service) readWordFile(relPath string) []byte {
 	clean := strings.TrimSpace(relPath)
-	if clean == "" || hasParentTraversal(clean) {
+	if clean == "" || contract.HasParentTraversal(clean) {
 		return nil
 	}
 	var candidates []string
 	if filepath.IsAbs(clean) {
-		if isWithinRoot(clean, s.dataDir) || isWithinRoot(clean, s.repoRoot) {
+		if contract.IsWithinRoot(s.dataDir, clean) || contract.IsWithinRoot(s.repoRoot, clean) {
 			candidates = append(candidates, clean)
 		}
 	} else {
 		if s.dataDir != "" {
-			if p := filepath.Join(s.dataDir, clean); isWithinRoot(p, s.dataDir) {
+			if p := filepath.Join(s.dataDir, clean); contract.IsWithinRoot(s.dataDir, p) {
 				candidates = append(candidates, p)
 			}
 		}
 		if s.repoRoot != "" {
-			if p := filepath.Join(s.repoRoot, clean); isWithinRoot(p, s.repoRoot) {
+			if p := filepath.Join(s.repoRoot, clean); contract.IsWithinRoot(s.repoRoot, p) {
 				candidates = append(candidates, p)
 			}
 		}
@@ -202,18 +170,53 @@ func (s *Service) ListProjects(ctx context.Context, _ auth.Access) ([]contract.L
 	return list, err
 }
 
+func (s *Service) loadBatchAssetDimensionsQ(ctx context.Context, q store.Querier, shas []string) (map[string]imgDims, error) {
+	dims := make(map[string]imgDims, len(shas))
+	if len(shas) == 0 {
+		return dims, nil
+	}
+	chunkSize := s.sqlInChunk()
+	for start := 0; start < len(shas); start += chunkSize {
+		chunk := shas[start:min(len(shas), start+chunkSize)]
+		args := make([]any, len(chunk))
+		for i, sha := range chunk {
+			args[i] = sha
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, err := q.QueryContext(ctx, `SELECT sha256, width, height FROM assets WHERE sha256 IN (`+ph+`)`, args...)
+		if err != nil {
+			if strings.Contains(err.Error(), "no such table: assets") {
+				return dims, nil
+			}
+			return nil, err
+		}
+		for rows.Next() {
+			var sha string
+			var d imgDims
+			if sErr := rows.Scan(&sha, &d.w, &d.h); sErr != nil {
+				_ = rows.Close()
+				return nil, sErr
+			}
+			dims[sha] = d
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return dims, nil
+}
+
 func (s *Service) GetProject(ctx context.Context, _ auth.Access, name string) (contract.LoraProjectDetail, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return contract.LoraProjectDetail{}, diag.NewFault(contract.ErrValidation, "projectName is required", nil)
 	}
 	var detail contract.LoraProjectDetail
-	var cfgRaw string
-	var calRaw string
-	var remoteRaw string
-	var createdRaw string
-	var updatedRaw string
+	var cfgRaw, calRaw, remoteRaw, createdRaw, updatedRaw string
 	var rawItems []rawProjectItem
+	var dimsBySHA map[string]imgDims
 	err := s.db.Read(ctx, func(rctx context.Context, q store.Querier) error {
 		err := q.QueryRowContext(rctx, `SELECT name, preset, base_model, prediction_type, trigger_word, revision, config_json, calibration_override_json, remote_state_json, created_at, updated_at FROM lora_projects WHERE name = ?`, name).Scan(
 			&detail.Summary.Name,
@@ -238,17 +241,28 @@ func (s *Service) GetProject(ctx context.Context, _ auth.Access, name string) (c
 		if err != nil {
 			return err
 		}
-		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var it rawProjectItem
 			var excl int
-			if err := rows.Scan(&it.sha256, &it.groupFolder, &it.captionOverride, &excl, &it.maskRectsJSON); err != nil {
-				return err
+			if sErr := rows.Scan(&it.sha256, &it.groupFolder, &it.captionOverride, &excl, &it.maskRectsJSON); sErr != nil {
+				_ = rows.Close()
+				return sErr
 			}
 			it.excluded = excl == 1
 			rawItems = append(rawItems, it)
 		}
-		return rows.Err()
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return rErr
+		}
+		_ = rows.Close()
+		shas := make([]string, len(rawItems))
+		for i, ri := range rawItems {
+			shas[i] = ri.sha256
+		}
+		var dErr error
+		dimsBySHA, dErr = s.loadBatchAssetDimensionsQ(rctx, q, shas)
+		return dErr
 	})
 	if err != nil {
 		return contract.LoraProjectDetail{}, err
@@ -264,6 +278,18 @@ func (s *Service) GetProject(ctx context.Context, _ auth.Access, name string) (c
 		_ = json.Unmarshal([]byte(remoteRaw), &rState)
 		detail.RemoteCheckpoints = rState.RemoteCheckpoints
 	}
+
+	var batchTags map[string][]string
+	var batchWatermarks map[string][]contract.WatermarkRect
+	var batchSafety map[string]contract.SafetyView
+	if s.deps.Vision != nil && len(rawItems) > 0 {
+		shas := make([]string, len(rawItems))
+		for i, ri := range rawItems {
+			shas[i] = ri.sha256
+		}
+		batchTags, _, batchWatermarks, batchSafety, _ = s.deps.Vision.ReadBatchTrainingMetadata(ctx, shas)
+	}
+
 	items := make([]contract.LoraProjectItemView, 0, len(rawItems))
 	excludedCount := 0
 	for _, ri := range rawItems {
@@ -272,35 +298,32 @@ func (s *Service) GetProject(ctx context.Context, _ auth.Access, name string) (c
 		}
 		var masks []contract.WatermarkRect
 		_ = json.Unmarshal([]byte(ri.maskRectsJSON), &masks)
+		if len(masks) == 0 && len(batchWatermarks[ri.sha256]) > 0 {
+			masks = batchWatermarks[ri.sha256]
+		}
 		effTags := []string{}
+		if tags, ok := batchTags[ri.sha256]; ok && tags != nil {
+			effTags = tags
+		}
 		safety := contract.SafetyView{
 			Level:   contract.SafetyUnknown,
 			Blurred: true,
 			Source:  contract.SafetySourceNone,
 		}
-		if s.deps.Vision != nil {
-			if len(masks) == 0 {
-				if vMasks, mErr := s.deps.Vision.ReadWatermarkRects(ctx, ri.sha256); mErr == nil && len(vMasks) > 0 {
-					masks = vMasks
-				}
-			}
-			if tags, tErr := s.deps.Vision.ReadEffectiveTags(ctx, ri.sha256); tErr == nil && tags != nil {
-				effTags = tags
-			}
-			if sv, sErr := s.deps.Vision.ResolveSafety(ctx, ri.sha256); sErr == nil {
-				safety = sv
-			}
+		if sv, ok := batchSafety[ri.sha256]; ok {
+			safety = sv
 		}
-		var w int
-		var h int
-		if imgPath, pErr := s.resolveImagePath(ctx, ri.sha256); pErr == nil {
-			w, h = readImageDimensions(imgPath)
+		d := dimsBySHA[ri.sha256]
+		if d.w <= 0 || d.h <= 0 {
+			if imgPath, pErr := s.resolveImagePath(ctx, ri.sha256); pErr == nil {
+				d.w, d.h = readImageDimensions(imgPath)
+			}
 		}
 		items = append(items, contract.LoraProjectItemView{
 			SHA256:          ri.sha256,
 			GroupFolder:     ri.groupFolder,
-			Width:           w,
-			Height:          h,
+			Width:           d.w,
+			Height:          d.h,
 			CaptionOverride: ri.captionOverride,
 			EffectiveTags:   effTags,
 			Excluded:        ri.excluded,

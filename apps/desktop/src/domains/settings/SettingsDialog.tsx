@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ConfigDescriptor, ConfigEntryView, ModelEntry } from "@comfy-workbench/protocol";
-import { CheckCircle2, RotateCcw, Settings2, Sparkles } from "lucide-react";
+import { RotateCcw, Settings2 } from "lucide-react";
 import { MONO_FONT_PRESETS, UI_FONT_PRESETS } from "@/infra/appearance";
 import { isMessageKey, useI18n, type Translate } from "@/infra/i18n";
 import { useOpMutation, useOpQuery } from "@/infra/query";
@@ -22,6 +22,7 @@ import {
   SelectValue,
   Switch,
 } from "@/ui";
+import { LLMSettingsPane } from "./LLMSettingsPane";
 import {
   BytesControl,
   DurationControl,
@@ -37,7 +38,9 @@ export interface SettingsDialogProps {
   readonly initialSection?: string;
 }
 
-type SectionKey = "appearance" | "studio" | "vision" | "compute" | "lora" | "security" | "llm";
+type ConfigSectionKey = "appearance" | "studio" | "vision" | "compute" | "lora" | "security";
+type SectionKey = ConfigSectionKey | "llm";
+
 const SECTION_ORDER: readonly SectionKey[] = [
   "appearance",
   "studio",
@@ -48,7 +51,16 @@ const SECTION_ORDER: readonly SectionKey[] = [
   "llm",
 ];
 
-const SUBGROUP_ORDER: Record<Exclude<SectionKey, "llm">, readonly string[]> = {
+const CONFIG_SECTIONS = new Set<ConfigSectionKey>([
+  "appearance",
+  "studio",
+  "vision",
+  "compute",
+  "lora",
+  "security",
+]);
+
+const SUBGROUP_ORDER: Record<ConfigSectionKey, readonly string[]> = {
   appearance: ["theme", "typography"],
   studio: ["generation", "gallery"],
   vision: ["safety", "tagging", "worker"],
@@ -57,47 +69,18 @@ const SUBGROUP_ORDER: Record<Exclude<SectionKey, "llm">, readonly string[]> = {
   security: ["tokens"],
 };
 
-function classifyKeySection(key: string): SectionKey {
-  const p = key.split(".")[0] ?? "";
-  if (p === "appearance" || p === "vision" || p === "compute" || p === "lora") return p;
-  if (p === "generation" || p === "studio" || p === "ui") return "studio";
-  if (p === "auth") return "security";
-  return "studio";
+function parseDescriptorSurface(descriptor: ConfigDescriptor): {
+  readonly section: ConfigSectionKey;
+  readonly subgroup: string;
+} | null {
+  const [rawSec = "", rawSub = ""] = (descriptor.surface ?? "").split(".");
+  if (!CONFIG_SECTIONS.has(rawSec as ConfigSectionKey)) return null;
+  const section = rawSec as ConfigSectionKey;
+  const subgroup = rawSub || SUBGROUP_ORDER[section][0] || "general";
+  return { section, subgroup };
 }
 
-function classifySubGroup(section: Exclude<SectionKey, "llm">, key: string): string {
-  if (section === "appearance") {
-    return key.includes("Font") ||
-      key === "appearance.monoFontSize" ||
-      key === "appearance.tagFontSize"
-      ? "typography"
-      : "theme";
-  }
-  if (section === "studio") return key.startsWith("generation.") ? "generation" : "gallery";
-  if (section === "vision") {
-    if (key.startsWith("vision.nsfw.")) return "safety";
-    if (key.startsWith("vision.worker.")) return "worker";
-    return "tagging";
-  }
-  if (section === "compute") {
-    if (key.startsWith("compute.stager.")) return "staging";
-    if (key.startsWith("compute.local.")) return "local";
-    return "routing";
-  }
-  if (section === "lora") {
-    if (key.startsWith("lora.train.")) return "train";
-    if (key.startsWith("lora.calibration.")) return "calibration";
-    if (key.startsWith("lora.cloud.")) return "cloud";
-    return "audit";
-  }
-  return "tokens";
-}
-
-function resolveSubGroupLabel(
-  t: Translate,
-  section: Exclude<SectionKey, "llm">,
-  sub: string,
-): string {
+function resolveSubGroupLabel(t: Translate, section: ConfigSectionKey, sub: string): string {
   const msgKey = `settings.sub.${section}.${sub}`;
   return isMessageKey(msgKey) ? t(msgKey) : sub;
 }
@@ -122,12 +105,8 @@ function resolveSettingChoice(t: Translate, key: string, choice: string): string
   return isMessageKey(msgKey) ? t(msgKey) : choice;
 }
 
-function isFontKey(key: string): boolean {
-  return (
-    key === "appearance.uiFontFamily" ||
-    key === "appearance.monoFontFamily" ||
-    key === "appearance.tagFontFamily"
-  );
+function normalizeSection(raw: string | undefined): SectionKey {
+  return SECTION_ORDER.includes(raw as SectionKey) ? (raw as SectionKey) : "appearance";
 }
 
 function ConfigFieldRow({
@@ -137,10 +116,10 @@ function ConfigFieldRow({
   fonts,
   models,
   modelsLoading,
-  pendingRestartKeys,
   onSet,
   onReset,
-  busy,
+  savingThisKey,
+  resettingThisKey,
 }: {
   descriptor: ConfigDescriptor;
   entry: ConfigEntryView | undefined;
@@ -148,21 +127,22 @@ function ConfigFieldRow({
   fonts: readonly string[];
   models: readonly ModelEntry[];
   modelsLoading: boolean;
-  pendingRestartKeys: ReadonlySet<string>;
   onSet: (key: string, value: unknown) => void;
   onReset: (key: string) => void;
-  busy: boolean;
+  savingThisKey: boolean;
+  resettingThisKey: boolean;
 }) {
   const { t } = useI18n();
   const value = entry ? entry.value : descriptor.default;
   const isDefault = entry ? entry.isDefault : true;
-  const showPendingRestart =
-    Boolean(entry?.pendingRestart) || pendingRestartKeys.has(descriptor.key);
+  const showPendingRestart = Boolean(entry?.pendingRestart);
   const unmetDep = (descriptor.dependsOn ?? []).some((depKey) => {
     const v = allValues.get(depKey);
     return v === false || v === "" || v === 0;
   });
+  const busy = savingThisKey || resettingThisKey;
   const disabled = busy || unmetDep;
+  const numericDisabled = descriptor.widget === "slider" ? resettingThisKey || unmetDep : disabled;
 
   const formattedValue = Array.isArray(value) ? value.join(", ") : String(value ?? "");
   const [editingText, setEditingText] = useState<string | null>(null);
@@ -206,6 +186,8 @@ function ConfigFieldRow({
           ),
           { value: "custom", label: t("cfg.font.custom") },
         ];
+  const rawFont = typeof value === "string" && value.trim() ? value.trim() : "system";
+  const matchedFontPreset = fontPresets.find((p) => p.value !== "custom" && p.value === rawFont);
 
   return (
     <div className="settings-row" data-config-key={descriptor.key}>
@@ -228,16 +210,16 @@ function ConfigFieldRow({
       </div>
 
       <div className="settings-row__control">
-        {isFontKey(descriptor.key) && descriptor.kind !== "enum" ? (
+        {descriptor.widget === "font" && descriptor.kind !== "enum" ? (
           <FontCombobox
             label={label}
             presets={fontPresets}
-            preset={
-              typeof value === "string" && value !== "" && value !== "system" ? "custom" : "system"
-            }
-            custom={typeof value === "string" ? value : ""}
+            preset={matchedFontPreset ? matchedFontPreset.value : "custom"}
+            custom={matchedFontPreset ? "" : rawFont}
             fonts={fonts}
-            onPreset={(p) => onSet(descriptor.key, p === "system" ? "" : p)}
+            onPreset={(p) => {
+              if (p !== "custom") onSet(descriptor.key, p);
+            }}
             onFont={(family) => onSet(descriptor.key, family)}
           />
         ) : descriptor.kind === "bool" ? (
@@ -297,7 +279,7 @@ function ConfigFieldRow({
             disabled={disabled}
             onCommit={(next) => onSet(descriptor.key, next)}
           />
-        ) : descriptor.key === "compute.defaultStageExtras" ? (
+        ) : descriptor.widget === "modelPicker" ? (
           <ModelExtrasPicker
             models={models}
             selected={Array.isArray(value) ? value.map(String) : []}
@@ -305,7 +287,8 @@ function ConfigFieldRow({
             disabled={disabled}
             onChange={(next) => onSet(descriptor.key, next)}
           />
-        ) : descriptor.kind === "list" && descriptor.choices?.length ? (
+        ) : (descriptor.widget === "multiChoice" || descriptor.kind === "list") &&
+          descriptor.choices?.length ? (
           <MultiChoiceControl
             choices={descriptor.choices}
             selected={Array.isArray(value) ? value.map(String) : []}
@@ -318,7 +301,7 @@ function ConfigFieldRow({
             descriptor={descriptor}
             value={value}
             label={label}
-            disabled={disabled}
+            disabled={numericDisabled}
             onCommit={(next) => onSet(descriptor.key, next)}
           />
         ) : (
@@ -357,209 +340,34 @@ function ConfigFieldRow({
   );
 }
 
-interface LLMDraftOverrides {
-  readonly enabled?: boolean;
-  readonly endpoint?: string;
-  readonly model?: string;
-  readonly timeoutSeconds?: number;
-  readonly temperature?: number;
-}
-
-function LLMSettingsPane() {
-  const { t } = useI18n();
-  const llmQuery = useOpQuery("llm.settings.get");
-  const updateMut = useOpMutation("llm.settings.update", { invalidateDomains: ["config"] });
-  const testMut = useOpMutation("llm.testConnection");
-  const cur = llmQuery.data;
-
-  const [overrides, setOverrides] = useState<LLMDraftOverrides>({});
-  const [actionUi, setActionUi] = useState<{ apiKeyDraft: string; testResult: string | null }>({
-    apiKeyDraft: "",
-    testResult: null,
-  });
-
-  const enabled = overrides.enabled ?? cur?.enabled ?? false;
-  const endpoint = overrides.endpoint ?? cur?.endpoint ?? "";
-  const model = overrides.model ?? cur?.model ?? "";
-  const timeoutSeconds = overrides.timeoutSeconds ?? cur?.timeoutSeconds ?? 30;
-  const temperature = overrides.temperature ?? cur?.temperature ?? 0.3;
-
-  const handleSave = () => {
-    const trimmedKey = actionUi.apiKeyDraft.trim();
-    setActionUi({ apiKeyDraft: "", testResult: null });
-    updateMut.mutate(
-      {
-        enabled,
-        endpoint,
-        model,
-        timeoutSeconds,
-        temperature,
-        ...(trimmedKey ? { apiKey: trimmedKey } : {}),
-      },
-      { onSuccess: () => setOverrides({}) },
-    );
-  };
-
-  const handleTest = async () => {
-    setActionUi((prev) => ({ ...prev, testResult: null }));
-    try {
-      const res = await testMut.mutateAsync({
-        endpoint: endpoint || undefined,
-        model: model || undefined,
-        apiKey: actionUi.apiKeyDraft.trim() || undefined,
-      });
-      setActionUi((prev) => ({
-        ...prev,
-        testResult: res.ok ? t("llm.testOk", { model: res.model }) : t("llm.testFail"),
-      }));
-    } catch {
-      setActionUi((prev) => ({ ...prev, testResult: t("llm.testFail") }));
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      {llmQuery.error ? <ErrorCard error={llmQuery.error} /> : null}
-      {updateMut.error ? <ErrorCard error={updateMut.error} /> : null}
-      <div className="settings-row">
-        <div className="settings-row__meta">
-          <span className="text-xs font-medium">{t("llm.enabled")}</span>
-        </div>
-        <Switch
-          aria-label={t("llm.enabled")}
-          checked={enabled}
-          onCheckedChange={(next) => setOverrides((prev) => ({ ...prev, enabled: next }))}
-        />
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-xs">
-          <span className="text-[var(--fg-secondary)]">{t("llm.endpoint")}</span>
-          <Input
-            value={endpoint}
-            onChange={(e) => setOverrides((prev) => ({ ...prev, endpoint: e.target.value }))}
-          />
-        </label>
-        <label className="space-y-1 text-xs">
-          <span className="text-[var(--fg-secondary)]">{t("llm.model")}</span>
-          <Input
-            value={model}
-            onChange={(e) => setOverrides((prev) => ({ ...prev, model: e.target.value }))}
-          />
-        </label>
-        <label className="space-y-1 text-xs">
-          <span className="text-[var(--fg-secondary)]">{t("llm.timeoutSeconds")}</span>
-          <div className="settings-compound-control">
-            <Input
-              type="number"
-              min={1}
-              max={300}
-              value={String(timeoutSeconds)}
-              onChange={(e) =>
-                setOverrides((prev) => ({ ...prev, timeoutSeconds: Number(e.target.value) || 30 }))
-              }
-            />
-            <span className="settings-unit-tag">{t("cfg.unit.s")}</span>
-          </div>
-        </label>
-        <label className="space-y-1 text-xs">
-          <span className="text-[var(--fg-secondary)]">{t("llm.temperature")}</span>
-          <Input
-            type="number"
-            step="0.05"
-            min={0}
-            max={2}
-            value={String(temperature)}
-            onChange={(e) =>
-              setOverrides((prev) => ({ ...prev, temperature: Number(e.target.value) || 0 }))
-            }
-          />
-        </label>
-      </div>
-      <div className="space-y-1 text-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-[var(--fg-secondary)]">{t("llm.apiKey")}</span>
-          {cur?.hasApiKey ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={updateMut.isPending}
-              onClick={() => updateMut.mutate({ clearApiKey: true })}
-            >
-              {t("llm.clearApiKey")}
-            </Button>
-          ) : null}
-        </div>
-        <Input
-          type="password"
-          value={actionUi.apiKeyDraft}
-          onChange={(e) => setActionUi((prev) => ({ ...prev, apiKeyDraft: e.target.value }))}
-          placeholder={
-            cur?.hasApiKey ? t("llm.apiKeySavedPlaceholder") : t("llm.apiKeyEmptyPlaceholder")
-          }
-        />
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={testMut.isPending}
-            onClick={() => void handleTest()}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>{t("llm.testConnection")}</span>
-          </Button>
-          {actionUi.testResult ? (
-            <span className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)]">
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--geist-green)]" />
-              <span>{actionUi.testResult}</span>
-            </span>
-          ) : null}
-        </div>
-        <Button size="sm" variant="primary" disabled={updateMut.isPending} onClick={handleSave}>
-          {t("llm.save")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function SettingsDialog({
   open,
   onOpenChange,
   initialSection = "appearance",
 }: SettingsDialogProps) {
   const { t } = useI18n();
-  const [activeSection, setActiveSection] = useState<SectionKey>(
-    (SECTION_ORDER.includes(initialSection as SectionKey)
-      ? initialSection
-      : "appearance") as SectionKey,
+  const [prevDialogSession, setPrevDialogSession] = useState({ open, initialSection });
+  const [activeSection, setActiveSection] = useState<SectionKey>(() =>
+    normalizeSection(initialSection),
   );
   const [activeSubGroup, setActiveSubGroup] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [pendingRestartKeys, setPendingRestartKeys] = useState<Set<string>>(() => new Set());
+
+  if (prevDialogSession.open !== open || prevDialogSession.initialSection !== initialSection) {
+    setPrevDialogSession({ open, initialSection });
+    setSearch("");
+    setActiveSubGroup("all");
+    if (open) {
+      setActiveSection(normalizeSection(initialSection));
+    }
+  }
 
   const schemaQuery = useOpQuery("config.schema", {}, { enabled: open });
   const listQuery = useOpQuery("config.list", {}, { enabled: open });
   const fontsQuery = useOpQuery("system.fonts", {}, { enabled: open });
 
-  const syncRestartOutcome = (outcome: { key: string; pendingRestart: boolean }) => {
-    setPendingRestartKeys((prev) => {
-      const next = new Set(prev);
-      if (outcome.pendingRestart) next.add(outcome.key);
-      else next.delete(outcome.key);
-      return next;
-    });
-  };
-
-  const setMut = useOpMutation("config.set", {
-    invalidateDomains: ["config"],
-    onSuccess: syncRestartOutcome,
-  });
-  const resetMut = useOpMutation("config.reset", {
-    invalidateDomains: ["config"],
-    onSuccess: syncRestartOutcome,
-  });
+  const setMut = useOpMutation("config.set", { invalidateDomains: ["config"] });
+  const resetMut = useOpMutation("config.reset", { invalidateDomains: ["config"] });
 
   const entriesByKey = useMemo(
     () => new Map((listQuery.data ?? []).map((item) => [item.descriptor.key, item])),
@@ -572,17 +380,29 @@ export function SettingsDialog({
     return map;
   }, [listQuery.data, schemaQuery.data]);
 
-  const visibleDescriptors = useMemo(() => {
-    const raw = schemaQuery.data?.length
-      ? schemaQuery.data
-      : (listQuery.data ?? []).map((e) => e.descriptor);
-    return raw.filter((d) => d.audience !== "internal" && !d.key.startsWith("intelligence."));
-  }, [listQuery.data, schemaQuery.data]);
+  const rawDescriptors = useMemo(
+    () =>
+      schemaQuery.data?.length ? schemaQuery.data : (listQuery.data ?? []).map((e) => e.descriptor),
+    [listQuery.data, schemaQuery.data],
+  );
+
+  const visibleDescriptors = useMemo(
+    () =>
+      rawDescriptors.filter(
+        (d) =>
+          d.audience !== "internal" &&
+          !d.surface?.startsWith("intelligence.") &&
+          parseDescriptorSurface(d) !== null,
+      ),
+    [rawDescriptors],
+  );
 
   const grouped = useMemo(() => {
     const buckets = new Map<SectionKey, ConfigDescriptor[]>(SECTION_ORDER.map((sec) => [sec, []]));
     const q = search.trim().toLowerCase();
     for (const desc of visibleDescriptors) {
+      const parsed = parseDescriptorSurface(desc);
+      if (!parsed) continue;
       const labelText = resolveSettingLabel(t, desc.key).toLowerCase();
       const descText = resolveSettingDescription(t, desc).toLowerCase();
       if (
@@ -591,11 +411,37 @@ export function SettingsDialog({
         descText.includes(q) ||
         desc.key.toLowerCase().includes(q)
       ) {
-        buckets.get(classifyKeySection(desc.key))?.push(desc);
+        buckets.get(parsed.section)?.push(desc);
       }
     }
     return buckets;
   }, [search, t, visibleDescriptors]);
+
+  const llmMatchesSearch = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return false;
+    const terms = [
+      "llm",
+      "openai",
+      "gpt",
+      "api key",
+      "intelligence",
+      t("settings.group.llm"),
+      t("llm.enabled"),
+      t("llm.endpoint"),
+      t("llm.model"),
+      t("llm.timeoutSeconds"),
+      t("llm.temperature"),
+      t("llm.apiKey"),
+      t("llm.testConnection"),
+    ];
+    for (const d of rawDescriptors) {
+      if (d.surface?.startsWith("intelligence.") || d.key.startsWith("intelligence.")) {
+        terms.push(d.key, resolveSettingLabel(t, d.key), resolveSettingDescription(t, d));
+      }
+    }
+    return terms.some((term) => term.toLowerCase().includes(q));
+  }, [rawDescriptors, search, t]);
 
   const availableSections = useMemo(
     () => SECTION_ORDER.filter((sec) => sec === "llm" || (grouped.get(sec)?.length ?? 0) > 0),
@@ -604,12 +450,12 @@ export function SettingsDialog({
   const effectiveSection = availableSections.includes(activeSection)
     ? activeSection
     : (availableSections[0] ?? "appearance");
+  const searchActive = search.trim().length > 0;
   const modelsQuery = useOpQuery(
     "models.list",
     {},
-    { enabled: open && effectiveSection === "compute" },
+    { enabled: open && (effectiveSection === "compute" || searchActive) },
   );
-  const searchActive = search.trim().length > 0;
   const activeRows = searchActive
     ? SECTION_ORDER.flatMap((sec) => grouped.get(sec) ?? [])
     : (grouped.get(effectiveSection) ?? []);
@@ -619,12 +465,16 @@ export function SettingsDialog({
     const items = grouped.get(effectiveSection) ?? [];
     const bySub = new Map<string, ConfigDescriptor[]>();
     for (const d of items) {
-      const sub = classifySubGroup(effectiveSection, d.key);
+      const sub = parseDescriptorSurface(d)?.subgroup ?? "general";
       const list = bySub.get(sub) ?? [];
       list.push(d);
       bySub.set(sub, list);
     }
-    return SUBGROUP_ORDER[effectiveSection]
+    const orderedIds = [
+      ...SUBGROUP_ORDER[effectiveSection],
+      ...[...bySub.keys()].filter((id) => !SUBGROUP_ORDER[effectiveSection].includes(id)),
+    ];
+    return orderedIds
       .filter((id) => (bySub.get(id)?.length ?? 0) > 0)
       .map((id) => ({ id, items: bySub.get(id) ?? [] }));
   }, [effectiveSection, grouped, searchActive]);
@@ -638,6 +488,9 @@ export function SettingsDialog({
       ? sectionSubGroups
       : sectionSubGroups.filter((sg) => sg.id === effectiveSubGroup);
 
+  const activeSetKey = setMut.isPending ? setMut.variables?.key : undefined;
+  const activeResetKey = resetMut.isPending ? resetMut.variables?.key : undefined;
+
   const renderRow = (desc: ConfigDescriptor) => (
     <ConfigFieldRow
       key={desc.key}
@@ -647,8 +500,8 @@ export function SettingsDialog({
       fonts={fontsQuery.data?.fonts ?? []}
       models={modelsQuery.data?.items ?? []}
       modelsLoading={modelsQuery.isPending}
-      pendingRestartKeys={pendingRestartKeys}
-      busy={setMut.isPending || resetMut.isPending}
+      savingThisKey={activeSetKey === desc.key}
+      resettingThisKey={activeResetKey === desc.key}
       onSet={(key, value) => setMut.mutate({ key, value })}
       onReset={(key) => resetMut.mutate({ key })}
     />
@@ -702,7 +555,7 @@ export function SettingsDialog({
             {setMut.error ? <ErrorCard error={setMut.error} className="mb-3" /> : null}
             {!searchActive && effectiveSection === "llm" ? (
               <LLMSettingsPane />
-            ) : activeRows.length === 0 ? (
+            ) : activeRows.length === 0 && (!searchActive || !llmMatchesSearch) ? (
               <p className="py-8 text-center text-xs text-[var(--fg-muted)]">
                 {t("prefs.searchEmpty")}
               </p>
@@ -718,6 +571,14 @@ export function SettingsDialog({
                     </div>
                   </section>
                 ))}
+                {llmMatchesSearch ? (
+                  <section key="llm" className="settings-group">
+                    <h3 className="settings-group__title">{t("settings.group.llm")}</h3>
+                    <div className="settings-group__card p-4">
+                      <LLMSettingsPane />
+                    </div>
+                  </section>
+                ) : null}
               </div>
             ) : (
               <div className="settings-groups-stack">
@@ -735,7 +596,7 @@ export function SettingsDialog({
                           value: sg.id,
                           label: resolveSubGroupLabel(
                             t,
-                            effectiveSection as Exclude<SectionKey, "llm">,
+                            effectiveSection as ConfigSectionKey,
                             sg.id,
                           ),
                         })),
@@ -746,11 +607,7 @@ export function SettingsDialog({
                 {visibleSubGroups.map((sg) => (
                   <section key={sg.id} className="settings-group">
                     <h3 className="settings-group__title">
-                      {resolveSubGroupLabel(
-                        t,
-                        effectiveSection as Exclude<SectionKey, "llm">,
-                        sg.id,
-                      )}
+                      {resolveSubGroupLabel(t, effectiveSection as ConfigSectionKey, sg.id)}
                     </h3>
                     <div className="settings-group__card">{sg.items.map(renderRow)}</div>
                   </section>

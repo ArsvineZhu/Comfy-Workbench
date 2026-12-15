@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,26 +37,31 @@ type instanceRecord struct {
 
 // Service manages compute instances, local ComfyUI supervision, Colab sessions, and loopback SSH tunnels.
 type Service struct {
-	dataDir   string
-	db        *store.DB
-	work      *work.Engine
-	cfg       *config.Handle
-	client    *colab.Client
-	deps      Deps
-	mu        sync.Mutex
-	localProc *colab.LocalComfy
-	tunnels   map[string]*colab.Tunnel
+	dataDir      string
+	db           *store.DB
+	work         *work.Engine
+	cfg          *config.Handle
+	client       *colab.Client
+	deps         Deps
+	localStartMu sync.Mutex
+	tunnelLocksM sync.Mutex
+	tunnelLocks  map[string]*sync.Mutex
+	mu           sync.Mutex
+	shuttingDown bool
+	localProc    *colab.LocalComfy
+	tunnels      map[string]*colab.Tunnel
 }
 
 func New(dataDir string, db *store.DB, workEngine *work.Engine, cfg *config.Handle, client *colab.Client, deps Deps) *Service {
 	svc := &Service{
-		dataDir: dataDir,
-		db:      db,
-		work:    workEngine,
-		cfg:     cfg,
-		client:  client,
-		deps:    deps,
-		tunnels: map[string]*colab.Tunnel{},
+		dataDir:     dataDir,
+		db:          db,
+		work:        workEngine,
+		cfg:         cfg,
+		client:      client,
+		deps:        deps,
+		tunnelLocks: map[string]*sync.Mutex{},
+		tunnels:     map[string]*colab.Tunnel{},
 	}
 	if workEngine != nil {
 		workEngine.RegisterJob(work.JobKind{Name: jobKindColabUp, Domain: contract.DomainRemoteSession, Run: svc.runColabUpJob})
@@ -66,11 +70,21 @@ func New(dataDir string, db *store.DB, workEngine *work.Engine, cfg *config.Hand
 	return svc
 }
 
-func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
-
-func hasParentTraversal(p string) bool {
-	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..")
+func (s *Service) sessionTunnelMutex(sessName string) *sync.Mutex {
+	s.tunnelLocksM.Lock()
+	defer s.tunnelLocksM.Unlock()
+	if s.tunnelLocks == nil {
+		s.tunnelLocks = map[string]*sync.Mutex{}
+	}
+	m, ok := s.tunnelLocks[sessName]
+	if !ok {
+		m = &sync.Mutex{}
+		s.tunnelLocks[sessName] = m
+	}
+	return m
 }
+
+func formatTS(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func defaultSystemPython() string {
 	if runtime.GOOS == "windows" {
@@ -324,7 +338,14 @@ func (s *Service) Preflight(ctx context.Context, _ auth.Access) (contract.Prefli
 }
 
 func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.ComputeLocalStartInput) (contract.ComputeInstanceView, error) {
+	s.localStartMu.Lock()
+	defer s.localStartMu.Unlock()
+
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		return contract.ComputeInstanceView{}, diag.NewFault(contract.ErrCancelled, "compute service is shutting down", nil)
+	}
 	if s.localProc != nil && s.localProc.Running() {
 		baseURL := s.localProc.BaseURL()
 		s.mu.Unlock()
@@ -336,6 +357,7 @@ func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.Com
 		})
 	}
 	s.mu.Unlock()
+
 	prefs := s.cfg.Prefs().Compute
 	tun := s.cfg.Tuning().External
 	workDir := strings.TrimSpace(in.WorkDir)
@@ -376,9 +398,20 @@ func (s *Service) LocalStart(ctx context.Context, _ auth.Access, in contract.Com
 	if err != nil {
 		return contract.ComputeInstanceView{}, err
 	}
+
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		_ = proc.Stop()
+		return contract.ComputeInstanceView{}, diag.NewFault(contract.ErrCancelled, "compute service shut down during local ComfyUI start", nil)
+	}
+	oldProc := s.localProc
 	s.localProc = proc
 	s.mu.Unlock()
+	if oldProc != nil && oldProc != proc {
+		_ = oldProc.Stop()
+	}
+
 	return s.SetActive(ctx, auth.Access{}, contract.ComputeSetActiveInput{
 		ID:      "local",
 		Kind:    "local",
@@ -420,6 +453,7 @@ func (s *Service) LocalStop(ctx context.Context, _ auth.Access) (contract.Comput
 
 func (s *Service) Shutdown(_ context.Context) error {
 	s.mu.Lock()
+	s.shuttingDown = true
 	proc := s.localProc
 	s.localProc = nil
 	tuns := make([]*colab.Tunnel, 0, len(s.tunnels))

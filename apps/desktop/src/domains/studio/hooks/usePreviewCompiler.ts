@@ -10,8 +10,9 @@ import type {
   ResolvedTokenEntry,
   TagEntry,
 } from "@comfy-workbench/protocol";
-import { callOp, subscribeEvents } from "../../../infra/ipc";
-import { canonicalTagName } from "../model/studioDocument";
+import { callOp } from "../../../infra/ipc";
+import { useOpMutation, useOpQuery } from "../../../infra/query";
+import { canonicalTagName } from "../../../infra/tagSyntax";
 import { formatWorkbenchErrorMessage } from "../model/studioText";
 
 const PREVIEW_COMPILE_DEBOUNCE_MS = 80;
@@ -77,13 +78,24 @@ export function usePreviewCompiler(options: {
     compileError: null,
   });
   const [lintEnabled, setLintEnabled] = useState(true);
-  const [lintRules, setLintRules] = useState<LintRulesDocument | null>(null);
-  const [translations, setTranslations] = useState<ReadonlyMap<string, TagEntry>>(new Map());
   const [compileTick, setCompileTick] = useState(0);
 
   const compileReqSeqRef = useRef(0);
   const lastEntityKeyRef = useRef("");
-  const knownTagsCacheRef = useRef(new Map<string, TagEntry | null>());
+
+  const lintRulesQuery = useOpQuery("dictionary.lintRules.get", {});
+  const updateLintRulesMut = useOpMutation("dictionary.lintRules.update", {
+    invalidateDomains: ["dictionary", "studio"],
+  });
+  const whitelistTagMut = useOpMutation("dictionary.whitelistTag", {
+    invalidateDomains: ["dictionary", "studio"],
+  });
+
+  const lintRules = useMemo<LintRulesDocument | null>(
+    () =>
+      lintRulesQuery.data && Array.isArray(lintRulesQuery.data.rules) ? lintRulesQuery.data : null,
+    [lintRulesQuery.data],
+  );
 
   const hasTarget = Boolean(collection && scene);
   const compiled = hasTarget ? compileState.compiled : EMPTY_COMPILE_OUTPUT;
@@ -94,45 +106,13 @@ export function usePreviewCompiler(options: {
     setCompileTick((n) => n + 1);
   }, []);
 
-  const loadLintRules = useCallback(async () => {
-    try {
-      const doc = await callOp("dictionary.lintRules.get", {});
-      if (doc && Array.isArray(doc.rules)) {
-        setLintRules(doc);
-      }
-    } catch {
-      // Non-fatal if caller lacks studio read grant or dictionary rules are uninitialized.
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void callOp("dictionary.lintRules.get", {})
-      .then((doc) => {
-        if (!cancelled && doc && Array.isArray(doc.rules)) {
-          setLintRules(doc);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    return subscribeEvents((ev) => {
-      if (ev.event.kind === "resourceChanged" && ev.domains.includes("dictionary")) {
-        void loadLintRules();
-        refreshCompile();
-      }
-    });
-  }, [loadLintRules, refreshCompile]);
+  const dictionaryRevision = lintRulesQuery.dataUpdatedAt;
 
   useEffect(() => {
     if (!collection || !scene) {
       return;
     }
-    const entityKey = `${collection.id}:${scene.id}:${workflowName}:${redactNsfw}:${compileTick}`;
+    const entityKey = `${collection.id}:${scene.id}:${workflowName}:${redactNsfw}:${compileTick}:${dictionaryRevision}`;
     const immediate = entityKey !== lastEntityKeyRef.current;
     lastEntityKeyRef.current = entityKey;
     const seq = ++compileReqSeqRef.current;
@@ -177,7 +157,7 @@ export function usePreviewCompiler(options: {
     return () => {
       clearTimeout(timer);
     };
-  }, [collection, scene, preset, workflowName, redactNsfw, compileTick]);
+  }, [collection, compileTick, dictionaryRevision, preset, redactNsfw, scene, workflowName]);
 
   const visibleTagKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -201,45 +181,36 @@ export function usePreviewCompiler(options: {
     }
     for (const entry of compiled.positiveTokens) collect(entry.token.raw);
     for (const entry of compiled.negativeTokens) collect(entry.token.raw);
-    return [...keys];
+    return [...keys].sort();
   }, [collection, compiled.negativeTokens, compiled.positiveTokens, scene]);
 
-  useEffect(() => {
-    const missing = visibleTagKeys.filter((k) => !knownTagsCacheRef.current.has(k));
-    if (missing.length === 0) return;
-    let cancelled = false;
-    void callOp("dictionary.lookup", { tags: missing })
-      .then((res) => {
-        if (cancelled) return;
-        const entries = res?.entries && typeof res.entries === "object" ? res.entries : {};
-        for (const key of missing) {
-          const hit = entries[key] ?? null;
-          knownTagsCacheRef.current.set(key, hit);
-        }
-        const nextMap = new Map<string, TagEntry>();
-        for (const [k, v] of knownTagsCacheRef.current.entries()) {
-          if (v) nextMap.set(k, v);
-        }
-        setTranslations(nextMap);
-      })
-      .catch(() => {
-        // Ignore dictionary lookup errors silently when dictionary corpus is empty in unit tests.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [visibleTagKeys]);
+  const lookupQuery = useOpQuery(
+    "dictionary.lookup",
+    { tags: visibleTagKeys },
+    {
+      enabled: visibleTagKeys.length > 0,
+      placeholderData: (prev) => prev,
+    },
+  );
+
+  const translations = useMemo<ReadonlyMap<string, TagEntry>>(() => {
+    const nextMap = new Map<string, TagEntry>();
+    const entries = lookupQuery.data?.entries;
+    if (entries && typeof entries === "object") {
+      for (const [k, v] of Object.entries(entries)) {
+        if (v) nextMap.set(k, v);
+      }
+    }
+    return nextMap;
+  }, [lookupQuery.data?.entries]);
 
   const saveLintRules = useCallback(
     async (nextDoc: LintRulesDocument) => {
-      const updated = await callOp("dictionary.lintRules.update", nextDoc);
-      if (updated && Array.isArray(updated.rules)) {
-        setLintRules(updated);
-      }
+      const updated = await updateLintRulesMut.mutateAsync(nextDoc);
       refreshCompile();
       return updated;
     },
-    [refreshCompile],
+    [refreshCompile, updateLintRulesMut],
   );
 
   const whitelistTag = useCallback(
@@ -247,12 +218,11 @@ export function usePreviewCompiler(options: {
       const tag = canonicalTagName(rawTag) || rawTag.trim();
       if (!tag) return null;
       try {
-        const entry = await callOp("dictionary.whitelistTag", {
+        const entry = await whitelistTagMut.mutateAsync({
           tag,
           ...(category !== undefined ? { category } : {}),
           ...(zh ? { zh } : {}),
         });
-        knownTagsCacheRef.current.delete(tag);
         refreshCompile();
         return entry;
       } catch (err) {
@@ -260,7 +230,7 @@ export function usePreviewCompiler(options: {
         return null;
       }
     },
-    [refreshCompile],
+    [refreshCompile, whitelistTagMut],
   );
 
   const activeDiagnostics: readonly LintDiagnostic[] = useMemo(

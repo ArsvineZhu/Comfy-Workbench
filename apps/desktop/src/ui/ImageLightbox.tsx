@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "
 import { Minus, Plus, Scan, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { SafetyView } from "@comfy-workbench/protocol";
 import { useI18n } from "@/infra/i18n";
-import { callOp } from "@/infra/ipc";
+import { useOpMutation } from "@/infra/query";
 import { Button } from "./button";
 import { Dialog, DialogContent, DialogTitle } from "./dialog";
 import { SafeImage } from "./SafeImage";
 import { cn } from "./utils";
+
+const SAFETY_INVALIDATE_DOMAINS = ["vision", "assets", "runs", "studio", "lora"] as const;
 
 export interface ImageLightboxProps {
   readonly open: boolean;
@@ -37,9 +39,11 @@ export function ImageLightbox({
   const [zoomState, setZoomState] = useState({ src, zoom: 1 });
   const [nat, setNat] = useState<{ src: string; w: number; h: number } | null>(null);
   const [patch, setPatch] = useState<{ sha: string; view: SafetyView } | null>(null);
-  const [saving, setSaving] = useState(false);
   const dragRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const overrideMut = useOpMutation("vision.nsfw.setOverride", {
+    invalidateDomains: SAFETY_INVALIDATE_DOMAINS,
+  });
 
   const zoom = zoomState.src === src ? zoomState.zoom : 1;
   const setZoom = (fn: (c: number) => number) =>
@@ -71,18 +75,13 @@ export function ImageLightbox({
   }, [open, src]);
 
   const toggleSafety = async () => {
-    if (!sha256 || sha256.startsWith("preview:") || saving) return;
-    setSaving(true);
-    try {
-      const next = await callOp("vision.nsfw.setOverride", {
-        sha256,
-        level: isNsfw ? "safe" : "explicit",
-      });
-      setPatch({ sha: sha256, view: next });
-      onSafetyChange?.(next);
-    } finally {
-      setSaving(false);
-    }
+    if (!sha256 || sha256.startsWith("preview:") || overrideMut.isPending) return;
+    const next = await overrideMut.mutateAsync({
+      sha256,
+      level: isNsfw ? "safe" : "explicit",
+    });
+    setPatch({ sha: sha256, view: next });
+    onSafetyChange?.(next);
   };
 
   const startPan = (e: PointerEvent<HTMLDivElement>) => {
@@ -128,7 +127,7 @@ export function ImageLightbox({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={saving}
+                disabled={overrideMut.isPending}
                 onClick={() => void toggleSafety()}
               >
                 {isNsfw ? (
@@ -183,6 +182,9 @@ export function ImageLightbox({
               dragRef.current.top - (e.clientY - dragRef.current.y),
             )
           }
+          onPointerCancel={() => {
+            dragRef.current = null;
+          }}
           onLostPointerCapture={() => {
             dragRef.current = null;
           }}

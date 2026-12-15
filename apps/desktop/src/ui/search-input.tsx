@@ -8,11 +8,13 @@ export interface SearchInputProps extends Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
   "value" | "onChange"
 > {
+  readonly ref?: React.Ref<HTMLInputElement>;
   value: string;
   onValueChange: (value: string) => void;
 }
 
 export function SearchInput({
+  ref,
   value,
   onValueChange,
   className,
@@ -24,6 +26,7 @@ export function SearchInput({
     <div className={cn("ui-search", className)}>
       <Search className="ui-search__icon" strokeWidth={1.75} />
       <input
+        ref={ref}
         type="text"
         value={value}
         onChange={(e) => onValueChange(e.target.value)}

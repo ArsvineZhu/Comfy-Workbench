@@ -7,152 +7,37 @@ import (
 	"comfy-workbench/internal/store"
 	"comfy-workbench/internal/work"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"os"
 	"strings"
 	"time"
 )
-
-const safetyBatchChunk = 0x100
-
-type nsfwVocabulary struct {
-	explicit   map[string]bool
-	suggestive map[string]bool
-	prefixes   []string
-}
-
-func (v nsfwVocabulary) classify(tag string) string {
-	canon := canonicalKeyword(tag)
-	switch {
-	case canon == "":
-		return ""
-	case v.explicit[canon]:
-		return "explicit"
-	case v.suggestive[canon]:
-		return "suggestive"
-	}
-	for _, pfx := range v.prefixes {
-		if strings.HasPrefix(canon, pfx) {
-			return "explicit"
-		}
-	}
-	return ""
-}
-
-func classifyNSFWTagLevel(v nsfwVocabulary, tag string) contract.SafetyLevel {
-	canon := canonicalKeyword(tag)
-	switch canon {
-	case "":
-		return contract.SafetyUnknown
-	case "rating:explicit", "explicit", "rating:e", "nsfw", "r-18", "r18":
-		return contract.SafetyExplicit
-	case "rating:questionable", "questionable", "rating:q", "rating:sensitive":
-		return contract.SafetyQuestionable
-	}
-	switch v.classify(canon) {
-	case "explicit":
-		return contract.SafetyExplicit
-	case "suggestive":
-		return contract.SafetyQuestionable
-	default:
-		return contract.SafetyUnknown
-	}
-}
-
-func canonicalKeyword(raw string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "_", " ")), " ")
-}
-
-// IsNSFWTag reports whether tag is classified as explicit or suggestive by the active NSFW vocabulary or rating prefix.
-func (s *Service) IsNSFWTag(tag string) bool {
-	vocab, _ := s.loadNSFWVocabulary()
-	return classifyNSFWTagLevel(vocab, tag) != contract.SafetyUnknown
-}
-
-func (s *Service) loadNSFWVocabulary() (nsfwVocabulary, string) {
-	kwFile := s.cfg.Tuning().Vision.Nsfw.KeywordsFile
-	s.vocabMu.Lock()
-	defer s.vocabMu.Unlock()
-	if s.vocabLoaded && s.vocabKey == kwFile && s.vocabPath != "" {
-		if st, err := os.Stat(s.vocabPath); err == nil && st.ModTime().UnixNano() == s.vocabMtime && st.Size() == s.vocabSize {
-			return s.vocabCached, s.vocabHash
-		}
-	}
-	resolvedPath, st := s.resolveRepoOrDataFile(kwFile)
-	var mtime, size int64
-	if st != nil {
-		mtime = st.ModTime().UnixNano()
-		size = st.Size()
-	}
-	if s.vocabLoaded && s.vocabKey == kwFile && s.vocabPath == resolvedPath && s.vocabMtime == mtime && s.vocabSize == size {
-		return s.vocabCached, s.vocabHash
-	}
-	var raw []byte
-	if resolvedPath != "" {
-		raw, _ = os.ReadFile(resolvedPath)
-	}
-	sum := sha256.Sum256(raw)
-	vocab := nsfwVocabulary{explicit: map[string]bool{}, suggestive: map[string]bool{}}
-	for _, line := range strings.Split(string(raw), "\n") {
-		trimmed := strings.TrimSpace(line)
-		idx := strings.IndexByte(trimmed, ':')
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || idx <= 0 {
-			continue
-		}
-		kind := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
-		rest := trimmed[idx+1:]
-		switch kind {
-		case "explicit":
-			if k := canonicalKeyword(rest); k != "" {
-				vocab.explicit[k] = true
-			}
-		case "suggestive":
-			if k := canonicalKeyword(rest); k != "" {
-				vocab.suggestive[k] = true
-			}
-		case "prefix":
-			if norm := strings.ToLower(strings.ReplaceAll(strings.TrimLeft(rest, " \t"), "_", " ")); norm != "" {
-				vocab.prefixes = append(vocab.prefixes, norm)
-			}
-		}
-	}
-	hashHex := hex.EncodeToString(sum[:])
-	s.vocabLoaded = true
-	s.vocabKey = kwFile
-	s.vocabPath = resolvedPath
-	s.vocabMtime = mtime
-	s.vocabSize = size
-	s.vocabHash = hashHex
-	s.vocabCached = vocab
-	return vocab, hashHex
-}
-
-func (s *Service) ThresholdSignature() string {
-	_, kwSHA := s.loadNSFWVocabulary()
-	return s.thresholdSignatureWithHash(kwSHA)
-}
-
-func (s *Service) thresholdSignatureWithHash(kwSHA string) string {
-	nsfwPrefs := s.cfg.Prefs().Vision.Nsfw
-	nsfwTuning := s.cfg.Tuning().Vision.Nsfw
-	fast := nsfwTuning.Fast
-	sum := sha256.Sum256([]byte(fmt.Sprintf(
-		"%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%d|%s",
-		nsfwPrefs.ExplicitThreshold, nsfwTuning.ExplicitCooccurMin, nsfwTuning.SuggestiveCooccurMin,
-		nsfwTuning.RatingExplicitMin, nsfwTuning.RatingQuestionableMin, fast.ExplicitScore,
-		fast.TorsoRatioMin, fast.SuggestiveScore, fast.SkinRatioMin, fast.SampleSide, kwSHA,
-	)))
-	return hex.EncodeToString(sum[:])
-}
 
 func sqlPlaceholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
+func safetySeverityRank(lvl contract.SafetyLevel) int {
+	switch lvl {
+	case contract.SafetyExplicit:
+		return 1 + 2
+	case contract.SafetyQuestionable:
+		return 2
+	case contract.SafetySafe:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func maxSafetyLevel(a, b contract.SafetyLevel) contract.SafetyLevel {
+	if safetySeverityRank(b) > safetySeverityRank(a) {
+		return b
+	}
+	return a
+}
+
 // EvaluateAssetsSafety resolves content safety in chunked batch queries while preserving fail-closed precedence:
-// manual override > valid threshold_sig cache > active NSFW asset_tags > SafetyUnknown (Blurred=true).
+// (1) manual override always wins; (2) active explicit/questionable NSFW tags (vision_tags + asset_tags) upgrade fast/safe cache hits;
+// (3) valid threshold_sig cache hit; (4) SafetyUnknown (Blurred=true).
 func (s *Service) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[string]contract.SafetyView, error) {
 	out := make(map[string]contract.SafetyView, len(shas))
 	clean := make([]string, 0, len(shas))
@@ -169,10 +54,11 @@ func (s *Service) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[
 	}
 	vocab, kwSHA := s.loadNSFWVocabulary()
 	sig := s.thresholdSignatureWithHash(kwSHA)
+	chunkSize := s.sqlInChunk()
 	err := s.db.Read(ctx, func(rctx context.Context, q store.Querier) error {
-		for start := 0; start < len(clean); start += safetyBatchChunk {
-			chunk := clean[start:min(len(clean), start+safetyBatchChunk)]
-			if err := evalSafetyChunkQ(rctx, q, chunk, sig, vocab, out); err != nil {
+		for start := 0; start < len(clean); start += chunkSize {
+			chunk := clean[start:min(len(clean), start+chunkSize)]
+			if err := s.evalSafetyChunkQ(rctx, q, chunk, sig, vocab, out); err != nil {
 				return err
 			}
 		}
@@ -181,11 +67,11 @@ func (s *Service) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[
 	return out, err
 }
 
-func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig string, vocab nsfwVocabulary, out map[string]contract.SafetyView) error {
-	resolved := make(map[string]bool, len(chunk))
+func (s *Service) evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig string, vocab nsfwVocabulary, out map[string]contract.SafetyView) error {
+	manualResolved := make(map[string]bool, len(chunk))
 	args := make([]any, len(chunk))
-	for i, s := range chunk {
-		args[i] = s
+	for i, sha := range chunk {
+		args[i] = sha
 	}
 	ovRows, err := q.QueryContext(ctx, `SELECT sha256, level FROM media_nsfw_overrides WHERE sha256 IN (`+sqlPlaceholders(len(chunk))+`)`, args...)
 	if err != nil {
@@ -202,7 +88,7 @@ func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig 
 		if lvl != contract.SafetySafe {
 			sc = 1.0
 		}
-		out[sha], resolved[sha] = contract.SafetyView{Level: lvl, Blurred: lvl != contract.SafetySafe, Score: sc, Source: contract.SafetySourceManual}, true
+		out[sha], manualResolved[sha] = contract.SafetyView{Level: lvl, Blurred: lvl != contract.SafetySafe, Score: sc, Source: contract.SafetySourceManual}, true
 	}
 	if err := ovRows.Err(); err != nil {
 		_ = ovRows.Close()
@@ -210,16 +96,19 @@ func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig 
 	}
 	_ = ovRows.Close()
 
-	rem1 := make([]any, 0, len(chunk)-len(resolved))
-	for _, s := range chunk {
-		if !resolved[s] {
-			rem1 = append(rem1, s)
+	rem := make([]any, 0, len(chunk)-len(manualResolved))
+	for _, sha := range chunk {
+		if !manualResolved[sha] {
+			rem = append(rem, sha)
 		}
 	}
-	if len(rem1) == 0 {
+	if len(rem) == 0 {
 		return nil
 	}
-	cacheRows, err := q.QueryContext(ctx, `SELECT sha256, level, score, source FROM media_nsfw_cache WHERE threshold_sig = ? AND sha256 IN (`+sqlPlaceholders(len(rem1))+`)`, append([]any{sig}, rem1...)...)
+	ph := sqlPlaceholders(len(rem))
+
+	cacheHit := make(map[string]bool, len(rem))
+	cacheRows, err := q.QueryContext(ctx, `SELECT sha256, level, score, source FROM media_nsfw_cache WHERE threshold_sig = ? AND sha256 IN (`+ph+`)`, append([]any{sig}, rem...)...)
 	if err != nil {
 		return err
 	}
@@ -231,7 +120,7 @@ func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig 
 			return sErr
 		}
 		lvl := contract.SafetyLevel(lvlStr)
-		out[sha], resolved[sha] = contract.SafetyView{Level: lvl, Blurred: lvl != contract.SafetySafe, Score: score, Source: contract.SafetySource(srcStr)}, true
+		out[sha], cacheHit[sha] = contract.SafetyView{Level: lvl, Blurred: lvl != contract.SafetySafe, Score: score, Source: contract.SafetySource(srcStr)}, true
 	}
 	if err := cacheRows.Err(); err != nil {
 		_ = cacheRows.Close()
@@ -239,39 +128,43 @@ func evalSafetyChunkQ(ctx context.Context, q store.Querier, chunk []string, sig 
 	}
 	_ = cacheRows.Close()
 
-	rem2 := make([]any, 0, len(chunk)-len(resolved))
-	for _, s := range chunk {
-		if !resolved[s] {
-			rem2 = append(rem2, s)
-		}
+	userTagLvl, autoBySHA, tagErr := loadChunkSafetyTags(ctx, q, ph, rem, vocab)
+	if tagErr != nil {
+		return tagErr
 	}
-	if len(rem2) == 0 {
-		return nil
-	}
-	tagRows, err := q.QueryContext(ctx, `SELECT t.sha256, t.tag FROM asset_tags t WHERE t.sha256 IN (`+sqlPlaceholders(len(rem2))+`) AND t.state IN ('auto', 'added') AND NOT EXISTS (SELECT 1 FROM asset_tags r WHERE r.sha256 = t.sha256 AND r.source = 'user' AND r.tag = t.tag AND r.state = 'removed')`, rem2...)
-	if err != nil {
-		if strings.Contains(err.Error(), "no such table: asset_tags") {
-			return nil
+
+	for _, rawSHA := range rem {
+		sha := rawSHA.(string)
+		tagLvl := userTagLvl[sha]
+		tagScore := 0.0
+		if tagLvl != "" {
+			tagScore = 1.0
 		}
-		return err
-	}
-	defer func() { _ = tagRows.Close() }()
-	for tagRows.Next() {
-		var sha, tag string
-		if sErr := tagRows.Scan(&sha, &tag); sErr != nil {
-			return sErr
-		}
-		switch classifyNSFWTagLevel(vocab, tag) {
-		case contract.SafetyExplicit:
-			out[sha] = contract.SafetyView{Level: contract.SafetyExplicit, Blurred: true, Score: 1.0, Source: contract.SafetySourceFast}
-		case contract.SafetyQuestionable:
-			if out[sha].Level != contract.SafetyExplicit {
-				out[sha] = contract.SafetyView{Level: contract.SafetyQuestionable, Blurred: true, Score: 1.0, Source: contract.SafetySourceFast}
+		if m := autoBySHA[sha]; len(m) > 0 && (!cacheHit[sha] || out[sha].Source != contract.SafetySourcePixAI) {
+			scores := make([]contract.AssetTagScore, 0, len(m))
+			for _, ts := range m {
+				scores = append(scores, ts)
 			}
-		default:
+			aLvl, aScore := s.evaluateTagSafetyWithVocab(vocab, scores)
+			if aLvl == contract.SafetyExplicit || aLvl == contract.SafetyQuestionable {
+				tagLvl = maxSafetyLevel(tagLvl, aLvl)
+				tagScore = max(tagScore, aScore)
+			}
+		}
+		if tagLvl != contract.SafetyExplicit && tagLvl != contract.SafetyQuestionable {
+			continue
+		}
+		if !cacheHit[sha] {
+			out[sha] = contract.SafetyView{Level: tagLvl, Blurred: true, Score: max(tagScore, 1.0), Source: contract.SafetySourceFast}
+		} else if safetySeverityRank(tagLvl) > safetySeverityRank(out[sha].Level) {
+			cur := out[sha]
+			cur.Level = tagLvl
+			cur.Blurred = true
+			cur.Score = max(cur.Score, max(tagScore, 1.0))
+			out[sha] = cur
 		}
 	}
-	return tagRows.Err()
+	return nil
 }
 
 func (s *Service) ResolveSafety(ctx context.Context, sha string) (contract.SafetyView, error) {
@@ -324,14 +217,19 @@ func (s *Service) MediaPolicyBlocked(ctx context.Context, access auth.Access, sh
 	return contract.MediaPolicyDecision{SHA256: sha, Policy: effPolicy, Safety: safety, Blocked: blocked, Blurred: blurred, Enqueued: enqueued}, nil
 }
 
-// EnqueueBackgroundNSFWScan schedules asynchronous fast content-safety screening for sha if no scan job is already active.
+// EnqueueBackgroundNSFWScan schedules asynchronous fast content-safety screening for sha if no override, valid cache entry, or active job exists.
 func (s *Service) EnqueueBackgroundNSFWScan(ctx context.Context, sha, reason string) error {
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	if s.work == nil || sha == "" {
 		return nil
 	}
+	sig := s.ThresholdSignature()
 	now := formatTS(time.Now().UTC())
 	return s.work.Change(ctx, func(c *work.Change) error {
+		var resolvedCount int
+		if err := c.Tx().QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM media_nsfw_overrides WHERE sha256 = ?) + (SELECT COUNT(*) FROM media_nsfw_cache WHERE sha256 = ? AND threshold_sig = ?)`, sha, sha, sig).Scan(&resolvedCount); err == nil && resolvedCount > 0 {
+			return nil
+		}
 		var activeCount int
 		if err := c.Tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE kind = ? AND resource_id = ? AND status IN ('queued', 'running')`, jobKindVisionScan, sha).Scan(&activeCount); err == nil && activeCount > 0 {
 			return nil
@@ -379,6 +277,7 @@ func (s *Service) SetNSFWOverride(ctx context.Context, _ auth.Access, in contrac
 }
 
 func (s *Service) ScanNSFW(ctx context.Context, access auth.Access, in contract.VisionNsfwScanInput) (contract.VisionNsfwScanOutput, error) {
+	_, _ = s.refreshNSFWVocabulary(true)
 	results := make(map[string]contract.SafetyView, len(in.SHA256s))
 	for _, rawSHA := range in.SHA256s {
 		sha := strings.ToLower(strings.TrimSpace(rawSHA))
@@ -434,24 +333,29 @@ func (s *Service) scanSingleNSFW(ctx context.Context, access auth.Access, sha st
 }
 
 func (s *Service) evaluateTagSafety(tags []contract.AssetTagScore) (contract.SafetyLevel, float64) {
+	vocab, _ := s.loadNSFWVocabulary()
+	return s.evaluateTagSafetyWithVocab(vocab, tags)
+}
+
+func (s *Service) evaluateTagSafetyWithVocab(vocab nsfwVocabulary, tags []contract.AssetTagScore) (contract.SafetyLevel, float64) {
 	prefs := s.cfg.Prefs().Vision.Nsfw
 	nsfwTun := s.cfg.Tuning().Vision.Nsfw
-	vocab, _ := s.loadNSFWVocabulary()
 	var maxExp, maxQuest, expCoMax, suggCoMax float64
 	var expCoCnt, suggCoCnt int
 	for _, ts := range tags {
-		lowTag := canonicalKeyword(ts.Tag)
-		switch lowTag {
-		case "rating:explicit", "explicit":
+		lowTag := contract.CanonicalKeywordSpace(ts.Tag)
+		switch classifyRatingKeyword(lowTag) {
+		case contract.SafetyExplicit:
 			if ts.Score >= nsfwTun.RatingExplicitMin && ts.Score > maxExp {
 				maxExp = ts.Score
 			}
 			continue
-		case "rating:questionable", "questionable", "rating:sensitive":
+		case contract.SafetyQuestionable:
 			if ts.Score >= nsfwTun.RatingQuestionableMin && ts.Score > maxQuest {
 				maxQuest = ts.Score
 			}
 			continue
+		default:
 		}
 		switch vocab.classify(lowTag) {
 		case "explicit":
@@ -481,4 +385,95 @@ func (s *Service) evaluateTagSafety(tags []contract.AssetTagScore) (contract.Saf
 	default:
 		return contract.SafetySafe, 0.0
 	}
+}
+
+func loadChunkSafetyTags(
+	ctx context.Context,
+	q store.Querier,
+	ph string,
+	rem []any,
+	vocab nsfwVocabulary,
+) (map[string]contract.SafetyLevel, map[string]map[string]contract.AssetTagScore, error) {
+	userTagLvl := make(map[string]contract.SafetyLevel)
+	removedByUser := make(map[string]map[string]bool)
+	autoBySHA := make(map[string]map[string]contract.AssetTagScore)
+	putAuto := func(sha, cat, tag string, score float64) {
+		key := contract.CanonicalKeywordSpace(tag)
+		if key == "" || removedByUser[sha][key] {
+			return
+		}
+		m := autoBySHA[sha]
+		if m == nil {
+			m = make(map[string]contract.AssetTagScore)
+			autoBySHA[sha] = m
+		}
+		if prev, ok := m[key]; !ok || score > prev.Score {
+			m[key] = contract.AssetTagScore{Category: cat, Tag: tag, Score: score}
+		}
+	}
+
+	tagRows, tErr := q.QueryContext(ctx, `SELECT sha256, source, category, tag, score, state FROM asset_tags WHERE sha256 IN (`+ph+`)`, rem...)
+	if tErr != nil && !strings.Contains(tErr.Error(), "no such table: asset_tags") {
+		return nil, nil, tErr
+	}
+	if tErr == nil {
+		type rawAuto struct {
+			sha, cat, tag string
+			score         float64
+		}
+		var pendingAuto []rawAuto
+		for tagRows.Next() {
+			var sha, src, cat, tag, state string
+			var score float64
+			if sErr := tagRows.Scan(&sha, &src, &cat, &tag, &score, &state); sErr != nil {
+				_ = tagRows.Close()
+				return nil, nil, sErr
+			}
+			switch {
+			case src == "user" && state == "removed":
+				if key := contract.CanonicalKeywordSpace(tag); key != "" {
+					if removedByUser[sha] == nil {
+						removedByUser[sha] = make(map[string]bool)
+					}
+					removedByUser[sha][key] = true
+				}
+			case src == "user" && state == "added":
+				if lvl := classifyNSFWTagLevel(vocab, tag); lvl == contract.SafetyExplicit || lvl == contract.SafetyQuestionable {
+					userTagLvl[sha] = maxSafetyLevel(userTagLvl[sha], lvl)
+				}
+			case src == "auto" && state == "auto":
+				pendingAuto = append(pendingAuto, rawAuto{sha: sha, cat: cat, tag: tag, score: score})
+			}
+		}
+		if err := tagRows.Err(); err != nil {
+			_ = tagRows.Close()
+			return nil, nil, err
+		}
+		_ = tagRows.Close()
+		for _, pa := range pendingAuto {
+			putAuto(pa.sha, pa.cat, pa.tag, pa.score)
+		}
+	}
+
+	vtRows, vtErr := q.QueryContext(ctx, `SELECT sha256, category, tag, score FROM vision_tags WHERE sha256 IN (`+ph+`)`, rem...)
+	if vtErr != nil && !strings.Contains(vtErr.Error(), "no such table: vision_tags") {
+		return nil, nil, vtErr
+	}
+	if vtErr == nil {
+		for vtRows.Next() {
+			var sha, cat, tag string
+			var score float64
+			if sErr := vtRows.Scan(&sha, &cat, &tag, &score); sErr != nil {
+				_ = vtRows.Close()
+				return nil, nil, sErr
+			}
+			putAuto(sha, cat, tag, score)
+		}
+		if err := vtRows.Err(); err != nil {
+			_ = vtRows.Close()
+			return nil, nil, err
+		}
+		_ = vtRows.Close()
+	}
+	return userTagLvl, autoBySHA, nil
 }

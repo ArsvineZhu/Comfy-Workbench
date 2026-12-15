@@ -9,7 +9,6 @@ import {
   Loader2,
   Play,
   RefreshCw,
-  Send,
   ShieldAlert,
   Sliders,
   Square,
@@ -32,6 +31,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  InteractivePromptBanner,
   JobProgressBar,
   JobStatusBadge,
   Select,
@@ -62,11 +62,10 @@ export interface LoraTrainAndColabPanelProps {
     vramMib: number,
     resume: boolean,
   ) => Promise<void>;
-  readonly onSyncColab: (sessionName?: string) => Promise<void>;
+  readonly onSyncColab: (sessionName?: string, checkpoint?: string) => Promise<void>;
   readonly onFetchColabModels: (sessionName?: string) => Promise<void>;
   readonly onApproveJob: (jobId: string) => Promise<void>;
   readonly onRejectJob: (jobId: string) => Promise<void>;
-  readonly onReplyJobInput: (jobId: string, value: string) => Promise<void>;
   readonly onCancelJob: (jobId: string) => Promise<void>;
 }
 
@@ -88,7 +87,6 @@ export function LoraTrainAndColabPanel({
   onFetchColabModels,
   onApproveJob,
   onRejectJob,
-  onReplyJobInput,
   onCancelJob,
 }: LoraTrainAndColabPanelProps) {
   const { t } = useI18n();
@@ -97,11 +95,11 @@ export function LoraTrainAndColabPanel({
   const [sessionName, setSessionName] = useState(readiness?.sessionName ?? "");
   const [selectedCheckpoint, setSelectedCheckpoint] = useState("__latest__");
   const [resume, setResume] = useState(false);
-  const [promptInput, setPromptInput] = useState("");
 
   const effectiveVram =
     readiness?.vramTotalMib && readiness.vramTotalMib > 0 ? readiness.vramTotalMib : vramMib;
   const effectiveSession = sessionName.trim() || readiness?.sessionName || undefined;
+  const effectiveCheckpoint = selectedCheckpoint === "__latest__" ? undefined : selectedCheckpoint;
 
   const datasetValue =
     activeItemCount > 0
@@ -287,31 +285,9 @@ export function LoraTrainAndColabPanel({
                   </Button>
                 </div>
               </div>
-            ) : null}
-            {activeTrainJob.status === "waitingInput" && activeTrainJob.pendingPrompt ? (
-              <div className="flex items-center gap-2">
-                <Input
-                  type={activeTrainJob.pendingPrompt.secret ? "password" : "text"}
-                  value={promptInput}
-                  onChange={(e) => setPromptInput(e.currentTarget.value)}
-                  placeholder={t("prompt.waitingInput.placeholder")}
-                  aria-label={t("prompt.waitingInput.title")}
-                />
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!promptInput.trim()}
-                  onClick={() => {
-                    const val = promptInput.trim();
-                    setPromptInput("");
-                    void onReplyJobInput(activeTrainJob.id, val);
-                  }}
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{t("common.confirm")}</span>
-                </Button>
-              </div>
-            ) : null}
+            ) : (
+              <InteractivePromptBanner job={activeTrainJob} />
+            )}
             {logLines.length > 0 ? (
               <div className="max-h-36 overflow-y-auto rounded bg-[var(--bg-stage)] p-2 font-mono text-[11px] text-zinc-200">
                 {logLines.slice(-40).map((ln, idx) => (
@@ -454,7 +430,7 @@ export function LoraTrainAndColabPanel({
                 size="sm"
                 variant="secondary"
                 disabled={busy}
-                onClick={() => void onSyncColab(effectiveSession)}
+                onClick={() => void onSyncColab(effectiveSession, effectiveCheckpoint)}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{t("lora.trainSyncBtn")}</span>
@@ -521,7 +497,7 @@ export function LoraTrainAndColabPanel({
                   size="sm"
                   variant="secondary"
                   disabled={busy}
-                  onClick={() => void onSyncColab(effectiveSession)}
+                  onClick={() => void onSyncColab(effectiveSession, effectiveCheckpoint)}
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{t("loraColab.deploy")}</span>

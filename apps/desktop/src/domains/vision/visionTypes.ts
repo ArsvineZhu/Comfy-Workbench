@@ -9,6 +9,7 @@ import type {
   WatermarkRect,
 } from "@comfy-workbench/protocol";
 import type { Translate } from "../../infra/i18n";
+import { canonicalTagName, splitCommaTags } from "../../infra/tagSyntax";
 import { evaluateFailClosedShield, formatBinaryBytes } from "../../ui";
 
 export type SubjectPreviewMode = "original" | "cutout" | "overlay" | "mask" | "watermarks";
@@ -241,6 +242,25 @@ export function mergeHydratedTags(
     });
   }
 
+  for (const eff of effectiveTags) {
+    const raw = eff.trim();
+    const key = raw.toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const uState = userStateByTag.get(key) ?? "none";
+    if (uState === "removed") continue;
+    const dict = zhLookup[key] ?? zhLookup[raw];
+    rows.push({
+      tag: raw,
+      category: "general",
+      score: 1,
+      userState: uState,
+      effective: true,
+      zh: dict?.zh,
+      redacted: Boolean(dict?.redacted),
+    });
+  }
+
   return rows.sort((a, b) => {
     if (a.userState === "added" && b.userState !== "added") return -1;
     if (b.userState === "added" && a.userState !== "added") return 1;
@@ -251,8 +271,8 @@ export function mergeHydratedTags(
 export function splitTagList(raw: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const piece of raw.split(/[,\n\r]+/)) {
-    const cleaned = piece.trim().replace(/\s+/g, "_");
+  for (const piece of splitCommaTags(raw)) {
+    const cleaned = canonicalTagName(piece).replace(/\s+/g, "_");
     if (!cleaned) continue;
     const lower = cleaned.toLowerCase();
     if (!seen.has(lower)) {

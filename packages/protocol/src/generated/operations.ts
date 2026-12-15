@@ -440,6 +440,7 @@ export interface ComputeColabStageInput {
   readonly sessionName?: string;
   readonly stageProfile: string;
   readonly tiers?: readonly (string)[];
+  readonly include?: readonly (string)[];
   readonly includeDriveLoras: boolean;
 }
 
@@ -485,6 +486,9 @@ export interface ComputeColabUpInput {
   readonly sessionName?: string;
   readonly gpu?: string;
   readonly stageProfile?: string;
+  readonly tiers?: readonly (string)[];
+  readonly include?: readonly (string)[];
+  readonly includeDriveLoras?: boolean;
   readonly mountDrive: boolean;
   readonly openTunnel: boolean;
   readonly localPort?: number;
@@ -797,6 +801,7 @@ export interface ColabReadinessView {
 export interface LoraColabSyncInput {
   readonly projectName: string;
   readonly sessionName?: string;
+  readonly checkpoint?: string;
 }
 
 export interface LoraColabSyncOutput {
@@ -804,6 +809,7 @@ export interface LoraColabSyncOutput {
   readonly trainRunning: boolean;
   readonly exitCode?: number;
   readonly remoteCheckpoints: readonly (string)[];
+  readonly syncedCheckpoint?: string;
   readonly tailLog?: string;
 }
 
@@ -1094,6 +1100,8 @@ export interface RunView {
   readonly negative: string;
   readonly params: Record<string, unknown>;
   readonly outputs: readonly (RunOutputItem)[];
+  readonly error?: Contracts.APIError;
+  readonly nodeError?: Contracts.ComfyNodeErrorDetail;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -1492,7 +1500,7 @@ export interface OperationMap {
   readonly "compute.colab.stage": OperationSpec<ComputeColabStageInput, Contracts.JobView>;
   readonly "compute.colab.stop": OperationSpec<ComputeColabStopInput, ComputeStatusOutput>;
   readonly "compute.colab.tunnel": OperationSpec<ComputeColabTunnelInput, ComputeColabTunnelView>;
-  readonly "compute.colab.up": OperationSpec<ComputeColabUpInput, Contracts.JobView | Contracts.JobView>;
+  readonly "compute.colab.up": OperationSpec<ComputeColabUpInput, Contracts.JobView>;
   readonly "compute.local.start": OperationSpec<ComputeLocalStartInput, ComputeInstanceView>;
   readonly "compute.local.stop": OperationSpec<emptyInput, ComputeInstanceView>;
   readonly "compute.preflight": OperationSpec<emptyInput, PreflightReport>;
@@ -1532,7 +1540,7 @@ export interface OperationMap {
   readonly "lora.colab.fetchModels": OperationSpec<LoraColabFetchModelsInput, RemoteExecOutput>;
   readonly "lora.colab.readiness": OperationSpec<LoraProjectNameInput, ColabReadinessView>;
   readonly "lora.colab.sync": OperationSpec<LoraColabSyncInput, LoraColabSyncOutput>;
-  readonly "lora.colab.train": OperationSpec<LoraColabTrainInput, Contracts.JobView | Contracts.JobView>;
+  readonly "lora.colab.train": OperationSpec<LoraColabTrainInput, Contracts.JobView>;
   readonly "lora.items.batchTag": OperationSpec<LoraBatchTagInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
   readonly "lora.items.batchUpsert": OperationSpec<LoraBatchUpsertItemsInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;
   readonly "lora.items.delete": OperationSpec<LoraDeleteItemsInput, LoraProjectDetail | Contracts.ProposalInterceptResult>;

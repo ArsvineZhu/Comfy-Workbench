@@ -10,7 +10,7 @@ choices = ["zh-CN", "en-US"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.theme"
 impact = "Display language used across desktop UI labels and messages."
 
 [[setting]]
@@ -21,7 +21,7 @@ choices = ["dark", "light", "system"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.theme"
 impact = "Color scheme mode for the workbench interface."
 
 [[setting]]
@@ -32,7 +32,7 @@ choices = ["graphite", "slate", "zinc", "obsidian", "sand"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.theme"
 impact = "Neutral surface palette applied to panels and chrome."
 
 [[setting]]
@@ -43,7 +43,7 @@ choices = ["blue", "indigo", "cyan", "teal", "emerald", "amber", "rose", "violet
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.theme"
 impact = "Primary accent color for interactive controls and active states."
 
 [[setting]]
@@ -54,7 +54,8 @@ pattern = "^[A-Za-z0-9 _,-]+$"
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
+widget = "font"
 impact = "Font family stack for general UI typography."
 
 [[setting]]
@@ -65,7 +66,7 @@ choices = ["compact", "normal", "comfortable", "large"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
 impact = "Global UI density and typography scale preset."
 
 [[setting]]
@@ -76,7 +77,8 @@ pattern = "^[A-Za-z0-9 _,-]+$"
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
+widget = "font"
 impact = "Monospace font family used for prompts, logs, and diagnostics."
 
 [[setting]]
@@ -89,7 +91,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
+widget = "slider"
+unit = "px"
 impact = "Font size in pixels for monospace editors and log streams."
 
 [[setting]]
@@ -100,7 +104,7 @@ choices = ["ui", "mono", "system"]
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
 impact = "Font family style applied to Danbooru tag chips."
 
 [[setting]]
@@ -113,7 +117,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.typography"
+widget = "slider"
+unit = "px"
 impact = "Font size in pixels for prompt and dataset tag chips."
 
 [[setting]]
@@ -123,7 +129,7 @@ default = true
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "appearance"
+surface = "appearance.theme"
 impact = "Displays localized tag translations alongside canonical tag tokens."
 
 [[setting]]
@@ -135,7 +141,7 @@ max = 86400.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "generation"
+surface = "studio.generation"
 impact = "Maximum time to wait for a single generation run to finish."
 
 [[setting]]
@@ -148,7 +154,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "generation"
+surface = "studio.generation"
+widget = "exact"
+unit = "jobs"
 impact = "Batch count above which confirmation is required before queuing."
 
 [[setting]]
@@ -195,7 +203,10 @@ step = 4.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "studio"
+surface = "studio.gallery"
+widget = "preset"
+presets = [12, 16, 24, 36, 48, 64, 96]
+unit = "images"
 impact = "Maximum number of pinned reference images displayed in Studio."
 
 [[setting]]
@@ -252,7 +263,7 @@ default = false
 carrier = "preferences"
 audience = "owner"
 effect = "immediate"
-surface = "intelligence"
+surface = "intelligence.connection"
 impact = "Enables optional OpenAI-compatible LLM prompt assistance."
 
 [[setting]]
@@ -263,7 +274,7 @@ pattern = "^(|https?://[^\\s]+)$"
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "intelligence"
+surface = "intelligence.connection"
 dependsOn = ["intelligence.enabled"]
 impact = "Base URL of the OpenAI-compatible chat completions endpoint."
 
@@ -275,7 +286,7 @@ pattern = "^[A-Za-z0-9._:/-]+$"
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "intelligence"
+surface = "intelligence.connection"
 dependsOn = ["intelligence.enabled"]
 impact = "Model identifier requested for prompt refinement tasks."
 
@@ -288,7 +299,7 @@ max = 300.0
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "intelligence"
+surface = "intelligence.connection"
 dependsOn = ["intelligence.enabled"]
 impact = "HTTP request timeout for LLM intelligence calls."
 
@@ -302,7 +313,8 @@ step = 0.05
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "intelligence"
+surface = "intelligence.connection"
+widget = "slider"
 dependsOn = ["intelligence.enabled"]
 impact = "Sampling temperature passed to the intelligence model."
 
@@ -314,7 +326,7 @@ choices = ["cloud", "local", "auto"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
 impact = "Primary execution backend selected for ComfyUI workflows."
 
 [[setting]]
@@ -325,7 +337,7 @@ choices = ["auto", "local", "cloud"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
 impact = "Execution target policy for vision tagging and NSFW analysis."
 
 [[setting]]
@@ -336,7 +348,7 @@ choices = ["T4", "L4", "A100", "V100", "any"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
 impact = "Preferred cloud GPU accelerator tier requested on session allocation."
 
 [[setting]]
@@ -347,7 +359,7 @@ choices = ["wai", "noobai", "all", "none"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
 impact = "Default checkpoint staging profile mounted into remote sessions."
 
 [[setting]]
@@ -358,7 +370,8 @@ choices = ["required", "styleLora", "characterLora", "optionalExtra"]
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
+widget = "multiChoice"
 impact = "Asset tiers staged automatically when provisioning a cloud runtime."
 
 [[setting]]
@@ -368,7 +381,8 @@ default = []
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
+widget = "modelPicker"
 impact = "Additional model identifiers staged alongside the default profile."
 
 [[setting]]
@@ -378,7 +392,7 @@ default = true
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.routing"
 impact = "Mounts and symlinks Google Drive LoRA weights during cloud staging."
 
 [[setting]]
@@ -389,7 +403,7 @@ pattern = "^[A-Za-z0-9.:-]+$"
 carrier = "preferences"
 audience = "token"
 effect = "restart"
-surface = "compute"
+surface = "compute.local"
 impact = "Hostname or IP address of the local ComfyUI server."
 
 [[setting]]
@@ -402,7 +416,8 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "restart"
-surface = "compute"
+surface = "compute.local"
+widget = "exact"
 impact = "TCP port of the local ComfyUI server."
 
 [[setting]]
@@ -474,17 +489,6 @@ effect = "nextOperation"
 impact = "Chunk size in bytes for multipart file uploads to remote runtimes."
 
 [[setting]]
-key = "compute.colab.execChunkBytes"
-kind = "bytes"
-default = 524288
-min = 16384.0
-max = 33554432.0
-carrier = "tuning"
-audience = "internal"
-effect = "nextOperation"
-impact = "Maximum payload bytes streamed per remote kernel execution cell."
-
-[[setting]]
 key = "compute.stager.freeReserveBytes"
 kind = "bytes"
 default = 8589934592
@@ -493,7 +497,7 @@ max = 1099511627776.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "compute"
+surface = "compute.staging"
 impact = "Minimum free disk bytes preserved on remote VM storage during staging."
 
 [[setting]]
@@ -529,17 +533,6 @@ carrier = "tuning"
 audience = "internal"
 effect = "nextOperation"
 impact = "Maximum time allowed for tunnel process startup."
-
-[[setting]]
-key = "compute.tunnel.readyTimeout"
-kind = "duration"
-default = "20s"
-min = 1.0
-max = 600.0
-carrier = "tuning"
-audience = "internal"
-effect = "nextOperation"
-impact = "Timeout waiting for loopback tunnel readiness probe."
 
 [[setting]]
 key = "compute.tunnel.max429Recoveries"
@@ -597,7 +590,8 @@ step = 0.01
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "vision"
+surface = "vision.safety"
+widget = "slider"
 impact = "Classifier score threshold flagging explicit NSFW tag detections."
 
 [[setting]]
@@ -740,7 +734,8 @@ step = 0.01
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "vision"
+surface = "vision.tagging"
+widget = "slider"
 impact = "Default confidence cutoff displaying general Danbooru tags."
 
 [[setting]]
@@ -753,7 +748,8 @@ step = 0.01
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "vision"
+surface = "vision.tagging"
+widget = "slider"
 impact = "Minimum detector confidence for watermark bounding boxes."
 
 [[setting]]
@@ -778,7 +774,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "vision"
+surface = "vision.tagging"
+widget = "slider"
+unit = "colors"
 impact = "Maximum dominant color clusters persisted per indexed asset."
 
 [[setting]]
@@ -814,7 +812,7 @@ max = 86400.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "vision"
+surface = "vision.worker"
 impact = "Idle duration before releasing the local Python vision worker."
 
 [[setting]]
@@ -826,7 +824,7 @@ max = 300.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "vision"
+surface = "vision.worker"
 impact = "Per-image timeout for computer-vision inference calls."
 
 [[setting]]
@@ -850,7 +848,10 @@ step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "preset"
+presets = [256, 384, 512, 640, 768, 1024]
+unit = "px"
 impact = "Short-side pixel threshold below which dataset audit emits low-res warnings."
 
 [[setting]]
@@ -863,7 +864,10 @@ step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "preset"
+presets = [512, 640, 768, 896, 1024, 1280]
+unit = "px"
 impact = "Recommended minimum short-side resolution for SDXL/NoobAI LoRA training."
 
 [[setting]]
@@ -876,7 +880,10 @@ step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "preset"
+presets = [1024, 1280, 1536, 2048, 2560, 3072, 4096]
+unit = "px"
 impact = "Maximum long-side dimension before dataset downscaling is advised."
 
 [[setting]]
@@ -901,7 +908,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "slider"
+unit = "percent"
 impact = "Dataset share percentage above which single-character overrepresentation warns."
 
 [[setting]]
@@ -914,7 +923,8 @@ step = 0.01
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "slider"
 impact = "Confidence score above which auto-tags are classified as strong matches."
 
 [[setting]]
@@ -927,7 +937,8 @@ step = 0.01
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "slider"
 impact = "Confidence floor for weak reviewable auto-tag suggestions."
 
 [[setting]]
@@ -940,7 +951,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "exact"
+unit = "tags"
 impact = "Minimum cleaned caption tag count expected per training sample."
 
 [[setting]]
@@ -953,7 +966,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.audit"
+widget = "exact"
+unit = "tags"
 impact = "Maximum cleaned caption tag count before over-tagging warnings fire."
 
 [[setting]]
@@ -1026,7 +1041,10 @@ step = 64.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "lora"
+surface = "lora.train"
+widget = "preset"
+presets = [512, 768, 1024, 1280, 1536]
+unit = "px"
 impact = "Default base training resolution for new LoRA projects."
 
 [[setting]]
@@ -1039,7 +1057,8 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "lora"
+surface = "lora.train"
+widget = "exact"
 impact = "Default deterministic PRNG seed for LoRA training runs."
 
 [[setting]]
@@ -1052,7 +1071,8 @@ step = 0.00001
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "lora"
+surface = "lora.train"
+widget = "exact"
 impact = "Default text encoder learning rate (0 freezes text encoders)."
 
 [[setting]]
@@ -1101,7 +1121,9 @@ step = 1.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.calibration"
+widget = "slider"
+unit = "lStar"
 impact = "Target CIELAB L* lightness mean for balanced illustration datasets."
 
 [[setting]]
@@ -1114,7 +1136,9 @@ step = 0.5
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.calibration"
+widget = "slider"
+unit = "deltaL"
 impact = "Allowed deviation around targetLMean before luminance drift warns."
 
 [[setting]]
@@ -1127,7 +1151,9 @@ step = 0.5
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "lora"
+surface = "lora.calibration"
+widget = "slider"
+unit = "deltaE"
 impact = "CIELAB a*/b* chromatic cast magnitude triggering color-bias warnings."
 
 [[setting]]
@@ -1187,18 +1213,6 @@ effect = "immediate"
 impact = "Maximum quick-tag entries allowed inside one group."
 
 [[setting]]
-key = "lora.progress.headLines"
-kind = "int"
-default = 100
-min = 10.0
-max = 10000.0
-step = 10.0
-carrier = "tuning"
-audience = "internal"
-effect = "nextOperation"
-impact = "Number of initial trainer stdout lines pinned in training logs."
-
-[[setting]]
 key = "lora.progress.tailLines"
 kind = "int"
 default = 2000
@@ -1218,7 +1232,7 @@ pattern = "^[^\\x00]+$"
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "lora"
+surface = "lora.cloud"
 impact = "Mounted Google Drive root directory inside cloud training notebooks."
 
 [[setting]]
@@ -1229,7 +1243,7 @@ pattern = "^[^\\x00]+$"
 carrier = "preferences"
 audience = "token"
 effect = "nextOperation"
-surface = "lora"
+surface = "lora.cloud"
 impact = "Mounted Google Drive output directory for trained LoRA checkpoints."
 
 [[setting]]
@@ -1474,7 +1488,7 @@ step = 1.0
 carrier = "tuning"
 audience = "internal"
 effect = "nextOperation"
-impact = "Number of recent stderr lines buffered per managed child process."
+impact = "Recent stderr ring buffer capacity in KiB per managed child process."
 
 [[setting]]
 key = "external.worker.rpcTimeout"
@@ -1498,18 +1512,6 @@ carrier = "tuning"
 audience = "internal"
 effect = "nextOperation"
 impact = "Bounding box pixel dimension for generated WebP/PNG asset thumbnails."
-
-[[setting]]
-key = "assets.lruEvictEvery"
-kind = "int"
-default = 32
-min = 1.0
-max = 4096.0
-step = 1.0
-carrier = "tuning"
-audience = "internal"
-effect = "immediate"
-impact = "Write cadence triggering thumbnail/cache LRU eviction checks."
 
 [[setting]]
 key = "auth.proposals.maxBatch"
@@ -1543,7 +1545,7 @@ max = 31536000.0
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "security"
+surface = "security.tokens"
 impact = "Default validity duration assigned to newly minted access tokens."
 
 [[setting]]
@@ -1555,7 +1557,7 @@ max = 63072000.0
 carrier = "preferences"
 audience = "owner"
 effect = "nextOperation"
-surface = "security"
+surface = "security.tokens"
 impact = "Maximum allowed validity duration when minting or refreshing tokens."
 
 [[setting]]
@@ -1579,7 +1581,10 @@ step = 10.0
 carrier = "preferences"
 audience = "token"
 effect = "immediate"
-surface = "gallery"
+surface = "studio.gallery"
+widget = "preset"
+presets = [20, 40, 60, 80, 100, 120, 200]
+unit = "items"
 impact = "Number of asset cards fetched per gallery pagination page."
 
 [[setting]]
@@ -1593,52 +1598,6 @@ carrier = "tuning"
 audience = "internal"
 effect = "immediate"
 impact = "Maximum output lines retained in UI job log buffers."
-
-[[setting]]
-key = "ui.trace.ringSize"
-kind = "int"
-default = 200
-min = 16.0
-max = 10000.0
-step = 1.0
-carrier = "tuning"
-audience = "internal"
-effect = "immediate"
-impact = "Client-side diagnostic event ring buffer size before flush."
-
-[[setting]]
-key = "ui.trace.flushInterval"
-kind = "duration"
-default = "2s"
-min = 0.2
-max = 60.0
-carrier = "tuning"
-audience = "internal"
-effect = "immediate"
-impact = "Periodic interval flushing buffered UI diagnostic events to core."
-
-[[setting]]
-key = "ui.nsfwGuard.batchSize"
-kind = "int"
-default = 12
-min = 1.0
-max = 256.0
-step = 1.0
-carrier = "tuning"
-audience = "internal"
-effect = "immediate"
-impact = "Maximum thumbnails evaluated per UI NSFW guard batch."
-
-[[setting]]
-key = "ui.nsfwGuard.batchDebounce"
-kind = "duration"
-default = "16ms"
-min = 0.001
-max = 1.0
-carrier = "tuning"
-audience = "internal"
-effect = "immediate"
-impact = "Debounce window coalescing UI NSFW guard evaluation requests."
 
 [[setting]]
 key = "ui.subjectCanvas.maxPreviewDim"

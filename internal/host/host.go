@@ -85,7 +85,23 @@ func (h *Host) Status(ctx context.Context) (contract.HostStatus, error) {
 	if err != nil {
 		return contract.HostStatus{Kind: contract.HostFailed, Build: contract.Build}, err
 	}
-	return st, json.Unmarshal(raw, &st)
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return st, err
+	}
+	if h.rt != nil && h.rt.Config != nil {
+		tun := h.rt.Config.Tuning()
+		st.UITuning = &contract.UITuningView{
+			PaletteIntervalMs:         int(tun.Studio.Preview.PaletteInterval.Milliseconds()),
+			SampleSide:                tun.Studio.Preview.SampleSide,
+			HueFamilies:               tun.Studio.Preview.HueFamilies,
+			PreviewMaxColors:          tun.Studio.Preview.MaxColors,
+			JobLogMaxLines:            tun.Ui.JobLog.MaxLines,
+			SubjectCanvasMaxPreviewPx: tun.Ui.SubjectCanvas.MaxPreviewDim,
+			LoraGroupChipLimit:        tun.Ui.Lora.GroupChipLimit,
+			LoraFlatChipLimit:         tun.Ui.Lora.FlatChipLimit,
+		}
+	}
+	return st, nil
 }
 
 func (h *Host) Shutdown(ctx context.Context) error {
@@ -99,15 +115,18 @@ func (h *Host) Shutdown(ctx context.Context) error {
 		h.serveWG.Wait()
 		if rt := h.Runtime(); rt != nil {
 			hadActive := h.Work() != nil && h.Work().HasActiveJobs()
-			pendingRestart := len(h.Config().PendingRestart())
+			pendingRestart := 0
+			if h.Config() != nil {
+				pendingRestart = len(h.Config().PendingRestart())
+			}
+			if h.Work() != nil {
+				_ = h.Work().Shutdown(ctx)
+			}
 			for i := len(rt.closers) - 1; i >= 0; i-- {
 				_ = rt.closers[i](ctx)
 			}
 			if h.Auth() != nil {
 				h.Auth().Close()
-			}
-			if h.Work() != nil {
-				_ = h.Work().Shutdown(ctx)
 			}
 			for _, cli := range []*http.Client{rt.LoopbackHTTP, rt.ExternalHTTP} {
 				if cli != nil {

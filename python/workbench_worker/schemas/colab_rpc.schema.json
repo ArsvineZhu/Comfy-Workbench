@@ -2,6 +2,100 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ColabRpcSchemaBundle",
   "type": "object",
+  "x-methods": {
+    "colab.auth.complete": {
+      "params": "#/$defs/ColabAuthCompleteParams",
+      "result": "#/$defs/ColabOkResult"
+    },
+    "colab.auth.logout": {
+      "params": "#/$defs/ColabEmptyParams",
+      "result": "#/$defs/ColabOkResult"
+    },
+    "colab.auth.start": {
+      "params": "#/$defs/ColabEmptyParams",
+      "result": "#/$defs/ColabAuthStartResult"
+    },
+    "colab.auth.status": {
+      "params": "#/$defs/ColabEmptyParams",
+      "result": "#/$defs/ColabAuthStatusResult"
+    },
+    "colab.clear_ssh_sessions": {
+      "params": "#/$defs/ColabClearSshParams",
+      "result": "#/$defs/ColabClearSshResult"
+    },
+    "colab.drive.check": {
+      "params": "#/$defs/ColabDriveParams",
+      "result": "#/$defs/ColabDriveResult"
+    },
+    "colab.drive.mount": {
+      "params": "#/$defs/ColabDriveParams",
+      "result": "#/$defs/ColabDriveResult"
+    },
+    "colab.exec": {
+      "params": "#/$defs/ColabExecParams",
+      "result": "#/$defs/ColabExecResult"
+    },
+    "colab.kernel.delete": {
+      "params": "#/$defs/ColabKernelDeleteParams",
+      "result": "#/$defs/ColabKernelDeleteResult"
+    },
+    "colab.kernel.list": {
+      "params": "#/$defs/ColabKernelListParams",
+      "result": "#/$defs/ColabKernelListResult"
+    },
+    "colab.kernel.start_bg": {
+      "params": "#/$defs/ColabKernelStartBgParams",
+      "result": "#/$defs/ColabKernelStartBgResult"
+    },
+    "colab.lora.fetch_models": {
+      "params": "#/$defs/ColabLoraFetchModelsParams",
+      "result": "#/$defs/ColabExecResult"
+    },
+    "colab.lora.readiness": {
+      "params": "#/$defs/ColabLoraReadinessParams",
+      "result": "#/$defs/ColabLoraReadinessResult"
+    },
+    "colab.lora.train_start": {
+      "params": "#/$defs/ColabLoraTrainStartParams",
+      "result": "#/$defs/ColabLoraTrainStartResult"
+    },
+    "colab.lora.train_sync": {
+      "params": "#/$defs/ColabLoraTrainSyncParams",
+      "result": "#/$defs/ColabLoraTrainSyncResult"
+    },
+    "colab.sessions.create": {
+      "params": "#/$defs/ColabSessionCreateParams",
+      "result": "#/$defs/ColabSessionCreateResult"
+    },
+    "colab.sessions.list": {
+      "params": "#/$defs/ColabSessionsListParams",
+      "result": "#/$defs/ColabSessionsListResult"
+    },
+    "colab.sessions.stop": {
+      "params": "#/$defs/ColabSessionStopParams",
+      "result": "#/$defs/ColabSessionStopResult"
+    },
+    "colab.sessions.usage": {
+      "params": "#/$defs/ColabUsageParams",
+      "result": "#/$defs/ColabUsageResult"
+    },
+    "colab.stage_models": {
+      "params": "#/$defs/ColabStageModelsParams",
+      "result": "#/$defs/ColabStageModelsResult"
+    },
+    "colab.sync_share_url": {
+      "params": "#/$defs/ColabSyncShareUrlParams",
+      "result": "#/$defs/ColabExecResult"
+    },
+    "colab.upload_chunked": {
+      "params": "#/$defs/ColabUploadChunkedParams",
+      "result": "#/$defs/ColabUploadChunkedResult"
+    },
+    "colab.vision_batch": {
+      "params": "#/$defs/ColabVisionBatchParams",
+      "result": "#/$defs/ColabVisionBatchResult"
+    }
+  },
   "properties": {
     "authCompleteParams": {
       "$ref": "#/$defs/ColabAuthCompleteParams"
@@ -23,6 +117,9 @@
     },
     "driveResult": {
       "$ref": "#/$defs/ColabDriveResult"
+    },
+    "emptyParams": {
+      "$ref": "#/$defs/ColabEmptyParams"
     },
     "execParams": {
       "$ref": "#/$defs/ColabExecParams"
@@ -48,6 +145,27 @@
     "kernelStartBgResult": {
       "$ref": "#/$defs/ColabKernelStartBgResult"
     },
+    "loraFetchModelsParams": {
+      "$ref": "#/$defs/ColabLoraFetchModelsParams"
+    },
+    "loraReadinessParams": {
+      "$ref": "#/$defs/ColabLoraReadinessParams"
+    },
+    "loraReadinessResult": {
+      "$ref": "#/$defs/ColabLoraReadinessResult"
+    },
+    "loraTrainStartParams": {
+      "$ref": "#/$defs/ColabLoraTrainStartParams"
+    },
+    "loraTrainStartResult": {
+      "$ref": "#/$defs/ColabLoraTrainStartResult"
+    },
+    "loraTrainSyncParams": {
+      "$ref": "#/$defs/ColabLoraTrainSyncParams"
+    },
+    "loraTrainSyncResult": {
+      "$ref": "#/$defs/ColabLoraTrainSyncResult"
+    },
     "okResult": {
       "$ref": "#/$defs/ColabOkResult"
     },
@@ -63,14 +181,29 @@
     "sessionStopResult": {
       "$ref": "#/$defs/ColabSessionStopResult"
     },
+    "sessionsListParams": {
+      "$ref": "#/$defs/ColabSessionsListParams"
+    },
     "sessionsListResult": {
       "$ref": "#/$defs/ColabSessionsListResult"
+    },
+    "stageModelsParams": {
+      "$ref": "#/$defs/ColabStageModelsParams"
+    },
+    "stageModelsResult": {
+      "$ref": "#/$defs/ColabStageModelsResult"
+    },
+    "syncShareUrlParams": {
+      "$ref": "#/$defs/ColabSyncShareUrlParams"
     },
     "uploadChunkedParams": {
       "$ref": "#/$defs/ColabUploadChunkedParams"
     },
     "uploadChunkedResult": {
       "$ref": "#/$defs/ColabUploadChunkedResult"
+    },
+    "usageParams": {
+      "$ref": "#/$defs/ColabUsageParams"
     },
     "usageResult": {
       "$ref": "#/$defs/ColabUsageResult"
@@ -86,17 +219,30 @@
     "authStatusResult",
     "authStartResult",
     "authCompleteParams",
+    "emptyParams",
     "okResult",
+    "sessionsListParams",
     "sessionsListResult",
     "sessionCreateParams",
     "sessionCreateResult",
     "sessionStopParams",
     "sessionStopResult",
+    "usageParams",
     "usageResult",
     "driveParams",
     "driveResult",
     "execParams",
     "execResult",
+    "stageModelsParams",
+    "stageModelsResult",
+    "syncShareUrlParams",
+    "loraReadinessParams",
+    "loraReadinessResult",
+    "loraFetchModelsParams",
+    "loraTrainStartParams",
+    "loraTrainStartResult",
+    "loraTrainSyncParams",
+    "loraTrainSyncResult",
     "uploadChunkedParams",
     "uploadChunkedResult",
     "kernelListParams",
@@ -110,21 +256,25 @@
     "clearSshParams",
     "clearSshResult"
   ],
+  "additionalProperties": false,
   "$defs": {
     "ColabAuthCompleteParams": {
       "type": "object",
       "properties": {
         "code": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "flowId": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "flowId",
         "code"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabAuthStartResult": {
       "type": "object",
@@ -139,7 +289,8 @@
       "required": [
         "flowId",
         "authUrl"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabAuthStatusResult": {
       "type": "object",
@@ -168,23 +319,27 @@
       },
       "required": [
         "authenticated"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabClearSshParams": {
       "type": "object",
       "properties": {
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "session",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabClearSshResult": {
       "type": "object",
@@ -197,34 +352,40 @@
       },
       "required": [
         "cleared"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabDriveParams": {
       "type": "object",
       "properties": {
         "driveRoot": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "promptTimeoutS": {
           "type": [
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "session",
         "driveRoot",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabDriveResult": {
       "type": "object",
@@ -235,7 +396,13 @@
       },
       "required": [
         "mounted"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "ColabEmptyParams": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
     },
     "ColabExecParams": {
       "type": "object",
@@ -262,13 +429,16 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "script": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "stream": {
           "type": [
@@ -287,7 +457,8 @@
       "required": [
         "session",
         "script"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabExecResult": {
       "type": "object",
@@ -303,27 +474,32 @@
       "required": [
         "exitCode",
         "output"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelDeleteParams": {
       "type": "object",
       "properties": {
         "kernelId": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "session",
         "kernelId",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelDeleteResult": {
       "type": "object",
@@ -334,7 +510,8 @@
       },
       "required": [
         "deleted"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelInfo": {
       "type": "object",
@@ -353,23 +530,27 @@
         "id",
         "name",
         "executionState"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelListParams": {
       "type": "object",
       "properties": {
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "session",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelListResult": {
       "type": "object",
@@ -383,13 +564,15 @@
       },
       "required": [
         "kernels"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelStartBgParams": {
       "type": "object",
       "properties": {
         "code": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "env": {
           "type": [
@@ -401,14 +584,17 @@
           }
         },
         "readyMarker": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "readyTimeoutS": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -416,7 +602,8 @@
         "code",
         "readyMarker",
         "readyTimeoutS"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabKernelStartBgResult": {
       "type": "object",
@@ -431,7 +618,434 @@
       "required": [
         "kernelId",
         "output"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraFetchModelsParams": {
+      "type": "object",
+      "properties": {
+        "driveRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ColabModelSpecDto"
+              }
+            ]
+          }
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "verifyExistingSha256": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "projectName",
+        "driveRoot",
+        "models",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraReadinessParams": {
+      "type": "object",
+      "properties": {
+        "baseModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "driveRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loraRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "session",
+        "projectName",
+        "baseModel",
+        "driveRoot",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraReadinessResult": {
+      "type": "object",
+      "properties": {
+        "baseModelReady": {
+          "type": "boolean"
+        },
+        "gpuName": {
+          "type": "string"
+        },
+        "remoteCheckpoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sdScriptsReady": {
+          "type": "boolean"
+        },
+        "trainPid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "trainRunning": {
+          "type": "boolean"
+        },
+        "venvReady": {
+          "type": "boolean"
+        },
+        "vramFreeMib": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "vramTotalMib": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "venvReady",
+        "sdScriptsReady",
+        "baseModelReady",
+        "gpuName",
+        "vramFreeMib",
+        "vramTotalMib",
+        "trainRunning",
+        "trainPid",
+        "remoteCheckpoints"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraTrainStartParams": {
+      "type": "object",
+      "properties": {
+        "archivePath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "driveRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loraRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maxTrainEpochs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "minFreeVramMib": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "modelSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "partPaths": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "resume": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stepsPerEpoch": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "totalSteps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "session",
+        "projectName",
+        "baseModel",
+        "archivePath",
+        "driveRoot",
+        "loraRoot",
+        "minFreeVramMib",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraTrainStartResult": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "output": {
+          "type": "string"
+        },
+        "trainPid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        }
+      },
+      "required": [
+        "exitCode",
+        "output",
+        "trainPid"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraTrainSyncParams": {
+      "type": "object",
+      "properties": {
+        "checkpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driveRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loraRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tailLines": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "session",
+        "projectName",
+        "loraRoot",
+        "tailLines",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
+    },
+    "ColabLoraTrainSyncResult": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "remoteCheckpoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "syncedCheckpoint": {
+          "type": "string"
+        },
+        "tailLog": {
+          "type": "string"
+        },
+        "trainPid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "trainRunning": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectName",
+        "trainRunning",
+        "exitCode",
+        "remoteCheckpoints",
+        "tailLog"
+      ],
+      "additionalProperties": false
+    },
+    "ColabModelSpecDto": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "dest": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "rel": {
+          "type": "string"
+        },
+        "releaseAsset": {
+          "type": "string"
+        },
+        "saveAs": {
+          "type": "string"
+        },
+        "save_as": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "source": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "ColabOkResult": {
       "type": "object",
@@ -442,14 +1056,16 @@
       },
       "required": [
         "ok"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabSessionCreateParams": {
       "type": "object",
       "properties": {
         "assignTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "gpu": {
           "type": [
@@ -459,7 +1075,8 @@
         },
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "retries": {
           "type": [
@@ -469,15 +1086,25 @@
           "format": "uint32",
           "minimum": 0
         },
+        "retryDelayS": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "minimum": 0.0
+        },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "session",
         "assignTimeout",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabSessionCreateResult": {
       "type": "object",
@@ -488,7 +1115,8 @@
       },
       "required": [
         "session"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabSessionInfo": {
       "type": "object",
@@ -519,7 +1147,8 @@
         "shape",
         "variant",
         "isTracked"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabSessionStopParams": {
       "type": "object",
@@ -538,7 +1167,8 @@
         },
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "session": {
           "type": [
@@ -548,13 +1178,15 @@
         },
         "verifyTimeoutS": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         }
       },
       "required": [
         "queryTimeout",
         "verifyTimeoutS"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabSessionStopResult": {
       "type": "object",
@@ -565,7 +1197,22 @@
       },
       "required": [
         "stopped"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "ColabSessionsListParams": {
+      "type": "object",
+      "properties": {
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        }
+      },
+      "required": [
+        "queryTimeout"
+      ],
+      "additionalProperties": false
     },
     "ColabSessionsListResult": {
       "type": "object",
@@ -579,7 +1226,147 @@
       },
       "required": [
         "sessions"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "ColabStageModelsParams": {
+      "type": "object",
+      "properties": {
+        "driveRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "forceSetup": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "includeDriveLoras": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "models": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ColabModelSpecDto"
+          }
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "promptIdeDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "remotePort": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tuning": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "profile",
+        "driveRoot",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
+    },
+    "ColabStageModelsResult": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "output": {
+          "type": "string"
+        },
+        "stageProfile": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "exitCode",
+        "output",
+        "stageProfile"
+      ],
+      "additionalProperties": false
+    },
+    "ColabSyncShareUrlParams": {
+      "type": "object",
+      "properties": {
+        "destSubdir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driveRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shareUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "shareUrl",
+        "driveRoot",
+        "queryTimeout"
+      ],
+      "additionalProperties": false
     },
     "ColabUploadChunkedParams": {
       "type": "object",
@@ -592,16 +1379,28 @@
           ]
         },
         "localPath": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
+        },
+        "partBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 1
         },
         "partPrefix": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "remoteTmpPath": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "session": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "sshKeyPath": {
           "type": [
@@ -619,7 +1418,8 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         }
       },
       "required": [
@@ -628,7 +1428,8 @@
         "remoteTmpPath",
         "partPrefix",
         "uploadPartBytes"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabUploadChunkedResult": {
       "type": "object",
@@ -646,7 +1447,22 @@
       "required": [
         "partPaths",
         "usedSshFallback"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "ColabUsageParams": {
+      "type": "object",
+      "properties": {
+        "queryTimeout": {
+          "type": "number",
+          "format": "double",
+          "minimum": 0.1
+        }
+      },
+      "required": [
+        "queryTimeout"
+      ],
+      "additionalProperties": false
     },
     "ColabUsageResult": {
       "type": "object",
@@ -669,22 +1485,26 @@
         "balance",
         "rateHourly",
         "activeAssignments"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabVisionBatchItem": {
       "type": "object",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "imagePath": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "id",
         "imagePath"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabVisionBatchParams": {
       "type": "object",
@@ -695,18 +1515,22 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 32
         },
         "execTimeoutS": {
           "type": [
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "generalThreshold": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.0,
+          "maximum": 1.0
         },
         "inputSide": {
           "type": [
@@ -726,6 +1550,8 @@
           "type": "object",
           "additionalProperties": {
             "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
             "items": {
               "type": [
                 "string",
@@ -750,11 +1576,14 @@
         },
         "queryTimeout": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.1
         },
         "rawThreshold": {
           "type": "number",
-          "format": "double"
+          "format": "double",
+          "minimum": 0.0,
+          "maximum": 1.0
         },
         "session": {
           "type": [
@@ -767,7 +1596,9 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "minimum": 0.0,
+          "maximum": 1.0
         },
         "u2netInputSide": {
           "type": [
@@ -796,7 +1627,8 @@
         "rawThreshold",
         "generalThreshold",
         "queryTimeout"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabVisionBatchResult": {
       "type": "object",
@@ -814,7 +1646,8 @@
       "required": [
         "session",
         "results"
-      ]
+      ],
+      "additionalProperties": false
     },
     "ColabVisionBatchResultItem": {
       "type": "object",
@@ -848,7 +1681,8 @@
       },
       "required": [
         "categories"
-      ]
+      ],
+      "additionalProperties": false
     },
     "PaletteSwatchDto": {
       "type": "object",
@@ -885,7 +1719,8 @@
         "g",
         "b",
         "fraction"
-      ]
+      ],
+      "additionalProperties": false
     },
     "VisionOklabResult": {
       "type": "object",
@@ -928,7 +1763,8 @@
         "averageHex",
         "selectedAverageHex",
         "swatches"
-      ]
+      ],
+      "additionalProperties": false
     }
   }
 }

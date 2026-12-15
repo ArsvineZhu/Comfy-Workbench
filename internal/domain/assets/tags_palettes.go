@@ -24,8 +24,8 @@ var fallbackNSFWList = []string{
 }
 
 func (s *Service) isNSFWTag(tag string) bool {
-	if s.vision != nil && s.vision.IsNSFWTag(tag) {
-		return true
+	if s.vision != nil {
+		return s.vision.IsNSFWTag(tag)
 	}
 	norm := normalizeAssetTag(tag)
 	return norm != "" && slices.Contains(fallbackNSFWList, norm)
@@ -74,7 +74,7 @@ func (s *Service) filterTagsViewForAccess(access auth.Access, tv contract.AssetT
 }
 
 func normalizeAssetTag(raw string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), "_")
+	return contract.CanonicalTagKey(raw)
 }
 
 func sortAutoTagScores(tags []contract.AssetTagScore) {

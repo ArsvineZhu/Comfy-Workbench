@@ -3,6 +3,7 @@ package training
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
@@ -21,28 +22,33 @@ import (
 	"strings"
 )
 
-// Prepare materializes the sd-scripts dataset directory, cleaned .txt captions,
+// Prepare materializes the sd-scripts dataset directory, cleaned .txt captions, RGBA alpha-masked PNGs, and TOML configs.
 func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.LoraPrepareInput) (contract.LoraPreparedDatasetView, error) {
+	view, _, err := s.prepareWithPlan(ctx, access, in)
+	return view, err
+}
+
+func (s *Service) prepareWithPlan(ctx context.Context, access auth.Access, in contract.LoraPrepareInput) (contract.LoraPreparedDatasetView, contract.TrainingPlanView, error) {
 	detail, err := s.GetProject(ctx, access, in.ProjectName)
 	if err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	defaultTrainingRoot := filepath.Join(s.dataDir, "training")
 	outDir := strings.TrimSpace(in.OutputDir)
 	if outDir == "" {
 		outDir = filepath.Join(defaultTrainingRoot, detail.Summary.Name)
 	} else {
-		if hasParentTraversal(outDir) {
-			return contract.LoraPreparedDatasetView{}, diag.NewFault(contract.ErrValidation, "outputDir must not contain parent traversal segments", map[string]any{"outputDir": in.OutputDir})
+		if contract.HasParentTraversal(outDir) {
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, diag.NewFault(contract.ErrValidation, "outputDir must not contain parent traversal segments", map[string]any{"outputDir": in.OutputDir})
 		}
 		outDir = filepath.Clean(outDir)
-		if !access.IsOwner() && access.CallerID() != "" && !isWithinRoot(outDir, defaultTrainingRoot) {
-			return contract.LoraPreparedDatasetView{}, diag.NewFault(contract.ErrValidation, "non-owner callers may only prepare datasets within the managed training directory", map[string]any{"outputDir": in.OutputDir})
+		if !access.IsOwner() && access.CallerID() != "" && !contract.IsWithinRoot(defaultTrainingRoot, outDir) {
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, diag.NewFault(contract.ErrValidation, "non-owner callers may only prepare datasets within the managed training directory", map[string]any{"outputDir": in.OutputDir})
 		}
 	}
 	subsetDir := filepath.Join(outDir, "02_dataset", "1_subject")
 	if err := os.MkdirAll(subsetDir, 0o700); err != nil {
-		return contract.LoraPreparedDatasetView{}, diag.Wrap(err, contract.ErrDataDirUnusable, "failed to create training dataset subset directory", nil)
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, diag.Wrap(err, contract.ErrDataDirUnusable, "failed to create training dataset subset directory", nil)
 	}
 	blacklist := s.buildBlacklistSet(detail.Config)
 	trigger := strings.TrimSpace(detail.Summary.TriggerWord)
@@ -55,11 +61,11 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 		}
 		srcPath, pErr := s.resolveImagePath(ctx, item.SHA256)
 		if pErr != nil {
-			return contract.LoraPreparedDatasetView{}, pErr
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, pErr
 		}
 		img, dErr := decodeTrainingImage(srcPath)
 		if dErr != nil {
-			return contract.LoraPreparedDatasetView{}, diag.Wrap(dErr, contract.ErrValidation, "cannot decode dataset image during prepare", map[string]any{"sha256": item.SHA256})
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, diag.Wrap(dErr, contract.ErrValidation, "cannot decode dataset image during prepare", map[string]any{"sha256": item.SHA256})
 		}
 		shortSHA := item.SHA256
 		if len(shortSHA) > 0x0c {
@@ -69,59 +75,59 @@ func (s *Service) Prepare(ctx context.Context, access auth.Access, in contract.L
 		var pngBytes []byte
 		if len(item.MaskRects) > 0 {
 			if pngBytes, err = encodeLosslessPNG(buildAlphaMaskedNRGBA(img, item.MaskRects)); err != nil {
-				return contract.LoraPreparedDatasetView{}, err
+				return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 			}
 			maskedImages++
 		} else {
 			rawBytes, rErr := os.ReadFile(srcPath)
 			if rErr != nil {
-				return contract.LoraPreparedDatasetView{}, rErr
+				return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, rErr
 			}
 			if isPNGHeader(rawBytes) {
 				pngBytes = rawBytes
 			} else if pngBytes, err = encodeLosslessPNG(buildAlphaMaskedNRGBA(img, nil)); err != nil {
-				return contract.LoraPreparedDatasetView{}, err
+				return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 			}
 		}
 		if err := store.CommitBytes(filepath.Join(subsetDir, stem+".png"), pngBytes); err != nil {
-			return contract.LoraPreparedDatasetView{}, err
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 		}
 		caption := cleanItemCaption(itemCaptionTokens(item), trigger, triggerNorm, blacklist)
 		if err := store.CommitBytes(filepath.Join(subsetDir, stem+".txt"), []byte(caption)); err != nil {
-			return contract.LoraPreparedDatasetView{}, err
+			return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 		}
 		activeImages++
 	}
 	if activeImages == 0 {
-		return contract.LoraPreparedDatasetView{}, diag.NewFault(contract.ErrValidation, "project has zero active images to prepare", map[string]any{"projectName": detail.Summary.Name})
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, diag.NewFault(contract.ErrValidation, "project has zero active images to prepare", map[string]any{"projectName": detail.Summary.Name})
 	}
 	hasMasks := maskedImages > 0
 	plan, err := s.computePlan(detail, activeImages, hasMasks, in.VramMiB)
 	if err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	datasetTOMLPath := filepath.Join(outDir, "dataset.toml")
 	trainTOMLPath := filepath.Join(outDir, "train_config.toml")
 	dsBytes, err := s.RenderDatasetTOML(plan, subsetDir, hasMasks)
 	if err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	if err := store.CommitBytes(datasetTOMLPath, dsBytes); err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	trBytes, err := s.RenderTrainConfigTOML(plan, datasetTOMLPath, filepath.Join(outDir, "04_output", "checkpoints"))
 	if err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	if err := store.CommitBytes(trainTOMLPath, trBytes); err != nil {
-		return contract.LoraPreparedDatasetView{}, err
+		return contract.LoraPreparedDatasetView{}, contract.TrainingPlanView{}, err
 	}
 	return contract.LoraPreparedDatasetView{
 		ProjectName: detail.Summary.Name, OutputDir: outDir, SubsetDir: subsetDir,
 		DatasetConfigPath: datasetTOMLPath, TrainConfigPath: trainTOMLPath,
 		ActiveImages: activeImages, MaskedImages: maskedImages,
 		AlphaMaskEnabled: hasMasks, MaskedLossEnabled: plan.MaskedLoss,
-	}, nil
+	}, plan, nil
 }
 
 func buildAlphaMaskedNRGBA(src image.Image, rects []contract.WatermarkRect) *image.NRGBA {
@@ -161,7 +167,7 @@ func encodeLosslessPNG(img image.Image) ([]byte, error) {
 }
 
 func isPNGHeader(raw []byte) bool {
-	return len(raw) >= (1<<3) && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4e && raw[3] == 0x47
+	return len(raw) >= (1<<3) && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4e && raw[1+2] == 0x47
 }
 
 func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist map[string]bool) string {
@@ -180,18 +186,31 @@ func cleanItemCaption(tokens []string, trigger, triggerNorm string, blacklist ma
 }
 
 func archiveDirectoryTarGz(srcDir, dstTarGz string) error {
+	if err := os.MkdirAll(filepath.Dir(dstTarGz), 0o700); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstTarGz), ".bundle-*.tar.gz.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
 	absDst, _ := filepath.Abs(dstTarGz)
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	absTmp, _ := filepath.Abs(tmpPath)
+	cleanupTmp := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	gz := gzip.NewWriter(tmpFile)
 	tw := tar.NewWriter(gz)
-	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		if absPath, aErr := filepath.Abs(path); aErr == nil && absDst != "" && absPath == absDst {
+		if absPath, aErr := filepath.Abs(path); aErr == nil && ((absDst != "" && absPath == absDst) || (absTmp != "" && absPath == absTmp)) {
 			return nil
 		}
 		rel, err := filepath.Rel(srcDir, path)
@@ -218,17 +237,14 @@ func archiveDirectoryTarGz(srcDir, dstTarGz string) error {
 		_ = f.Close()
 		return copyErr
 	})
-	if err != nil {
-		_ = tw.Close()
-		_ = gz.Close()
+	if err := cmp.Or(walkErr, tw.Close(), gz.Close(), tmpFile.Sync(), tmpFile.Close()); err != nil {
+		cleanupTmp()
 		return err
 	}
-	if err := tw.Close(); err != nil {
-		_ = gz.Close()
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, dstTarGz); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := gz.Close(); err != nil {
-		return err
-	}
-	return store.CommitBytes(dstTarGz, buf.Bytes())
+	return nil
 }

@@ -7,7 +7,10 @@ import (
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -18,6 +21,8 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const maxUnixSocketPathLen = 96
 
 type unixPipeListener struct {
 	net.Listener
@@ -41,11 +46,34 @@ func ensurePrivateDataDir(dataDir string) error {
 	return nil
 }
 
+func resolveUnixSocketPath(dataDir string) string {
+	sockPath := filepath.Join(dataDir, ".workbench.sock")
+	if len(sockPath) <= maxUnixSocketPathLen {
+		return sockPath
+	}
+	cleanAbs := filepath.Clean(dataDir)
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		cleanAbs = filepath.Clean(abs)
+	}
+	sum := sha256.Sum256([]byte(cleanAbs))
+	shortName := fmt.Sprintf("cw-%d-%s.sock", os.Getuid(), hex.EncodeToString(sum[:])[:16])
+	sockPath = filepath.Join(os.TempDir(), shortName)
+	if len(sockPath) > maxUnixSocketPathLen {
+		sockPath = filepath.Join("/tmp", shortName)
+	}
+	return sockPath
+}
+
 func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err := ensurePrivateDataDir(dataDir); err != nil {
 		return nil, "", err
 	}
-	sockPath := filepath.Join(dataDir, ".workbench.sock")
+	sockPath := resolveUnixSocketPath(dataDir)
+	if parent := filepath.Dir(sockPath); parent != filepath.Clean(dataDir) {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot prepare socket parent directory", map[string]any{"path": parent})
+		}
+	}
 	if _, err := os.Lstat(sockPath); err == nil {
 		if testConn, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond); dialErr == nil {
 			_ = testConn.Close()
@@ -62,14 +90,14 @@ func ListenPipe(dataDir string) (net.Listener, string, error) {
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(sockPath)
-		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot secure socket permissions", nil)
+		return nil, "", diag.Wrap(err, contract.ErrDataDirUnusable, "cannot secure socket permissions", map[string]any{"path": sockPath})
 	}
 	return &unixPipeListener{Listener: ln, path: sockPath}, sockPath, nil
 }
 
 func DialPipe(ctx context.Context, dataDir string) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", filepath.Join(dataDir, ".workbench.sock"))
+	return d.DialContext(ctx, "unix", resolveUnixSocketPath(dataDir))
 }
 
 type fileLock struct {

@@ -102,20 +102,47 @@ func TestAssetsPNGMetaDedupFailClosedMediaProposalsAndOrphanGC(t *testing.T) {
 	gcOut := callOp[assets.PurgeOrphansOutput](t, env.cat, owner, "assets.purgeOrphans", nil)
 	failIf(t, gcOut.RemovedBlobs != 1 || gcOut.RemovedThumbs != 1 || env.blobs.Exists(orphanSHA) || !env.blobs.Exists(sha), "unexpected orphan GC result: %+v", gcOut)
 
-	// WebP blobs must be served directly with image/webp for MediaThumb instead of generating a grey PNG placeholder.
-	webpBytes := []byte{
+	// Valid 512x256 lossless VP8L WebP must decode via x/image/webp and produce a resized 384x192 PNG thumbnail.
+	validWebP512x256 := []byte{
+		0x52, 0x49, 0x46, 0x46, 0x28, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+		0x56, 0x50, 0x38, 0x4c, 0x1b, 0x00, 0x00, 0x00, 0x2f, 0xff, 0xc1, 0x3f,
+		0x00, 0x07, 0x50, 0xbc, 0xa2, 0x94, 0xbb, 0xff, 0x01, 0x00, 0x45, 0xfa,
+		0xff, 0x9f, 0x22, 0xfa, 0x9f, 0xfa, 0xdf, 0xff, 0xfe, 0xf7, 0x1f, 0x00,
+	}
+	webpDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{
+		DataB64: base64.StdEncoding.EncodeToString(validWebP512x256), SourceName: "sample.webp",
+	})
+	webpSHA := webpDet.Summary.SHA256
+	failIf(t, webpDet.Summary.Width != 512 || webpDet.Summary.Height != 256 || webpDet.Summary.MimeType != "image/webp", "expected decoded 512x256 image/webp metadata, got %+v", webpDet.Summary)
+	env.safety.views[webpSHA] = contract.SafetyView{Level: contract.SafetySafe, Blurred: false, Source: contract.SafetySourceManual}
+	env.safety.blocked[webpSHA] = false
+	blobRC, blobMime, err := env.cat.ReadMedia(ctx, owner, "ui", contract.MediaBlob, webpSHA)
+	must(t, err)
+	servedBlob, _ := io.ReadAll(blobRC)
+	_ = blobRC.Close()
+	failIf(t, blobMime != "image/webp" || !bytes.Equal(servedBlob, validWebP512x256), "expected MediaBlob to serve original image/webp bytes, got mime=%q len=%d", blobMime, len(servedBlob))
+	webpThumbRC, webpThumbMime, err := env.cat.ReadMedia(ctx, owner, "ui", contract.MediaThumb, webpSHA)
+	must(t, err)
+	webpThumbBytes, _ := io.ReadAll(webpThumbRC)
+	_ = webpThumbRC.Close()
+	webpThumbCfg, err := png.DecodeConfig(bytes.NewReader(webpThumbBytes))
+	failIf(t, err != nil || webpThumbMime != "image/png" || webpThumbCfg.Width != 384 || webpThumbCfg.Height != 192, "expected resized 384x192 image/png thumbnail for WebP, got mime=%q %dx%d err=%v", webpThumbMime, webpThumbCfg.Width, webpThumbCfg.Height, err)
+
+	// Corrupt WebP bitstream with valid header must fail thumbnail generation instead of serving raw unresized bytes.
+	corruptWebP := []byte{
 		'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P',
 		'V', 'P', '8', 'L', 10, 0, 0, 0, 0x2f, 0x01, 0x40, 0x00, 0x00, 0, 0, 0, 0, 0,
 	}
-	webpDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{
-		DataB64: base64.StdEncoding.EncodeToString(webpBytes), SourceName: "sample.webp",
+	corruptDet := callOp[contract.AssetDetail](t, env.cat, owner, "assets.upload", assets.UploadAssetInput{
+		DataB64: base64.StdEncoding.EncodeToString(corruptWebP), SourceName: "corrupt.webp",
 	})
-	webpSHA := webpDet.Summary.SHA256
-	env.safety.views[webpSHA] = contract.SafetyView{Level: contract.SafetySafe, Blurred: false, Source: contract.SafetySourceManual}
-	env.safety.blocked[webpSHA] = false
-	webpRC, webpMime, err := env.cat.ReadMedia(ctx, owner, "ui", contract.MediaThumb, webpSHA)
-	must(t, err)
-	servedWebp, _ := io.ReadAll(webpRC)
-	_ = webpRC.Close()
-	failIf(t, webpMime != "image/webp" || !bytes.Equal(servedWebp, webpBytes), "expected raw webp passthrough on MediaThumb, got mime=%q len=%d", webpMime, len(servedWebp))
+	corruptSHA := corruptDet.Summary.SHA256
+	env.safety.views[corruptSHA] = contract.SafetyView{Level: contract.SafetySafe, Blurred: false, Source: contract.SafetySourceManual}
+	env.safety.blocked[corruptSHA] = false
+	if rc, _, tErr := env.cat.ReadMedia(ctx, owner, "ui", contract.MediaThumb, corruptSHA); tErr == nil {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		t.Fatal("expected corrupt WebP MediaThumb to return error rather than raw bytes")
+	}
 }

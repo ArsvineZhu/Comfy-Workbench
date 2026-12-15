@@ -8,6 +8,7 @@ import type {
   WorkflowSummary,
 } from "@comfy-workbench/protocol";
 import type { MessageKey } from "../../../infra/i18n";
+import { canonicalTagName, splitCommaTags } from "../../../infra/tagSyntax";
 import {
   Button,
   Dialog,
@@ -24,14 +25,9 @@ import {
   SelectTrigger,
   SelectValue,
   Slider,
-  cn,
+  TagChip,
 } from "../../../ui";
-import {
-  appendUniqueTagTokens,
-  canonicalTagName,
-  splitCommaTags,
-  type SharedLayerKey,
-} from "../model/studioDocument";
+import { appendUniqueTagTokens, type SharedLayerKey } from "../model/studioDocument";
 import { shortModelLabel, useStudioText } from "../model/studioText";
 import { applyControlPatchToCollection } from "../model/workflowBindings";
 import { TagQuickAddInput } from "./TagQuickAddInput";
@@ -333,54 +329,45 @@ export function CollectionSharedDrawer({
                       {tokens.map((tok) => {
                         const dict = translations.get(canonicalTagName(tok.raw));
                         return (
-                          <span
+                          <TagChip
                             key={tok.id}
-                            className={cn(
-                              "studio-shared-token",
-                              !tok.enabled && "studio-shared-token--disabled",
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onChangeCollection((cur) => ({
-                                  ...cur,
-                                  shared: {
-                                    ...cur.shared,
-                                    [spec.key]: cur.shared[spec.key].map((item) =>
-                                      item.id === tok.id
-                                        ? { ...item, enabled: !item.enabled }
-                                        : item,
-                                    ),
-                                  },
-                                }))
-                              }
-                              className="studio-shared-token__toggle"
-                            >
-                              <span className="font-mono">{tok.redacted ? "•••" : tok.raw}</span>
-                              {dict?.zh && !tok.redacted ? (
-                                <span className="studio-token-chip__zh">{dict.zh}</span>
-                              ) : null}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={t("studio.deleteTagAria", { tag: tok.raw })}
-                              onClick={() =>
-                                onChangeCollection((cur) => ({
-                                  ...cur,
-                                  shared: {
-                                    ...cur.shared,
-                                    [spec.key]: cur.shared[spec.key].filter(
-                                      (item) => item.id !== tok.id,
-                                    ),
-                                  },
-                                }))
-                              }
-                              className="studio-shared-token__remove"
-                            >
-                              <Trash2 className="h-2.5 w-2.5" />
-                            </button>
-                          </span>
+                            label={tok.raw}
+                            zh={dict?.zh}
+                            redacted={tok.redacted}
+                            muted={!tok.enabled}
+                            tone={spec.key === "negative" ? "negative" : "default"}
+                            onLabelClick={() =>
+                              onChangeCollection((cur) => ({
+                                ...cur,
+                                shared: {
+                                  ...cur.shared,
+                                  [spec.key]: cur.shared[spec.key].map((item) =>
+                                    item.id === tok.id ? { ...item, enabled: !item.enabled } : item,
+                                  ),
+                                },
+                              }))
+                            }
+                            trailing={
+                              <button
+                                type="button"
+                                aria-label={t("studio.deleteTagAria", { tag: tok.raw })}
+                                onClick={() =>
+                                  onChangeCollection((cur) => ({
+                                    ...cur,
+                                    shared: {
+                                      ...cur.shared,
+                                      [spec.key]: cur.shared[spec.key].filter(
+                                        (item) => item.id !== tok.id,
+                                      ),
+                                    },
+                                  }))
+                                }
+                                className="studio-shared-token__remove"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            }
+                          />
                         );
                       })}
                     </div>

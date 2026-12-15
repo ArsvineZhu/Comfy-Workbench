@@ -6,7 +6,6 @@ import (
 	"comfy-workbench/internal/adapter/comfyui"
 	"comfy-workbench/internal/adapter/llm"
 	"comfy-workbench/internal/adapter/visionworker"
-	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/catalog"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
@@ -28,6 +27,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -73,6 +73,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	pyPath := resolveWorkerPython(repoRoot, localPaths.PythonExe)
 	colabProxyPath := resolveColabProxyExe(repoRoot, pyPath)
 	tun := rt.Config.Tuning()
+	stderrLimit := int(tun.External.Process.StderrRing) << 10
 	pyEnv := workerPythonEnv(repoRoot)
 	colabEnv := append([]string(nil), pyEnv...)
 	if colabProxyPath != "" && colabProxyPath != "colab" {
@@ -91,7 +92,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 		WorkDir:       repoRoot,
 		Env:           pyEnv,
 		ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit:   int(tun.External.Process.StderrRing),
+		StderrLimit:   stderrLimit,
 		RPCTimeout:    tun.External.Worker.RpcTimeout,
 	}, rt.Stream)
 	colabRPCTimeout := max(tun.External.Worker.RpcTimeout, tun.Compute.Colab.AssignTimeout+60*time.Second)
@@ -102,7 +103,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 		WorkDir:       repoRoot,
 		Env:           colabEnv,
 		ShutdownGrace: tun.Work.ShutdownGrace,
-		StderrLimit:   int(tun.External.Process.StderrRing),
+		StderrLimit:   stderrLimit,
 		RPCTimeout:    colabRPCTimeout,
 	}
 	if pyPath != "" && (colabProxyPath == "colab" || strings.EqualFold(filepath.Ext(colabProxyPath), ".cmd") || strings.EqualFold(filepath.Ext(colabProxyPath), ".bat")) {
@@ -119,7 +120,8 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	comfyClient := comfyui.New(httpOpts)
 	llmClient := llm.New(httpOpts)
 
-	dictSvc, err := dictionary.New(rt.DB, rt.Work, rt.Config, rt.DataDir, repoRoot)
+	safetyBridge := &hostSafetyBridge{}
+	dictSvc, err := dictionary.New(rt.DB, rt.Work, rt.Config, rt.DataDir, repoRoot, safetyBridge)
 	if err != nil {
 		return err
 	}
@@ -132,7 +134,6 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	safetyBridge := &hostSafetyBridge{auth: rt.Auth}
 	assetsSvc, err := assets.New(rt.DB, rt.Work, rt.Blobs, rt.Config, safetyBridge, assets.Options{
 		DataDir:   rt.DataDir,
 		ComfyRoot: comfyRoot,
@@ -143,6 +144,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	}
 	computeSvc := compute.New(rt.DataDir, rt.DB, rt.Work, rt.Config, colabClient, compute.Deps{
 		Models:    &hostComputeModelsBridge{models: modelsSvc},
+		RepoRoot:  repoRoot,
 		ComfyRoot: comfyRoot,
 		PythonExe: pyPath,
 	})
@@ -152,7 +154,7 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 		Models: &hostVisionModelsBridge{models: modelsSvc, dataDir: rt.DataDir, visionDir: visionDir},
 		Cloud:  computeSvc,
 	})
-	safetyBridge.vision = visionSvc
+	safetyBridge.vision.Store(visionSvc)
 
 	wfSvc, err := workflows.New(workflows.Options{
 		DB:           rt.DB,
@@ -210,7 +212,6 @@ func (m *coreDomainsModule) Wire(rt *Runtime) error {
 	rt.AddCloser(func(ctx context.Context) error {
 		_ = computeSvc.Shutdown(ctx)
 		_ = visionClient.Close()
-		_ = colabClient.Close()
 		return nil
 	})
 	return nil
@@ -351,19 +352,20 @@ func workerPythonEnv(repoRoot string) []string {
 }
 
 type hostSafetyBridge struct {
-	auth   *auth.Service
-	vision *vision.Service
+	vision atomic.Pointer[vision.Service]
 }
 
 func (b *hostSafetyBridge) EvaluateAssetSafety(ctx context.Context, sha256 string) (contract.SafetyView, error) {
-	if b.vision == nil {
+	v := b.vision.Load()
+	if v == nil {
 		return contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}, nil
 	}
-	return b.vision.ResolveSafety(ctx, sha256)
+	return v.ResolveSafety(ctx, sha256)
 }
 
 func (b *hostSafetyBridge) EvaluateAssetsSafety(ctx context.Context, shas []string) (map[string]contract.SafetyView, error) {
-	if b.vision == nil {
+	v := b.vision.Load()
+	if v == nil {
 		out := make(map[string]contract.SafetyView, len(shas))
 		for _, raw := range shas {
 			if sha := strings.ToLower(strings.TrimSpace(raw)); sha != "" {
@@ -372,38 +374,46 @@ func (b *hostSafetyBridge) EvaluateAssetsSafety(ctx context.Context, shas []stri
 		}
 		return out, nil
 	}
-	return b.vision.EvaluateAssetsSafety(ctx, shas)
+	return v.EvaluateAssetsSafety(ctx, shas)
 }
 
 func (b *hostSafetyBridge) MediaPolicyBlocked(ctx context.Context, sha256 string) (bool, contract.SafetyView, error) {
-	if b.vision == nil {
+	v := b.vision.Load()
+	if v == nil {
 		return true, contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}, nil
 	}
-	acc, _ := b.auth.Authorize(auth.WithSkipAudit(ctx), auth.OwnerCaller(), auth.Public(), nil, "ui")
-	dec, err := b.vision.MediaPolicyBlocked(ctx, acc, sha256, "")
-	return dec.Blocked, dec.Safety, err
+	sv, err := v.ResolveSafety(ctx, sha256)
+	if err != nil {
+		return true, contract.SafetyView{Level: contract.SafetyUnknown, Blurred: true, Source: contract.SafetySourceNone}, err
+	}
+	if sv.Level == contract.SafetyUnknown {
+		_ = v.EnqueueBackgroundNSFWScan(ctx, sha256, "policy_gate")
+	}
+	return false, sv, nil
 }
 
 func (b *hostSafetyBridge) EnqueueSafetyScan(ctx context.Context, sha256, reason string) error {
-	if b.vision == nil {
+	v := b.vision.Load()
+	if v == nil {
 		return nil
 	}
-	return b.vision.EnqueueBackgroundNSFWScan(ctx, sha256, reason)
+	return v.EnqueueBackgroundNSFWScan(ctx, sha256, reason)
 }
 
 func (b *hostSafetyBridge) ReadAssetVisionMetadata(ctx context.Context, sha256 string) ([]contract.CharacterColor, []contract.WatermarkRect, []contract.WatermarkRect, bool, error) {
-	if b.vision == nil {
+	v := b.vision.Load()
+	if v == nil {
 		return nil, nil, nil, false, nil
 	}
-	colors, cErr := b.vision.ReadCharacterColors(ctx, sha256)
+	colors, cErr := v.ReadCharacterColors(ctx, sha256)
 	if cErr != nil {
 		return nil, nil, nil, false, cErr
 	}
-	wm, wErr := b.vision.ReadWatermarksView(ctx, sha256)
+	wm, wErr := v.ReadWatermarksView(ctx, sha256)
 	if wErr != nil {
 		return nil, nil, nil, false, wErr
 	}
-	hasMask, mErr := b.vision.HasSubjectMask(ctx, sha256)
+	hasMask, mErr := v.HasSubjectMask(ctx, sha256)
 	if mErr != nil {
 		return nil, nil, nil, false, mErr
 	}
@@ -411,7 +421,16 @@ func (b *hostSafetyBridge) ReadAssetVisionMetadata(ctx context.Context, sha256 s
 }
 
 func (b *hostSafetyBridge) IsNSFWTag(tag string) bool {
-	return b.vision != nil && b.vision.IsNSFWTag(tag)
+	v := b.vision.Load()
+	return v != nil && v.IsNSFWTag(tag)
+}
+
+func (b *hostSafetyBridge) PurgeAssetArtifacts(ctx context.Context, shas []string) error {
+	v := b.vision.Load()
+	if v == nil {
+		return nil
+	}
+	return v.PurgeAssetArtifacts(ctx, shas)
 }
 
 type hostAssetPortBridge struct{ assets *assets.Service }
@@ -439,20 +458,8 @@ func (b *hostAssetPortBridge) SyncPalettes(ctx context.Context, sha256 string, p
 
 type hostComputeModelsBridge struct{ models *models.Service }
 
-func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name string) (contract.StageProfileView, error) {
-	profiles, err := b.models.StageProfiles(ctx)
-	if err != nil {
-		return contract.StageProfileView{}, err
-	}
-	for _, p := range profiles {
-		if strings.EqualFold(p.Name, name) {
-			if specs, sErr := b.models.ResolveStageProfile(ctx, p.Name, nil, nil); sErr == nil {
-				p.Models = specs
-			}
-			return p, nil
-		}
-	}
-	return contract.StageProfileView{}, diag.NewFault(contract.ErrNotFound, "stage profile not found", map[string]any{"profile": name})
+func (b *hostComputeModelsBridge) ResolveStageProfile(ctx context.Context, name string, includeTiers, extraIDs []string) (contract.StageProfileView, error) {
+	return b.models.ResolveStageProfile(ctx, name, includeTiers, extraIDs)
 }
 
 func (b *hostComputeModelsBridge) ListVisionModels(ctx context.Context) ([]contract.VisionModelSpec, error) {

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -126,6 +127,11 @@ type (
 	}
 )
 
+var (
+	reFontFamilyValid = regexp.MustCompile(`^[A-Za-z0-9 _-]+$`)
+	reFontStyleSuffix = regexp.MustCompile(`(?i)[-_ ]+(?:variablefont_[a-z0-9_]+|bolditalic|boldoblique|semibolditalic|demibolditalic|extrabolditalic|ultrabolditalic|mediumitalic|lightitalic|extralightitalic|ultralightitalic|thinitalic|blackitalic|heavyitalic|bookitalic|condensedbold|condenseditalic|regular|bold|medium|italic|oblique|light|extralight|ultralight|semibold|demibold|extrabold|ultrabold|thin|hairline|black|heavy|book|roman|normal|condensed|semicondensed|extracondensed|narrow|expanded)$`)
+)
+
 func withOptDur[Out any](raw string, fn func(*time.Duration) (Out, error)) (Out, error) {
 	var zero Out
 	if raw = strings.TrimSpace(raw); raw == "" {
@@ -138,7 +144,7 @@ func withOptDur[Out any](raw string, fn func(*time.Duration) (Out, error)) (Out,
 	return fn(&d)
 }
 
-func (c *Catalog) syncImmediateConfig() {
+func (c *Catalog) syncRuntimeConfig() {
 	if c.cfg == nil {
 		return
 	}
@@ -204,7 +210,31 @@ func (c *Catalog) registerDiagAndConfigOps() {
 		if x.Access.IsOwner() || x.Caller.Kind() != "anonymous" {
 			dataDir = c.dataDir
 		}
-		return contract.HostStatus{Kind: contract.HostReady, Build: contract.Build, DataDir: dataDir, ActiveTarget: activeTarget, RunningJobs: running, OpenProposals: openProps, PendingApprovals: awaiting, PendingLogins: pendingLogins}, nil
+		var uiTuning *contract.UITuningView
+		if x.Config != nil {
+			tun := x.Config.Tuning()
+			uiTuning = &contract.UITuningView{
+				PaletteIntervalMs:         int(tun.Studio.Preview.PaletteInterval.Milliseconds()),
+				SampleSide:                tun.Studio.Preview.SampleSide,
+				HueFamilies:               tun.Studio.Preview.HueFamilies,
+				PreviewMaxColors:          tun.Studio.Preview.MaxColors,
+				JobLogMaxLines:            tun.Ui.JobLog.MaxLines,
+				SubjectCanvasMaxPreviewPx: tun.Ui.SubjectCanvas.MaxPreviewDim,
+				LoraGroupChipLimit:        tun.Ui.Lora.GroupChipLimit,
+				LoraFlatChipLimit:         tun.Ui.Lora.FlatChipLimit,
+			}
+		}
+		return contract.HostStatus{
+			Kind:             contract.HostReady,
+			Build:            contract.Build,
+			DataDir:          dataDir,
+			ActiveTarget:     activeTarget,
+			RunningJobs:      running,
+			OpenProposals:    openProps,
+			PendingApprovals: awaiting,
+			PendingLogins:    pendingLogins,
+			UITuning:         uiTuning,
+		}, nil
 	})
 	regOp(c, "system.fonts", "List available system font files", auth.OwnerOnly(), RiskRead, nil, func(_ context.Context, _ *CallCtx, _ EmptyInput) (SystemFontsOutput, error) {
 		return SystemFontsOutput{Fonts: discoverSystemFonts()}, nil
@@ -262,8 +292,8 @@ func (c *Catalog) registerDiagAndConfigOps() {
 			return contract.SetConfigOutcome{}, diag.NewFault(contract.ErrValidation, "config key is required", nil)
 		}
 		out, err := fn()
-		if err == nil && out.Effect == contract.EffectImmediate {
-			c.syncImmediateConfig()
+		if err == nil && (out.Effect == contract.EffectImmediate || out.Effect == contract.EffectNextOperation) {
+			c.syncRuntimeConfig()
 		}
 		return out, err
 	}
@@ -428,6 +458,30 @@ func (c *Catalog) registerAuthAndWorkOps() {
 	})
 }
 
+func CleanFontFamilyName(fileName string) (string, bool) {
+	ext := filepath.Ext(fileName)
+	if !slices.Contains([]string{".ttf", ".otf", ".ttc", ".woff", ".woff2"}, strings.ToLower(ext)) {
+		return "", false
+	}
+	name := strings.TrimSpace(fileName[:len(fileName)-len(ext)])
+	for name != "" {
+		loc := reFontStyleSuffix.FindStringIndex(name)
+		if loc == nil || loc[0] <= 0 {
+			break
+		}
+		prefix := strings.TrimRight(strings.TrimSpace(name[:loc[0]]), "-_ ")
+		if prefix == "" {
+			break
+		}
+		name = prefix
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || !reFontFamilyValid.MatchString(name) {
+		return "", false
+	}
+	return name, true
+}
+
 func discoverSystemFonts() []string {
 	var dirs []string
 	switch runtime.GOOS {
@@ -450,9 +504,9 @@ func discoverSystemFonts() []string {
 			if walkErr != nil {
 				return filepath.SkipDir
 			}
-			if !d.IsDir() && slices.Contains([]string{".ttf", ".otf", ".ttc", ".woff", ".woff2"}, strings.ToLower(filepath.Ext(d.Name()))) {
-				if name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())); name != "" {
-					seen[name] = true
+			if !d.IsDir() {
+				if family, ok := CleanFontFamilyName(d.Name()); ok {
+					seen[family] = true
 				}
 			}
 			return nil

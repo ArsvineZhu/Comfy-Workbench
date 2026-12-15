@@ -11,8 +11,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -323,41 +325,139 @@ func (s *Service) GetLLMSettings() contract.LLMSettingsView {
 	}
 }
 
-func (s *Service) UpdateLLMSettings(ctx context.Context, isOwner bool, in LLMSettingsUpdateInput) (contract.LLMSettingsView, error) {
-	if s.cfg != nil {
-		type kv struct {
-			key string
-			val any
+type stagedConfigUpdate struct {
+	key     string
+	val     any
+	prevVal any
+}
+
+func (s *Service) validateStagedConfigUpdate(isOwner bool, key string, val any) (any, error) {
+	entry, err := s.cfg.Get(key)
+	if err != nil {
+		return nil, err
+	}
+	desc := entry.Descriptor
+	if !isOwner && (desc.Carrier == contract.CarrierTuning || desc.Audience == contract.AudienceInternal || desc.Audience == contract.AudienceOwner) {
+		return nil, diag.NewFault(contract.ErrForbidden, fmt.Sprintf("owner privileges required to modify %q", key), map[string]any{"key": key})
+	}
+	checkRange := func(num float64) error {
+		if math.IsNaN(num) || math.IsInf(num, 0) {
+			return diag.NewFault(contract.ErrValidation, fmt.Sprintf("non-finite value for %s", key), map[string]any{"key": key})
 		}
-		var updates []kv
+		if desc.Min != nil && num < *desc.Min {
+			return diag.NewFault(contract.ErrValidation, fmt.Sprintf("value %v for %s is below minimum %v", num, key, *desc.Min), map[string]any{"key": key})
+		}
+		if desc.Max != nil && num > *desc.Max {
+			return diag.NewFault(contract.ErrValidation, fmt.Sprintf("value %v for %s exceeds maximum %v", num, key, *desc.Max), map[string]any{"key": key})
+		}
+		return nil
+	}
+	switch desc.Kind {
+	case contract.KindBool:
+		if _, ok := val.(bool); !ok {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("expected bool for %s", key), map[string]any{"key": key})
+		}
+	case contract.KindFloat:
+		f, ok := val.(float64)
+		if !ok {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("expected float for %s", key), map[string]any{"key": key})
+		}
+		if err := checkRange(f); err != nil {
+			return nil, err
+		}
+	case contract.KindDuration:
+		d, ok := val.(time.Duration)
+		if !ok {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("expected duration for %s", key), map[string]any{"key": key})
+		}
+		if err := checkRange(d.Seconds()); err != nil {
+			return nil, err
+		}
+	case contract.KindString, contract.KindEnum, contract.KindPath:
+		str, ok := val.(string)
+		if !ok {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("expected string for %s", key), map[string]any{"key": key})
+		}
+		if desc.Kind == contract.KindPath && strings.TrimSpace(str) == "" {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("path cannot be empty for %s", key), map[string]any{"key": key})
+		}
+		if desc.Kind == contract.KindEnum && !slices.Contains(desc.Choices, str) {
+			return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("invalid choice %q for %s", str, key), map[string]any{"key": key})
+		}
+		if desc.Pattern != "" {
+			if re, reErr := regexp.Compile(desc.Pattern); reErr == nil && !re.MatchString(str) {
+				return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("value %q for %s does not match pattern %q", str, key, desc.Pattern), map[string]any{"key": key})
+			}
+		}
+	case contract.KindInt, contract.KindBytes, contract.KindList:
+		return nil, diag.NewFault(contract.ErrValidation, fmt.Sprintf("unsupported LLM config kind %s for %s", desc.Kind, key), map[string]any{"key": key})
+	}
+	return entry.Value, nil
+}
+
+func (s *Service) UpdateLLMSettings(ctx context.Context, isOwner bool, in LLMSettingsUpdateInput) (contract.LLMSettingsView, error) {
+	var updates []stagedConfigUpdate
+	if s.cfg != nil {
+		add := func(key string, val any) error {
+			prev, err := s.validateStagedConfigUpdate(isOwner, key, val)
+			if err != nil {
+				return err
+			}
+			updates = append(updates, stagedConfigUpdate{key: key, val: val, prevVal: prev})
+			return nil
+		}
 		if in.Enabled != nil {
-			updates = append(updates, kv{"intelligence.enabled", *in.Enabled})
+			if err := add("intelligence.enabled", *in.Enabled); err != nil {
+				return contract.LLMSettingsView{}, err
+			}
 		}
 		if in.Endpoint != nil {
-			updates = append(updates, kv{"intelligence.baseUrl", strings.TrimSpace(*in.Endpoint)})
+			if err := add("intelligence.baseUrl", strings.TrimSpace(*in.Endpoint)); err != nil {
+				return contract.LLMSettingsView{}, err
+			}
 		}
 		if in.Model != nil {
-			updates = append(updates, kv{"intelligence.model", strings.TrimSpace(*in.Model)})
+			if err := add("intelligence.model", strings.TrimSpace(*in.Model)); err != nil {
+				return contract.LLMSettingsView{}, err
+			}
 		}
 		if in.TimeoutSeconds != nil {
-			updates = append(updates, kv{"intelligence.timeout", time.Duration(*in.TimeoutSeconds * float64(time.Second))})
+			if math.IsNaN(*in.TimeoutSeconds) || math.IsInf(*in.TimeoutSeconds, 0) {
+				return contract.LLMSettingsView{}, diag.NewFault(contract.ErrValidation, "non-finite timeoutSeconds for intelligence.timeout", map[string]any{"key": "intelligence.timeout"})
+			}
+			if err := add("intelligence.timeout", time.Duration(*in.TimeoutSeconds*float64(time.Second))); err != nil {
+				return contract.LLMSettingsView{}, err
+			}
 		}
 		if in.Temperature != nil {
-			updates = append(updates, kv{"intelligence.temperature", *in.Temperature})
-		}
-		for _, u := range updates {
-			if _, err := s.cfg.Set(ctx, isOwner, u.key, u.val); err != nil {
+			if err := add("intelligence.temperature", *in.Temperature); err != nil {
 				return contract.LLMSettingsView{}, err
 			}
 		}
 	}
+
+	var applied []stagedConfigUpdate
+	rollbackConfig := func() {
+		for i := len(applied) - 1; i >= 0; i-- {
+			_, _ = s.cfg.Set(ctx, isOwner, applied[i].key, applied[i].prevVal)
+		}
+	}
+	for _, u := range updates {
+		if _, err := s.cfg.Set(ctx, isOwner, u.key, u.val); err != nil {
+			rollbackConfig()
+			return contract.LLMSettingsView{}, err
+		}
+		applied = append(applied, u)
+	}
 	if s.secrets != nil {
 		if in.ClearAPIKey || (in.APIKey != nil && strings.TrimSpace(*in.APIKey) == "") {
 			if err := s.secrets.Delete(llmAPIKeySecretName); err != nil {
+				rollbackConfig()
 				return contract.LLMSettingsView{}, err
 			}
 		} else if in.APIKey != nil {
 			if err := s.secrets.Set(llmAPIKeySecretName, strings.TrimSpace(*in.APIKey)); err != nil {
+				rollbackConfig()
 				return contract.LLMSettingsView{}, err
 			}
 		}

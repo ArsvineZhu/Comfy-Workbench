@@ -10,6 +10,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
+  ComputeInstanceView,
+  ConfigEntryView,
   EmptyInput,
   InteractivePrompt,
   JobOutputLine,
@@ -18,10 +20,24 @@ import type {
   OperationName,
   OperationOutput,
   TaggedEvent,
+  UITuningView,
 } from "@comfy-workbench/protocol";
 import { callOp, subscribeEvents, WorkbenchError } from "./ipc";
 
-const MAX_BUFFERED_LINES_PER_JOB = 1200;
+export const DEFAULT_JOB_LOG_MAX_LINES = 5000;
+export const DEFAULT_JOB_LIST_INPUT = { limit: 100 } as const;
+
+export const DEFAULT_UI_TUNING: UITuningView = {
+  paletteIntervalMs: 160,
+  sampleSide: 32,
+  hueFamilies: 24,
+  previewMaxColors: 4,
+  jobLogMaxLines: DEFAULT_JOB_LOG_MAX_LINES,
+  subjectCanvasMaxPreviewPx: 1024,
+  loraGroupChipLimit: 4,
+  loraFlatChipLimit: 12,
+};
+
 const EMPTY_LINES: readonly JobOutputLine[] = [];
 
 const DOMAIN_OP_PREFIXES: Readonly<Record<string, readonly string[]>> = {
@@ -31,7 +47,7 @@ const DOMAIN_OP_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   assets: ["assets.", "vision."],
   vision: ["vision.", "assets."],
   compute: ["compute.", "models.", "status"],
-  models: ["models.", "compute."],
+  models: ["models.", "compute.", "assets.studioMedia.models"],
   dictionary: ["dictionary."],
   studio: ["collections.", "presets.", "scene.", "studio.", "workflows.", "dictionary."],
   workflows: ["workflows.", "llm."],
@@ -47,6 +63,8 @@ class LiveJobStreamStore {
   private outputs = new Map<string, readonly JobOutputLine[]>();
   private prompts = new Map<string, InteractivePrompt>();
   private listeners = new Set<() => void>();
+  private maxLines = DEFAULT_JOB_LOG_MAX_LINES;
+  private tuning: UITuningView = DEFAULT_UI_TUNING;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -59,12 +77,50 @@ class LiveJobStreamStore {
     for (const fn of this.listeners) fn();
   }
 
+  setMaxLines(limit: number | undefined): void {
+    const resolved =
+      typeof limit === "number" && Number.isFinite(limit) && limit > 0
+        ? Math.max(100, Math.trunc(limit))
+        : DEFAULT_JOB_LOG_MAX_LINES;
+    if (this.maxLines === resolved) return;
+    this.maxLines = resolved;
+    let trimmed = false;
+    for (const [jobId, lines] of this.outputs.entries()) {
+      if (lines.length > resolved) {
+        this.outputs.set(jobId, lines.slice(-resolved));
+        trimmed = true;
+      }
+    }
+    if (trimmed) this.notify();
+  }
+
+  setUiTuning(next: UITuningView | undefined): void {
+    const resolved = next ?? DEFAULT_UI_TUNING;
+    this.setMaxLines(resolved.jobLogMaxLines);
+    const same =
+      this.tuning.paletteIntervalMs === resolved.paletteIntervalMs &&
+      this.tuning.sampleSide === resolved.sampleSide &&
+      this.tuning.hueFamilies === resolved.hueFamilies &&
+      this.tuning.previewMaxColors === resolved.previewMaxColors &&
+      this.tuning.jobLogMaxLines === resolved.jobLogMaxLines &&
+      this.tuning.subjectCanvasMaxPreviewPx === resolved.subjectCanvasMaxPreviewPx &&
+      this.tuning.loraGroupChipLimit === resolved.loraGroupChipLimit &&
+      this.tuning.loraFlatChipLimit === resolved.loraFlatChipLimit;
+    if (same) return;
+    this.tuning = resolved;
+    this.notify();
+  }
+
+  getUiTuning(): UITuningView {
+    return this.tuning;
+  }
+
   appendOutput(line: JobOutputLine): void {
     const cur = this.outputs.get(line.jobId) ?? [];
     if (cur.length > 0 && cur[cur.length - 1]!.seq >= line.seq) return;
     const next =
-      cur.length >= MAX_BUFFERED_LINES_PER_JOB
-        ? [...cur.slice(cur.length - MAX_BUFFERED_LINES_PER_JOB + 1), line]
+      cur.length >= this.maxLines
+        ? [...cur.slice(cur.length - this.maxLines + 1), line]
         : [...cur, line];
     this.outputs.set(line.jobId, next);
     this.notify();
@@ -77,7 +133,7 @@ class LiveJobStreamStore {
     for (const l of lines) bySeq.set(l.seq, l);
     this.outputs.set(
       jobId,
-      [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_BUFFERED_LINES_PER_JOB),
+      [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-this.maxLines),
     );
     this.notify();
   }
@@ -99,11 +155,29 @@ class LiveJobStreamStore {
   reset(): void {
     this.outputs.clear();
     this.prompts.clear();
+    this.maxLines = DEFAULT_JOB_LOG_MAX_LINES;
+    this.tuning = DEFAULT_UI_TUNING;
     this.notify();
   }
 }
 
 export const liveJobStreamStore = new LiveJobStreamStore();
+
+export function setJobLogMaxLines(limit: number | undefined): void {
+  liveJobStreamStore.setMaxLines(limit);
+}
+
+export function syncHostUiTuning(tuning: UITuningView | undefined): void {
+  liveJobStreamStore.setUiTuning(tuning);
+}
+
+export function useUiTuning(): UITuningView {
+  return useSyncExternalStore(
+    liveJobStreamStore.subscribe,
+    () => liveJobStreamStore.getUiTuning(),
+    () => DEFAULT_UI_TUNING,
+  );
+}
 
 export function createWorkbenchQueryClient(): QueryClient {
   return new QueryClient({
@@ -178,6 +252,15 @@ function patchJobInCaches(
   return touched;
 }
 
+function isTerminalJobStatus(status: JobView["status"]): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "interrupted"
+  );
+}
+
 export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): void {
   const extraTopics = (ev as TaggedEvent & { readonly topics?: readonly string[] }).topics ?? [];
   const topics = [...new Set([...(ev.domains ?? []), ...extraTopics])];
@@ -192,6 +275,14 @@ export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): 
         void queryClient.invalidateQueries({
           predicate: (q) => q.queryKey[0] === "op" && q.queryKey[1] === "job.list",
         });
+      }
+      if (isTerminalJobStatus(de.job.status)) {
+        if (de.job.resource?.kind === "run" || de.job.kind.startsWith("generation.")) {
+          topics.push("runs");
+        }
+        if (de.job.kind.startsWith("compute.") || de.job.kind.startsWith("models.")) {
+          topics.push("compute", "models");
+        }
       }
       break;
     }
@@ -212,7 +303,7 @@ export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): 
       liveJobStreamStore.appendOutput(de.output);
       return;
     case "configChanged":
-      topics.push("config");
+      topics.push("config", "dictionary", "studio", "vision", "assets");
       break;
     case "loginRequested":
       topics.push("auth");
@@ -233,6 +324,8 @@ export function applyWorkbenchEvent(queryClient: QueryClient, ev: TaggedEvent): 
       if (k === "run") topics.push("runs");
       if (k === "loraProject") topics.push("lora");
       if (k === "asset") topics.push("assets", "vision");
+      if (k === "dictionary") topics.push("dictionary", "studio");
+      if (k === "model") topics.push("models", "compute", "studio");
       break;
     }
   }
@@ -273,6 +366,13 @@ export function useOpQuery<N extends OperationName>(
   });
 }
 
+const AUTO_INVALIDATE_JOB_OPS = new Set<OperationName>([
+  "job.approve",
+  "job.reject",
+  "job.input",
+  "job.cancel",
+]);
+
 export function useOpMutation<N extends OperationName>(
   name: N,
   options?: Omit<
@@ -285,7 +385,13 @@ export function useOpMutation<N extends OperationName>(
 ): UseMutationResult<OperationOutput<N>, WorkbenchError, OperationInput<N>> {
   const queryClient = useQueryClient();
   const { invalidateDomains, invalidateTopics, onSuccess, ...restOptions } = options ?? {};
-  const mergedTopics = [...(invalidateDomains ?? []), ...(invalidateTopics ?? [])];
+  const mergedTopics = [
+    ...new Set([
+      ...(AUTO_INVALIDATE_JOB_OPS.has(name) ? ["jobs"] : []),
+      ...(invalidateDomains ?? []),
+      ...(invalidateTopics ?? []),
+    ]),
+  ];
   return useMutation({
     mutationFn: (input: OperationInput<N>) => callOp(name, input),
     onSuccess: async (data, variables, onMutateResult, context) => {
@@ -314,4 +420,44 @@ export function useLiveJobPrompt(jobId: string | null | undefined): InteractiveP
     () => (jobId ? liveJobStreamStore.getPrompt(jobId) : undefined),
     () => undefined,
   );
+}
+
+export function selectActiveComputeInstance(
+  status:
+    | {
+        readonly activeId?: string;
+        readonly instances?: readonly ComputeInstanceView[];
+      }
+    | null
+    | undefined,
+  options?: { readonly requireOnline?: boolean },
+): ComputeInstanceView | null {
+  const instances = status?.instances ?? [];
+  if (instances.length === 0) return null;
+  const activeId = status?.activeId ?? "";
+  const isSelected = (inst: ComputeInstanceView) =>
+    Boolean(inst.active || (activeId !== "" && inst.id === activeId));
+  if (options?.requireOnline) {
+    return (
+      instances.find((inst) => isSelected(inst) && inst.online) ??
+      instances.find((inst) => inst.online) ??
+      null
+    );
+  }
+  return (
+    instances.find((inst) => isSelected(inst) && inst.online) ??
+    instances.find(isSelected) ??
+    instances.find((inst) => inst.online) ??
+    instances[0] ??
+    null
+  );
+}
+
+export function readConfigNumber(
+  entries: readonly ConfigEntryView[] | undefined,
+  key: string,
+  fallback: number,
+): number {
+  const hit = entries?.find((e) => e.descriptor?.key === key);
+  return typeof hit?.value === "number" && Number.isFinite(hit.value) ? hit.value : fallback;
 }

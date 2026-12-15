@@ -4,6 +4,7 @@ import type {
   QuickTagGroup,
   TrainingPlanView,
 } from "@comfy-workbench/protocol";
+import { splitCommaTags } from "../../infra/tagSyntax";
 
 export type LoraPresetKind = "lora" | "locon";
 export type LoraPredictionKind = "eps" | "vpred";
@@ -101,9 +102,7 @@ export function resolveVPredFlags(
 export function splitCaptionTags(raw: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const part of raw.split(/[,\n\r]+/)) {
-    const token = part.trim();
-    if (!token) continue;
+  for (const token of splitCommaTags(raw)) {
     const lower = token.toLowerCase();
     if (!seen.has(lower)) {
       seen.add(lower);

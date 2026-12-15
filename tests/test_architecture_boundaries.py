@@ -52,6 +52,7 @@ REGISTERED_THRESHOLD_PARAMS = frozenset(
         "query_timeout",
         "min_free_vram_mib",
         "upload_part_bytes",
+        "tail_lines",
     }
 )
 
@@ -206,6 +207,27 @@ def find_threshold_default_violations(source: str, rel: str) -> list[str]:
     return violations
 
 
+def _registry_default(doc: dict[str, object], dotted_key: str) -> int | float:
+    stack: list[object] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            tbl = {str(k): v for k, v in cast("dict[object, object]", node).items()}
+            if tbl.get("key") == dotted_key and "default" in tbl:
+                val = tbl["default"]
+                assert isinstance(val, int | float) and not isinstance(val, bool)
+                return val
+            stack.extend(tbl.values())
+        elif isinstance(node, list):
+            stack.extend(cast("list[object]", node))
+    cur: object = doc
+    for part in (*dotted_key.split("."), "default"):
+        assert isinstance(cur, dict), f"Missing {dotted_key} in registry.toml"
+        cur = cast("dict[object, object]", cur)[part]
+    assert isinstance(cur, int | float) and not isinstance(cur, bool)
+    return cur
+
+
 class ArchitectureBoundaryTests(unittest.TestCase):
     def test_python_and_scripts_never_import_sqlite3_or_http_server_frameworks(self) -> None:
         for rel, path in _all_tracked_files():
@@ -224,7 +246,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                     f"colab_cli may only be imported under python/workbench_worker/colab/, found in {rel}",
                 )
 
-    def test_py01_workbench_worker_has_zero_numeric_threshold_defaults(self) -> None:
+    def test_py01_workbench_worker_has_zero_numeric_threshold_defaults_or_shadow_drift(self) -> None:
         sample_bad = (
             "def f(raw_threshold: float = 0.10, *, max_regions: int = 32, upload_part_bytes: int = 4 * 1024): pass\n"
         )
@@ -240,7 +262,9 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             if not (sub.startswith(("vision/", "colab/")) or sub.endswith("_worker.py")):
                 continue
             checked_files += 1
-            all_violations.extend(find_threshold_default_violations(path.read_text(encoding="utf-8"), rel))
+            src = path.read_text(encoding="utf-8")
+            all_violations.extend(find_threshold_default_violations(src, rel))
+            self.assertNotIn("14000", src, f"Conflicting shadow VRAM default 14000 found in {rel}")
         self.assertGreater(checked_files, 0, "Expected python/workbench_worker source files to be scanned for PY-01")
         self.assertEqual(
             all_violations,
@@ -248,6 +272,20 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             "PY-01 violation: numeric threshold defaults found in python/workbench_worker:\n"
             + "\n".join(all_violations),
         )
+
+        reg = tomllib.loads((ROOT / "config" / "registry.toml").read_text(encoding="utf-8"))
+        sys.path.insert(0, str(ROOT / "python"))
+        try:
+            from workbench_worker.colab import cloud_comfy
+        finally:
+            sys.path.pop(0)
+        tuning = cloud_comfy.DEFAULT_STAGER_TUNING
+        self.assertEqual(tuning["hfDirectMinBytes"], _registry_default(reg, "compute.stager.directThresholdBytes"))
+        self.assertEqual(tuning["minFreeHeadroomBytes"], _registry_default(reg, "compute.stager.freeReserveBytes"))
+        self.assertEqual(tuning["hfStreamsPerFile"], _registry_default(reg, "compute.stager.streamsPerFile"))
+        self.assertEqual(tuning["minFreeVramMib"], _registry_default(reg, "compute.colab.minFreeVramMib"))
+        self.assertEqual(tuning["highVramMib"], _registry_default(reg, "lora.train.vramHighMib"))
+        self.assertEqual(tuning["ultraVramMib"], _registry_default(reg, "lora.train.vramUltraMib"))
 
     def test_no_type_suppression_or_legacy_brand_identifiers_in_production_sources(self) -> None:
         for rel, path in _all_tracked_files():
@@ -355,7 +393,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             registry_doc = tomllib.loads(registry_toml.read_text(encoding="utf-8"))
             self.assertIsInstance(registry_doc, dict)
 
-    def test_smoke_vision_resumable_range_download_and_stdio_rpc_harness(self) -> None:
+    def test_smoke_vision_resumable_range_download_and_real_vision_worker_protocol(self) -> None:
         payload = b"onnx-smoke-payload-" * 128
         expected_sha = hashlib.sha256(payload).hexdigest()
         seen_headers: list[tuple[str | None, str | None]] = []
@@ -405,38 +443,86 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 self.assertEqual(len(seen_headers), 1)
                 self.assertEqual(seen_headers[0][0], smoke_vision.DEFAULT_USER_AGENT)
                 self.assertEqual(seen_headers[0][1], "bytes=100-")
-                fake_pkg = root / "fake_pkg"
-                fake_pkg.mkdir()
-                fake_worker_lines = json.loads(
-                    '["import json, sys","from PIL import Image","prov = [\'CPUExecutionProvider\']","for'
-                    ' line in sys.stdin:","    req = json.loads(line)","    mid, rid, p = req[\'method\']'
-                    ", req['id'], req['params']\",\"    if mid == 'vision.tag':\",\"        tags = {'g"
-                    "eneral': [{'tag': '1girl', 'score': 0.91}]}\",\"        res = {'categories': "
-                    "tags, 'providersUsed': prov}\",\"    elif mid == 'vision.subject_mask':\",\"        "
-                    'with Image.open(p[\'imagePath\']) as im:","            w, h = im.size","        Imag'
-                    "e.new('L', (w, h), 200).save(p['outputMaskPath'], format='PNG')\",\"        res "
-                    "= {'outputMaskPath': p['outputMaskPath'], 'width': w, 'height': h}\",\"    eli"
-                    "f mid == 'vision.detect_watermarks':\",\"        boxes = [{'x': 0.7, 'y': 0.8, '"
-                    "w': 0.2, 'h': 0.1, 'confidence': 0.88}]\",\"        res = {'boxes': boxes, 'pr"
-                    "ovidersUsed': prov}\",\"    else:\",\"        res = {'unloaded': ['pixai', 'u2net'"
-                    ", 'watermark']}\",\"    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': r"
-                    "id, 'result': res}) + '\\\\n')\",\"    sys.stdout.flush()\"]"
+
+                cfg_path = root / "pixai_cfg.json"
+                tags = [f"tag_{i}" for i in range(30_877)]
+                tags[0] = "1girl"
+                tags[30_876] = "rating:general"
+                cfg_path.write_text(
+                    json.dumps(
+                        {
+                            "tags": tags,
+                            "tags_split": [["general", 30_876], ["rating", 1]],
+                            "category_best_threshold": {"general": 0.3, "rating": 0.3},
+                        }
+                    ),
+                    encoding="utf-8",
                 )
-                (fake_pkg / "fake_vision_worker.py").write_text("\n".join(fake_worker_lines) + "\n", encoding="utf-8")
+                shim_dir = root / "ort_shim"
+                shim_dir.mkdir()
+                (shim_dir / "sitecustomize.py").write_text(
+                    "import numpy as np\n"
+                    "from workbench_worker.vision import ort as ort_mod\n"
+                    "from workbench_worker.vision.ort import TensorMeta\n"
+                    "class _StubSession:\n"
+                    "    def __init__(self, name):\n"
+                    "        self._name = name\n"
+                    "    def get_providers(self): return ['CPUExecutionProvider']\n"
+                    "    def get_inputs(self):\n"
+                    "        if 'pixai' in self._name: return [TensorMeta('input', (1, 3, 1008, 1008), 'float')]\n"
+                    "        if 'u2net' in self._name: return [TensorMeta('input.1', (1, 3, 320, 320), 'float')]\n"
+                    "        return [TensorMeta('images', (1, 3, 640, 640), 'float')]\n"
+                    "    def get_outputs(self):\n"
+                    "        if 'pixai' in self._name: return [TensorMeta('prediction', (1, 30877), 'float')]\n"
+                    "        if 'u2net' in self._name: return [TensorMeta('1959', (1, 1, 320, 320), 'float')]\n"
+                    "        return [TensorMeta('output0', (1, 5, 1), 'float')]\n"
+                    "    def run(self, _out_names, feed):\n"
+                    "        if 'pixai' in self._name:\n"
+                    "            s = np.zeros((1, 30877), dtype=np.float32)\n"
+                    "            s[0, 0] = 0.92\n"
+                    "            s[0, 30876] = 0.85\n"
+                    "            return [s]\n"
+                    "        if 'u2net' in self._name:\n"
+                    "            m = np.zeros((1, 1, 320, 320), dtype=np.float32)\n"
+                    "            m[:, :, 40:280, 40:280] = 0.95\n"
+                    "            return [m]\n"
+                    "        b = next(iter(feed.values())).shape[0]\n"
+                    "        w = np.zeros((b, 5, 1), dtype=np.float32)\n"
+                    "        w[0, :, 0] = np.array([320.0, 320.0, 100.0, 50.0, 0.88], dtype=np.float32)\n"
+                    "        return [w]\n"
+                    "def _fake_create_session(model_path, **_kw):\n"
+                    "    return _StubSession(str(model_path)), ['CPUExecutionProvider']\n"
+                    "ort_mod.create_session = _fake_create_session\n",
+                    encoding="utf-8",
+                )
+                pixai_onnx = root / "pixai.onnx"
+                u2net_onnx = root / "u2net.onnx"
+                wm_onnx = root / "watermark.onnx"
+                for p in (pixai_onnx, u2net_onnx, wm_onnx):
+                    p.write_bytes(payload)
+
                 assets = smoke_vision.load_manifest_vision_models(ROOT / "manifest.toml")
-                dummy_paths = {k: out_path for k in smoke_vision.REQUIRED_MODEL_KEYS}
-                thresholds = smoke_vision.resolve_thresholds(None)
+                real_paths = {
+                    "pixai_onnx": pixai_onnx,
+                    "pixai_config": cfg_path,
+                    "u2net": u2net_onnx,
+                    "watermark_detector": wm_onnx,
+                }
+                thresholds = smoke_vision.resolve_thresholds(ROOT / "config" / "registry.toml")
                 summary = smoke_vision.run_vision_worker_smoke(
                     python_exe=sys.executable,
-                    worker_module="fake_vision_worker",
-                    model_paths=dummy_paths,
+                    worker_module="workbench_worker.vision_worker",
+                    model_paths=real_paths,
                     assets=assets,
                     thresholds=thresholds,
                     prefer_gpu=False,
-                    extra_pythonpath=fake_pkg,
+                    extra_pythonpath=shim_dir,
                 )
                 self.assertEqual(summary["exitCode"], 0)
-                self.assertEqual(summary["maskSize"], [768, 768])
+                self.assertEqual(summary["maskSize"], [320, 320])
+                self.assertGreaterEqual(cast("int", summary["tagCount"]), 2)
+                self.assertGreaterEqual(cast("int", summary["watermarkBoxes"]), 1)
+                self.assertEqual(set(cast("list[str]", summary["unloaded"])), {"pixai", "u2net", "watermark"})
         finally:
             httpd.shutdown()
             httpd.server_close()

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"comfy-workbench/internal/config"
 	"comfy-workbench/internal/contract"
 	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/external"
@@ -38,6 +39,18 @@ func (c *PipeClient) send(f contract.PipeFrame) error {
 }
 
 func (c *PipeClient) nextID(prefix string) string { return fmt.Sprintf("%s_%d", prefix, c.seq.Add(1)) }
+
+func resolveHostLaunchTimeout(dataDir string) time.Duration {
+	if trimmed := strings.TrimSpace(dataDir); trimmed != "" {
+		if cfg, err := config.Load(trimmed); err == nil && cfg.Tuning().Cli.HostLaunchTimeout > 0 {
+			return cfg.Tuning().Cli.HostLaunchTimeout
+		}
+	}
+	if def := config.DefaultTuning().Cli.HostLaunchTimeout; def > 0 {
+		return def
+	}
+	return 30 * time.Second
+}
 
 func resolveStoredToken(dataDir, explicitToken string, ephemeral bool) string {
 	if t := cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("WORKBENCH_TOKEN"))); t != "" {
@@ -82,7 +95,7 @@ func dialTimeout(ctx context.Context, dataDir string, d time.Duration) (net.Conn
 
 func connectWithToken(ctx context.Context, dataDir, resolvedToken string, launchTimeout time.Duration) (*PipeClient, error) {
 	if launchTimeout <= 0 {
-		launchTimeout = 10 * time.Second
+		launchTimeout = resolveHostLaunchTimeout(dataDir)
 	}
 	conn, err := dialTimeout(ctx, dataDir, 1500*time.Millisecond)
 	if err != nil {

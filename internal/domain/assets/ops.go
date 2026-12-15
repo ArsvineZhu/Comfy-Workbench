@@ -110,7 +110,7 @@ func (s *Service) Register(cat *catalog.Catalog) error {
 			var targets []string
 			for _, p := range append([]string{in.Path}, in.Paths...) {
 				if trimmed := strings.TrimSpace(p); trimmed != "" {
-					if hasParentTraversal(trimmed) {
+					if contract.HasParentTraversal(trimmed) {
 						return ImportAssetsOutput{}, diag.NewFault(contract.ErrValidation, "import path must not contain parent traversal segments", map[string]any{"path": trimmed})
 					}
 					targets = append(targets, trimmed)

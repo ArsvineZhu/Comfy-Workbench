@@ -3,12 +3,14 @@ import {
   useEffect,
   useRef,
   useState,
+  type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Brush, Eraser, Info, Maximize2, RotateCcw, Save, Undo2, X } from "lucide-react";
 import type { AssetSummary, MediaPolicyMode, WatermarkRect } from "@comfy-workbench/protocol";
 import { useI18n } from "../../infra/i18n";
 import { mediaUrl } from "../../infra/ipc";
+import { useUiTuning } from "../../infra/query";
 import {
   Button,
   ImageLightbox,
@@ -54,16 +56,32 @@ export interface VisionSubjectCanvasProps {
 
 type BrushTool = "none" | "paint" | "erase";
 
+function computePreviewDims(
+  baseImage: HTMLImageElement,
+  maxPreviewPx: number,
+): { readonly width: number; readonly height: number } {
+  const rawW = baseImage.naturalWidth || baseImage.width || 512;
+  const rawH = baseImage.naturalHeight || baseImage.height || 512;
+  const cap = Math.max(128, maxPreviewPx || 1024);
+  const longest = Math.max(rawW, rawH);
+  const scale = longest > cap ? cap / longest : 1;
+  return {
+    width: Math.max(1, Math.round(rawW * scale)),
+    height: Math.max(1, Math.round(rawH * scale)),
+  };
+}
+
 function renderSubjectComposite(
   canvas: HTMLCanvasElement,
   baseImage: HTMLImageElement,
   maskImage: HTMLImageElement | null,
   editCanvas: HTMLCanvasElement | null,
+  offscreenMaskRef: MutableRefObject<HTMLCanvasElement | null>,
   mode: SubjectPreviewMode,
   threshold: number,
+  maxPreviewPx: number,
 ): void {
-  const width = baseImage.naturalWidth || baseImage.width || 512;
-  const height = baseImage.naturalHeight || baseImage.height || 512;
+  const { width, height } = computePreviewDims(baseImage, maxPreviewPx);
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
@@ -80,11 +98,18 @@ function renderSubjectComposite(
   ctx.drawImage(baseImage, 0, 0, width, height);
   const baseFrame = ctx.getImageData(0, 0, width, height);
 
-  const maskCanvas = document.createElement("canvas");
-  maskCanvas.width = width;
-  maskCanvas.height = height;
+  let maskCanvas = offscreenMaskRef.current;
+  if (!maskCanvas) {
+    maskCanvas = document.createElement("canvas");
+    offscreenMaskRef.current = maskCanvas;
+  }
+  if (maskCanvas.width !== width || maskCanvas.height !== height) {
+    maskCanvas.width = width;
+    maskCanvas.height = height;
+  }
   const maskCtx = maskCanvas.getContext("2d");
   if (!maskCtx) return;
+  maskCtx.clearRect(0, 0, width, height);
   if (maskImage) maskCtx.drawImage(maskImage, 0, 0, width, height);
   if (editCanvas) maskCtx.drawImage(editCanvas, 0, 0, width, height);
   const maskFrame = maskCtx.getImageData(0, 0, width, height);
@@ -139,8 +164,10 @@ export function VisionSubjectCanvas({
   onSaveWatermarks,
 }: VisionSubjectCanvasProps) {
   const { t } = useI18n();
+  const { subjectCanvasMaxPreviewPx } = useUiTuning();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const editCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const wmSurfaceRef = useRef<HTMLDivElement | null>(null);
   const paintingRef = useRef(false);
   const [brushTool, setBrushTool] = useState<BrushTool>("none");
@@ -157,9 +184,25 @@ export function VisionSubjectCanvas({
   const originalUrl = mediaUrl("original", summary.sha256);
   const maskUrl = mediaUrl("mask", summary.sha256);
 
+  const activeMode: SubjectPreviewMode =
+    !hasMask && !hasEdits && mode !== "original" && mode !== "watermarks" ? "original" : mode;
+  const isWatermarkMode = activeMode === "watermarks";
+  const needsCanvasComposite =
+    activeMode === "cutout" ||
+    activeMode === "overlay" ||
+    activeMode === "mask" ||
+    brushTool !== "none" ||
+    hasEdits;
+
   useEffect(() => {
+    if (!needsCanvasComposite) return;
+    if (loadedPair.sha === summary.sha256 && loadedPair.base && (!hasMask || loadedPair.mask)) {
+      return;
+    }
     let cancelled = false;
-    editCanvasRef.current = null;
+    if (loadedPair.sha !== summary.sha256) {
+      editCanvasRef.current = null;
+    }
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -178,7 +221,11 @@ export function VisionSubjectCanvas({
       mImg.crossOrigin = "anonymous";
       mImg.onload = () => {
         if (!cancelled) {
-          setLoadedPair((prev) => ({ ...prev, sha: summary.sha256, mask: mImg }));
+          setLoadedPair((prev) => ({
+            sha: summary.sha256,
+            base: prev.sha === summary.sha256 ? prev.base : img,
+            mask: mImg,
+          }));
         }
       };
       mImg.src = maskUrl;
@@ -186,33 +233,61 @@ export function VisionSubjectCanvas({
     return () => {
       cancelled = true;
     };
-  }, [hasMask, maskUrl, originalUrl, summary.sha256]);
-
-  const activeMode: SubjectPreviewMode =
-    !hasMask && !hasEdits && mode !== "original" && mode !== "watermarks" ? "original" : mode;
-  const isWatermarkMode = activeMode === "watermarks";
+  }, [
+    hasMask,
+    loadedPair.base,
+    loadedPair.mask,
+    loadedPair.sha,
+    maskUrl,
+    needsCanvasComposite,
+    originalUrl,
+    summary.sha256,
+  ]);
 
   useEffect(() => {
-    if (!canvasRef.current || !loadedPair.base || loadedPair.sha !== summary.sha256) return;
+    if (
+      !needsCanvasComposite ||
+      !canvasRef.current ||
+      !loadedPair.base ||
+      loadedPair.sha !== summary.sha256
+    ) {
+      return;
+    }
     renderSubjectComposite(
       canvasRef.current,
       loadedPair.base,
       hasMask ? loadedPair.mask : null,
       editCanvasRef.current,
+      offscreenMaskCanvasRef,
       activeMode,
       maskThreshold,
+      subjectCanvasMaxPreviewPx,
     );
-  }, [activeMode, hasMask, loadedPair, maskThreshold, summary.sha256]);
+  }, [
+    activeMode,
+    hasMask,
+    loadedPair,
+    maskThreshold,
+    needsCanvasComposite,
+    subjectCanvasMaxPreviewPx,
+    summary.sha256,
+  ]);
 
   const paintStroke = useCallback(
     (clientX: number, clientY: number) => {
       if (brushTool === "none" || !canvasRef.current || !loadedPair.base) return;
       const rect = canvasRef.current.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const w = loadedPair.base.naturalWidth || loadedPair.base.width || 512;
-      const h = loadedPair.base.naturalHeight || loadedPair.base.height || 512;
-      if (!editCanvasRef.current) {
-        const ec = document.createElement("canvas");
+      const { width: w, height: h } = computePreviewDims(
+        loadedPair.base,
+        subjectCanvasMaxPreviewPx,
+      );
+      if (
+        !editCanvasRef.current ||
+        editCanvasRef.current.width !== w ||
+        editCanvasRef.current.height !== h
+      ) {
+        const ec = editCanvasRef.current ?? document.createElement("canvas");
         ec.width = w;
         ec.height = h;
         const ectx = ec.getContext("2d");
@@ -239,8 +314,10 @@ export function VisionSubjectCanvas({
         loadedPair.base,
         hasMask ? loadedPair.mask : null,
         editCanvasRef.current,
+        offscreenMaskCanvasRef,
         targetMode,
         maskThreshold,
+        subjectCanvasMaxPreviewPx,
       );
     },
     [
@@ -252,6 +329,7 @@ export function VisionSubjectCanvas({
       maskThreshold,
       mode,
       onModeChange,
+      subjectCanvasMaxPreviewPx,
     ],
   );
 
@@ -284,6 +362,14 @@ export function VisionSubjectCanvas({
         normalizeWatermarkRect({ ...rect, label: "manual" }),
       ]);
     }
+  };
+
+  const handleWmPointerCancel = () => {
+    setDragBox(null);
+  };
+
+  const stopBrushStroke = () => {
+    paintingRef.current = false;
   };
 
   const draftPreviewRect: WatermarkRect | null = dragBox ? rectFromDrag(dragBox) : null;
@@ -379,8 +465,10 @@ export function VisionSubjectCanvas({
                         loadedPair.base,
                         hasMask ? loadedPair.mask : null,
                         null,
+                        offscreenMaskCanvasRef,
                         activeMode,
                         maskThreshold,
+                        subjectCanvasMaxPreviewPx,
                       );
                     }
                   }}
@@ -475,6 +563,8 @@ export function VisionSubjectCanvas({
               onPointerDown={handleWmPointerDown}
               onPointerMove={handleWmPointerMove}
               onPointerUp={handleWmPointerUp}
+              onPointerCancel={handleWmPointerCancel}
+              onLostPointerCapture={handleWmPointerCancel}
             >
               <img
                 src={originalUrl}
@@ -535,7 +625,7 @@ export function VisionSubjectCanvas({
                 />
               ) : null}
             </div>
-          ) : loadedPair.base && loadedPair.sha === summary.sha256 ? (
+          ) : needsCanvasComposite && loadedPair.base && loadedPair.sha === summary.sha256 ? (
             <canvas
               ref={canvasRef}
               data-painting={brushTool !== "none" ? "true" : "false"}
@@ -549,9 +639,9 @@ export function VisionSubjectCanvas({
               onPointerMove={(e) => {
                 if (paintingRef.current) paintStroke(e.clientX, e.clientY);
               }}
-              onPointerUp={() => {
-                paintingRef.current = false;
-              }}
+              onPointerUp={stopBrushStroke}
+              onPointerCancel={stopBrushStroke}
+              onLostPointerCapture={stopBrushStroke}
             />
           ) : (
             <img src={originalUrl} alt={t("vision.canvas.alt")} className="vision-stage-canvas" />

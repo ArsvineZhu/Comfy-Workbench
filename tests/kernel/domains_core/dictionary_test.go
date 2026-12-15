@@ -3,6 +3,7 @@ package domains_core_test
 import (
 	"comfy-workbench/internal/auth"
 	"comfy-workbench/internal/contract"
+	"comfy-workbench/internal/diag"
 	"comfy-workbench/internal/domain/dictionary"
 	"context"
 	"os"
@@ -11,6 +12,14 @@ import (
 	"strings"
 	"testing"
 )
+
+type stubDictNSFWClassifier struct {
+	tags map[string]bool
+}
+
+func (s stubDictNSFWClassifier) IsNSFWTag(tag string) bool {
+	return s.tags[contract.CanonicalTagKey(tag)]
+}
 
 func TestDictionaryRealCSVSearchSpellCustomOverlayAndLint(t *testing.T) {
 	env := newTestEnv(t, nil)
@@ -68,4 +77,15 @@ func TestDictionaryRealCSVSearchSpellCustomOverlayAndLint(t *testing.T) {
 	for _, nsfwTag := range []string{"cleft_of_venus", "breasts", "undressing", "underwear"} {
 		failIf(t, !env.dict.IsRedactedTag(nsfwTag), "expected %q to be classified as NSFW tag", nsfwTag)
 	}
+
+	// Verify NSFWClassifier port delegation and dynamic dict.overlay.maxCsvBytes tuning read after boot.
+	warmDict.SetNSFWClassifier(stubDictNSFWClassifier{tags: map[string]bool{"delegated_secret_tag": true}})
+	failIf(t, !warmDict.IsRedactedTag("(delegated_secret_tag:1.2)") || warmDict.IsRedactedTag("nude"), "expected NSFWClassifier port delegation to drive IsRedactedTag")
+	_, err = env.cfg.Set(ctx, true, "dict.overlay.maxCsvBytes", int64(1024))
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(env.dir, "custom_tags.csv"), []byte(strings.Repeat("tag_a,0,10,alias_a\n", 128)), 0o600))
+	if _, impErr := warmDict.UpsertCustomTag(ctx, contract.CustomTagEntry{Tag: "probe_limit_tag", Category: 0, Count: 1}); diag.CodeOf(impErr) != contract.ErrValidation {
+		t.Fatalf("expected live dict.overlay.maxCsvBytes limit enforcement without restart, got %v", impErr)
+	}
+	_ = os.Remove(filepath.Join(env.dir, "custom_tags.csv"))
 }

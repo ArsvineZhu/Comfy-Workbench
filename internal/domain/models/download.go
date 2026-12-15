@@ -41,7 +41,7 @@ func (s *Service) EnqueueDownload(ctx context.Context, callerID string, payload 
 			}
 		}
 	}
-	resRef := contract.ResourceRef{Kind: resKindModel, ID: payload.ID}
+	resRef := contract.ResourceRef{Kind: contract.ResModel, ID: payload.ID}
 	jobID, err := s.work.Enqueue(ctx, nil, work.EnqueueReq{
 		Kind:     contract.JobModelDownload,
 		Label:    "models.download:" + payload.ID,
@@ -228,7 +228,7 @@ func (s *Service) runDownloadJob(ctx context.Context, job *work.Job) (any, error
 			return execErr
 		}
 		emitModelEvent(c, targetSpec.ID, contract.EventResourceChanged{
-			Resource: contract.ResourceRef{Kind: resKindModel, ID: targetSpec.ID},
+			Resource: contract.ResourceRef{Kind: contract.ResModel, ID: targetSpec.ID},
 			Action:   "updated",
 		})
 		return nil

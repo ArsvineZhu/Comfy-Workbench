@@ -15,7 +15,7 @@ import {
 import { useI18n, type MessageKey } from "@/infra/i18n";
 import { isWorkbenchError } from "@/infra/ipc";
 import { useWorkspaceNavigation } from "@/infra/navigation";
-import { useOpMutation, useOpQuery } from "@/infra/query";
+import { selectActiveComputeInstance, useOpMutation, useOpQuery } from "@/infra/query";
 import {
   Badge,
   Button,
@@ -69,11 +69,8 @@ export function StudioEnvironmentPopover({ hostStatus }: StudioEnvironmentPopove
   const instances = computeQuery.data?.instances ?? EMPTY_INSTANCES;
   const activeId = computeQuery.data?.activeId ?? "";
   const activeInstance = useMemo(
-    () =>
-      instances.find((inst) => inst.active || (activeId !== "" && inst.id === activeId)) ??
-      instances.find((inst) => inst.online) ??
-      null,
-    [activeId, instances],
+    () => selectActiveComputeInstance(computeQuery.data),
+    [computeQuery.data],
   );
 
   const verifiedMap = useMemo(() => {

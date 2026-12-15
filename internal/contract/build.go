@@ -11,6 +11,17 @@ const (
 	HostFailed   HostStateKind = "failed"
 )
 
+type UITuningView struct {
+	PaletteIntervalMs         int `json:"paletteIntervalMs"`
+	SampleSide                int `json:"sampleSide"`
+	HueFamilies               int `json:"hueFamilies"`
+	PreviewMaxColors          int `json:"previewMaxColors"`
+	JobLogMaxLines            int `json:"jobLogMaxLines"`
+	SubjectCanvasMaxPreviewPx int `json:"subjectCanvasMaxPreviewPx"`
+	LoraGroupChipLimit        int `json:"loraGroupChipLimit"`
+	LoraFlatChipLimit         int `json:"loraFlatChipLimit"`
+}
+
 type HostStatus struct {
 	Kind             HostStateKind `json:"kind"`
 	Build            string        `json:"build"`
@@ -20,6 +31,7 @@ type HostStatus struct {
 	OpenProposals    int           `json:"openProposals"`
 	PendingApprovals int           `json:"pendingApprovals"`
 	PendingLogins    int           `json:"pendingLogins"`
+	UITuning         *UITuningView `json:"uiTuning,omitempty"`
 	Error            *APIError     `json:"error,omitempty"`
 }
 

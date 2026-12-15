@@ -390,18 +390,20 @@ type RunOutputItem struct {
 }
 
 type RunView struct {
-	SubmissionID string          `json:"submissionId"`
-	InstanceKind string          `json:"instanceKind"`
-	InstanceName string          `json:"instanceName"`
-	WorkflowID   string          `json:"workflowId"`
-	State        string          `json:"state"`
-	Title        string          `json:"title"`
-	Positive     string          `json:"positive"`
-	Negative     string          `json:"negative"`
-	Params       map[string]any  `json:"params"`
-	Outputs      []RunOutputItem `json:"outputs"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	SubmissionID string                `json:"submissionId"`
+	InstanceKind string                `json:"instanceKind"`
+	InstanceName string                `json:"instanceName"`
+	WorkflowID   string                `json:"workflowId"`
+	State        string                `json:"state"`
+	Title        string                `json:"title"`
+	Positive     string                `json:"positive"`
+	Negative     string                `json:"negative"`
+	Params       map[string]any        `json:"params"`
+	Outputs      []RunOutputItem       `json:"outputs"`
+	Error        *APIError             `json:"error,omitempty"`
+	NodeError    *ComfyNodeErrorDetail `json:"nodeError,omitempty"`
+	CreatedAt    time.Time             `json:"createdAt"`
+	UpdatedAt    time.Time             `json:"updatedAt"`
 }
 
 type BatchItemView struct {

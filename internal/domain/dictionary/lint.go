@@ -245,7 +245,7 @@ func (s *Service) UpdateLintRules(ctx context.Context, doc contract.LintRulesDoc
 	s.lintMu.Lock()
 	defer s.lintMu.Unlock()
 	s.lintCacheLoaded = false
-	resRef := contract.ResourceRef{Kind: resKindDictionary, ID: "lint_rules"}
+	resRef := contract.ResourceRef{Kind: contract.ResDictionary, ID: "lint_rules"}
 	if s.work != nil {
 		return doc, s.work.CommitFile(ctx, s.lintRulesPath(), encoded, contract.StagedEvent{
 			Event:       contract.EventResourceChanged{Resource: resRef, Action: "updated"},
@@ -260,52 +260,25 @@ func (s *Service) UpdateLintRules(ctx context.Context, doc contract.LintRulesDoc
 func normalizeRuleTags(tags []string) []string {
 	var out []string
 	for _, t := range tags {
-		if norm := canonicalTagKey(t); norm != "" && !slices.Contains(out, norm) {
+		if norm := contract.CanonicalTagKey(t); norm != "" && !slices.Contains(out, norm) {
 			out = append(out, norm)
 		}
 	}
 	return out
 }
 
-// ParseRawPromptTokens splits comma-separated prompt text into TagToken items while respecting nested delimiters.
+// ParseRawPromptTokens splits delimiter-separated prompt text into TagToken items while respecting escapes and nested brackets.
 func ParseRawPromptTokens(prompt, idPrefix string) []contract.TagToken {
-	if strings.TrimSpace(prompt) == "" {
+	parts := contract.ParsePromptTokens(prompt)
+	if len(parts) == 0 {
 		return nil
 	}
-	var parts []string
-	var cur strings.Builder
-	depth := 0
-	escaped := false
-	for i := 0; i < len(prompt); i++ {
-		ch := prompt[i]
-		if !escaped && ch == ',' && depth == 0 {
-			parts = append(parts, cur.String())
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(ch)
-		switch {
-		case escaped:
-			escaped = false
-		case ch == '\\':
-			escaped = true
-		case ch == '(' || ch == '[' || ch == '{' || ch == '<':
-			depth++
-		case ch == ')' || ch == ']' || ch == '}' || ch == '>':
-			depth = max(0, depth-1)
-		}
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, cur.String())
-	}
-	var tokens []contract.TagToken
+	tokens := make([]contract.TagToken, len(parts))
 	for i, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			tokens = append(tokens, contract.TagToken{
-				ID:      fmt.Sprintf("%s_%d", idPrefix, i+1),
-				Raw:     trimmed,
-				Enabled: true,
-			})
+		tokens[i] = contract.TagToken{
+			ID:      fmt.Sprintf("%s_%d", idPrefix, i+1),
+			Raw:     part,
+			Enabled: true,
 		}
 	}
 	return tokens
@@ -337,7 +310,7 @@ func collectActiveLintSide(side string, list []contract.TagToken, nextID func(st
 			})
 			continue
 		}
-		if norm := canonicalTagKey(raw); norm != "" && !strings.EqualFold(norm, "break") && !strings.EqualFold(norm, "and") {
+		if norm := contract.CanonicalTagKey(raw); norm != "" && !strings.EqualFold(norm, "break") && !strings.EqualFold(norm, "and") {
 			active = append(active, activeLintTok{id: tokID, raw: raw, norm: norm})
 			byNorm[norm] = append(byNorm[norm], tokID)
 		}
@@ -388,7 +361,7 @@ func collectConflictRuleDiags(rules []contract.LintRule, posByNorm map[string][]
 		var tags []string
 		var ids []string
 		for _, rt := range candidates {
-			if norm := canonicalTagKey(rt); len(posByNorm[norm]) > 0 && !slices.Contains(tags, norm) {
+			if norm := contract.CanonicalTagKey(rt); len(posByNorm[norm]) > 0 && !slices.Contains(tags, norm) {
 				tags = append(tags, norm)
 				ids = append(ids, posByNorm[norm]...)
 			}

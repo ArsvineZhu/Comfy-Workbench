@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  ComputeColabStageInput,
   JobView,
   ModelEntry,
   StageProfileView,
@@ -39,7 +40,7 @@ import {
   Switch,
   formatBinaryBytes,
 } from "../../ui";
-import { ComputeStageProfileRow } from "./ComputeColabPanel";
+import { ComputeStageProfileRow, DEFAULT_COLAB_STAGE_TIERS } from "./ComputeStageProfileRow";
 import {
   FRIENDLY_MODEL_TITLES,
   STAGE_TIER_ORDER,
@@ -57,7 +58,7 @@ export interface ComputeModelsPanelProps {
   readonly onVerifyModel: (id: string) => Promise<void>;
   readonly onDownloadModel: (id: string, force: boolean) => Promise<void>;
   readonly onDeleteModel: (id: string, removeFile: boolean) => Promise<void>;
-  readonly onStageColabProfile: (stageProfile: string, includeDriveLoras: boolean) => Promise<void>;
+  readonly onStageColabProfile: (input: ComputeColabStageInput) => Promise<void>;
 }
 
 function downloadPercent(job: JobView | undefined): number | null {
@@ -84,6 +85,7 @@ export function ComputeModelsPanel({
   const [installedOnly, setInstalledOnly] = useState(false);
   const [stageState, setStageState] = useState({
     profile: "wai",
+    tiers: [...DEFAULT_COLAB_STAGE_TIERS] as StageTier[],
     include: [] as string[],
     driveLoras: false,
   });
@@ -131,7 +133,14 @@ export function ComputeModelsPanel({
               size="sm"
               variant="secondary"
               disabled={busy}
-              onClick={() => void onStageColabProfile(stageState.profile, stageState.driveLoras)}
+              onClick={() =>
+                void onStageColabProfile({
+                  stageProfile: stageState.profile,
+                  tiers: stageState.tiers,
+                  ...(stageState.include.length > 0 ? { include: stageState.include } : {}),
+                  includeDriveLoras: stageState.driveLoras,
+                })
+              }
             >
               <HardDriveDownload className="h-3.5 w-3.5" />
               <span>{t("compute.modelsStageNow")}</span>
@@ -143,9 +152,11 @@ export function ComputeModelsPanel({
             profiles={stageProfiles}
             models={models}
             profile={stageState.profile}
+            stageTiers={stageState.tiers}
             stageInclude={stageState.include}
             stageDriveLoras={stageState.driveLoras}
             onSelectProfile={(profile) => setStageState((prev) => ({ ...prev, profile }))}
+            onChangeTiers={(tiers) => setStageState((prev) => ({ ...prev, tiers }))}
             onChangeInclude={(include) => setStageState((prev) => ({ ...prev, include }))}
             onChangeDriveLoras={(driveLoras) => setStageState((prev) => ({ ...prev, driveLoras }))}
           />
